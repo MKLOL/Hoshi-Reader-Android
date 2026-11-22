@@ -9,12 +9,23 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
+import moe.antimony.hoshi.core.shared.HoshiCore
 import java.io.File
 import java.io.InputStream
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -96,22 +107,8 @@ data class HttpSyncBookmarkMapEntry(
 )
 
 @Serializable
-private data class HttpSyncKvError(val error: String? = null)
-
-@Serializable
-private data class HttpSyncMultipartStartRequest(
-    val key: String,
-    val contentType: String,
-)
-
-@Serializable
 private data class HttpSyncMultipartStartResponse(
     val uploadId: String,
-)
-
-@Serializable
-private data class HttpSyncMultipartCompleteRequest(
-    val parts: List<Int>,
 )
 
 @Serializable
@@ -284,7 +281,10 @@ class HttpSyncKvClient(
         contentType: String,
         body: ByteArray,
     ): HttpSyncKvWriteResponse = withContext(ioDispatcher) {
-        val connection = openConnection("PUT", "/v1/kv/${encodeKey(key)}", contentType)
+        val connection = openConnection(makeRequest("put") {
+            put("key", key)
+            put("contentType", contentType)
+        })
         connection.doOutput = true
         try {
             val context = currentCoroutineContext()
@@ -325,7 +325,10 @@ class HttpSyncKvClient(
         file: File,
         onByteProgress: ((bytesTransferred: Long, totalBytes: Long) -> Unit)?,
     ): HttpSyncKvWriteResponse {
-        val connection = openConnection("PUT", "/v1/kv/${encodeKey(key)}", contentType)
+        val connection = openConnection(makeRequest("put") {
+            put("key", key)
+            put("contentType", contentType)
+        })
         connection.doOutput = true
         val totalBytes = file.length()
         connection.setFixedLengthStreamingMode(totalBytes)
@@ -392,14 +395,12 @@ class HttpSyncKvClient(
     }
 
     private suspend fun startMultipartUpload(key: String, contentType: String): String {
-        val request = HttpSyncMultipartStartRequest(key = key, contentType = contentType)
-        val body = json.encodeToString(HttpSyncMultipartStartRequest.serializer(), request)
-            .toByteArray(Charsets.UTF_8)
-        val connection = openConnection(
-            "POST",
-            "/v1/kv-multipart/start",
-            "application/json; charset=utf-8",
-        )
+        val request = makeRequest("multipart-start") {
+            put("key", key)
+            put("contentType", contentType)
+        }
+        val body = checkNotNull(request.body).toByteArray(Charsets.UTF_8)
+        val connection = openConnection(request)
         connection.doOutput = true
         connection.setFixedLengthStreamingMode(body.size)
         try {
@@ -464,11 +465,10 @@ class HttpSyncKvClient(
         totalFileBytes: Long,
         onByteProgress: ((bytesTransferred: Long, totalBytes: Long) -> Unit)?,
     ) {
-        val connection = openConnection(
-            "PUT",
-            "/v1/kv-multipart/${urlEncode(uploadId)}/$partNumber",
-            "application/octet-stream",
-        )
+        val connection = openConnection(makeRequest("multipart-part") {
+            put("uploadId", uploadId)
+            put("partNumber", partNumber)
+        })
         connection.doOutput = true
         connection.setFixedLengthStreamingMode(partLength)
         try {
@@ -504,14 +504,12 @@ class HttpSyncKvClient(
         parts: List<Int>,
         fallbackContentType: String,
     ): HttpSyncKvWriteResponse {
-        val request = HttpSyncMultipartCompleteRequest(parts = parts)
-        val body = json.encodeToString(HttpSyncMultipartCompleteRequest.serializer(), request)
-            .toByteArray(Charsets.UTF_8)
-        val connection = openConnection(
-            "POST",
-            "/v1/kv-multipart/${urlEncode(uploadId)}/complete",
-            "application/json; charset=utf-8",
-        )
+        val request = makeRequest("multipart-complete") {
+            put("uploadId", uploadId)
+            put("parts", JsonArray(parts.map { JsonPrimitive(it) }))
+        }
+        val body = checkNotNull(request.body).toByteArray(Charsets.UTF_8)
+        val connection = openConnection(request)
         connection.doOutput = true
         connection.setFixedLengthStreamingMode(body.size)
         try {
@@ -537,14 +535,15 @@ class HttpSyncKvClient(
     }
 
     private fun cancelMultipartUploadQuietly(uploadId: String) {
-        val connection = openConnection("DELETE", "/v1/kv-multipart/${urlEncode(uploadId)}", contentType = null)
-        try {
-            connection.responseCode
-        } catch (_: Exception) {
-            // Best effort only; the user-facing error should be the original upload failure.
-        } finally {
-            connection.disconnect()
+        runCatching {
+            val connection = openConnection(makeRequest("multipart-abort") { put("uploadId", uploadId) })
+            try {
+                connection.responseCode
+            } finally {
+                connection.disconnect()
+            }
         }
+        // Best effort only; the user-facing error should be the original upload failure.
     }
 
     override suspend fun get(key: String): HttpSyncKvFetched? = getWithLimit(key, maxBytes = null)
@@ -555,7 +554,7 @@ class HttpSyncKvClient(
     }
 
     private suspend fun getWithLimit(key: String, maxBytes: Int?): HttpSyncKvFetched? = withContext(ioDispatcher) {
-        val connection = openConnection("GET", "/v1/kv/${encodeKey(key)}", contentType = null)
+        val connection = openConnection(makeRequest("get") { put("key", key) })
         try {
             val code = connection.responseCode
             if (code == 404) return@withContext null
@@ -601,7 +600,7 @@ class HttpSyncKvClient(
                 downloadHttpSyncFile(
                     target = targetFile,
                     identity = "$cacheIdentity\n$key",
-                    openConnection = { openConnection("GET", "/v1/kv/${encodeKey(key)}", contentType = null) },
+                    openConnection = { openConnection(makeRequest("get") { put("key", key) }) },
                     progress = onByteProgress,
                 )
             } catch (cancelled: CancellationException) {
@@ -616,13 +615,11 @@ class HttpSyncKvClient(
     override suspend fun getRange(key: String, start: Long?, length: Int): HttpSyncKvRange? = withContext(ioDispatcher) {
         require(length > 0) { "Range length must be positive." }
         require(start == null || start >= 0) { "Range start must not be negative." }
-        val connection = openConnection("GET", "/v1/kv/${encodeKey(key)}", contentType = null)
-        // Byte offsets refer to the stored bytes; a compressed representation would shift them.
-        connection.setRequestProperty("Accept-Encoding", "identity")
-        connection.setRequestProperty(
-            "Range",
-            if (start == null) "bytes=-$length" else "bytes=$start-${start + length - 1}",
-        )
+        val connection = openConnection(makeRequest("range") {
+            put("key", key)
+            put("start", start)
+            put("length", length)
+        })
         try {
             val code = connection.runCancellable { connection.responseCode }
             // 200 means the range was ignored: closing here never reads the whole value.
@@ -633,28 +630,25 @@ class HttpSyncKvClient(
                     .orEmpty()
                 throw HttpSyncException(parseError(code, raw), httpCode = code)
             }
-            val range = connection.getHeaderField("Content-Range")
-                ?.let { CONTENT_RANGE.matchEntire(it.trim()) }
-                ?: throw HttpSyncException("Invalid partial response for $key.")
-            val first = range.groupValues[1].toLong()
-            val last = range.groupValues[2].toLong()
-            val total = range.groupValues[3].toLong()
-            // Exactly the bytes asked for: a suffix ends the value, and a range is cut short only
-            // by the value's end. A server may answer less for now; that is retried, not trusted.
-            val expectedFirst = start ?: maxOf(0L, total - length)
-            val expectedLast = minOf(expectedFirst + length, total) - 1
-            if (first != expectedFirst || last != expectedLast || last >= total) {
+            val range = try {
+                HoshiCore.call("sync.content-range", buildJsonObject {
+                    put("header", connection.getHeaderField("Content-Range").orEmpty())
+                    put("start", start)
+                    put("length", length)
+                    put("contentLength", connection.contentLengthLong.takeIf { it >= 0 })
+                }).jsonObject
+            } catch (_: Exception) {
                 throw HttpSyncException("Invalid partial response for $key.")
             }
-            val expected = (last - first + 1).toInt()
-            val declared = connection.contentLengthLong
-            if (declared >= 0 && declared != expected.toLong()) {
-                throw HttpSyncException("Invalid partial response for $key.")
-            }
+            val expected = range.getValue("length").jsonPrimitive.int
             val body = connection.runCancellable {
                 connection.inputStream.use { input -> input.readExactly(expected) }
             } ?: throw HttpSyncException("Incomplete partial response for $key.")
-            HttpSyncKvRange(body = body, start = first, totalSize = total)
+            HttpSyncKvRange(
+                body = body,
+                start = range.getValue("start").jsonPrimitive.long,
+                totalSize = range.getValue("total").jsonPrimitive.long,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: HttpSyncException) {
@@ -672,14 +666,12 @@ class HttpSyncKvClient(
         cursor: String?,
         limit: Int?,
     ): HttpSyncKvList = withContext(ioDispatcher) {
-        val params = buildList {
-            prefix?.let { add("prefix=" + urlEncode(it)) }
-            since?.let { add("since=" + urlEncode(it)) }
-            cursor?.let { add("cursor=" + urlEncode(it)) }
-            limit?.let { add("limit=$it") }
-        }
-        val query = if (params.isEmpty()) "" else "?" + params.joinToString("&")
-        val connection = openConnection("GET", "/v1/kv$query", contentType = null)
+        val connection = openConnection(makeRequest("list") {
+            put("prefix", prefix)
+            put("since", since)
+            put("cursor", cursor)
+            put("limit", limit)
+        })
         try {
             val (code, raw) = readBody(connection)
             if (code !in 200..299) throw HttpSyncException(parseError(code, raw), httpCode = code)
@@ -695,7 +687,7 @@ class HttpSyncKvClient(
 
     override suspend fun delete(key: String) {
         withContext(ioDispatcher) {
-            val connection = openConnection("DELETE", "/v1/kv/${encodeKey(key)}", contentType = null)
+            val connection = openConnection(makeRequest("delete") { put("key", key) })
             try {
                 val code = connection.responseCode
                 // 204 (deleted) and 404 (already gone) both satisfy the post-condition.
@@ -714,15 +706,38 @@ class HttpSyncKvClient(
         }
     }
 
-    private fun openConnection(method: String, path: String, contentType: String?): HttpURLConnection {
-        val connection = URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection
-        connection.requestMethod = method
+    private data class Request(
+        val url: String,
+        val method: String,
+        val headers: JsonObject,
+        val body: String?,
+    )
+
+    private fun makeRequest(
+        action: String,
+        options: JsonObjectBuilder.() -> Unit,
+    ): Request {
+        val result = HoshiCore.call("sync.request", buildJsonObject {
+            put("baseUrl", baseUrl)
+            put("bearerToken", bearerToken)
+            put("action", action)
+            options()
+        }).jsonObject
+        return Request(
+            url = result.getValue("url").jsonPrimitive.content,
+            method = result.getValue("method").jsonPrimitive.content,
+            headers = result.getValue("headers").jsonObject,
+            body = result.getValue("body").jsonPrimitive.contentOrNull,
+        )
+    }
+
+    private fun openConnection(request: Request): HttpURLConnection {
+        val connection = URL(request.url).openConnection() as HttpURLConnection
+        connection.requestMethod = request.method
         connection.connectTimeout = 15_000
         connection.readTimeout = 30_000
-        connection.setRequestProperty("Authorization", "Bearer $bearerToken")
-        connection.setRequestProperty("Accept", "application/json")
-        if (contentType != null) {
-            connection.setRequestProperty("Content-Type", contentType)
+        request.headers.forEach { (name, value) ->
+            connection.setRequestProperty(name, value.jsonPrimitive.content)
         }
         return connection
     }
@@ -749,20 +764,11 @@ class HttpSyncKvClient(
             }
         }
 
-    private fun parseError(code: Int, rawBody: String): String {
-        val message = runCatching {
-            json.decodeFromString(HttpSyncKvError.serializer(), rawBody).error
-        }.getOrNull()?.takeIf { it.isNotBlank() }
-        return when {
-            code == 401 -> "Server rejected the bearer token (HTTP 401). Check the token in Settings → Advanced → HTTP Sync."
-            code == 403 -> "Server forbids this request (HTTP 403)."
-            code == 404 -> "Not found on server (HTTP 404)."
-            code in 500..599 && message != null -> "Server is having trouble (HTTP $code): $message"
-            code in 500..599 -> "Server is having trouble (HTTP $code). Try again in a moment."
-            message != null -> "HTTP $code: $message"
-            else -> "HTTP sync request failed (HTTP $code)."
-        }
-    }
+    private fun parseError(code: Int, rawBody: String): String =
+        HoshiCore.call("sync.error-message", buildJsonObject {
+            put("status", code)
+            put("rawBody", rawBody)
+        }).jsonPrimitive.content
 
     /**
      * Turns raw JVM I/O exceptions into messages a user can act on. The transport sees
@@ -797,22 +803,8 @@ class HttpSyncKvClient(
         }
     }
 
-    /**
-     * Encodes a key for use in the URL path. The server's grammar
-     * (`[A-Za-z0-9_.-]` per segment, `/`-separated) needs no real percent-encoding, but
-     * routing through `URLEncoder` and restoring `/` keeps the client safe if a future
-     * client-side bug ever produces a borderline character.
-     */
-    private fun encodeKey(key: String): String =
-        key.split('/').joinToString("/") { segment ->
-            urlEncode(segment)
-        }
-
-    private fun urlEncode(value: String): String =
-        URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")
 }
 
-private val CONTENT_RANGE = Regex("bytes (\\d+)-(\\d+)/(\\d+)")
 private const val DEFAULT_STREAM_BUFFER_SIZE = 64 * 1024
 private const val MAX_MULTIPART_PART_SIZE_BYTES = 64L * 1024L * 1024L
 private const val DEFAULT_MULTIPART_PART_SIZE_BYTES = MAX_MULTIPART_PART_SIZE_BYTES

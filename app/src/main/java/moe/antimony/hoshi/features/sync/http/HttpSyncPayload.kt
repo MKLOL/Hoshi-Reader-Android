@@ -1,5 +1,9 @@
 package moe.antimony.hoshi.features.sync.http
 
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import moe.antimony.hoshi.storage.writeSidecarAtomically
 import moe.antimony.hoshi.storage.isSidecarTemporaryFile
 import kotlinx.coroutines.CancellationException
@@ -11,6 +15,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.core.shared.HoshiCore
 import moe.antimony.hoshi.epub.GENERATED_COVER_FILENAME
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -193,12 +198,12 @@ class HttpSyncPayloadCodec(
     /** The cross-platform static-content hash remembered beside an already-materialized book. */
     internal fun cachedPayloadSha(bookRoot: File): String? = runCatching {
         bookRoot.resolve(PAYLOAD_SHA_CACHE_FILENAME).readText().trim()
-    }.getOrNull()?.takeIf { SHA256_VALUE.matches(it) }
+    }.getOrNull()?.takeIf { isPayloadDigest(it) }
 
     /** sha256 of the archive this install last uploaded or installed for the book, if known. */
     internal fun cachedZipSha(bookRoot: File): String? = runCatching {
         bookRoot.resolve(PAYLOAD_ZIP_SHA_CACHE_FILENAME).readText().trim()
-    }.getOrNull()?.takeIf { SHA256_VALUE.matches(it) }
+    }.getOrNull()?.takeIf { isPayloadDigest(it) }
 
     /**
      * Records the archive [bookRoot]'s content is known to equal. Uploads and installs write it
@@ -215,7 +220,7 @@ class HttpSyncPayloadCodec(
      * Writes a verified content-hash baseline after an import/download or one-time upgrade hash.
      */
     internal fun rememberPayloadSha(bookRoot: File, sha: String) {
-        require(SHA256_VALUE.matches(sha)) { "Invalid payload sha256: $sha" }
+        require(isPayloadDigest(sha)) { "Invalid payload sha256: $sha" }
         writeCachedSha(bookRoot.resolve(PAYLOAD_SHA_CACHE_FILENAME), sha)
     }
 
@@ -498,10 +503,6 @@ class HttpSyncPayloadCodec(
         // Failure here just means subsequent syncs will recompute. Not fatal.
     }
 
-    private companion object {
-        val SHA256_VALUE = Regex("^sha256:[0-9a-f]{64}$")
-    }
-
     /**
      * Inbound: fetches and unpacks the zip into [targetDir]. Caller is responsible for
      * creating the target directory and registering the book in [moe.antimony.hoshi.epub.BookRepository].
@@ -526,7 +527,7 @@ class HttpSyncPayloadCodec(
             )
         }
         val spoolDir = targetDir.parentFile ?: targetDir
-        if (manifest.sizeBytes < 0 || !SHA256_VALUE.matches(manifest.sha256)) {
+        if (manifest.sizeBytes < 0 || !isPayloadDigest(manifest.sha256)) {
             throw HttpSyncException(moe.antimony.hoshi.R.string.http_sync_download_failed)
         }
         // Staging directories are disposable. Keep partial archives beside them, keyed by
@@ -791,6 +792,11 @@ class HttpSyncPayloadCodec(
         return "sha256:" + digest.digest().joinToString("") { "%02x".format(it) }
     }
 }
+
+private fun isPayloadDigest(digest: String): Boolean =
+    HoshiCore.call("sync.is-payload-digest", buildJsonObject {
+        put("digest", digest)
+    }).jsonPrimitive.boolean
 
 private const val STREAM_BUFFER_SIZE = 64 * 1024
 

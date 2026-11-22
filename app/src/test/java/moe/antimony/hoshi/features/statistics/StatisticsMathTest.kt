@@ -54,6 +54,17 @@ class StatisticsMathTest {
     }
 
     @Test
+    fun largeImportedReadingTimesStillQualifyWhenTheSumOverflows() {
+        val daily = listOf(DailyReading(today.toString(), Double.MAX_VALUE, 0, Double.MAX_VALUE))
+
+        val streak = computeReadingStreak(daily, minimumSeconds = 600.0, today = today)
+
+        assertEquals(1, streak.currentDays)
+        assertTrue(streak.todayQualifies)
+        assertTrue(streak.todaySeconds.isFinite())
+    }
+
+    @Test
     fun longestStreakFindsTheBestRunAnywhereInHistory() {
         val daily = (1..5).map { day("2026-08-0$it", 15.0) } + listOf(day("2026-09-11", 15.0), day("2026-09-12", 15.0))
 

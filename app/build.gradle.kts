@@ -5,6 +5,7 @@ plugins {
 }
 
 val rustProjectDir = file("src/main/rust/hoshiepub")
+val sharedRustDir = rootProject.file("shared/hoshi-core")
 val uniffiOutDir = layout.buildDirectory.dir("generated/source/uniffi/main/kotlin").get().asFile
 val rustDebugJniLibsDir = layout.buildDirectory.dir("jniLibs/debug").get().asFile
 val rustReleaseJniLibsDir = layout.buildDirectory.dir("jniLibs/release").get().asFile
@@ -247,9 +248,11 @@ val buildRustHost by tasks.registering(Exec::class) {
         rustProjectDir.resolve("uniffi.toml"),
     )
     inputs.dir(rustProjectDir.resolve("src"))
+    inputs.file(sharedRustDir.resolve("Cargo.toml"))
+    inputs.dir(sharedRustDir.resolve("src"))
     outputs.file(rustProjectDir.resolve("target/debug/libhoshiepub.$hostLibExtension"))
 
-    commandLine(cargo, "build", "--lib")
+    commandLine(cargo, "build", "--locked", "--lib")
 }
 
 val generateUniffiKotlin by tasks.registering(Exec::class) {
@@ -267,6 +270,7 @@ val generateUniffiKotlin by tasks.registering(Exec::class) {
     commandLine(
         cargo,
         "run",
+        "--locked",
         "--features",
         "bindgen",
         "--bin",
@@ -294,6 +298,8 @@ val buildRustAndroidDebug by tasks.registering(Exec::class) {
         rustProjectDir.resolve("uniffi.toml"),
     )
     inputs.dir(rustProjectDir.resolve("src"))
+    inputs.file(sharedRustDir.resolve("Cargo.toml"))
+    inputs.dir(sharedRustDir.resolve("src"))
     inputs.property("androidNdkHome", androidNdkHome)
     outputs.files(
         rustDebugJniLibsDir.resolve("arm64-v8a/libhoshiepub.so"),
@@ -310,6 +316,7 @@ val buildRustAndroidDebug by tasks.registering(Exec::class) {
         "-o",
         rustDebugJniLibsDir.absolutePath,
         "build",
+        "--locked",
         "--lib",
     )
 }
@@ -323,6 +330,8 @@ val buildRustAndroidRelease by tasks.registering(Exec::class) {
         rustProjectDir.resolve("uniffi.toml"),
     )
     inputs.dir(rustProjectDir.resolve("src"))
+    inputs.file(sharedRustDir.resolve("Cargo.toml"))
+    inputs.dir(sharedRustDir.resolve("src"))
     inputs.property("androidNdkHome", androidNdkHome)
     outputs.file(rustReleaseJniLibsDir.resolve("arm64-v8a/libhoshiepub.so"))
 
@@ -334,6 +343,7 @@ val buildRustAndroidRelease by tasks.registering(Exec::class) {
         "-o",
         rustReleaseJniLibsDir.absolutePath,
         "build",
+        "--locked",
         "--lib",
         "--release",
     )

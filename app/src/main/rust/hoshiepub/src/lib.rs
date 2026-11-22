@@ -3,6 +3,11 @@ use std::sync::Arc;
 
 uniffi::setup_scaffolding!();
 
+#[uniffi::export]
+pub fn call_hoshi_core(request: String) -> String {
+    hoshi_core::call(&request)
+}
+
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum EpubError {
     #[error("IO error: {msg}")]

@@ -1,5 +1,16 @@
 package moe.antimony.hoshi.features.statistics
 
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
+import moe.antimony.hoshi.core.shared.HoshiCore
 import moe.antimony.hoshi.epub.ContentType
 import moe.antimony.hoshi.epub.ReadingStatistics
 import moe.antimony.hoshi.epub.deduplicateReadingStatistics
@@ -9,21 +20,15 @@ import moe.antimony.hoshi.mokuro.deduplicateMangaTextStatistics
 import moe.antimony.hoshi.epub.DAY_DEVICE_SEPARATOR
 import moe.antimony.hoshi.epub.LEGACY_READING_ZONE
 import moe.antimony.hoshi.epub.dayDeviceKey
-import moe.antimony.hoshi.epub.legacySourceZone
-import moe.antimony.hoshi.epub.localHourBuckets
 import moe.antimony.hoshi.epub.zoneOrNull
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
-import kotlin.math.abs
 
 /** The first day eligible for travel-aware statistics on both platforms. */
 internal val TRAVEL_READING_START: LocalDate = LocalDate.of(2026, 11, 1)
-
-// At most 26 hours of zone difference and a 23-hour reset can move a bucket back three dates.
-private val UNAMBIGUOUS_TRAVEL_DATE = TRAVEL_READING_START.plusDays(3)
 
 internal fun legacyStatisticsZone(id: String?): ZoneId = zoneOrNull(id) ?: LEGACY_READING_ZONE
 
@@ -60,105 +65,55 @@ fun readingDays(
     legacyZone: ZoneId = LEGACY_READING_ZONE,
     includeEstimatedStreakCredit: Boolean = false,
 ): List<DailyReading> {
-    val reset = resetHour.coerceIn(0, 23)
-    val seconds = mutableMapOf<String, Double>()
-    val estimatedStreakCredit = mutableMapOf<String, Double>()
-    // Calendar date and device (and the date alone) -> reading day -> seconds of those records
-    // that fell on that day.
-    val split = mutableMapOf<String, MutableMap<String, Double>>()
-    val splitByDate = mutableMapOf<String, MutableMap<String, Double>>()
-    statistics.deduplicateReadingStatistics().forEach { entry ->
-        val total = entry.readingTime.takeIf { it.isFinite() && it > 0.0 } ?: return@forEach
-        val hours = entry.statisticsReadingHours(reset, legacyZone)
-        val known = hours.sumOf { it.second }
-        // Bound malformed or imported hour maps to the record's counted time.
-        val scale = if (known > total) total / known else 1.0
-        val shares = split.getOrPut(dayDeviceKey(entry.dateKey, entry.deviceId)) { mutableMapOf() }
-        val dateShares = splitByDate.getOrPut(entry.dateKey) { mutableMapOf() }
-        fun credit(day: String, value: Double) {
-            if (value <= 0.0) return
-            seconds[day] = (seconds[day] ?: 0.0) + value
-            shares[day] = (shares[day] ?: 0.0) + value
-            dateShares[day] = (dateShares[day] ?: 0.0) + value
-        }
-        hours.forEach { (hour, value) -> credit(readingDayOf(hour, reset).toString(), value * scale) }
-        val unknown = (total - known * scale).coerceAtLeast(0.0)
-        credit(entry.dateKey, unknown)
-        if (includeEstimatedStreakCredit && reset > 0 && unknown > 0.001) {
-            val date = runCatching { LocalDate.parse(entry.dateKey) }.getOrNull()
-            if (date != null && date < TRAVEL_READING_START) {
-                val previous = date.minusDays(1).toString()
-                estimatedStreakCredit[previous] = (estimatedStreakCredit[previous] ?: 0.0) + unknown
+    val rows = statistics.deduplicateReadingStatistics().filter { it.readingTime.isFinite() && it.readingTime > 0 }
+    val days = HoshiCore.call("streak.project", buildJsonObject {
+        put("rows", JsonArray(rows.map(ReadingStatistics::projectionRow)))
+        put("characters", JsonArray(charactersByDate.mapNotNull { (key, count) ->
+            if (count <= 0) return@mapNotNull null
+            buildJsonObject {
+                put("key", key)
+                put("date", key.substringBefore(DAY_DEVICE_SEPARATOR))
+                put("count", count)
             }
-        }
-    }
-    val characters = mutableMapOf<String, Int>()
-    charactersByDate.forEach { (key, read) ->
-        if (read <= 0) return@forEach
-        val dateKey = key.substringBefore(DAY_DEVICE_SEPARATOR)
-        // That device's time on that date; else every device's (characters without time of their own).
-        val shares = (split[key]?.filterValues { it > 0.0 }?.takeIf { it.isNotEmpty() } ?: splitByDate[dateKey])
-            .orEmpty().filterValues { it > 0.0 }
-        if (shares.isEmpty()) {
-            characters[dateKey] = (characters[dateKey] ?: 0) + read
-            return@forEach
-        }
-        // Largest remainder, so the date's characters add up exactly.
-        val time = shares.values.sum()
-        val exact = shares.mapValues { (_, value) -> read * value / time }
-        val floors = exact.mapValues { (_, value) -> value.toInt() }.toMutableMap()
-        var left = read - floors.values.sum()
-        exact.entries.sortedByDescending { it.value - it.value.toInt() }.forEach { (day, _) ->
-            if (left > 0) {
-                floors[day] = floors.getValue(day) + 1
-                left -= 1
-            }
-        }
-        floors.forEach { (day, value) -> characters[day] = (characters[day] ?: 0) + value }
-    }
-    return (seconds.keys + characters.keys + estimatedStreakCredit.keys)
-        .map { DailyReading(it, seconds[it] ?: 0.0, characters[it] ?: 0, estimatedStreakCredit[it] ?: 0.0) }
-        .sortedByDescending { it.dateKey }
+        }))
+        put("reset", resetHour)
+        put("legacyZone", legacyZone.id)
+        put("includeCredit", includeEstimatedStreakCredit)
+    }).jsonObject
+    return days.entries.map { (date, value) ->
+        val day = value.jsonObject
+        DailyReading(
+            date, day.getValue("seconds").jsonPrimitive.double,
+            day.getValue("characters").jsonPrimitive.long.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            day.getValue("streakCredit").jsonPrimitive.double,
+        )
+    }.sortedByDescending(DailyReading::dateKey)
 }
 
-/** Preserve each bucket's old reading day if it belonged to the pre-travel history. */
-internal fun ReadingStatistics.statisticsReadingHours(reset: Int, legacyZone: ZoneId): List<Pair<LocalDateTime, Double>> {
-    val hours = localReadingHours()
-    if (hours.none { (hour, _) -> hour.toLocalDate() < UNAMBIGUOUS_TRAVEL_DATE }) return hours
-    val splitByHour = readingTimeByZone.flatMap { (id, buckets) ->
-        val source = zoneOrNull(id) ?: LEGACY_READING_ZONE
-        buckets.entries.mapNotNull { (key, seconds) ->
-            val hour = runCatching { LocalDateTime.parse(key) }.getOrNull()
-            if (hour != null && seconds.isFinite() && seconds > 0.0) hour to (source to seconds) else null
-        }
-    }.groupBy({ it.first }, { it.second })
-    val defaultSource = legacySourceZone(legacyZone)
-    return hours.flatMap { (hour, seconds) ->
-        if (hour.toLocalDate() >= UNAMBIGUOUS_TRAVEL_DATE) return@flatMap listOf(hour to seconds)
-        // The flat hours are canonical. Use finer zone metadata only if it accounts for them.
-        val shares = splitByHour[hour]?.takeIf { abs(it.sumOf { share -> share.second } - seconds) <= 0.001 }
-            ?: listOf(defaultSource to seconds)
-        shares.map { (source, share) ->
-            val sharedHour = if (source == legacyZone) hour else hour.atZone(source).withZoneSameInstant(legacyZone).toLocalDateTime()
-            val clockHour = if (readingDayOf(sharedHour, reset) < TRAVEL_READING_START) sharedHour else hour
-            clockHour to share
-        }
-    }
+private fun Map<String, Double>.finiteHours(): JsonObject =
+    JsonObject(filterValues(Double::isFinite).mapValues { (_, seconds) -> JsonPrimitive(seconds) })
+
+private fun ReadingStatistics.projectionRow(): JsonObject = buildJsonObject {
+    put("key", dayDeviceKey(dateKey, deviceId))
+    put("date", dateKey)
+    put("seconds", readingTime.takeIf(Double::isFinite) ?: 0.0)
+    put("updatedAt", lastStatisticModified)
+    put("timeZone", timeZone)
+    put("hours", readingTimeByHour.finiteHours())
+    put("zones", JsonObject(readingTimeByZone.mapValues { (_, hours) -> hours.finiteHours() }))
 }
 
-/**
- * Date/hour keys already contain the recording device's local time. Legacy keys with no
- * zone are US Eastern wall-clock times. A tick that crossed midnight can include the prior
- * date; untrusted imported keys beyond that range are credited to the row's stored date.
- */
-internal fun ReadingStatistics.localReadingHours(): List<Pair<LocalDateTime, Double>> {
-    val date = runCatching { LocalDate.parse(dateKey) }.getOrNull() ?: return emptyList()
-    val previous = date.minusDays(1)
-    return localHourBuckets().mapNotNull { (key, seconds) ->
-        val hour = runCatching { LocalDateTime.parse(key) }.getOrNull() ?: return@mapNotNull null
-        if (hour.toLocalDate() in previous..date && seconds.isFinite() && seconds > 0.0) hour to seconds else null
+/** Resolve the display hours with the same cutoff and zone rules as the day projection. */
+internal fun ReadingStatistics.statisticsReadingHours(reset: Int, legacyZone: ZoneId): List<Pair<LocalDateTime, Double>> =
+    HoshiCore.call("streak.hours", buildJsonObject {
+        put("row", projectionRow())
+        put("reset", reset)
+        put("legacyZone", legacyZone.id)
+    }).jsonArray.mapNotNull { value ->
+        val (hour, seconds) = value.jsonArray
+        val parsed = runCatching { LocalDateTime.parse(hour.jsonPrimitive.content) }.getOrNull() ?: return@mapNotNull null
+        parsed to seconds.jsonPrimitive.double
     }
-}
 
 /**
  * The characters a book's records hold per calendar date and device ([dayDeviceKey]): text for

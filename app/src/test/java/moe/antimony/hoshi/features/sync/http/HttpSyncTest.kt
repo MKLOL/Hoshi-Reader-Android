@@ -12,6 +12,8 @@ import moe.antimony.hoshi.features.ai.AiChatDictionaryLookupResult
 import moe.antimony.hoshi.features.ai.AiChatGlossary
 import moe.antimony.hoshi.features.ai.AiChatHistoryStore
 import moe.antimony.hoshi.features.ai.AiChatImage
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -855,22 +857,20 @@ class HttpSyncTest {
     }
 
     @Test
-    fun encodeKeyHandlesTimestampWithColons() {
-        // Reconstruct what HttpSyncKvClient.encodeKey does — colons must survive
-        // (or be encoded consistently). The real chat key has the form
-        // books/{syncId}/chat/2026-05-15T12:34:56.789Z-abcd.
-        val client = HttpSyncKvClient(baseUrl = "https://x", bearerToken = "t")
-        val encode = HttpSyncKvClient::class.java.getDeclaredMethod("encodeKey", String::class.java)
-        encode.isAccessible = true
-        val key = "books/yotsubato_01/chat/2026-05-15T12:34:56.789Z-abcdef"
-        val encoded = encode.invoke(client, key) as String
-        // Slashes preserved, segments percent-encoded only where needed.
-        assertTrue("encoded path keeps slashes: $encoded", encoded.startsWith("books/"))
-        assertEquals("dots and dashes don't get encoded", -1, encoded.indexOf("%2D"))
-        assertEquals("dots don't get encoded", -1, encoded.indexOf("%2E"))
-        // Colon is encoded by URLEncoder as %3A — that's fine, the server's path decoder
-        // restores it. The key thing is no `+` slipped in (since URLEncoder maps spaces to +).
-        assertEquals("no '+' in output (we mapped them to %20)", -1, encoded.indexOf('+'))
+    fun chatKeyTimestampAndSpacesSurviveHttpEncoding() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(404))
+            val client = HttpSyncKvClient(baseUrl = server.url("/api/book_sync").toString(), bearerToken = "t")
+            val key = "books/yotsubato 01/chat/2026-05-15T12:34:56.789Z-abcdef"
+            assertNull(client.get(key))
+            val request = server.takeRequest()
+            assertEquals("GET", request.method)
+            assertEquals(
+                "/api/book_sync/v1/kv/books/yotsubato%2001/chat/2026-05-15T12%3A34%3A56.789Z-abcdef",
+                request.path,
+            )
+            assertEquals("Bearer t", request.getHeader("Authorization"))
+        }
     }
 
     @Test

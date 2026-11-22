@@ -1,5 +1,15 @@
 package moe.antimony.hoshi.features.statistics
 
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import moe.antimony.hoshi.core.shared.HoshiCore
 import moe.antimony.hoshi.epub.ContentType
 import moe.antimony.hoshi.epub.ReadingTotals
 import moe.antimony.hoshi.features.reader.BookReadingSummary
@@ -22,42 +32,33 @@ data class ReadingStreak(
     val todayQualifies: Boolean get() = todaySeconds >= minimumSeconds
 }
 
-private data class StreakRun(
-    var lastDay: LocalDate? = null,
-    var trailingDays: Int = 0,
-    var longestDays: Int = 0,
-    var qualifyingDays: Int = 0,
-) {
-    fun add(date: LocalDate) {
-        val previous = lastDay
-        if (previous != null && date <= previous) return
-        trailingDays = if (previous != null && previous.plusDays(1) == date) trailingDays + 1 else 1
-        longestDays = maxOf(longestDays, trailingDays)
-        qualifyingDays++
-        lastDay = date
-    }
+private fun streakRun(
+    days: Sequence<DailyReading>,
+    goal: Double,
+    through: LocalDate,
+    today: LocalDate? = null,
+    state: JsonObject? = null,
+): JsonObject = HoshiCore.call("streak.run", buildJsonObject {
+    if (state != null) put("state", state)
+    put("goal", goal.takeIf(Double::isFinite) ?: 0.0)
+    put("through", through.toString())
+    if (today != null) put("today", today.toString())
+    put("days", JsonArray(days.map { day ->
+        val seconds = day.streakSeconds.coerceIn(0.0, Double.MAX_VALUE).takeUnless(Double::isNaN) ?: 0.0
+        JsonArray(listOf(JsonPrimitive(day.dateKey), JsonPrimitive(seconds)))
+    }.toList()))
+}).jsonObject
 
-    fun progress(today: LocalDate, todaySeconds: Double, minimumSeconds: Double): ReadingStreak =
-        ReadingStreak(
-            currentDays = if (lastDay == today || lastDay == today.minusDays(1)) trailingDays else 0,
-            longestDays = longestDays,
-            qualifyingDays = qualifyingDays,
-            todaySeconds = todaySeconds,
-            minimumSeconds = minimumSeconds,
-        )
-}
+private fun JsonObject.streakProgress(goal: Double): ReadingStreak = ReadingStreak(
+    currentDays = getValue("current").jsonPrimitive.int,
+    longestDays = getValue("longest").jsonPrimitive.int,
+    qualifyingDays = getValue("count").jsonPrimitive.int,
+    todaySeconds = getValue("todaySeconds").jsonPrimitive.double,
+    minimumSeconds = goal,
+)
 
-private fun Sequence<DailyReading>.qualifyingDates(minimumSeconds: Double, through: LocalDate): Sequence<LocalDate> =
-    filter { minimumSeconds > 0.0 && it.streakSeconds >= minimumSeconds }
-        .mapNotNull { runCatching { LocalDate.parse(it.dateKey) }.getOrNull() }
-        .filter { it <= through }
-
-fun computeReadingStreak(daily: List<DailyReading>, minimumSeconds: Double, today: LocalDate): ReadingStreak {
-    val run = StreakRun()
-    daily.asSequence().qualifyingDates(minimumSeconds, today).sorted().forEach(run::add)
-    val todayKey = today.toString()
-    return run.progress(today, daily.firstOrNull { it.dateKey == todayKey }?.streakSeconds ?: 0.0, minimumSeconds)
-}
+fun computeReadingStreak(daily: List<DailyReading>, minimumSeconds: Double, today: LocalDate): ReadingStreak =
+    streakRun(daily.asSequence(), minimumSeconds, today, today).streakProgress(minimumSeconds)
 
 /** Keep the completed run and the all-time record while only the last three days change. */
 internal class ReadingStreakCache {
@@ -69,7 +70,7 @@ internal class ReadingStreakCache {
     private var revision: Any? = null
     private var goalSeconds = 0.0
     private var through: LocalDate? = null
-    private var historical = StreakRun()
+    private var historical: JsonObject? = null
 
     fun compute(
         older: List<DailyReading>,
@@ -81,21 +82,19 @@ internal class ReadingStreakCache {
         val endOfHistory = today.minusDays(3)
         val previousEnd = through
         if (revision !== historyRevision || goalSeconds != minimumSeconds || previousEnd == null || endOfHistory < previousEnd) {
-            historical = StreakRun()
-            older.asSequence().qualifyingDates(minimumSeconds, endOfHistory).sorted().forEach(historical::add)
+            historical = streakRun(older.asSequence(), minimumSeconds, endOfHistory).getValue("state").jsonObject
         } else if (endOfHistory > previousEnd) {
             // Older days are newest first. At rollover only the newly finished days enter the prefix.
             val previousKey = previousEnd.toString()
-            older.asSequence().takeWhile { it.dateKey > previousKey }
-                .qualifyingDates(minimumSeconds, endOfHistory).sorted().forEach(historical::add)
+            val matured = older.asSequence().takeWhile { it.dateKey > previousKey }
+            historical = streakRun(matured, minimumSeconds, endOfHistory, state = historical).getValue("state").jsonObject
         }
         revision = historyRevision
         goalSeconds = minimumSeconds
         through = endOfHistory
-        val run = historical.copy()
-        recent.asSequence().qualifyingDates(minimumSeconds, today)
-            .filter { it > endOfHistory }.sorted().forEach(run::add)
-        return run.progress(today, recent.firstOrNull { it.dateKey == today.toString() }?.streakSeconds ?: 0.0, minimumSeconds)
+        val endKey = endOfHistory.toString()
+        val live = recent.asSequence().filter { it.dateKey > endKey }
+        return streakRun(live, minimumSeconds, today, today, historical).streakProgress(minimumSeconds)
     }
 }
 

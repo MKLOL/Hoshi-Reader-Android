@@ -1,13 +1,10 @@
 package moe.antimony.hoshi.epub
 
-import java.time.Duration
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
-import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.time.temporal.ChronoUnit
-import kotlin.math.abs
 
 /** Splits counted time into local hours, with a partial bucket when the statistics rule changes. */
 fun readingHoursBetween(
@@ -54,23 +51,6 @@ internal val LEGACY_READING_ZONE: ZoneId = ZoneId.of("America/New_York")
 
 /** The wall-clock zone a uniform row records; old rows without a zone use US Eastern. */
 internal fun ReadingStatistics.recordedZone(): ZoneId = zoneOrNull(timeZone) ?: LEGACY_READING_ZONE
-
-/** Source zone as understood by the previous shared-clock statistics. */
-internal fun ReadingStatistics.legacySourceZone(target: ZoneId): ZoneId {
-    zoneOrNull(timeZone)?.let { return it }
-    if (lastStatisticModified <= 0L) return target
-    val lastHour = readingTimeByHour.keys.mapNotNull { runCatching { LocalDateTime.parse(it) }.getOrNull() }
-        .maxOrNull() ?: return target
-    val stamp = Instant.ofEpochMilli(lastStatisticModified)
-    // A saved timestamp shortly after the last bucket reveals its offset on old native rows.
-    val low = Duration.between(LocalDateTime.ofInstant(stamp, ZoneOffset.UTC), lastHour)
-    val high = low.plusHours(1).plusSeconds(60)
-    val targetOffset = Duration.ofSeconds(target.rules.getOffset(stamp).totalSeconds.toLong())
-    if (targetOffset > low && targetOffset <= high) return target
-    if (abs(readingTime - readingTimeByHour.values.sum()) > 1.0) return target
-    val hours = Math.floorDiv(low.seconds, 3600) + 1
-    return if (hours in -14L..14L) ZoneOffset.ofHours(hours.toInt()) else target
-}
 
 /** The flat compatibility view is canonical; nested-only rows can still be read. */
 internal fun ReadingStatistics.localHourBuckets(): Map<String, Double> =
