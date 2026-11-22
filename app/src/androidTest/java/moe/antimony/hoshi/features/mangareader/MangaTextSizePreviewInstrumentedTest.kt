@@ -136,6 +136,12 @@ class MangaTextSizePreviewInstrumentedTest {
             compose.onNodeWithText(label(R.string.manga_small_text_strong)).performScrollTo().performClick()
             waitForNewPage(preview, beforeDraft)
             assertViewport(zoomed, preview)
+            for (comparison in listOf(R.string.manga_preview_original_size, R.string.manga_preview_adjusted)) {
+                val beforeComparison = script(preview, "window.hoshiMangaLoadSequence")
+                compose.onNodeWithText(label(comparison)).performClick()
+                waitForNewPage(preview, beforeComparison)
+                assertViewport(zoomed, preview)
+            }
         } else {
             compose.onNodeWithText(label(R.string.manga_small_text_strong)).performScrollTo().performClick()
         }

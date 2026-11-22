@@ -31,6 +31,7 @@ import moe.antimony.hoshi.features.reader.ReaderSwipeGestureTracker
 import moe.antimony.hoshi.mokuro.MokuroBook
 import moe.antimony.hoshi.webview.applyHoshiWebViewSecurityDefaults
 import java.io.File
+import kotlin.math.abs
 
 private const val MANGA_SWIPE_MIN_DISTANCE = 72f
 private const val MANGA_NAVIGATION_MAX_ZOOM = 1.01f
@@ -320,6 +321,12 @@ internal fun WebView.restoreMangaPreviewViewport(viewport: MangaPreviewViewport)
 }
 
 
+private fun WebView.hasMangaViewport(expected: MangaPreviewViewport): Boolean {
+    val actual = captureMangaPreviewViewport()
+    return abs(actual.scale - expected.scale) <= 0.01f &&
+        abs(actual.scrollX - expected.scrollX) <= 1 && abs(actual.scrollY - expected.scrollY) <= 1
+}
+
 private fun WebView.mangaZoomScale(): Float =
     (this as? MangaWebView)?.mangaZoomScale()
         ?: 1f
@@ -417,18 +424,30 @@ private class MangaWebViewClient(
                 // Restore once that frame has arrived so it cannot overwrite the saved zoom.
                 manga.afterVisualState(token) {
                     manga.restoreMangaPreviewViewport(viewport)
-                    finishPage(manga, token)
+                    finishPage(manga, token, retryViewport = viewport)
                 }
             }
         }
     }
 
-    private fun finishPage(view: MangaWebView, token: MangaPageLoadToken) {
+    private fun finishPage(
+        view: MangaWebView,
+        token: MangaPageLoadToken,
+        retryViewport: MangaPreviewViewport? = null,
+    ) {
         view.syncMangaHostScale()
         val fit = if (token.preview) "window.hoshiManga && window.hoshiManga.revealPreview()" else "0"
         view.evaluateJavascript(fit) {
             if (view.tag != token) return@evaluateJavascript
             view.afterVisualState(token) {
+                if (retryViewport != null && !view.hasMangaViewport(retryViewport)) {
+                    // The first scale read can still describe the old document. Apply the
+                    // saved viewport once more after the new frame and refit preview text
+                    // against it. The retry is bounded because the new viewport may clamp pan.
+                    view.restoreMangaPreviewViewport(retryViewport)
+                    finishPage(view, token)
+                    return@afterVisualState
+                }
                 view.readyLoad = token
                 onPageReady(token.pageIndex)
                 imageLoader?.prepareAdjacentImages(token.pageIndex) { script ->

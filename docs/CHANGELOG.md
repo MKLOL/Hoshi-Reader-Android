@@ -7,6 +7,9 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+- Manga text-size preview keeps the current zoom and pan when changing a preset or switching between Original and Adjusted.
+
 ## [v1.1.5] - 2026-11-17
 
 ### Fixed
