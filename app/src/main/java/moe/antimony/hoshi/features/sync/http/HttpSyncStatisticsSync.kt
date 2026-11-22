@@ -2,6 +2,7 @@ package moe.antimony.hoshi.features.sync.http
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.epub.StatisticsMerge
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.ContentType
 import moe.antimony.hoshi.epub.ReadingStatistics
@@ -262,7 +263,7 @@ class HttpSyncStatisticsSync(
                     saveLocal = { bookRepository.saveStatistics(bookRoot, it) },
                     merge = { it.deduplicateReadingStatistics() },
                     entryKey = { dayDeviceKey(it.dateKey, it.deviceId) },
-                    stamp = { it.lastStatisticModified },
+                    mergeConflicts = { StatisticsMerge.reading(it, legacyOrder = true) },
                     encode = { entries -> readingBody(syncId, entries) },
                     decode = { body ->
                         val blob = json.decodeFromString(HttpSyncStatisticsBlob.serializer(), body)
@@ -283,7 +284,7 @@ class HttpSyncStatisticsSync(
                     saveLocal = { bookRepository.saveMangaTextStatistics(bookRoot, it) },
                     merge = { it.deduplicateMangaTextStatistics() },
                     entryKey = { dayDeviceKey(it.dateKey, it.deviceId) },
-                    stamp = { it.lastModified },
+                    mergeConflicts = { StatisticsMerge.mangaText(it, legacyOrder = true) },
                     encode = { entries -> mangaBody(syncId, entries) },
                     decode = { body ->
                         val blob = json.decodeFromString(HttpSyncMangaStatisticsBlob.serializer(), body)
@@ -315,7 +316,7 @@ class HttpSyncStatisticsSync(
         merge: (List<T>) -> List<T>,
         /** Sort key: day plus device, so bodies are byte-identical on every device. */
         entryKey: (T) -> String,
-        stamp: (T) -> Long,
+        mergeConflicts: (List<T>) -> List<T>,
         encode: (List<T>) -> String,
         decode: (String) -> List<T>,
         readState: (StatisticsSyncState) -> StatisticsSyncStateEntry?,
@@ -374,10 +375,7 @@ class HttpSyncStatisticsSync(
         } catch (error: Exception) {
             throw HttpSyncException("Statistics at $key: malformed JSON (${error.message ?: error.javaClass.simpleName})")
         }
-        // The dedupe keeps the first entry it sees for a day when stamps tie, so order the
-        // candidates the same way on every device: newest stamp first, then by content.
-        val candidates = (local + remoteEntries).sortedWith(compareByDescending<T> { stamp(it) }.thenByDescending { it.toString() })
-        val merged = merge(candidates).sortedBy(entryKey)
+        val merged = mergeConflicts(local + remoteEntries).sortedBy(entryKey)
         val downloaded = merged != local
         if (downloaded) {
             // This file also distinguishes imported legacy rows from this device's own

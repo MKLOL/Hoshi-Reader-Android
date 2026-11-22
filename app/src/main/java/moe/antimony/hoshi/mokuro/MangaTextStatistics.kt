@@ -4,7 +4,7 @@ import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import moe.antimony.hoshi.epub.DeviceIdentity
-import moe.antimony.hoshi.epub.dayDeviceKey
+import moe.antimony.hoshi.epub.StatisticsMerge
 
 /**
  * One day's manga text read, in OCR characters, for one book. Stored in the book's
@@ -27,14 +27,7 @@ data class MangaTextStatistic(
 
 /** Collapses duplicate (day, device) entries, keeping the most recently modified one, like `statistics.json`. */
 fun List<MangaTextStatistic>.deduplicateMangaTextStatistics(): List<MangaTextStatistic> =
-    fold(linkedMapOf<String, MangaTextStatistic>()) { grouped, statistic ->
-        val key = dayDeviceKey(statistic.dateKey, statistic.deviceId)
-        val existing = grouped[key]
-        if (existing == null || statistic.lastModified > existing.lastModified) {
-            grouped[key] = statistic
-        }
-        grouped
-    }.values.toList()
+    StatisticsMerge.mangaText(this)
 
 /** Entries recorded before devices were tracked belong to [device], the device that wrote them. */
 fun List<MangaTextStatistic>.attributedTo(device: DeviceIdentity): List<MangaTextStatistic> =

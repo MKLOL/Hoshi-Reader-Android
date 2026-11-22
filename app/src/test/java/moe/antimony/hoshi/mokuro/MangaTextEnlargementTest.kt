@@ -6,16 +6,57 @@ import org.junit.Test
 class MangaTextEnlargementTest {
     @Test
     fun everySupportedSettingPreservesTextSizeOrder() {
-        for (threshold in 10..60) for (amount in 0..100) {
-            var previous = mangaRevealFontSize(1, true, amount, threshold)
-            for (original in 2..120) {
-                val result = mangaRevealFontSize(original, true, amount, threshold)
-                check(result >= previous && result >= original && (original < threshold || result == original)) {
-                    "Size order changed at source $original amount $amount cutoff $threshold"
+        val drafts = MangaSmallTextRules.configuration
+        val originals = (1..120).toList()
+        for (threshold in drafts.threshold.min..drafts.threshold.max) {
+            for (amount in drafts.amount.min..drafts.amount.max) {
+                val output = MangaSmallTextRules.fontSizes(originals, true, amount, threshold)
+                assertEquals(originals.size, output.size)
+                check(output.zipWithNext().all { (smaller, larger) -> smaller <= larger }) {
+                    "Size order changed at amount $amount cutoff $threshold"
                 }
-                previous = result
+                originals.zip(output).forEach { (original, result) ->
+                    check(if (original < threshold) result in original..threshold else result == original) {
+                        "Invalid size $result at source $original amount $amount cutoff $threshold"
+                    }
+                }
             }
         }
+    }
+
+    @Test
+    fun presetAndSliderValuesKeepTheAndroidBaseline() {
+        val configuration = MangaSmallTextRules.configuration
+        assertEquals(MangaTextSlider(0, 100, 5), configuration.amount)
+        assertEquals(MangaTextSlider(10, 60, 1), configuration.threshold)
+        assertEquals(19, configuration.amount.sliderSteps)
+        assertEquals(49, configuration.threshold.sliderSteps)
+        assertEquals(
+            listOf(
+                MangaTextPreset("subtle", 25, 24), MangaTextPreset("balanced", 50, 30),
+                MangaTextPreset("strong", 75, 40),
+            ),
+            configuration.presets,
+        )
+        val originals = listOf(12, 20, 30, 40, 12)
+        assertEquals(
+            listOf(listOf(15, 21, 30, 40, 15), listOf(21, 25, 30, 40, 21), listOf(33, 35, 37, 40, 33)),
+            configuration.presets.map { MangaSmallTextRules.fontSizes(originals, true, it.amount, it.threshold) },
+        )
+    }
+
+    @Test
+    fun corruptedStoredSizesClampToAndroidLimitsAndPreserveBatchOrder() {
+        val originals = listOf(Int.MIN_VALUE, -10, 0, 1, 6, 50, Int.MAX_VALUE)
+        assertEquals(
+            listOf(10, 10, 10, 10, 10, 50, Int.MAX_VALUE),
+            MangaSmallTextRules.fontSizes(originals, true, Int.MAX_VALUE, Int.MIN_VALUE),
+        )
+        assertEquals(
+            listOf(1, 1, 1, 1, 6, 50, Int.MAX_VALUE),
+            MangaSmallTextRules.fontSizes(originals, false, Int.MAX_VALUE, Int.MAX_VALUE),
+        )
+        assertEquals(emptyList<Int>(), MangaSmallTextRules.fontSizes(emptyList(), true))
     }
 
     @Test

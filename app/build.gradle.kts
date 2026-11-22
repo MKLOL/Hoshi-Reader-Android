@@ -191,6 +191,7 @@ android {
     sourceSets["release"].jniLibs.directories.add(rustReleaseJniLibsDir.absolutePath)
     // Share one tracked iOS ZIP64 fixture between JVM and Android tests.
     sourceSets["androidTest"].assets.srcDir("src/test/resources")
+    sourceSets["androidTest"].assets.directories.add(sharedRustDir.resolve("fixtures").absolutePath)
 }
 
 dependencies {
@@ -361,6 +362,7 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach 
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     dependsOn(buildRustHost)
     systemProperty("jna.library.path", rustProjectDir.resolve("target/debug").absolutePath)
+    inputs.file(sharedRustDir.resolve("tests/fixtures/statistics_merge_android.json"))
     // Opting into external deployment tests changes coverage; never reuse a result from
     // a differently configured invocation. The release gate explicitly sets this to 0.
     val liveSyncOptIn = providers.environmentVariable("HOSHI_ENABLE_LIVE_SYNC_TESTS").orElse("0")

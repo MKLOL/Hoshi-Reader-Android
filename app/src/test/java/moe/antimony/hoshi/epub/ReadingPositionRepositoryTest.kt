@@ -20,6 +20,45 @@ class ReadingPositionRepositoryTest {
 
     private fun bookmark(page: Int, time: Double) = Bookmark(page, 0.0, page + 1, time)
 
+    @Test fun conflictRulesKeepCausalMovesOlderThanTheWallClockAndIgnoreOrphanedLegacySeeds() {
+        val forward = event("forward", "phone", 2, 200.0)
+        val backward = event("backward", "tablet", 1, 190.0, mapOf("phone" to 2, "legacy-lost" to 8))
+        val legacy = event("legacy", "legacy-current", 2, 160.0, mapOf("tablet" to 0))
+        val state = ReadingPositionState("example").merging(listOf(forward, backward, legacy))
+        assertEquals(backward, state.winner())
+        assertEquals(mapOf("phone" to 2L, "tablet" to 1L, "legacy-current" to 2L), state.frontier())
+        assertEquals(state, state.merging(listOf(legacy, backward, forward)))
+    }
+
+    @Test fun concurrentTiesUseOccurrenceThenIdAndSuppressOnlyObservedOrigins() {
+        val first = event("a", "phone", 1, 200.0)
+        val second = event("b", "tablet", 1, 200.0).copy(occurredAt = 199.0)
+        val third = event("c", "other", 1, 200.0, mapOf("tablet" to 1, "other" to 1))
+        val empty = ReadingPositionState("example")
+        assertEquals(first, empty.merging(listOf(second, first)).winner())
+        assertEquals(third, empty.merging(listOf(first, second, third)).winner())
+        assertEquals(third, empty.merging(listOf(third, second, first)).winner())
+        assertNull(empty.winner())
+        assertTrue(empty.frontier().isEmpty())
+    }
+
+    @Test fun mergeRetainsPerDeviceWindowAndUnsentHeadOutsideTheWindow() {
+        val phone = (1L..55L).map { event("phone-$it", "phone", it, 100.0 + it) }
+        val olderHead = event("old-head", "phone-offline", 1, 50.0).copy(deviceId = "phone")
+        val tablet = event("tablet", "tablet", 1, 100.0)
+        val input = phone + olderHead + tablet
+        val state = ReadingPositionState("example").merging(input, input.mapTo(mutableSetOf()) { it.id })
+        assertEquals(listOf(tablet) + phone.drop(5), state.events)
+        assertEquals(52, state.pending.size)
+        assertTrue(olderHead.id in state.pending)
+        assertEquals(olderHead, state.heads[olderHead.originId])
+        assertEquals(phone.last(), state.winner())
+    }
+
+    private fun event(id: String, origin: String, sequence: Long, stamp: Double, seen: Map<String, Long> = emptyMap()) =
+        ReadingPositionEvent(id, origin, origin, origin, sequence, "session", "pageTurn", null,
+            ReadingPosition(sequence.toInt(), 0.0, 1), stamp, stamp, seen = seen, bookId = "example")
+
     @Test fun reopenAndRestoreDoNotCreateNavigation() = runBlocking {
         val (repository, root) = fixture("phone")
         val session = repository.openReadingPosition(root)

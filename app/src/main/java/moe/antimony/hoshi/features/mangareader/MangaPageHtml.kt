@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.mangareader
 
 import moe.antimony.hoshi.ui.theme.largeScreenUiScale
+import moe.antimony.hoshi.mokuro.MangaSmallTextRules
 import moe.antimony.hoshi.mokuro.MokuroPage
 import moe.antimony.hoshi.mokuro.MokuroTextBox
 
@@ -90,8 +91,8 @@ internal object MangaPageHtml {
          */
         showCopyButton: Boolean = false,
         enlargeSmallText: Boolean = true,
-        smallTextAmount: Int = 50,
-        smallTextThreshold: Int = 30,
+        smallTextAmount: Int = MangaSmallTextRules.defaults.amount,
+        smallTextThreshold: Int = MangaSmallTextRules.defaults.threshold,
         textSizePreview: Boolean = false,
         imageUrl: String = encodeImagePath(page.imagePath),
         furigana: Map<Int, List<MangaFuriganaSpan>> = emptyMap(),
@@ -110,9 +111,11 @@ internal object MangaPageHtml {
         val frameWidthCss = formatNumber(imageWidth * fitScale)
         val frameHeightCss = formatNumber(imageHeight * fitScale)
         val actionButtons = actionButtonsHtml(showCopyButton)
-        val boxes = page.textBoxes.joinToString("\n") { box ->
-            textBoxHtml(box, imageWidth, imageHeight, actionButtons, page.index, enlargeSmallText,
-                smallTextAmount, smallTextThreshold, furigana[box.blockIndex].orEmpty())
+        val sizes = MangaSmallTextRules.fontSizes(page.textBoxes.map { it.originalFontSize },
+            enlargeSmallText, smallTextAmount, smallTextThreshold)
+        val boxes = page.textBoxes.zip(sizes).joinToString("\n") { (box, fontSize) ->
+            textBoxHtml(box, imageWidth, imageHeight, actionButtons, fontSize, page.index,
+                enlargeSmallText, furigana[box.blockIndex].orEmpty())
         }
         return """
             <!DOCTYPE html>
@@ -495,10 +498,9 @@ internal object MangaPageHtml {
         imageWidth: Int,
         imageHeight: Int,
         actionButtons: String,
+        fontSize: Int,
         pageIndex: Int? = null,
         enlargeSmallText: Boolean = true,
-        smallTextAmount: Int = 50,
-        smallTextThreshold: Int = 30,
         furigana: List<MangaFuriganaSpan> = emptyList(),
     ): String {
         val leftPct = percent(box.left, imageWidth)
@@ -507,7 +509,7 @@ internal object MangaPageHtml {
         val heightPct = percent(box.height, imageHeight)
         // Font size is in image pixels; express it relative to image width so it scales
         // with the rendered frame (cqw = 1% of the container's width).
-        val fontCqw = percent(box.revealFontSize(enlargeSmallText, smallTextAmount, smallTextThreshold), imageWidth)
+        val fontCqw = percent(fontSize, imageWidth)
         val verticalClass = if (box.vertical) " vertical" else ""
         // Join with literal `\n` so the existing shared selection scanner
         // (ReaderSelectionScripts.kt) sees mokuro's line boundaries as sentence

@@ -6,6 +6,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import moe.antimony.hoshi.core.shared.HoshiCore
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.ContentType
@@ -803,9 +813,10 @@ class HttpSyncStatisticsLane(
         if (local.updatedAt > 0L && !ownBlocked(ownKey) &&
             !ownPreferencesCurrent(index, listing.firstOrNull { it.key == ownKey }, local)
         ) return true
-        namedZone(index, local, deviceId)?.let { if (it != local.timeZone) return true }
-        val newest = newestPreferences(index) ?: return false
-        return wins(store.normalize(newest.second.toPreferences(local)), newest.first, local, deviceId)
+        val choice = selectPreferences(index, local, deviceId)
+        if (choice.zone != null && choice.zone != local.timeZone) return true
+        val newest = choice.newest ?: return false
+        return choice.outranksLocal && store.normalize(newest.toPreferences(local)) != local
     }
 
     private suspend fun syncPreferences(
@@ -852,20 +863,21 @@ class HttpSyncStatisticsLane(
         val stored = store.load()
         var local = effectiveLocalPreferences(stored, store)
         if (local != stored) store.save(local)
-        newestPreferences(index)?.let { (device, remote) ->
-            val candidate = store.normalize(remote.toPreferences(local))
-            if (wins(candidate, device, local, deviceId)) {
+        val choice = selectPreferences(index, local, deviceId)
+        var zone = choice.zone
+        if (choice.outranksLocal) {
+            val candidate = store.normalize(checkNotNull(choice.newest).toPreferences(local))
+            if (candidate != local) {
                 store.save(candidate)
                 local = candidate
+                zone = selectPreferences(index, local, deviceId).zone
             }
         }
         // Builds before the zone was synced republish a choice without it; the zone comes from
         // the newest choice that names one, so they never undo it.
-        namedZone(index, local, deviceId)?.let { zone ->
-            if (zone != local.timeZone) {
-                local = store.normalize(local.copy(timeZone = zone))
-                store.save(local)
-            }
+        if (zone != null && zone != local.timeZone) {
+            local = store.normalize(local.copy(timeZone = zone))
+            store.save(local)
         }
         val ownKey = statisticsPreferencesKey(deviceId)
         val onServer = listing.firstOrNull { it.key == ownKey }
@@ -909,33 +921,32 @@ class HttpSyncStatisticsLane(
         return if (local.updatedAt == 0L && !unchosen) local.copy(updatedAt = LEGACY_CHOICE_STAMP) else local
     }
 
-    /** The newest choice on the server, this device's own included; the larger device id breaks a tie. */
-    private fun newestPreferences(index: LaneIndex): Pair<String, HttpSyncStatisticsPreferences>? =
-        index.preferences.mapNotNull { (key, value) ->
+    private data class PreferencesSelection(
+        val newest: HttpSyncStatisticsPreferences?,
+        val outranksLocal: Boolean,
+        val zone: String?,
+    )
+
+    private fun selectPreferences(index: LaneIndex, local: StatisticsPreferences, deviceId: String): PreferencesSelection {
+        val choices = index.preferences.mapNotNull { (key, value) ->
             val device = (parseStatisticsLaneKey(key) as? StatisticsLaneKey.Preferences)?.deviceId ?: return@mapNotNull null
             device to value
-        }.maxWithOrNull(compareBy<Pair<String, HttpSyncStatisticsPreferences>>({ it.second.updatedAt }, { it.first }))
-
-    /** Whether [candidate] should replace [local]: newer, or as new from a larger device id, and different. */
-    private fun wins(candidate: StatisticsPreferences, candidateDevice: String, local: StatisticsPreferences, deviceId: String): Boolean {
-        if (candidate == local) return false
-        return candidate.updatedAt > local.updatedAt ||
-            (candidate.updatedAt == local.updatedAt && candidateDevice > deviceId)
-    }
-
-    /**
-     * The zone of the newest choice that names one, this device's own included (the larger
-     * device id breaks a tie); null while none does.
-     */
-    private fun namedZone(index: LaneIndex, local: StatisticsPreferences, deviceId: String): String? {
-        val remote = index.preferences.mapNotNull { (key, value) ->
-            val device = (parseStatisticsLaneKey(key) as? StatisticsLaneKey.Preferences)?.deviceId ?: return@mapNotNull null
-            val zone = value.timeZone?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            Triple(value.updatedAt, device, zone)
         }
-        val own = local.timeZone?.let { Triple(local.updatedAt, deviceId, it) }
-        return (remote + listOfNotNull(own))
-            .maxWithOrNull(compareBy<Triple<Long, String, String>>({ it.first }, { it.second }))?.third
+        if (choices.isEmpty()) return PreferencesSelection(null, false, local.timeZone)
+        fun encoded(device: String, stamp: Long, zone: String?): JsonObject = buildJsonObject {
+            put("device", device)
+            put("updatedAt", stamp)
+            put("zone", zone)
+        }
+        val ranked = HoshiCore.call("statistics-merge.preferences", buildJsonObject {
+            put("choices", JsonArray(choices.map { (device, choice) -> encoded(device, choice.updatedAt, choice.timeZone) }))
+            put("local", encoded(deviceId, local.updatedAt, local.timeZone))
+        }).jsonObject
+        return PreferencesSelection(
+            ranked.getValue("newest").jsonPrimitive.intOrNull?.let { choices[it].second },
+            ranked.getValue("outranksLocal").jsonPrimitive.boolean,
+            ranked.getValue("zone").jsonPrimitive.contentOrNull,
+        )
     }
 
     /** A choice from a build that did not sync the zone keeps [local]'s zone. */

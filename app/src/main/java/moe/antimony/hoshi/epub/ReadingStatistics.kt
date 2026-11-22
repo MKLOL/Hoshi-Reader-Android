@@ -78,47 +78,8 @@ data class ImportedReadingBaseline(
 /** A stable shared bucket: importing the same TTU day on a second device is not new reading. */
 const val TTU_STATISTICS_DEVICE_ID: String = "hoshi:ttu"
 
-internal fun ReadingStatistics.withImportedResidual(): ReadingStatistics {
-    val baseline = importedBaseline ?: return this
-    val seconds = (baseline.readingTime - baseline.includedDevices.values.sumOf { it.readingTime }).coerceAtLeast(0.0)
-    val characters = (baseline.charactersRead - baseline.includedDevices.values.sumOf { it.charactersRead }).coerceAtLeast(0)
-    val hours = if (baseline.readingTimeByHour.isNotEmpty() && baseline.includedDevices.values.all {
-        kotlin.math.abs(it.readingTime - it.readingTimeByHour.values.sum()) < 0.001 &&
-            (it.timeZone == null || baseline.timeZone == null || it.timeZone == baseline.timeZone)
-    }) {
-        val includedHours = baseline.includedDevices.values.map { it.readingTimeByHour }.sumReadingHours()
-        baseline.readingTimeByHour.mapValues { (hour, value) -> (value - (includedHours[hour] ?: 0.0)).coerceAtLeast(0.0) }
-            .filterValues { it > 0.0 }.takeIf { it.values.sum() <= seconds + 0.001 }.orEmpty()
-    } else emptyMap()
-    return copy(
-        readingTime = seconds,
-        charactersRead = characters,
-        lastReadingSpeed = if (seconds > 0.0) (characters / seconds * 3600.0).toInt() else 0,
-        readingTimeByHour = hours,
-        timeZone = baseline.timeZone.takeIf { hours.isNotEmpty() },
-        readingTimeByZone = emptyMap(),
-    )
-}
-
-private fun mergeImportedBaseline(first: ReadingStatistics, second: ReadingStatistics): ReadingStatistics? {
-    val left = first.importedBaseline ?: return null
-    val right = second.importedBaseline ?: return null
-    if (left.copy(includedDevices = emptyMap()) != right.copy(includedDevices = emptyMap())) return null
-    val included = (left.includedDevices.keys + right.includedDevices.keys).sorted().associateWith { device ->
-        val a = left.includedDevices[device]
-        val b = right.includedDevices[device]
-        if (a == null) b!! else if (b == null) a else {
-            // Same-source imports on two devices may know different device counters. Keep
-            // the newest checkpoint for each origin, independent of merge order.
-            listOf(a, b).maxWith(compareBy<ImportedReadingCheckpoint> { it.lastStatisticModified }
-                .thenBy { it.readingTime }.thenBy { it.charactersRead })
-        }
-    }
-    return first.copy(
-        lastStatisticModified = maxOf(first.lastStatisticModified, second.lastStatisticModified),
-        importedBaseline = left.copy(includedDevices = included),
-    ).withImportedResidual()
-}
+internal fun ReadingStatistics.withImportedResidual(): ReadingStatistics =
+    if (importedBaseline == null) this else StatisticsMerge.reading(listOf(this)).single()
 
 /** Entries recorded before devices were tracked belong to [device], the device that wrote them. */
 fun List<ReadingStatistics>.attributedTo(device: DeviceIdentity): List<ReadingStatistics> =
@@ -180,45 +141,4 @@ fun List<ReadingStatistics>.readingTotals(): ReadingTotals {
  * devices' entries for the same day are both kept: they are different reading.
  */
 fun List<ReadingStatistics>.deduplicateReadingStatistics(): List<ReadingStatistics> =
-    fold(linkedMapOf<String, ReadingStatistics>()) { grouped, statistic ->
-        val key = dayDeviceKey(statistic.dateKey, statistic.deviceId)
-        val existing = grouped[key]
-        val mergedBaseline = existing?.let { mergeImportedBaseline(it, statistic) }
-        val newerImportEvidence = existing != null && statistic.lastStatisticModified == existing.lastStatisticModified &&
-            statistic.importedBaseline != null && (existing.importedBaseline == null || compareValuesBy(
-                statistic.importedBaseline, existing.importedBaseline,
-                { it.sourceModified }, { it.readingTime }, { it.charactersRead },
-            ) > 0)
-        // Older sync clients strip fields they do not understand. On an otherwise identical
-        // equal-stamp entry, retain the more complete timing evidence instead of erasing it:
-        // more located hours, or the same hours with the zone they were recorded in.
-        val sameCounters = existing != null && statistic.lastStatisticModified == existing.lastStatisticModified &&
-            statistic.copy(readingTimeByHour = emptyMap(), timeZone = null, mangaPageSeconds = emptyMap(), readingTimeByZone = emptyMap()) ==
-            existing.copy(readingTimeByHour = emptyMap(), timeZone = null, mangaPageSeconds = emptyMap(), readingTimeByZone = emptyMap())
-        val richerTiming = sameCounters &&
-            (statistic.readingTimeByHour.values.sum() > existing.readingTimeByHour.values.sum() ||
-                (statistic.readingTimeByHour == existing.readingTimeByHour && statistic.zoneEvidence() > existing.zoneEvidence()))
-        if (mergedBaseline != null) {
-            grouped[key] = mergedBaseline
-        } else if (existing == null || statistic.lastStatisticModified > existing.lastStatisticModified || richerTiming ||
-            newerImportEvidence) {
-            grouped[key] = statistic.withImportedResidual()
-        }
-        if (existing != null) {
-            // Samples are append-only per origin, independently of the scalar timestamp. A
-            // same-day restore or older client can send a newer row missing earlier samples.
-            // Maxima retain that evidence; summing snapshots would count every retry twice.
-            grouped[key] = grouped.getValue(key).copy(
-                mangaPageSeconds = (existing.mangaPageSeconds.keys + statistic.mangaPageSeconds.keys).sorted().associateWith { seconds ->
-                    maxOf(existing.mangaPageSeconds[seconds] ?: 0, statistic.mangaPageSeconds[seconds] ?: 0)
-                },
-            )
-        }
-        grouped
-    }.values.toList()
-
-private fun ReadingStatistics.zoneEvidence(): Int = when {
-    readingTimeByZone.isNotEmpty() -> 2
-    timeZone != null -> 1
-    else -> 0
-}
+    StatisticsMerge.reading(this)

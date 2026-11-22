@@ -9,8 +9,6 @@ import moe.antimony.hoshi.features.reader.ReaderSettingsSyncCodec
 
 /** Reader presentation/playback preferences only; transport and private-storage choices stay local. */
 internal object SasayakiSettingsSyncCodec {
-    private val excluded = setOf("sasayaki.syncEnabled", "sasayaki.copyAudiobookToPrivateStorage")
-
     private class Field(
         val name: String,
         val read: (SasayakiSettings) -> JsonElement,
@@ -38,17 +36,14 @@ internal object SasayakiSettingsSyncCodec {
     fun values(settings: SasayakiSettings): Map<String, JsonElement> = fields.mapValues { it.value.read(settings) }
 
     fun apply(settings: SasayakiSettings, name: String, value: JsonElement): SasayakiSettings =
-        fields[name]?.apply?.invoke(settings, value) ?: settings
+        fields[name]?.takeIf { ReaderSettingsSyncCodec.isValidValue(name, value, sasayaki = true) }
+            ?.apply?.invoke(settings, value) ?: settings
 
     fun isValidRecord(name: String, record: ReaderSettingRecord): Boolean =
-        name.startsWith("sasayaki.") && name !in excluded &&
-            ReaderSettingsSyncCodec.isValidRecord(name, record) &&
-            (name !in fields || fields.getValue(name).apply(SasayakiSettings(), record.value) != null)
+        ReaderSettingsSyncCodec.areValidSasayakiRecords(mapOf(name to record))
 
     fun validatedRecords(records: Map<String, ReaderSettingRecord>): Map<String, ReaderSettingRecord> {
-        require(records.size <= ReaderSettingsSyncCodec.MAX_RECORDS && records.all { isValidRecord(it.key, it.value) }) {
-            "Invalid Sasayaki settings sync records"
-        }
+        require(ReaderSettingsSyncCodec.areValidSasayakiRecords(records)) { "Invalid Sasayaki settings sync records" }
         return records.toMap()
     }
 
@@ -74,7 +69,7 @@ internal object SasayakiSettingsSyncCodec {
         field(name, get, { JsonPrimitive(it) }, { it.typedPrimitive()?.booleanOrNull }, set)
 
     private fun color(name: String, get: (SasayakiSettings) -> Long, set: (SasayakiSettings, Long) -> SasayakiSettings) =
-        field(name, get, { JsonPrimitive(it) }, { it.typedPrimitive()?.longOrNull?.takeIf { value -> value in 0L..0xFFFFFFFFL } }, set)
+        field(name, get, { JsonPrimitive(it) }, { it.typedPrimitive()?.longOrNull }, set)
 
     private fun JsonElement.typedPrimitive(): JsonPrimitive? = (this as? JsonPrimitive)?.takeUnless { it.isString }
 }

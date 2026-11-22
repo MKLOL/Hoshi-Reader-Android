@@ -1,3 +1,6 @@
+mod conflicts;
+mod manga;
+mod statistics_merge;
 mod streak;
 mod sync;
 
@@ -16,6 +19,11 @@ pub fn call(request: &str) -> String {
     let result = serde_json::from_str::<Request>(request)
         .map_err(|error| format!("Invalid shared core request: {error}"))
         .and_then(|request| match request.operation.split_once('.') {
+            Some(("conflicts", _)) => conflicts::handle(&request.operation, request.payload),
+            Some(("manga", _)) => manga::handle(&request.operation, request.payload),
+            Some(("statistics-merge", _)) => {
+                statistics_merge::handle(&request.operation, request.payload)
+            }
             Some(("streak", _)) => streak::handle(&request.operation, request.payload),
             Some(("sync", _)) => sync::handle(&request.operation, request.payload),
             _ => Err("Unknown shared core operation".into()),

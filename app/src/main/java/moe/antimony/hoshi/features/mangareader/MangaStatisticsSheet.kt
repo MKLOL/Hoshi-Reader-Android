@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -34,7 +35,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.ReadingStatistics
-import moe.antimony.hoshi.epub.trimmedMangaPageSeconds
+import moe.antimony.hoshi.epub.mangaPageSeconds
+import moe.antimony.hoshi.epub.mangaRemainingSeconds
 import moe.antimony.hoshi.features.reader.ReaderBottomPanel
 import moe.antimony.hoshi.features.reader.ReaderStatisticsState
 import moe.antimony.hoshi.features.reader.formatDurationSeconds
@@ -81,8 +83,13 @@ internal fun MangaStatisticsSheet(
             } else {
                 item {
                     val remainingPages = mangaRemainingPages(pageIndex, pageCount)
-                    val estimatedPageSeconds = state.allTime.mangaEstimatedPageSeconds()
-                    val secondsRemaining = mangaSecondsRemaining(remainingPages, estimatedPageSeconds)
+                    val allTime = state.allTime
+                    val estimatedPageSeconds = remember(allTime.charactersRead, allTime.readingTime, allTime.mangaPageSeconds) {
+                        allTime.mangaEstimatedPageSeconds()
+                    }
+                    val secondsRemaining = remember(remainingPages, estimatedPageSeconds) {
+                        mangaSecondsRemaining(remainingPages, estimatedPageSeconds)
+                    }
                     MangaStatisticsSection(
                         title = stringResource(R.string.reader_statistics_all_time),
                         icon = Icons.Rounded.QueryStats,
@@ -212,7 +219,9 @@ private fun MangaStatisticsSection(
     accentColor: Color,
     charactersRead: Int? = null,
     paceLabel: String = stringResource(R.string.manga_statistics_pace),
-    pageSeconds: Double? = statistic.mangaAveragePageSeconds(),
+    pageSeconds: Double? = remember(statistic.charactersRead, statistic.readingTime) {
+        statistic.mangaAveragePageSeconds()
+    },
     extraRows: List<Pair<String, String>> = emptyList(),
 ) {
     val metrics = readerSheetDensityMetrics()
@@ -321,18 +330,14 @@ internal fun mangaPageChangeCountsAsRead(isTracking: Boolean, countAsRead: Boole
 internal fun mangaRemainingPages(pageIndex: Int, pageCount: Int): Int =
     max(pageCount - mangaStatisticsPosition(pageIndex), 0)
 
-internal fun ReadingStatistics.mangaAveragePageSeconds(): Double? {
-    if (charactersRead <= 0 || !readingTime.isFinite() || readingTime <= 0.0) return null
-    return (readingTime / charactersRead).takeIf { it > 0.0 && (3600.0 / it).isFinite() }
-}
+internal fun ReadingStatistics.mangaAveragePageSeconds(): Double? =
+    mangaPageSeconds(estimate = false)
 
 internal fun ReadingStatistics.mangaEstimatedPageSeconds(): Double? =
-    trimmedMangaPageSeconds() ?: mangaAveragePageSeconds()
+    mangaPageSeconds(estimate = true)
 
-internal fun mangaSecondsRemaining(remainingPages: Int, estimatedPageSeconds: Double?): Double? {
-    if (remainingPages <= 0) return 0.0
-    return estimatedPageSeconds?.times(remainingPages)?.takeIf { it.isFinite() && it > 0.0 }
-}
+internal fun mangaSecondsRemaining(remainingPages: Int, estimatedPageSeconds: Double?): Double? =
+    mangaRemainingSeconds(remainingPages, estimatedPageSeconds)
 
 internal fun mangaPageProgress(pageIndex: Int, pageCount: Int): Float {
     if (pageCount <= 0) return 0f

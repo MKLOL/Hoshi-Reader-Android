@@ -1,5 +1,13 @@
 package moe.antimony.hoshi.epub
 
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.put
+import moe.antimony.hoshi.core.shared.HoshiCore
+
 /** Add disjoint page samples (different days/devices, or one newly completed page). */
 internal fun Iterable<Map<Int, Int>>.sumMangaPageSeconds(): Map<Int, Int> {
     val result = sortedMapOf<Int, Int>()
@@ -31,30 +39,25 @@ fun ReadingStatistics.medianMangaPageSeconds(): Double? {
     return null
 }
 
-/** Drop the fastest and slowest tenth of the timed pages when they cover the book's reading. */
-internal fun ReadingStatistics.trimmedMangaPageSeconds(): Double? {
-    val samples = mangaPageSeconds.filter { (seconds, count) -> seconds > 0 && count > 0 }
-    val timedPages = samples.values.sumOf { it.toLong() }
-    val loggedPages = charactersRead.toLong()
-    if (timedPages < 10 || timedPages > loggedPages || timedPages < loggedPages - loggedPages / 10) return null
-
-    // Older rows and unfinished/revisited pages can have active time without timed turns.
-    // The upper bound allows duration rounding and rejects inconsistent or duplicate samples.
-    val timedSeconds = samples.entries.sumOf { (seconds, count) -> seconds.toDouble() * count }
-    if (!readingTime.isFinite() || readingTime <= 0 || timedSeconds / readingTime !in 0.9..1.1) {
-        return null
+/**
+ * Session and today's pace use the recorded average. The all-time estimate also supplies the
+ * page histogram so the core can trim outliers when it covers nearly all the reading.
+ */
+internal fun ReadingStatistics.mangaPageSeconds(estimate: Boolean): Double? {
+    val payload = buildJsonObject {
+        put("pages", charactersRead)
+        put("readingSeconds", readingTime.takeIf(Double::isFinite)?.let(::JsonPrimitive) ?: JsonNull)
+        if (estimate) put("samples", JsonArray(mangaPageSeconds.map { (seconds, count) ->
+            JsonArray(listOf(JsonPrimitive(seconds), JsonPrimitive(count)))
+        }))
     }
+    return (HoshiCore.call("manga.pace", payload) as? JsonPrimitive)?.doubleOrNull
+}
 
-    val trim = timedPages / 10
-    val end = timedPages - trim
-    var seen = 0L
-    var keptSeconds = 0.0
-    for ((seconds, count) in samples.toSortedMap()) {
-        val next = seen + count
-        val kept = (minOf(next, end) - maxOf(seen, trim)).coerceAtLeast(0)
-        keptSeconds += seconds.toDouble() * kept
-        if (next >= end) break
-        seen = next
+internal fun mangaRemainingSeconds(remainingPages: Int, pageSeconds: Double?): Double? {
+    val payload = buildJsonObject {
+        put("remainingPages", remainingPages)
+        put("secondsPerPage", pageSeconds?.takeIf(Double::isFinite)?.let(::JsonPrimitive) ?: JsonNull)
     }
-    return keptSeconds / (timedPages - 2 * trim)
+    return (HoshiCore.call("manga.remaining-seconds", payload) as? JsonPrimitive)?.doubleOrNull
 }

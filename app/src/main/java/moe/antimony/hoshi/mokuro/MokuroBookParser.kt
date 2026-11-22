@@ -12,8 +12,7 @@ import java.io.File
  * Parses the `mokuro.json` sidecar — the raw mokuro tool output, copied verbatim into the
  * book directory by the importer — into a [MokuroBook].
  *
- * Pure Kotlin: unlike the EPUB parser this has no native/Rust dependency, since the mokuro
- * format is already structured JSON.
+ * Kotlin decodes the structured OCR JSON and applies the shared default size to recognized text.
  */
 class MokuroBookParser {
     private val json = Json { ignoreUnknownKeys = true }
@@ -36,7 +35,13 @@ class MokuroBookParser {
             if (hit.path == path && hit.mtime == mtime && hit.size == size) return hit.book
         }
         val raw = sidecar.inputStream().buffered().use { json.decodeFromStream<RawMokuro>(it) }
-        val pages = raw.pages.mapIndexed { index, page -> page.toMokuroPage(index) }
+        // A volume reuses a small set of glyph heights. Cross the native bridge once and
+        // keep each block's source order and index as the pages are converted.
+        val originalSizes = raw.pages.asSequence().flatMap { it.blocks.asSequence() }
+            .map { it.fontSize.toInt() }.distinct().toList()
+        val defaultSizes = if (originalSizes.isEmpty()) emptyMap() else
+            originalSizes.zip(MangaSmallTextRules.fontSizes(originalSizes, enabled = true)).toMap()
+        val pages = raw.pages.mapIndexed { index, page -> page.toMokuroPage(index, defaultSizes) }
         require(pages.isNotEmpty()) { "mokuro.json contains no pages" }
         val book = MokuroBook(
             title = raw.volume?.ifBlank { null }
@@ -57,7 +62,7 @@ class MokuroBookParser {
     )
 }
 
-private fun RawMokuroPage.toMokuroPage(index: Int): MokuroPage =
+private fun RawMokuroPage.toMokuroPage(index: Int, defaultSizes: Map<Int, Int>): MokuroPage =
     MokuroPage(
         index = index,
         imagePath = imgPath,
@@ -67,11 +72,11 @@ private fun RawMokuroPage.toMokuroPage(index: Int): MokuroPage =
         // unusable blocks, which would otherwise silently renumber every later bubble and break
         // the offline pre-translation addresses (`p{page}b{block}`).
         textBoxes = blocks.mapIndexedNotNull { blockIndex, block ->
-            block.toMokuroTextBox(blockIndex)
+            block.toMokuroTextBox(blockIndex, defaultSizes.getValue(block.fontSize.toInt()))
         },
     )
 
-private fun RawMokuroBlock.toMokuroTextBox(blockIndex: Int = 0): MokuroTextBox? {
+private fun RawMokuroBlock.toMokuroTextBox(blockIndex: Int, defaultFontSize: Int): MokuroTextBox? {
     if (box.size < 4) return null
     // mokuro stores box as [xMin, yMin, xMax, yMax] in image-pixel coordinates.
     val xMin = box[0]
@@ -85,13 +90,7 @@ private fun RawMokuroBlock.toMokuroTextBox(blockIndex: Int = 0): MokuroTextBox? 
         top = yMin.toInt(),
         width = width,
         height = height,
-        fontSize = clampMokuroFontSize(
-            mokuroFontSize = fontSize,
-            boxWidth = width,
-            boxHeight = height,
-            vertical = vertical,
-            lines = lines,
-        ),
+        fontSize = defaultFontSize,
         vertical = vertical,
         lines = lines,
         blockIndex = blockIndex,
@@ -99,31 +98,7 @@ private fun RawMokuroBlock.toMokuroTextBox(blockIndex: Int = 0): MokuroTextBox? 
     )
 }
 
-/**
- * Continuous boost curve over mokuro's reported drawn-glyph height (image pixels)
- * so the OCR-text reveal stays tappable for tiny chars without ballooning the plate
- * for already-big chars:
- *
- *  - `result = mokuroFs + max(0, READABLE_TARGET_PX - mokuroFs) × BOOST_STRENGTH`;
- *  - at `mokuroFs = 1` the boost lifts to ~15 px (still readable);
- *  - at `mokuroFs = 15` the boost lifts to ~22 px (comfortably tappable);
- *  - at `mokuroFs = 30` the boost is zero — bubbles already big in the artwork
- *    reveal at exactly mokuro's reported size (the "BIG TEXT keep it the same"
- *    half of the user-facing contract);
- *  - at `mokuroFs ≥ 30` the boost stays zero.
- *
- * Crucially the result depends only on `mokuroFs` — not on `boxWidth`, `boxHeight`,
- * `vertical`, or `lines` — so two bubbles whose mokuro-reported drawn-glyph height
- * is the same reveal at the same OCR text size regardless of how many characters
- * fit beside them in the bubble. The wrap-fallback in
- * [moe.antimony.hoshi.features.mangareader.MangaPageHtml] handles the cases where
- * mokuro mis-tagged a tall narrow vertical bubble as horizontal — switching that
- * one bubble to a word-wrapped layout gets a much larger, readable glyph.
- *
- * `boxWidth`/`boxHeight`/`vertical`/`lines` are kept on the signature for the
- * callers that already pass them — useful when future tuning needs the box dims
- * back, and keeps the change to this function purely internal.
- */
+/** Default image-space size retained for cached and legacy Mokuro boxes. */
 @Suppress("UNUSED_PARAMETER")
 internal fun clampMokuroFontSize(
     mokuroFontSize: Double,
@@ -131,18 +106,7 @@ internal fun clampMokuroFontSize(
     boxHeight: Int,
     vertical: Boolean,
     lines: List<String>,
-): Int {
-    val mokuroFs = mokuroFontSize.toInt().coerceAtLeast(1)
-    val headroom = (READABLE_TARGET_PX - mokuroFs).coerceAtLeast(0.0)
-    return (mokuroFs + headroom * BOOST_STRENGTH).toInt().coerceAtLeast(1)
-}
-
-// Target drawn-glyph height (image pixels) considered comfortably tappable. The
-// boost in [clampMokuroFontSize] is the remaining headroom up to this target,
-// scaled by [BOOST_STRENGTH], so very small artwork gets a big absolute bump and
-// artwork already at or above the target gets none.
-private const val READABLE_TARGET_PX = 30.0
-private const val BOOST_STRENGTH = 0.5
+): Int = mangaRevealFontSize(mokuroFontSize.toInt(), enabled = true)
 
 // --- Raw mokuro tool schema (mokuro >= 0.2.x). Unknown fields are ignored so newer
 // mokuro versions keep parsing; only the fields the reader needs are modelled here. ---

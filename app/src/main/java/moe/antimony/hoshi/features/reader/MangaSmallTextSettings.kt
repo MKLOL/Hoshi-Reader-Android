@@ -15,6 +15,7 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -30,11 +31,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.settings.GroupDivider
+import moe.antimony.hoshi.mokuro.MangaSmallTextRules
+import moe.antimony.hoshi.mokuro.MangaTextPreset
 import moe.antimony.hoshi.mokuro.mangaRevealFontSize
 import kotlin.math.roundToInt
 
 @Composable
 internal fun MangaSmallTextSettings(settings: ReaderSettings, onChange: (ReaderSettings) -> Unit) {
+    val configuration = MangaSmallTextRules.configuration
     ReaderSettingsSection(stringResource(R.string.manga_small_text_title)) {
         ReaderSettingsSwitchRow(
             label = stringResource(R.string.reader_behavior_manga_enlarge_small_text),
@@ -46,9 +50,8 @@ internal fun MangaSmallTextSettings(settings: ReaderSettings, onChange: (ReaderS
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(stringResource(R.string.manga_small_text_visual_options), style = MaterialTheme.typography.titleSmall)
             Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(Triple(R.string.manga_small_text_subtle, 25, 24),
-                    Triple(R.string.manga_small_text_balanced, 50, 30),
-                    Triple(R.string.manga_small_text_strong, 75, 40)).forEach { (label, amount, threshold) ->
+                configuration.presets.forEach { preset ->
+                    val (_, amount, threshold) = preset
                     val chosen = settings.mangaEnlargeSmallText && settings.mangaSmallTextAmount == amount &&
                         settings.mangaSmallTextThreshold == threshold
                     OutlinedCard(
@@ -66,9 +69,9 @@ internal fun MangaSmallTextSettings(settings: ReaderSettings, onChange: (ReaderS
                             verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Box(Modifier.height(48.dp), contentAlignment = Alignment.Center) {
                                 Text(stringResource(R.string.manga_small_text_sample),
-                                    fontSize = mangaRevealFontSize(12, true, amount, threshold).sp)
+                                    fontSize = remember(amount, threshold) { mangaRevealFontSize(12, true, amount, threshold) }.sp)
                             }
-                            Text(stringResource(label), style = MaterialTheme.typography.labelLarge)
+                            Text(stringResource(preset.labelResource), style = MaterialTheme.typography.labelLarge)
                             Text(stringResource(R.string.manga_small_text_preset_values, amount, threshold),
                                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -78,13 +81,15 @@ internal fun MangaSmallTextSettings(settings: ReaderSettings, onChange: (ReaderS
             SmallTextSlider(
                 stringResource(R.string.manga_small_text_amount),
                 stringResource(R.string.manga_small_text_percent, settings.mangaSmallTextAmount),
-                settings.mangaSmallTextAmount, 0f..100f, 19, settings.mangaEnlargeSmallText,
+                settings.mangaSmallTextAmount, configuration.amount.sliderRange, configuration.amount.sliderSteps,
+                settings.mangaEnlargeSmallText,
                 "manga-small-text-amount",
             ) { onChange(settings.copy(mangaSmallTextAmount = it)) }
             SmallTextSlider(
                 stringResource(R.string.manga_small_text_threshold),
                 stringResource(R.string.manga_small_text_pixels, settings.mangaSmallTextThreshold),
-                settings.mangaSmallTextThreshold, 10f..60f, 49, settings.mangaEnlargeSmallText,
+                settings.mangaSmallTextThreshold, configuration.threshold.sliderRange, configuration.threshold.sliderSteps,
+                settings.mangaEnlargeSmallText,
                 "manga-small-text-threshold",
             ) { onChange(settings.copy(mangaSmallTextThreshold = it)) }
             Text(stringResource(R.string.manga_small_text_explanation), style = MaterialTheme.typography.bodySmall,
@@ -96,9 +101,12 @@ internal fun MangaSmallTextSettings(settings: ReaderSettings, onChange: (ReaderS
                 Text(stringResource(R.string.manga_small_text_original), Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
                 Text(stringResource(R.string.manga_small_text_result), Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
             }
-            listOf(12, 20, 30, 40).forEach { original ->
-                val result = mangaRevealFontSize(original, settings.mangaEnlargeSmallText,
+            val originals = listOf(12, 20, 30, 40)
+            val adjusted = remember(settings.mangaEnlargeSmallText, settings.mangaSmallTextAmount, settings.mangaSmallTextThreshold) {
+                MangaSmallTextRules.fontSizes(originals, settings.mangaEnlargeSmallText,
                     settings.mangaSmallTextAmount, settings.mangaSmallTextThreshold)
+            }
+            originals.zip(adjusted).forEach { (original, result) ->
                 val description = stringResource(R.string.manga_small_text_preview_accessibility, original, result)
                 Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { contentDescription = description },
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -116,6 +124,14 @@ internal fun MangaSmallTextSettings(settings: ReaderSettings, onChange: (ReaderS
         }
     }
 }
+
+internal val MangaTextPreset.labelResource: Int
+    get() = when (id) {
+        "subtle" -> R.string.manga_small_text_subtle
+        "balanced" -> R.string.manga_small_text_balanced
+        "strong" -> R.string.manga_small_text_strong
+        else -> error("Unknown manga text preset: $id")
+    }
 
 @Composable
 private fun SmallTextSlider(label: String, display: String, value: Int, range: ClosedFloatingPointRange<Float>,

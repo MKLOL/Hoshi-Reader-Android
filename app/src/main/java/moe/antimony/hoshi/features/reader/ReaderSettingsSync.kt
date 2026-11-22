@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.reader
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -11,6 +12,12 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import moe.antimony.hoshi.core.shared.HoshiCore
 
 /** Each preference has its own logical clock, so independent offline edits can both survive. */
 @Serializable
@@ -34,14 +41,7 @@ internal object ReaderSettingsSyncCodec {
     const val MANGA_TEXT_ENLARGEMENT_KEY = "mangaTextEnlargement.android"
     const val MAX_RECORDS = 256
     const val MAX_TIMESTAMP = 253402300799999L
-    private const val MAX_CLOCK_SKEW_MILLIS = 24 * 60 * 60 * 1000L
     private val json = Json { ignoreUnknownKeys = true }
-    private val devicePattern = Regex("[A-Za-z0-9_-]{1,128}")
-    private val fieldPattern = Regex("[A-Za-z][A-Za-z0-9_.-]{0,127}")
-    private val excluded = setOf(
-        "statisticsSyncEnabled", "statisticsSyncMode", "statisticsStreakMinimumMinutes",
-        "statisticsDayResetHour", "statisticsSettingsUpdatedAt", "statisticsTimeZone",
-    )
 
     private class Field(
         val name: String,
@@ -94,71 +94,104 @@ internal object ReaderSettingsSyncCodec {
             ) }
         }),
         boolean("mangaShowFurigana", { it.mangaShowFurigana }) { settings, value -> settings.copy(mangaShowFurigana = value) },
-        integer("fontSize", 16..60, { it.fontSize }) { settings, value -> settings.copy(fontSize = value) },
-        integer("chapterSwipeDistance", 10..60, { it.chapterSwipeDistance }) { settings, value -> settings.copy(chapterSwipeDistance = value) },
-        integer("horizontalPadding", 0..50, { it.horizontalPadding }) { settings, value -> settings.copy(horizontalPadding = value) },
-        integer("verticalPadding", 0..50, { it.verticalPadding }) { settings, value -> settings.copy(verticalPadding = value) },
-        integer("popupWidth", 100..1600, { it.popupWidth }) { settings, value -> settings.copy(popupWidth = value) },
-        integer("popupHeight", 100..2000, { it.popupHeight }) { settings, value -> settings.copy(popupHeight = value) },
-        integer("popupSwipeThreshold", 20..60, { it.popupSwipeThreshold }) { settings, value -> settings.copy(popupSwipeThreshold = value) },
-        integer("popupReducedMotionScrollPercent", 40..100, { it.popupReducedMotionScrollPercent }) { settings, value -> settings.copy(popupReducedMotionScrollPercent = value) },
-        integer("popupReducedMotionSwipeThreshold", 0..100, { it.popupReducedMotionSwipeThreshold }) { settings, value -> settings.copy(popupReducedMotionSwipeThreshold = value) },
-        decimal("lineHeight", 1.0..2.5, { it.lineHeight }) { settings, value -> settings.copy(lineHeight = value) },
-        decimal("characterSpacing", -10.0..10.0, { it.characterSpacing }) { settings, value -> settings.copy(characterSpacing = value) },
-        decimal("paragraphSpacing", 0.0..3.0, { it.paragraphSpacing }) { settings, value -> settings.copy(paragraphSpacing = value) },
-        decimal("popupScale", 0.8..1.5, { it.popupScale }) { settings, value -> settings.copy(popupScale = value) },
+        integer("fontSize", { it.fontSize }) { settings, value -> settings.copy(fontSize = value) },
+        integer("chapterSwipeDistance", { it.chapterSwipeDistance }) { settings, value -> settings.copy(chapterSwipeDistance = value) },
+        integer("horizontalPadding", { it.horizontalPadding }) { settings, value -> settings.copy(horizontalPadding = value) },
+        integer("verticalPadding", { it.verticalPadding }) { settings, value -> settings.copy(verticalPadding = value) },
+        integer("popupWidth", { it.popupWidth }) { settings, value -> settings.copy(popupWidth = value) },
+        integer("popupHeight", { it.popupHeight }) { settings, value -> settings.copy(popupHeight = value) },
+        integer("popupSwipeThreshold", { it.popupSwipeThreshold }) { settings, value -> settings.copy(popupSwipeThreshold = value) },
+        integer("popupReducedMotionScrollPercent", { it.popupReducedMotionScrollPercent }) { settings, value -> settings.copy(popupReducedMotionScrollPercent = value) },
+        integer("popupReducedMotionSwipeThreshold", { it.popupReducedMotionSwipeThreshold }) { settings, value -> settings.copy(popupReducedMotionSwipeThreshold = value) },
+        decimal("lineHeight", { it.lineHeight }) { settings, value -> settings.copy(lineHeight = value) },
+        decimal("characterSpacing", { it.characterSpacing }) { settings, value -> settings.copy(characterSpacing = value) },
+        decimal("paragraphSpacing", { it.paragraphSpacing }) { settings, value -> settings.copy(paragraphSpacing = value) },
+        decimal("popupScale", { it.popupScale }) { settings, value -> settings.copy(popupScale = value) },
         color("customBackgroundColor", { it.customBackgroundColor }) { settings, value -> settings.copy(customBackgroundColor = value) },
         color("customTextColor", { it.customTextColor }) { settings, value -> settings.copy(customTextColor = value) },
         color("customInfoColor", { it.customInfoColor }) { settings, value -> settings.copy(customInfoColor = value) },
         enumField("theme", ReaderTheme.entries, { it.theme }, { it.name }) { settings, value -> settings.copy(theme = value) },
         enumField("uiTheme", ReaderInterfaceTheme.entries, { it.uiTheme }, { it.name }) { settings, value -> settings.copy(uiTheme = value) },
         field("selectedFont", { it.selectedFont }, { JsonPrimitive(it) }, { value ->
-            value.stringValue()?.takeIf { name ->
-                name.isNotBlank() && name.length <= 255 && name.none { it == '/' || it == '\u0000' }
-            }?.let(ReaderFontManager::normalizeDefaultFont)
+            value.stringValue()?.let(ReaderFontManager::normalizeDefaultFont)
         }) { settings, value -> settings.copy(selectedFont = value) },
-        nullableDecimal("dictionaryCard.width", 100.0..1600.0, { it.dictionaryCard.width }) { settings, value -> settings.copy(dictionaryCard = settings.dictionaryCard.copy(width = value)) },
-        nullableDecimal("dictionaryCard.height", 100.0..2000.0, { it.dictionaryCard.height }) { settings, value -> settings.copy(dictionaryCard = settings.dictionaryCard.copy(height = value)) },
-        nullableDecimal("dictionaryCard.scale", 0.5..3.0, { it.dictionaryCard.scale }) { settings, value -> settings.copy(dictionaryCard = settings.dictionaryCard.copy(scale = value)) },
-        nullableDecimal("dictionaryCard.fontScale", 0.5..3.0, { it.dictionaryCard.fontScale }) { settings, value -> settings.copy(dictionaryCard = settings.dictionaryCard.copy(fontScale = value)) },
-        nullableDecimal("translationCard.width", 100.0..1600.0, { it.translationCard.width }) { settings, value -> settings.copy(translationCard = settings.translationCard.copy(width = value)) },
-        nullableDecimal("translationCard.height", 100.0..2000.0, { it.translationCard.height }) { settings, value -> settings.copy(translationCard = settings.translationCard.copy(height = value)) },
-        nullableDecimal("translationCard.scale", 0.5..3.0, { it.translationCard.scale }) { settings, value -> settings.copy(translationCard = settings.translationCard.copy(scale = value)) },
-        nullableDecimal("translationCard.fontScale", 0.5..3.0, { it.translationCard.fontScale }) { settings, value -> settings.copy(translationCard = settings.translationCard.copy(fontScale = value)) },
+        nullableDecimal("dictionaryCard.width", { it.dictionaryCard.width }) { settings, value -> settings.copy(dictionaryCard = settings.dictionaryCard.copy(width = value)) },
+        nullableDecimal("dictionaryCard.height", { it.dictionaryCard.height }) { settings, value -> settings.copy(dictionaryCard = settings.dictionaryCard.copy(height = value)) },
+        nullableDecimal("dictionaryCard.scale", { it.dictionaryCard.scale }) { settings, value -> settings.copy(dictionaryCard = settings.dictionaryCard.copy(scale = value)) },
+        nullableDecimal("dictionaryCard.fontScale", { it.dictionaryCard.fontScale }) { settings, value -> settings.copy(dictionaryCard = settings.dictionaryCard.copy(fontScale = value)) },
+        nullableDecimal("translationCard.width", { it.translationCard.width }) { settings, value -> settings.copy(translationCard = settings.translationCard.copy(width = value)) },
+        nullableDecimal("translationCard.height", { it.translationCard.height }) { settings, value -> settings.copy(translationCard = settings.translationCard.copy(height = value)) },
+        nullableDecimal("translationCard.scale", { it.translationCard.scale }) { settings, value -> settings.copy(translationCard = settings.translationCard.copy(scale = value)) },
+        nullableDecimal("translationCard.fontScale", { it.translationCard.fontScale }) { settings, value -> settings.copy(translationCard = settings.translationCard.copy(fontScale = value)) },
     ).associateBy { it.name }
 
     fun values(settings: ReaderSettings): Map<String, JsonElement> = fields.mapValues { it.value.read(settings) }
 
     fun apply(settings: ReaderSettings, name: String, value: JsonElement): ReaderSettings =
-        fields[name]?.apply?.invoke(settings, value) ?: settings
+        fields[name]?.takeIf { isValidValue(name, value) }?.apply?.invoke(settings, value) ?: settings
 
-    fun isValidDeviceId(value: String): Boolean = devicePattern.matches(value)
+    fun isValidDeviceId(value: String): Boolean =
+        HoshiCore.call("conflicts.settings-device", buildJsonObject { put("id", value) }).jsonPrimitive.booleanOrNull == true
 
     fun isValidRecord(name: String, record: ReaderSettingRecord): Boolean =
-        fieldPattern.matches(name) && name !in excluded &&
-            record.editedAt in 0..MAX_TIMESTAMP && isValidDeviceId(record.deviceId) &&
-            record.value.toString().length <= 4096 &&
-            (name !in setOf(MANGA_TEXT_ENLARGEMENT_KEY, "mangaTextEnlargement.ios") || mangaEnlargement(record.value) != null) &&
-            (name !in fields || fields.getValue(name).apply(ReaderSettings(), record.value) != null)
+        areValidRecords(mapOf(name to record))
+
+    fun areValidRecords(records: Map<String, ReaderSettingRecord>): Boolean =
+        validation(records) == "valid"
 
     fun validatedRecords(records: Map<String, ReaderSettingRecord>): Map<String, ReaderSettingRecord> {
-        require(records.size <= MAX_RECORDS && records.all { isValidRecord(it.key, it.value) }) {
-            "Invalid reader settings sync records"
-        }
+        require(areValidRecords(records)) { "Invalid reader settings sync records" }
         return records.toMap()
     }
 
     fun validateIncomingRecords(records: Map<String, ReaderSettingRecord>, nowMillis: Long): Map<String, ReaderSettingRecord> {
-        val validated = validatedRecords(records)
-        val latestAllowed = nowMillis.coerceIn(0L, MAX_TIMESTAMP - MAX_CLOCK_SKEW_MILLIS) + MAX_CLOCK_SKEW_MILLIS
-        require(validated.values.all { it.editedAt <= latestAllowed }) { "Reader settings sync clock is too far ahead" }
-        return validated
+        val status = validation(records, nowMillis = nowMillis)
+        require(status != "invalid") { "Invalid reader settings sync records" }
+        require(status == "valid") { "Reader settings sync clock is too far ahead" }
+        return records.toMap()
     }
 
-    fun nextTimestamp(nowMillis: Long, records: Map<String, ReaderSettingRecord>): Long {
-        val next = maxOf(nowMillis.coerceIn(1L, MAX_TIMESTAMP), (records.values.maxOfOrNull { it.editedAt } ?: 0L) + 1L)
-        require(next <= MAX_TIMESTAMP) { "Reader settings sync clock exhausted" }
-        return next
+    fun nextTimestamp(nowMillis: Long, records: Map<String, ReaderSettingRecord>): Long =
+        requireNotNull(HoshiCore.call("conflicts.settings-next-clock", buildJsonObject {
+            put("now", nowMillis)
+            put("previous", records.values.maxOfOrNull { it.editedAt } ?: 0L)
+        }).jsonPrimitive.longOrNull) { "Reader settings sync clock exhausted" }
+
+    fun areValidSasayakiRecords(records: Map<String, ReaderSettingRecord>): Boolean =
+        validation(records, onlySasayaki = true) == "valid"
+
+    fun isValidValue(name: String, value: JsonElement, sasayaki: Boolean = false): Boolean =
+        HoshiCore.call("conflicts.settings-value", buildJsonObject {
+            put("name", name)
+            put("value", value.validationValue(name))
+            if (sasayaki) put("sasayaki", true)
+        }).jsonPrimitive.booleanOrNull == true
+
+    private fun validation(
+        records: Map<String, ReaderSettingRecord>,
+        nowMillis: Long? = null,
+        onlySasayaki: Boolean = false,
+    ): String? {
+        if (records.isEmpty()) return "valid"
+        // Leave the original JSON in its journal. The compact input preserves Kotlin's
+        // integer-versus-decimal parsing and original serialized UTF-16 length.
+        val payload = buildJsonObject {
+            put("records", JsonArray(records.map { (name, record) ->
+                buildJsonObject {
+                    put("name", name)
+                    put("editedAt", record.editedAt)
+                    put("deviceId", record.deviceId)
+                    put("value", record.value.validationValue(name))
+                    put("encodedLength", record.value.toString().length)
+                }
+            }))
+            if (nowMillis != null) put("now", nowMillis)
+            if (onlySasayaki) {
+                put("sasayaki", true)
+                put("onlySasayaki", true)
+            }
+        }
+        return HoshiCore.call("conflicts.settings-records", payload).jsonPrimitive.contentOrNull
     }
 
     fun encode(records: Map<String, ReaderSettingRecord>): String = json.encodeToString(records)
@@ -169,8 +202,37 @@ internal object ReaderSettingsSyncCodec {
     }.orEmpty()
 
     fun isNewer(candidate: ReaderSettingRecord, current: ReaderSettingRecord?): Boolean =
-        current == null || candidate.editedAt > current.editedAt ||
-            (candidate.editedAt == current.editedAt && candidate.deviceId > current.deviceId)
+        winningFields(mapOf("value" to candidate), current?.let { mapOf("value" to it) }.orEmpty()).isNotEmpty()
+
+    fun winningFields(candidates: Map<String, ReaderSettingRecord>, current: Map<String, ReaderSettingRecord>): List<String> {
+        if (candidates.isEmpty()) return emptyList()
+        return json.decodeFromJsonElement(HoshiCore.call("conflicts.settings-winners", buildJsonObject {
+            put("candidates", JsonArray(candidates.map { (name, record) -> record.revision(name) }))
+            put("current", JsonObject(current.filterKeys(candidates::containsKey).mapValues { it.value.revision() }))
+        }))
+    }
+
+    private fun ReaderSettingRecord.revision(name: String? = null): JsonObject = buildJsonObject {
+        if (name != null) put("name", name)
+        put("editedAt", editedAt)
+        put("deviceId", deviceId)
+    }
+
+    private fun JsonElement.validationValue(name: String): JsonElement =
+        if (name in setOf(MANGA_TEXT_ENLARGEMENT_KEY, "mangaTextEnlargement.ios") && this is JsonObject) {
+            JsonObject(listOf("enabled", "amount", "threshold").mapNotNull { key ->
+                this[key]?.let { key to it.validationPrimitive() }
+            }.toMap())
+        } else validationPrimitive()
+
+    private fun JsonElement.validationPrimitive(): JsonElement {
+        if (this == JsonNull || this is JsonPrimitive && isString) return this
+        val value = this as? JsonPrimitive ?: return JsonArray(emptyList())
+        return value.longOrNull?.let(::JsonPrimitive)
+            ?: value.doubleOrNull?.takeIf(Double::isFinite)?.let(::JsonPrimitive)
+            ?: value.booleanOrNull?.let(::JsonPrimitive)
+            ?: JsonArray(emptyList())
+    }
 
     private fun <T : Any> field(
         name: String,
@@ -183,29 +245,27 @@ internal object ReaderSettingsSyncCodec {
     private fun boolean(name: String, get: (ReaderSettings) -> Boolean, set: (ReaderSettings, Boolean) -> ReaderSettings) =
         field(name, get, { JsonPrimitive(it) }, { it.typedPrimitive()?.booleanOrNull }, set)
 
-    private fun integer(name: String, range: IntRange, get: (ReaderSettings) -> Int, set: (ReaderSettings, Int) -> ReaderSettings) =
-        field(name, get, { JsonPrimitive(it) }, { it.typedPrimitive()?.intOrNull?.takeIf { value -> value in range } }, set)
+    private fun integer(name: String, get: (ReaderSettings) -> Int, set: (ReaderSettings, Int) -> ReaderSettings) =
+        field(name, get, { JsonPrimitive(it) }, { it.typedPrimitive()?.intOrNull }, set)
 
     // Match DataStore's Float precision, including in the defaults used for first-run seeding.
-    private fun decimal(name: String, range: ClosedFloatingPointRange<Double>, get: (ReaderSettings) -> Double, set: (ReaderSettings, Double) -> ReaderSettings) =
+    private fun decimal(name: String, get: (ReaderSettings) -> Double, set: (ReaderSettings, Double) -> ReaderSettings) =
         field(name, get, { JsonPrimitive(it.toFloat().toDouble()) }, {
-            it.typedPrimitive()?.doubleOrNull?.takeIf { value -> value.isFinite() && value in range }
+            it.typedPrimitive()?.doubleOrNull
         }, set)
 
     private fun color(name: String, get: (ReaderSettings) -> Long, set: (ReaderSettings, Long) -> ReaderSettings) =
-        field(name, get, { JsonPrimitive(it) }, { it.typedPrimitive()?.longOrNull?.takeIf { value -> value in 0L..0xFFFFFFFFL } }, set)
+        field(name, get, { JsonPrimitive(it) }, { it.typedPrimitive()?.longOrNull }, set)
 
     private fun <T : Any> enumField(name: String, entries: List<T>, get: (ReaderSettings) -> T, raw: (T) -> String, set: (ReaderSettings, T) -> ReaderSettings) =
         field(name, get, { JsonPrimitive(raw(it)) }, { value -> entries.firstOrNull { raw(it) == value.stringValue() } }, set)
 
     private fun nullableDecimal(
         name: String,
-        range: ClosedFloatingPointRange<Double>,
         get: (ReaderSettings) -> Double?,
         set: (ReaderSettings, Double?) -> ReaderSettings,
     ) = Field(name, { get(it)?.let(::JsonPrimitive) ?: JsonNull }, { settings, element ->
-        if (element == JsonNull) set(settings, null) else element.typedPrimitive()?.doubleOrNull
-            ?.takeIf { it.isFinite() && it in range }?.let { set(settings, it) }
+        if (element == JsonNull) set(settings, null) else element.typedPrimitive()?.doubleOrNull?.let { set(settings, it) }
     })
 
     private fun JsonElement.typedPrimitive(): JsonPrimitive? = (this as? JsonPrimitive)?.takeUnless { it.isString }
@@ -214,8 +274,8 @@ internal object ReaderSettingsSyncCodec {
     private fun mangaEnlargement(element: JsonElement): Triple<Boolean, Int, Int>? {
         val value = element as? JsonObject ?: return null
         val enabled = value["enabled"]?.typedPrimitive()?.booleanOrNull ?: return null
-        val amount = value["amount"]?.typedPrimitive()?.intOrNull?.takeIf { it in 0..100 } ?: return null
-        val threshold = value["threshold"]?.typedPrimitive()?.intOrNull?.takeIf { it in 10..60 } ?: return null
+        val amount = value["amount"]?.typedPrimitive()?.intOrNull ?: return null
+        val threshold = value["threshold"]?.typedPrimitive()?.intOrNull ?: return null
         return Triple(enabled, amount, threshold)
     }
 }

@@ -80,6 +80,42 @@ class MangaStatisticsSheetTest {
     }
 
     @Test
+    fun pageAndTimeCoverageThresholdsStayInclusive() {
+        val totals = ReadingStatistics(title = "Volume", dateKey = "2026-11-16", charactersRead = 10, readingTime = 1000.0)
+        val lowerTimeBoundary = totals.copy(mangaPageSeconds = mapOf(1 to 1, 99 to 1, 100 to 8))
+        val upperTimeBoundary = totals.copy(mangaPageSeconds = mapOf(1 to 1, 100 to 8, 299 to 1))
+        assertEquals(799.0 / 8, lowerTimeBoundary.mangaEstimatedPageSeconds()!!, 0.0)
+        assertEquals(100.0, upperTimeBoundary.mangaEstimatedPageSeconds()!!, 0.0)
+
+        val pageBoundary = totals.copy(charactersRead = 20, readingTime = 600.0,
+            mangaPageSeconds = mapOf(1 to 1, 30 to 16, 119 to 1, -1 to 100, 900 to 0))
+        assertEquals(30.0, pageBoundary.mangaEstimatedPageSeconds()!!, 0.0)
+        assertEquals(600.0 / 21, pageBoundary.copy(charactersRead = 21).mangaEstimatedPageSeconds()!!, 0.0)
+        assertEquals(600.0 / 17, pageBoundary.copy(charactersRead = 17).mangaEstimatedPageSeconds()!!, 0.0)
+        assertEquals(35.0, pageBoundary.copy(readingTime = 700.0).mangaEstimatedPageSeconds()!!, 0.0)
+        assertEquals(25.0, pageBoundary.copy(readingTime = 500.0).mangaEstimatedPageSeconds()!!, 0.0)
+    }
+
+    @Test
+    fun androidPaceBitsSurviveTheCoreBridge() {
+        val totals = ReadingStatistics(title = "Volume", dateKey = "2026-11-16", charactersRead = 753_983_455,
+            readingTime = 17_187.030244680296, mangaPageSeconds = mapOf(185 to 126_420_183, 8 to 627_563_288))
+        assertEquals(0x3ef7e6fa694a7977L, totals.mangaEstimatedPageSeconds()!!.toRawBits())
+    }
+
+    @Test
+    fun nonFinitePaceAndExtremeHistogramCountsDoNotEscapeIntoReaderStats() {
+        val totals = ReadingStatistics(title = "Volume", dateKey = "2026-11-16", charactersRead = Int.MAX_VALUE,
+            readingTime = Int.MAX_VALUE.toDouble(), mangaPageSeconds = mapOf(1 to Int.MAX_VALUE, 2 to Int.MAX_VALUE))
+        assertEquals(1.0, totals.mangaEstimatedPageSeconds()!!, 0.0)
+        for (seconds in listOf(0.0, -30.0, Double.NaN, Double.POSITIVE_INFINITY, Double.MIN_VALUE)) {
+            assertNull(totals.copy(readingTime = seconds).mangaEstimatedPageSeconds())
+        }
+        assertNull(mangaSecondsRemaining(10, Double.MAX_VALUE))
+        assertEquals(0.0, mangaSecondsRemaining(-1, 30.0)!!, 0.0)
+    }
+
+    @Test
     fun remainingTimeDistinguishesMissingRecordedPaceFromFinished() {
         val empty = ReadingStatistics(title = "Volume", dateKey = "2026-11-16")
         assertNull(mangaSecondsRemaining(10, empty.copy(readingTime = 120.0).mangaEstimatedPageSeconds()))

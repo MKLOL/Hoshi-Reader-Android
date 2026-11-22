@@ -8,6 +8,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
+import moe.antimony.hoshi.core.shared.HoshiCore
 import moe.antimony.hoshi.features.sync.http.deriveSyncId
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import moe.antimony.hoshi.storage.writeSidecarAtomically
@@ -53,8 +57,6 @@ data class ReadingPositionEvent(
     fun bookmark(): Bookmark = position.bookmark(compatibilityAt).let {
         if (missingTimestamp) it.copy(lastModified = null) else it
     }
-    fun observes(other: ReadingPositionEvent) =
-        (originId == other.originId && sequence > other.sequence) || (seen[other.originId] ?: 0) >= other.sequence
     fun isValid() = id.isNotBlank() && id.length <= 128 && deviceId.isNotBlank() &&
         originId.isNotBlank() && originId.length <= 128 && sequence > 0 &&
         position.isValid() && (from?.isValid() != false) && abs(occurredAt) <= MAX_POSITION_SECONDS &&
@@ -79,49 +81,74 @@ data class ReadingPositionState(
     val events: List<ReadingPositionEvent> = emptyList(),
     val pending: Set<String> = emptySet(),
 ) {
-    fun frontier(): Map<String, Long> = buildMap {
-        for (head in heads.values) {
-            for ((origin, sequence) in head.seen) {
-                // Superseded synthetic legacy heads are never exported. Their exact IDs
-                // need not accumulate forever in future sessions' causal frontiers.
-                if (!origin.startsWith("legacy-") || origin in heads) put(origin, maxOf(get(origin) ?: 0, sequence))
-            }
-            put(head.originId, maxOf(get(head.originId) ?: 0, head.sequence))
-        }
+    private val graph: PositionGraph by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        Json.decodeFromJsonElement(HoshiCore.call("conflicts.position-graph", buildJsonObject {
+            put("heads", Json.encodeToJsonElement(heads.map { (origin, event) -> event.summary(origin) }))
+        }))
     }
 
-    fun winner(): ReadingPositionEvent? {
-        val candidates = heads.values.filter { candidate -> heads.values.none {
-            it.id != candidate.id && it.observes(candidate)
-        } }
-        // Truly concurrent offline navigation has no objectively known real-time order.
-        // Keep all heads/history; use this stable default for the displayed position.
-        return candidates.maxWithOrNull(compareBy<ReadingPositionEvent> { it.compatibilityAt }
-            .thenBy { it.occurredAt }.thenBy { it.id })
-    }
+    fun frontier(): Map<String, Long> = graph.frontier.associate { it.origin to it.sequence }
+
+    fun winner(): ReadingPositionEvent? = graph.winner?.let { heads.values.elementAt(it) }
 
     fun merging(incoming: Collection<ReadingPositionEvent>, ownPending: Set<String> = emptySet()): ReadingPositionState {
+        require(incoming.all(ReadingPositionEvent::isValid)) { "Invalid reading position event" }
+        val additions = incoming.toList()
+        val plan = Json.decodeFromJsonElement<PositionMergePlan>(
+            HoshiCore.call("conflicts.position-merge", buildJsonObject {
+                put("heads", Json.encodeToJsonElement(heads.map { (origin, event) -> event.summary(origin, withSeen = false) }))
+                put("history", Json.encodeToJsonElement(events.map { it.historySummary() }))
+                put("incoming", Json.encodeToJsonElement(additions.map { it.historySummary(withOrigin = true) }))
+                put("pending", Json.encodeToJsonElement(pending + ownPending))
+            }),
+        )
         val mergedHeads = heads.toMutableMap()
-        for (event in incoming) {
-            require(event.isValid()) { "Invalid reading position event" }
-            val previous = mergedHeads[event.originId]
-            if (previous == null || compareValuesBy(event, previous, { it.sequence }, { it.id }) > 0) {
-                mergedHeads[event.originId] = event
-            }
+        for (index in plan.updatedHeads) {
+            val event = additions[index]
+            mergedHeads[event.originId] = event
         }
-        val all = (events + incoming).associateBy { it.id }.values
-        // Receivers keep 50 events per device, so an older unsent event could never arrive:
-        // the outbox shares that window and stays bounded while sync is off or offline.
-        // Heads are kept apart and always exported, so positions still converge.
-        val retained = all.groupBy { it.deviceId }.values.flatMap { deviceEvents ->
-            deviceEvents.sortedWith(compareBy<ReadingPositionEvent> { it.compatibilityAt }.thenBy { it.id }).takeLast(50)
-        }.sortedWith(compareBy<ReadingPositionEvent> { it.compatibilityAt }.thenBy { it.id })
-        // A head is exported either way, so it stays unsent even outside the window: a move the
-        // window drops at once (odd clocks, concurrent sessions) must still be published.
-        val unsent = (pending + ownPending).intersect(retained.mapTo(HashSet()) { it.id } + mergedHeads.values.map { it.id })
-        return copy(heads = mergedHeads, events = retained, pending = unsent)
+        val allEvents = events + additions
+        return copy(heads = mergedHeads, events = plan.events.map(allEvents::get), pending = plan.pending.toSet())
     }
 }
+
+@Serializable
+private data class PositionGraph(val winner: Int?, val frontier: List<PositionObservation>)
+
+@Serializable
+private data class PositionObservation(val origin: String, val sequence: Long)
+
+@Serializable
+private data class PositionMergePlan(val updatedHeads: List<Int>, val events: List<Int>, val pending: List<String>)
+
+@Serializable
+private data class PositionHeadSummary(
+    val key: String,
+    val id: String,
+    val originId: String,
+    val sequence: Long,
+    val compatibilityAt: Double,
+    val occurredAt: Double,
+    val seen: List<PositionObservation> = emptyList(),
+)
+
+@Serializable
+private data class PositionHistorySummary(
+    val id: String,
+    val deviceId: String,
+    val compatibilityAt: Double,
+    val originId: String = "",
+    val sequence: Long = 0,
+)
+
+private fun ReadingPositionEvent.summary(key: String, withSeen: Boolean = true) = PositionHeadSummary(
+    key, id, originId, sequence, compatibilityAt, occurredAt,
+    if (withSeen) seen.map { (origin, number) -> PositionObservation(origin, number) } else emptyList(),
+)
+
+private fun ReadingPositionEvent.historySummary(withOrigin: Boolean = false) =
+    if (withOrigin) PositionHistorySummary(id, deviceId, compatibilityAt, originId, sequence)
+    else PositionHistorySummary(id, deviceId, compatibilityAt)
 
 /**
  * Frozen observed context: an old reader cannot claim it saw a later remote bookmark, except

@@ -39,6 +39,8 @@ import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.features.reader.ReaderSettings
+import moe.antimony.hoshi.features.reader.labelResource
+import moe.antimony.hoshi.mokuro.MangaSmallTextRules
 import moe.antimony.hoshi.features.settings.SettingsDetailScaffold
 import moe.antimony.hoshi.mokuro.MokuroBook
 import moe.antimony.hoshi.mokuro.MokuroBookParser
@@ -206,11 +208,12 @@ private fun MangaTextSizePreview(source: MangaTextPreviewSource, initial: Reader
                     Text(stringResource(R.string.reader_behavior_manga_enlarge_small_text), Modifier.weight(1f))
                     Switch(checked = draft.mangaEnlargeSmallText, onCheckedChange = null)
                 }
+                val configuration = MangaSmallTextRules.configuration
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(Triple(R.string.manga_small_text_subtle, 25, 24), Triple(R.string.manga_small_text_balanced, 50, 30),
-                        Triple(R.string.manga_small_text_strong, 75, 40)).forEach { (label, amount, threshold) ->
+                    configuration.presets.forEach { preset ->
+                        val (_, amount, threshold) = preset
                         val selected = draft.mangaEnlargeSmallText && draft.mangaSmallTextAmount == amount && draft.mangaSmallTextThreshold == threshold
-                        PreviewChoice(stringResource(label), selected, Modifier.weight(1f)) {
+                        PreviewChoice(stringResource(preset.labelResource), selected, Modifier.weight(1f)) {
                             draft = draft.copy(mangaEnlargeSmallText = true, mangaSmallTextAmount = amount, mangaSmallTextThreshold = threshold)
                             original = false
                         }
@@ -220,13 +223,13 @@ private fun MangaTextSizePreview(source: MangaTextPreviewSource, initial: Reader
                 val amountValue = stringResource(R.string.manga_small_text_percent, draft.mangaSmallTextAmount)
                 Text("$amountLabel · $amountValue")
                 Slider(value = draft.mangaSmallTextAmount.toFloat(), onValueChange = { draft = draft.copy(mangaSmallTextAmount = it.roundToInt()) },
-                    valueRange = 0f..100f, steps = 19, colors = sliderColors, enabled = draft.mangaEnlargeSmallText,
+                    valueRange = configuration.amount.sliderRange, steps = configuration.amount.sliderSteps, colors = sliderColors, enabled = draft.mangaEnlargeSmallText,
                     modifier = Modifier.semantics { contentDescription = amountLabel; stateDescription = amountValue })
                 val thresholdLabel = stringResource(R.string.manga_small_text_threshold)
                 val thresholdValue = stringResource(R.string.manga_small_text_pixels, draft.mangaSmallTextThreshold)
                 Text("$thresholdLabel · $thresholdValue")
                 Slider(value = draft.mangaSmallTextThreshold.toFloat(), onValueChange = { draft = draft.copy(mangaSmallTextThreshold = it.roundToInt()) },
-                    valueRange = 10f..60f, steps = 49, colors = sliderColors, enabled = draft.mangaEnlargeSmallText,
+                    valueRange = configuration.threshold.sliderRange, steps = configuration.threshold.sliderSteps, colors = sliderColors, enabled = draft.mangaEnlargeSmallText,
                     modifier = Modifier.semantics { contentDescription = thresholdLabel; stateDescription = thresholdValue })
                 Text(stringResource(R.string.manga_preview_tuning_note), style = MaterialTheme.typography.bodySmall)
             }

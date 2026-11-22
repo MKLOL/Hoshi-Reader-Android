@@ -89,6 +89,33 @@ class MokuroBookParserTest {
     }
 
     @Test
+    fun repeatedGlyphSizesAcrossPagesKeepTheirSourceBlockIndexes() {
+        val root = Files.createTempDirectory("hoshi-mokuro-repeated-sizes").toFile()
+        root.resolve("mokuro.json").writeText(
+            """
+            {"pages":[
+              {"img_path":"first.jpg","blocks":[
+                {"box":[0,0,20,20],"font_size":8.9},
+                {"box":[0,0,20,20],"font_size":18},
+                {"box":[0,0,20,20],"font_size":30}
+              ]},
+              {"img_path":"second.jpg","blocks":[
+                {"box":[0,0],"font_size":12},
+                {"box":[0,0,20,20],"font_size":30},
+                {"box":[0,0,20,20],"font_size":8},
+                {"box":[0,0,20,20],"font_size":18}
+              ]}
+            ]}
+            """.trimIndent(),
+        )
+        val pages = MokuroBookParser().parse(root).pages
+        assertEquals(listOf(19, 24, 30), pages[0].textBoxes.map { it.fontSize })
+        assertEquals(listOf(30, 19, 24), pages[1].textBoxes.map { it.fontSize })
+        assertEquals(listOf(30, 8, 18), pages[1].textBoxes.map { it.originalFontSize })
+        assertEquals(listOf(1, 2, 3), pages[1].textBoxes.map { it.blockIndex })
+    }
+
+    @Test
     fun secondPageKeepsVerticalFlagAndDropsTruncatedBoxes() {
         val root = Files.createTempDirectory("hoshi-mokuro-vertical").toFile()
         root.resolve("mokuro.json").writeText(sampleMokuroJson)

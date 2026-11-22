@@ -400,6 +400,44 @@ class ReaderSettingsSyncRepositoryTest {
         }
     }
 
+    @Test
+    fun wireEligibilityPreservesKotlinNumericAndUnicodeBoundaries() {
+        val valid = listOf(
+            "fontSize" to "2e1", "fontSize" to "60", "lineHeight" to "2.5",
+            "dictionaryCard.height" to "null", "translationCard.scale" to "0.5",
+            "customBackgroundColor" to "4294967295",
+            "selectedFont" to "\"Font.ttf\"", "theme" to "\"Sepia\"",
+            "selectedFont" to "\"\u0085\"",
+            "future" to ("\"" + "界".repeat(4094) + "\""),
+            "future" to ("\"" + "😀".repeat(2047) + "\""),
+            "mangaEnlargeSmallText" to "\"historical unknown value\"",
+        )
+        val invalid = listOf(
+            "fontSize" to "20.0", "fontSize" to "15", "fontSize" to "\"20\"",
+            "lineHeight" to "2.5001", "dictionaryCard.height" to "99",
+            "customBackgroundColor" to "4294967296", "selectedFont" to "\" \"",
+            "selectedFont" to "\"other/path\"", "uiTheme" to "\"Sepia\"",
+            "statisticsTimeZone" to "\"Asia/Tokyo\"", "invalid name" to "true",
+            "future" to ("\"" + "界".repeat(4095) + "\""),
+            "future" to ("\"" + "😀".repeat(2048) + "\""),
+        )
+        for ((name, raw) in valid + invalid) {
+            val value = kotlinx.serialization.json.Json.parseToJsonElement(raw)
+            assertEquals("$name: ${raw.take(40)}", (name to raw) in valid,
+                ReaderSettingsSyncCodec.isValidRecord(name, ReaderSettingRecord(value, 10, "android-A")))
+        }
+    }
+
+    @Test
+    fun sameWriterAndClockDoesNotReplacePayloadButOtherWriterBreaksTheTie() {
+        val current = record(true, at = 22).copy(deviceId = "a")
+        val sameRevision = current.copy(value = JsonPrimitive(false))
+        assertFalse(ReaderSettingsSyncCodec.isNewer(sameRevision, current))
+        assertFalse(ReaderSettingsSyncCodec.isNewer(current, sameRevision))
+        assertTrue(ReaderSettingsSyncCodec.isNewer(sameRevision.copy(deviceId = "b"), current))
+        assertFalse(ReaderSettingsSyncCodec.isNewer(sameRevision.copy(editedAt = 21, deviceId = "z"), current))
+    }
+
     private fun enlargement(enabled: Boolean, amount: Int, threshold: Int) = JsonObject(mapOf(
         "enabled" to JsonPrimitive(enabled), "amount" to JsonPrimitive(amount), "threshold" to JsonPrimitive(threshold),
     ))

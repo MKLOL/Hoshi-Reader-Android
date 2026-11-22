@@ -478,12 +478,11 @@ class ReaderSettingsRepository(
                 "Reader settings sync field limit exceeded"
             }
             var settings = preferences.toReaderSettings()
-            accepted.forEach { (name, record) ->
-                if (ReaderSettingsSyncCodec.isNewer(record, records[name])) {
-                    records[name] = record
-                    settings = ReaderSettingsSyncCodec.apply(settings, name, record.value)
-                    changed = true
-                }
+            for (name in ReaderSettingsSyncCodec.winningFields(accepted, records)) {
+                val record = accepted.getValue(name)
+                records[name] = record
+                settings = ReaderSettingsSyncCodec.apply(settings, name, record.value)
+                changed = true
             }
             if (changed) {
                 preferences.writeReaderSettings(settings)

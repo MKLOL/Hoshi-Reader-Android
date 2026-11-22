@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.features.reader.ReaderSelectionScripts
+import moe.antimony.hoshi.mokuro.MangaSmallTextRules
 import moe.antimony.hoshi.mokuro.MokuroBook
 import moe.antimony.hoshi.mokuro.MokuroPage
 
@@ -21,8 +22,8 @@ internal data class MangaPageRenderConfig(
     /** See ReaderSettings.mangaShowCopyButton — off hides Copy and enlarges Translate. */
     val showCopyButton: Boolean = false,
     val enlargeSmallText: Boolean = true,
-    val smallTextAmount: Int = 50,
-    val smallTextThreshold: Int = 30,
+    val smallTextAmount: Int = MangaSmallTextRules.defaults.amount,
+    val smallTextThreshold: Int = MangaSmallTextRules.defaults.threshold,
     val selectionScript: String = ReaderSelectionScripts.source(),
     val showFurigana: Boolean = true,
     val textSizePreview: Boolean = false,

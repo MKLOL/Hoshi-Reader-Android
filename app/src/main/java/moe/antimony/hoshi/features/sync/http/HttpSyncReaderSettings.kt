@@ -133,7 +133,7 @@ class HttpSyncReaderSettings(
                 }
                 val blob = json.decodeFromString(HttpSyncReaderSettingsBlob.serializer(), fetched.body.toString(Charsets.UTF_8))
                 if (blob.deviceId != deviceId || blob.records.size > ReaderSettingsSyncCodec.MAX_RECORDS ||
-                    blob.records.any { (name, record) -> !ReaderSettingsSyncCodec.isValidRecord(name, record) }
+                    !ReaderSettingsSyncCodec.areValidRecords(blob.records)
                 ) {
                     errors += ReaderSettingsSyncError.InvalidRemote
                     canPublish = false
@@ -174,7 +174,7 @@ class HttpSyncReaderSettings(
                 // publication snapshot last; do not write the pre-download snapshot back.
                 val latest = store.snapshot()
                 if (latest.deviceId != initial.deviceId || latest.records.size > ReaderSettingsSyncCodec.MAX_RECORDS ||
-                    latest.records.any { (name, record) -> !ReaderSettingsSyncCodec.isValidRecord(name, record) }
+                    !ReaderSettingsSyncCodec.areValidRecords(latest.records)
                 ) {
                     errors += ReaderSettingsSyncError.InvalidLocal
                 } else {

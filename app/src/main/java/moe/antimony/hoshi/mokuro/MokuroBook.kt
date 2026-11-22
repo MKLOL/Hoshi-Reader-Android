@@ -54,16 +54,18 @@ data class MokuroTextBox(
     /** Unmodified OCR glyph height, retained so reveal-size preferences can change immediately. */
     val originalFontSize: Int = fontSize,
 ) {
-    fun revealFontSize(enlargeSmallText: Boolean, amount: Int = 50, threshold: Int = 30): Int =
+    fun revealFontSize(
+        enlargeSmallText: Boolean,
+        amount: Int = MangaSmallTextRules.defaults.amount,
+        threshold: Int = MangaSmallTextRules.defaults.threshold,
+    ): Int =
         mangaRevealFontSize(originalFontSize, enlargeSmallText, amount, threshold)
 }
 
 /** Image-space sizing shared by the reader and its settings preview. */
-fun mangaRevealFontSize(originalFontSize: Int, enabled: Boolean, amount: Int = 50, threshold: Int = 30): Int {
-    val original = originalFontSize.coerceAtLeast(1)
-    if (!enabled) return original
-    val headroom = (threshold.coerceIn(10, 60) - original).coerceAtLeast(0)
-    // Bounded amount makes this nondecreasing: small text can tie, but never overtake,
-    // a larger source size. Integer arithmetic preserves that at every step.
-    return original + headroom * amount.coerceIn(0, 100) / 100
-}
+fun mangaRevealFontSize(
+    originalFontSize: Int,
+    enabled: Boolean,
+    amount: Int = MangaSmallTextRules.defaults.amount,
+    threshold: Int = MangaSmallTextRules.defaults.threshold,
+): Int = MangaSmallTextRules.fontSizes(listOf(originalFontSize), enabled, amount, threshold).single()

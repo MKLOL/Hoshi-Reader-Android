@@ -49,6 +49,7 @@ OPTIONAL_LIVE_TESTS = {
     "wrongTokenReturnsHttpSyncException",
 }
 ANDROID_CLASSES = tuple(PREFIX + name for name in (
+    "data.dictionary.DictionaryRankingParityTest",
     "features.bookshelf.BookPretranslationBadgeTest",
     "features.sync.v3.StubKvServerTest",
     "features.sync.v3.V3SyncIntegrationTest",
