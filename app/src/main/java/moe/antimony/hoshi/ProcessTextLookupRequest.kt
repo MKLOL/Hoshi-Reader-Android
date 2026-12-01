@@ -20,7 +20,7 @@ data class ProcessTextLookupRequest(
                 ActionTranslate, Intent.ACTION_SEND -> sharedText
                 else -> null
             }
-            val query = text?.toString()?.trim().orEmpty()
+            val query = text?.take(2_000)?.trim()?.toString().orEmpty().dropLastWhile { it.isHighSurrogate() }
             return query.takeIf { it.isNotEmpty() }?.let(::ProcessTextLookupRequest)
         }
 

@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.ai
 
+import moe.antimony.hoshi.storage.BookCollectionAccess
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -42,6 +43,24 @@ class AiChatRequestsTest {
         onSaved: (AiChatEntry) -> Unit = {},
         run: suspend () -> AiChatEntry,
     ) = start(book, key, text, onDevice = false, failureMessage = { it.message ?: "failed" }, onSaved = onSaved, run = run)
+
+    @Test
+    fun lateReplyDoesNotWriteToTheRestoredBookAtTheSamePath() = runTest {
+        val (requests, history) = requests()
+        val book = tempFolder.newFolder("restore")
+        val reply = CompletableDeferred<AiChatEntry>()
+        val id = requests.ask(book, "old book") { reply.await() }
+        advanceUntilIdle()
+        requests.hide(id)
+        BookCollectionAccess.restore {}
+        reply.complete(entry("old book"))
+        advanceUntilIdle()
+        assertFalse((requests.request(id).status as AiChatRequest.Status.Done).saved)
+        assertTrue(history.load(book).entries.isEmpty())
+        requests.ask(book, "new book") { entry("new book") }
+        advanceUntilIdle()
+        assertEquals(listOf("new book"), history.load(book).entries.map { it.bubbleText })
+    }
 
     @Test
     fun aClosedPopupLeavesItsRequestRunningAndTheReplyLandsInTheHistory() = runTest {

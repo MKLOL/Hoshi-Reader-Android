@@ -38,11 +38,12 @@ fun rollingAverageSeries(
     window: Int = TREND_AVERAGE_DAYS,
     since: LocalDate? = null,
 ): List<TrendPoint> = trendDays(endDate, days, window, since).map { (date, windowDays) ->
-    val windowValues = windowDays.map { valuesByDate[it] ?: 0.0 }
+    fun valueOn(day: LocalDate) = valuesByDate[day]?.takeIf { it.isFinite() } ?: 0.0
+    val windowValues = windowDays.map(::valueOn)
     TrendPoint(
         date = date,
-        value = valuesByDate[date] ?: 0.0,
-        rollingAverage = if (windowValues.isEmpty()) 0.0 else windowValues.average(),
+        value = valueOn(date),
+        rollingAverage = if (windowValues.isEmpty()) 0.0 else windowValues.sumOf { it / windowValues.size },
     )
 }
 
@@ -94,9 +95,13 @@ private fun trendDays(
  * power of ten per step, so gridlines land on numbers people read at a glance.
  */
 fun niceAxisMax(max: Double, steps: Int = 2): Double {
-    if (max <= 0.0 || max.isNaN()) return steps.toDouble()
+    require(steps > 0)
+    if (!max.isFinite() || max <= 0.0) return steps.toDouble()
     val rawStep = max / steps
     val magnitude = 10.0.pow(floor(log10(rawStep)))
-    val step = listOf(1.0, 2.0, 2.5, 5.0, 10.0).map { it * magnitude }.first { it >= rawStep - 1e-9 }
-    return ceil(max / step - 1e-9) * step
+    if (magnitude == 0.0) return max
+    val factor = listOf(1.0, 2.0, 2.5, 5.0, 10.0).firstOrNull { it * magnitude >= rawStep } ?: 10.0
+    val step = factor * magnitude
+    val rounded = ceil(max / step) * step
+    return if (rounded.isFinite()) maxOf(rounded, max) else max
 }

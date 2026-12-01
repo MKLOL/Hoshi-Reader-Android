@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
@@ -152,7 +153,10 @@ class BookRepository(
         val metadata = loadMetadata(bookRoot)
         val removedId = metadata?.id ?: bookRoot.name
         loadSasayakiPlayback(bookRoot)?.audioUri?.let { uri ->
-            runCatching { releasePersistedSasayakiAudioUri(uri) }
+            val stillLinked = withContext(Dispatchers.IO) {
+                moe.antimony.hoshi.features.sasayaki.hasLinkedAudiobook(bookRoot.parentFile, uri, excluding = bookRoot)
+            }
+            if (!stillLinked) runCatching { releasePersistedSasayakiAudioUri(uri) }
         }
         // The book goes, its reading history stays: Today, the streak and every total still
         // count the days read in it, here and (through sync) on every other device. The folder
@@ -1121,12 +1125,26 @@ class BookImportDataSource(
      */
     private suspend fun createMokuroBookDirectory(title: String): File {
         val safeTitle = title.sanitizeImportedBookTitle().ifBlank { "Manga" }
-        var folder = safeTitle
-        var suffix = 1
-        while (File(fileDataSource.booksDirectory, folder).exists()) {
-            folder = "$safeTitle-${suffix++}"
+        return reserveBookDirectory(safeTitle, replaceEpub = false)
+    }
+
+    /** mkdir is the reservation: concurrent same-title imports can never claim the same empty folder. */
+    internal fun reserveBookDirectory(safeTitle: String, replaceEpub: Boolean): File {
+        require(safeTitle.isNotBlank() && safeTitle !in setOf(".", ".."))
+        val books = fileDataSource.booksDirectory.canonicalFile
+        check(books.isDirectory || books.mkdirs() || books.isDirectory)
+        var suffix = 0
+        while (true) {
+            val candidate = File(books, if (suffix == 0) safeTitle else "$safeTitle-$suffix").canonicalFile
+            require(candidate.parentFile == books)
+            if (candidate.mkdir()) return candidate
+            check(candidate.exists()) { "Unable to reserve a book directory" }
+            // A manga import writes its OCR sidecar last. An incomplete/unknown directory
+            // must remain untouched too. Only a recognized EPUB can take the replacement path.
+            if (replaceEpub && candidate.resolve("META-INF/container.xml").isFile &&
+                !candidate.resolve(MOKURO_SIDECAR_FILE).exists()) return candidate
+            suffix++
         }
-        return fileDataSource.createBookDirectory(folder)
     }
 
     private suspend fun importEpub(contentResolver: ContentResolver, uri: Uri): File {
@@ -1135,38 +1153,41 @@ class BookImportDataSource(
             .substringBeforeLast('.', missingDelimiterValue = displayName)
             .takeIf { it.isNotBlank() }
         val tempRoot = File(filesDir, "ImportTemp/${UUID.randomUUID()}").canonicalFile
-        contentResolver.openInputStream(uri).use { input ->
-            requireNotNull(input) { "Unable to open selected EPUB" }
-            runCatching {
-                tempRoot.mkdirs()
+        val cleanupLease = moe.antimony.hoshi.features.storage.StorageCleanupWork.hold(tempRoot)
+        try {
+            check(tempRoot.mkdirs())
+            val job = kotlinx.coroutines.currentCoroutineContext()
+            val budget = moe.antimony.hoshi.storage.ArchiveBudget.forDirectory(tempRoot) { job.ensureActive() }
+            checkNotNull(contentResolver.openInputStream(uri)).use { input ->
                 ZipInputStream(input).use { zip ->
                     var entry = zip.nextEntry
                     while (entry != null) {
+                        budget.begin(entry)
                         val output = tempRoot.resolve(entry.name).canonicalFile
-                        val root = tempRoot.canonicalFile
-                        require(output.path == root.path || output.path.startsWith(root.path + File.separator)) {
-                            "Unsafe EPUB entry: ${entry.name}"
-                        }
+                        require(output.path.startsWith(tempRoot.path + File.separator)) { "Unsafe EPUB entry" }
                         if (entry.isDirectory) {
+                            require(zip.read() == -1)
                             output.mkdirs()
                         } else {
                             output.parentFile?.mkdirs()
-                            output.outputStream().use { zip.copyTo(it) }
+                            output.outputStream().use { budget.copy(zip, it) }
                         }
                         zip.closeEntry()
                         entry = zip.nextEntry
                     }
                 }
-            }.onFailure {
-                tempRoot.deleteRecursively()
-                throw it
             }
+            val parsedBook = parser.parse(tempRoot, fallbackTitle = fallbackTitle)
+            return installImportedEpub(tempRoot, parsedBook.title)
+        } finally {
+            tempRoot.deleteRecursively()
+            cleanupLease.close()
         }
-        val parsedBook = runCatching { parser.parse(tempRoot, fallbackTitle = fallbackTitle) }
-            .onFailure { tempRoot.deleteRecursively() }
-            .getOrThrow()
-        val targetRoot = fileDataSource.createBookDirectoryForImportedTitle(parsedBook.title)
-        return if (targetRoot.listFiles()?.isNotEmpty() == true) {
+    }
+
+    internal suspend fun installImportedEpub(tempRoot: File, title: String): File {
+        val targetRoot = reserveBookDirectory(title.sanitizeImportedBookTitle(), replaceEpub = true)
+        return if (targetRoot.resolve("META-INF/container.xml").isFile) {
             // Re-importing the same title means replacing its immutable EPUB bytes while
             // retaining bookmark/metadata/statistics sidecars. Returning the old directory
             // here used to mark stale bytes as a new local payload and could upload them over
@@ -1175,8 +1196,8 @@ class BookImportDataSource(
             val contentSha = codec.computePayloadContentSha(tempRoot)
             val existingMetadata = sidecarDataSource.loadMetadata(targetRoot)
             val syncId = existingMetadata?.let(::syncIdForMetadata)
-                ?: deriveSyncId(parsedBook.title, targetRoot.name)
-                ?: error("Unable to derive a sync identity for ${parsedBook.title}")
+                ?: deriveSyncId(title, targetRoot.name)
+                ?: error("Unable to derive a sync identity for $title")
             val replaced = bookLocks.withBookLock(targetRoot) {
                 HttpSyncActiveBooks.runIfInactive(syncId) {
                     codec.installReplacement(targetRoot, tempRoot, contentSha)
@@ -1191,8 +1212,12 @@ class BookImportDataSource(
             }
             targetRoot
         } else {
-            targetRoot.deleteRecursively()
-            check(tempRoot.renameTo(targetRoot)) { "Unable to move imported EPUB into Books/${targetRoot.name}" }
+            try {
+                java.nio.file.Files.move(tempRoot.toPath(), targetRoot.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            } catch (error: Exception) {
+                targetRoot.delete() // Remove our empty reservation only.
+                throw error
+            }
             targetRoot
         }
     }

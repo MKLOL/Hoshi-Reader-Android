@@ -1,10 +1,17 @@
 package moe.antimony.hoshi.features.news
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NewsSourceCatalogTest {
+    @Test
+    fun publisherHintsComeOnlyFromTheRegisteredHostname() {
+        assertEquals(NewsSourceCatalog.sharedLink, NewsSourceCatalog.sourceForUrl("https://example.org/news.web.nhk/"))
+        assertEquals(NewsSourceCatalog.nhkEasy, NewsSourceCatalog.sourceForUrl("https://news.web.nhk/news/easy/"))
+    }
+
     @Test
     fun defaultSourcesIncludeCurrentEasyNewsAndLeaveTheArchiveOptional() {
         val settings = NewsSettings()

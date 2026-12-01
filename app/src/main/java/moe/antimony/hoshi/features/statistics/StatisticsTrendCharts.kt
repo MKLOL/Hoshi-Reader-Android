@@ -117,7 +117,7 @@ internal fun TrendsSection(
             points = readingTime,
             formatValue = ::formatDurationSeconds,
             formatTick = ::formatDurationSeconds,
-            axisMaximum = { niceAxisMax(it / 60.0) * 60.0 },
+            axisMaximum = { (niceAxisMax(it / 60.0) * 60.0).coerceAtMost(Double.MAX_VALUE) },
         )
         Spacer(Modifier.height(12.dp))
         TrendChartCard(
@@ -307,7 +307,7 @@ private fun RollingAverageChart(
         val bottom = size.height - 1.dp.toPx()
         val plotHeight = bottom - top
         val plotWidth = size.width - plotLeft
-        fun yOf(value: Double): Float = bottom - (value / axisMax * plotHeight).toFloat()
+        fun yOf(value: Double): Float = bottom - ((value.takeIf { it.isFinite() } ?: 0.0) / axisMax).coerceIn(0.0, 1.0).toFloat() * plotHeight
 
         listOf(0.0, axisMax / 2, axisMax).forEach { value ->
             val y = yOf(value)

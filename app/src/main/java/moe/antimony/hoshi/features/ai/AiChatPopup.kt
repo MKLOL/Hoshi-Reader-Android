@@ -89,6 +89,7 @@ sealed interface AiChatUiState {
         override val bubbleText: String,
         val message: String,
         override val onDevice: Boolean = false,
+        val missingApiKey: Boolean = false,
     ) : AiChatUiState
 }
 
@@ -232,6 +233,7 @@ internal fun AiChatCard(
                         )
                         is AiChatUiState.Failed -> FailedBody(
                             message = state.message,
+                            isMissingKey = state.missingApiKey,
                             onRetry = onRetry,
                             onDismiss = onDismiss,
                         )
@@ -306,11 +308,7 @@ private fun ResponseBody(response: String, debugInfo: String?, onAskLive: (() ->
 }
 
 @Composable
-private fun FailedBody(message: String, onRetry: () -> Unit, onDismiss: () -> Unit) {
-    // The "missing API key" failure is shaped "Set your OpenAI API key first in Settings →
-    // ChatGPT." — that message already points the user at Settings, so we don't append a
-    // second hint. Retrying would fail the same way, so swap the action button to Dismiss.
-    val isMissingKey = message.startsWith("Set your OpenAI API key", ignoreCase = true)
+private fun FailedBody(message: String, isMissingKey: Boolean, onRetry: () -> Unit, onDismiss: () -> Unit) {
     Column {
         Text(
             text = message,

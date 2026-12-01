@@ -60,6 +60,13 @@ fun OfflineTranslationSection(modifier: Modifier = Modifier) {
         LlmModelCatalog.byId(loaded.activeModelId) ?: LlmModelCatalog.DEFAULT
     }
 
+    val modelStatus = LlmModelCatalog.ALL.associateWith { model ->
+        val verified by androidx.compose.runtime.produceState<Boolean?>(null, context, model, downloadedRevision) {
+            value = OfflineLlmManager.isDownloaded(context, model)
+        }
+        verified
+    }
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -101,9 +108,7 @@ fun OfflineTranslationSection(modifier: Modifier = Modifier) {
         )
 
         LlmModelCatalog.ALL.forEach { model ->
-            val downloaded = remember(downloadState, downloadedRevision, model) {
-                OfflineLlmManager.isDownloaded(context, model)
-            }
+            val downloaded = modelStatus[model] == true
             ModelRow(
                 model = model,
                 selected = model.id == selectedModel.id,
@@ -116,12 +121,12 @@ fun OfflineTranslationSection(modifier: Modifier = Modifier) {
             )
         }
 
-        val selectedDownloaded = remember(downloadState, downloadedRevision, selectedModel) {
-            OfflineLlmManager.isDownloaded(context, selectedModel)
-        }
-        DownloadControl(
+        val selectedDownloaded = modelStatus[selectedModel]
+        if (selectedDownloaded == null && downloadState !is ModelDownloadState.Downloading) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        } else DownloadControl(
             selectedModel = selectedModel,
-            downloaded = selectedDownloaded,
+            downloaded = selectedDownloaded == true,
             downloadState = downloadState,
             onDownload = {
                 OfflineLlmManager.startDownload(context.applicationContext, selectedModel)
@@ -196,7 +201,7 @@ private fun ModelRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = formatBytes(model.approxSizeBytes),
+                text = formatBytes(model.sizeBytes),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

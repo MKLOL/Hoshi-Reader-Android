@@ -1,5 +1,7 @@
 package moe.antimony.hoshi.features.ai.offline
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CoroutineStart
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -31,49 +33,71 @@ import kotlinx.coroutines.launch
  */
 class ModelDownloadService : Service() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var job: Job? = null
+    private var latestStartId = 0
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         if (intent?.action == ACTION_CANCEL) {
             job?.cancel()
-            stopSelfResult(startId)
+            if (job == null) stopSelfResult(startId)
             return START_NOT_STICKY
         }
 
+        if (job?.isActive == true) return START_NOT_STICKY
         val model = intent?.getStringExtra(EXTRA_MODEL_ID)?.let { LlmModelCatalog.byId(it) }
         if (model == null) {
             // This start arrived via startForegroundService (see [start]), so Android 8+ demands
             // a startForeground() call within a few seconds even on this dead-end path — skipping
             // it risks a RemoteServiceException. Post a minimal foreground notification, then tear
             // the foreground state down immediately before stopping.
-            startForegroundCompat(buildPlaceholderNotification())
+            runCatching { startForegroundCompat(buildPlaceholderNotification()) }
             stopForegroundCompat()
             stopSelfResult(startId)
             return START_NOT_STICKY
         }
 
-        startForegroundCompat(buildNotification(model, 0L, model.approxSizeBytes))
-        acquireWakeLock()
+        try {
+            startForegroundCompat(buildNotification(model, 0L, model.sizeBytes))
+            acquireWakeLock()
+        } catch (e: RuntimeException) {
+            OfflineLlmManager.downloadFailed(this, model)
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
 
-        // One download at a time — a duplicate start just refreshes the notification.
-        if (job?.isActive == true) return START_NOT_STICKY
-
-        job = scope.launch {
-            try {
+        val previous = job
+        val next = scope.launch(start = CoroutineStart.LAZY) {
+            previous?.join()
+            withContext(Dispatchers.IO) {
                 OfflineLlmManager.runDownload(applicationContext, model) { done, total ->
                     updateNotification(model, done, total)
                 }
-            } finally {
-                releaseWakeLock()
-                stopForegroundCompat()
-                stopSelf()
             }
         }
+        job = next
+        next.invokeOnCompletion {
+            scope.launch {
+                if (job === next) {
+                    job = null
+                    releaseWakeLock()
+                    stopForegroundCompat()
+                    stopSelfResult(latestStartId)
+                }
+            }
+        }
+        next.start()
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        job?.cancel()
+        stopForegroundCompat()
+        stopSelf()
     }
 
     override fun onDestroy() {

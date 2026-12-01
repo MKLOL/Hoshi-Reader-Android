@@ -100,10 +100,10 @@ private fun ProcessTextLookupOverlay(
         WindowInsets.statusBars.getTop(this).toDp().value
     }
 
-    LaunchedEffect(query, readerSettings) {
+    LaunchedEffect(query) {
         runCatching {
             withContext(Dispatchers.IO) {
-                appContainer.dictionaryRepository.rebuildLookupQuery()
+                appContainer.dictionaryRepository.ensureLookupQueryReady()
                 val dictionarySettings = appContainer.dictionarySettingsRepository.settings.first().normalized()
                 val audioSettings = appContainer.audioSettingsRepository.settings.first()
                 val styles = currentDictionaryStyles()
@@ -136,6 +136,7 @@ private fun ProcessTextLookupOverlay(
                 popups = listOf(popup)
             }
         }.onFailure {
+            if (it is kotlinx.coroutines.CancellationException) throw it
             error = it
             onClose()
         }

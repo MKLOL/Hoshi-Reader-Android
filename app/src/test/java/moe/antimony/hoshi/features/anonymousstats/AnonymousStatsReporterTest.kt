@@ -42,6 +42,21 @@ class AnonymousStatsReporterTest {
     }
 
     @Test
+    fun backwardClockPreservesGraceAndSendCooldown() = runBlocking {
+        val app = install()
+        val transport = ScriptedTransport()
+        val reporter = app.reporter(transport)
+        assertEquals(NotDue, reporter.reportIfDue())
+        app.clock -= 1
+        assertEquals(NotDue, reporter.reportIfDue())
+        app.clock += FIRST_REPORT_DELAY_MILLIS
+        assertEquals(Sent, reporter.reportIfDue())
+        app.clock -= 1
+        assertEquals(NotDue, reporter.reportIfDue())
+        assertEquals(1, transport.bodies.size)
+    }
+
+    @Test
     fun theFirstReportWaitsADayAfterTheFeatureFirstRuns() = runBlocking {
         val app = install()
         val transport = ScriptedTransport()

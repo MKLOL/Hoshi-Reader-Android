@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import moe.antimony.hoshi.storage.BookCollectionAccess
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -37,7 +38,7 @@ data class AiChatRequest(
          */
         data class Done(val entry: AiChatEntry?, val saved: Boolean = false) : Status
 
-        data class Failed(val message: String) : Status
+        data class Failed(val message: String, val missingApiKey: Boolean = false) : Status
     }
 }
 
@@ -55,6 +56,7 @@ class AiChatRequests(
     private val onRunning: () -> Unit = {},
 ) {
     private class Work(
+        val collectionGeneration: Long,
         val run: suspend () -> AiChatEntry,
         val failureMessage: (Throwable) -> String,
         val onSaved: (AiChatEntry) -> Unit,
@@ -97,7 +99,7 @@ class AiChatRequests(
             }
         }
         val id = nextId.incrementAndGet()
-        work[id] = Work(run, failureMessage, onSaved)
+        work[id] = Work(BookCollectionAccess.generation, run, failureMessage, onSaved)
         // A failed or already-seen request about the same bubble is replaced.
         val replaced = if (key == null) emptySet() else _requests.value.filter { it.matches(bookRoot, key) }.toSet()
         replaced.forEach { work.remove(it.id) }
@@ -158,48 +160,54 @@ class AiChatRequests(
 
     private fun launch(id: Long, bookRoot: File?) {
         val job = work[id] ?: return
-        scope.launch {
-            val entry = try {
-                job.run()
-            } catch (error: Throwable) {
-                // A timeout is also a CancellationException; only a cancelled scope is not a failure.
-                if (error is CancellationException) currentCoroutineContext().ensureActive()
-                val message = runCatching { job.failureMessage(error) }.getOrNull()
-                    ?: error.message.orEmpty()
-                update(id) { it.copy(status = AiChatRequest.Status.Failed(message)) }
-                trim()
-                return@launch
-            }
-            // A finished request no longer needs its closure (screenshot bytes, settings).
-            work.remove(id)
-            // Shown at once; the history append (a large file with screenshots) follows.
-            update(id) { request ->
-                if (request.status != AiChatRequest.Status.Running) return@update request
-                // A screenshot cannot be asked about again, so only a shown one keeps its reply.
-                val kept = if (request.visible || request.key != null) entry else null
-                request.copy(status = AiChatRequest.Status.Done(kept))
-            }
-            // A book deleted meanwhile must not be recreated around its history file.
-            val saved = bookRoot != null && bookRoot.isDirectory &&
+        scope.launch { complete(id, bookRoot, job) }
+    }
+
+    private suspend fun complete(id: Long, bookRoot: File?, job: Work) {
+        val entry = try {
+            job.run()
+        } catch (error: Throwable) {
+            // A timeout is also a CancellationException; only a cancelled scope is not a failure.
+            if (error is CancellationException) currentCoroutineContext().ensureActive()
+            val message = runCatching { job.failureMessage(error) }.getOrNull()
+                ?: error.message.orEmpty()
+            update(id) { it.copy(status = AiChatRequest.Status.Failed(message, error is MissingChatApiKey)) }
+            trim()
+            return
+        }
+        // A finished request no longer needs its closure (screenshot bytes, settings).
+        work.remove(id)
+        // Shown at once; the history append (a large file with screenshots) follows.
+        update(id) { request ->
+            if (request.status != AiChatRequest.Status.Running) return@update request
+            // A screenshot cannot be asked about again, so only a shown one keeps its reply.
+            val kept = if (request.visible || request.key != null) entry else null
+            request.copy(status = AiChatRequest.Status.Done(kept))
+        }
+        // A book deleted meanwhile must not be recreated around its history file.
+        // A remote model can still be answering when the user deliberately replaces
+        // their library. Do not attach that reply to the new book at the same path.
+        val saved = bookRoot != null && BookCollectionAccess.use {
+            job.collectionGeneration == BookCollectionAccess.generation && bookRoot.isDirectory &&
                 runCatching { historyStore.append(bookRoot, entry) }
                     .onFailure { if (it is CancellationException) throw it }
                     .isSuccess
-            if (saved) {
-                val path = bookRoot!!.path
-                _historyRevisions.update { revisions -> revisions + (path to (revisions[path] ?: 0) + 1) }
-                runCatching { job.onSaved(entry) }
-            }
-            update(id) { request ->
-                val status = request.status as? AiChatRequest.Status.Done ?: return@update request
-                when {
-                    saved -> request.copy(status = status.copy(saved = true))
-                    // Out of sight and impossible to ask for again: nothing could show it.
-                    !request.visible && status.entry == null -> null
-                    else -> request
-                }
-            }
-            trim()
         }
+        if (saved) {
+            val path = bookRoot!!.path
+            _historyRevisions.update { revisions -> revisions + (path to (revisions[path] ?: 0) + 1) }
+            runCatching { job.onSaved(entry) }
+        }
+        update(id) { request ->
+            val status = request.status as? AiChatRequest.Status.Done ?: return@update request
+            when {
+                saved -> request.copy(status = status.copy(saved = true))
+                // Out of sight and impossible to ask for again: nothing could show it.
+                !request.visible && status.entry == null -> null
+                else -> request
+            }
+        }
+        trim()
     }
 
     /**
@@ -268,7 +276,7 @@ suspend fun AiChatRequests.followInPopup(
             }
             is AiChatRequest.Status.Failed -> {
                 consume(id)
-                onUpdate(AiChatUiState.Failed(request.bubbleText, status.message, onDevice = request.onDevice), true)
+                onUpdate(AiChatUiState.Failed(request.bubbleText, status.message, onDevice = request.onDevice, missingApiKey = status.missingApiKey), true)
                 true
             }
         }

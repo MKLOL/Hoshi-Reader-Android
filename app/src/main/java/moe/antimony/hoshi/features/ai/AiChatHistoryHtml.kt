@@ -30,12 +30,14 @@ internal object AiChatHistoryHtml {
     ): String {
         // Newest entries first — mirrors the previous LazyColumn `entries.asReversed()`
         // ordering so the most recent ChatGPT exchange is at the top of the history.
+        val nonce = java.util.UUID.randomUUID().toString()
         val body = entries.asReversed().joinToString("\n") { entry -> entryHtml(entry) }
         return """
             <!DOCTYPE html>
             <html>
             <head>
             <meta charset="utf-8">
+            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-$nonce'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
             <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5, user-scalable=yes">
             <style>
             html { zoom: $uiScale; }
@@ -44,7 +46,7 @@ internal object AiChatHistoryHtml {
             </head>
             <body>
             $body
-            <script>
+            <script nonce="$nonce">
             // The shared scanner reads this flag to decide whether tapping a non-CJK
             // span counts as a hit; ChatGPT replies are written in English but laced
             // with the original Japanese — we only want the Japanese spans to look up.
@@ -183,8 +185,10 @@ internal object AiChatHistoryHtml {
     private fun entryHtml(entry: AiChatEntry): String {
         val timestamp = formatChatTimestamp(entry.timestampSeconds)
         val bubble = escapeHtml(entry.bubbleText)
-        val screenshot = entry.screenshotImage?.let { image ->
-            """<img class="screenshot" src="data:${image.mimeType};base64,${image.base64Data}" alt="">"""
+        val screenshot = entry.screenshotImage?.takeIf { image ->
+            image.mimeType in setOf("image/png", "image/jpeg", "image/webp", "image/gif")
+        }?.let { image ->
+            """<img class="screenshot" src="data:${image.mimeType};base64,${escapeHtml(image.base64Data)}" alt="">"""
         }.orEmpty()
         val response = renderMarkdownToHtml(entry.response)
         return """
@@ -248,8 +252,8 @@ private val HTML_RENDERER: HtmlRenderer = HtmlRenderer.builder()
     // @JavascriptInterface bridge attached, so both halves matter:
     //   escapeHtml  - a raw <script> block in a reply stays text.
     //   sanitizeUrls - escaping does NOT cover Markdown-generated links, so without this a
-    //                  `[x](javascript:...)` link would execute in-page when tapped, and an
-    //                  `![](https://...)` image would make an outbound request on open.
+    //                  `[x](javascript:...)` link would execute in-page when tapped.
+    // The document CSP restricts image loads to embedded data.
     .escapeHtml(true)
     .sanitizeUrls(true)
     .build()

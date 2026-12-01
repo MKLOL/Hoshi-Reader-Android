@@ -183,7 +183,7 @@ internal class UpdateDownloadStore(
 
     private fun Preferences.toRecord(): UpdateDownloadRecord? {
         val versionName = this[KEY_VERSION_NAME] ?: return null
-        val fileName = this[KEY_FILE_NAME] ?: return null
+        val fileName = this[KEY_FILE_NAME]?.takeIf { it.matches(Regex("""[A-Za-z0-9_-][A-Za-z0-9._-]*\.apk""")) } ?: return null
         val assetName = this[KEY_ASSET_NAME] ?: fileName
         val status = this[KEY_STATUS]
             ?.let { raw -> UpdateDownloadRecordStatus.entries.firstOrNull { it.name == raw } }

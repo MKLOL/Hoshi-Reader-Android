@@ -122,7 +122,7 @@ class ReaderSettingsSyncAccountGuardTest {
                 try {
                     val running = async {
                         exchange.sync(server, listOf(HttpSyncKvKeyMeta(
-                            READER_SETTINGS_PREFIX + "peer", "stamp", "etag", body.size, "application/json",
+                            READER_SETTINGS_PREFIX + "peer", "stamp", "etag", body.size.toLong(), "application/json",
                         )))
                     }
                     merging.await()

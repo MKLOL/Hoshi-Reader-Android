@@ -139,10 +139,17 @@ internal class AnonymousStatsReporter(
             install.write(AnonymousStatsState(installedAt = installedAt(), notBefore = now + FIRST_REPORT_DELAY_MILLIS))
             return Gate.Closed(AnonymousStatsOutcome.NotDue)
         }
-        // A clock set back past these times does not hold reports back until it catches up.
-        val waiting = state.notBefore?.let { (it - now) in 1..FIRST_REPORT_DELAY_MILLIS } == true ||
-            state.lastSentAt?.let { (now - it) in 0 until SEND_INTERVAL_MILLIS } == true ||
-            state.lastAttemptAt?.let { (now - it) in 0 until RETRY_INTERVAL_MILLIS } == true
+        // Restart a pending interval after a backwards clock change. An inaccurate clock
+        // must never shorten the opt-out grace period or trigger a burst of reports.
+        val adjusted = state.copy(
+            notBefore = state.notBefore?.coerceAtMost(now + FIRST_REPORT_DELAY_MILLIS),
+            lastSentAt = state.lastSentAt?.coerceAtMost(now),
+            lastAttemptAt = state.lastAttemptAt?.coerceAtMost(now),
+        )
+        if (adjusted != state) install.write(adjusted)
+        val waiting = adjusted.notBefore?.let { now < it } == true ||
+            adjusted.lastSentAt?.let { now - it < SEND_INTERVAL_MILLIS } == true ||
+            adjusted.lastAttemptAt?.let { now - it < RETRY_INTERVAL_MILLIS } == true
         if (waiting) return Gate.Closed(AnonymousStatsOutcome.NotDue)
         val installId = state.installId ?: install.newInstallId().also { install.write(state.copy(installId = it)) }
         return Gate.Open(installId)

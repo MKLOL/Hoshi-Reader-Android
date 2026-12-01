@@ -47,7 +47,7 @@ class RealServerKvClientTest {
         val put = client.put(key, "application/json; charset=utf-8", body)
         assertEquals(key, put.key)
         assertEquals(sha256(body), put.etag)
-        assertEquals(body.size, put.size)
+        assertEquals(body.size.toLong(), put.size)
         assertTrue(put.lastModified.endsWith("Z"))
 
         val fetched = client.get(key)
@@ -60,7 +60,7 @@ class RealServerKvClientTest {
         val listed = client.list(prefix = "books/")
         assertEquals(listOf(key), listed.keys.map { it.key })
         assertEquals(put.etag, listed.keys.single().etag)
-        assertEquals(body.size, listed.keys.single().size)
+        assertEquals(body.size.toLong(), listed.keys.single().size)
         assertFalse(listed.truncated)
 
         client.delete(key)
@@ -115,7 +115,7 @@ class RealServerKvClientTest {
         assertTrue("Multipart progress must measure the whole file without resetting at each part",
             progress.zipWithNext().all { (a, b) -> a.first <= b.first && a.second == b.second })
 
-        assertEquals(bytes.size, response.size)
+        assertEquals(bytes.size.toLong(), response.size)
         assertEquals(sha256(bytes), response.etag)
         val paths = server.requests().map { "${it.method} ${it.path}" }
         assertTrue(paths.toString(), "POST /v1/kv-multipart/start" in paths)

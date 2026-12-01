@@ -579,7 +579,7 @@ internal class ContentAddressedKv(
     fun body(key: String): ByteArray = values.getValue(key).body
 
     fun listing(): List<HttpSyncKvKeyMeta> = values.map { (key, stored) ->
-        HttpSyncKvKeyMeta(key, stored.lastModified, stored.etag, stored.body.size, stored.contentType)
+        HttpSyncKvKeyMeta(key, stored.lastModified, stored.etag, stored.body.size.toLong(), stored.contentType)
     } + ghosts.values
 
     override suspend fun put(key: String, contentType: String, body: ByteArray): HttpSyncKvWriteResponse {
@@ -590,7 +590,7 @@ internal class ContentAddressedKv(
         val etag = if (opaqueEtags) "\"v$clock\"" else "sha256:" + MessageDigest.getInstance("SHA-256").digest(body).joinToString("") { "%02x".format(it) }
         val stamp = "2026-10-03T00:%02d:%02dZ".format(clock / 60, clock % 60)
         values[key] = Stored(body.copyOf(), contentType, stamp, etag)
-        return HttpSyncKvWriteResponse(key, stamp, etag, body.size, contentType)
+        return HttpSyncKvWriteResponse(key, stamp, etag, body.size.toLong(), contentType)
     }
 
     override suspend fun get(key: String): HttpSyncKvFetched? {

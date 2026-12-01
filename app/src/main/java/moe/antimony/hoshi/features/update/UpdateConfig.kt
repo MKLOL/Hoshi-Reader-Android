@@ -3,15 +3,7 @@ package moe.antimony.hoshi.features.update
 /**
  * Compile-time configuration for the GitHub-release auto-updater.
  *
- * This fork ships with the updater **disabled** ([AUTO_UPDATE_ENABLED] = `false`): on launch
- * the app does not start the periodic update-check `WorkManager` job and clears any job a
- * previous (enabled) build may have persisted, the "Update Downloaded — install now?"
- * prompt is not mounted, and the "Automatically Download Updates" toggle is hidden from
- * Reader → Behavior. No network request is ever made by the updater while the flag is off.
- *
- * Flip [AUTO_UPDATE_ENABLED] to `true` (and point [GITHUB_OWNER]/[GITHUB_REPO] at your own
- * fork) to bring the updater back online; the per-user `autoDownloadUpdates` setting in
- * [UpdateSettings] then decides whether checks actually run.
+ * This fork enables release checks. The user controls automatic downloads in Reader settings.
  */
 internal object UpdateConfig {
     /**

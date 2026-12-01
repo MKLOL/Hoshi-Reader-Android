@@ -15,6 +15,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** Thrown when an OpenAI chat-completions request fails; [message] is safe to show the user. */
+internal class MissingChatApiKey(message: String) : Exception(message)
+
 class OpenAiException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /**
@@ -51,7 +53,7 @@ object OpenAiChatClient {
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
     ): String = withContext(dispatcher) {
         if (apiKey.isBlank()) {
-            throw OpenAiException("Set your API key in Settings → Translation model.")
+            throw MissingChatApiKey("Set your API key in Settings → Translation model.")
         }
         val requestBody = buildRequestBody(model, prompt, bubbleText)
         completeRequest(apiKey, requestBody, baseUrl)
@@ -74,7 +76,7 @@ object OpenAiChatClient {
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
     ): String = withContext(dispatcher) {
         if (apiKey.isBlank()) {
-            throw OpenAiException("Set your API key in Settings → Translation model.")
+            throw MissingChatApiKey("Set your API key in Settings → Translation model.")
         }
         val requestBody = buildImageRequestBody(
             model = model,

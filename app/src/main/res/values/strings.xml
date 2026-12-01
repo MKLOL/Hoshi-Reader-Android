@@ -42,6 +42,8 @@
     <string name="import_select_srt_subtitle">Select a .srt subtitle file.</string>
     <string name="import_select_audiobook">Select a .mp3 or .m4b audiobook file.</string>
     <string name="import_select_audio_database">Select a .db audio database file.</string>
+    <string name="import_archive_limit">The archive exceeds the available space or import limits.</string>
+    <string name="backup_close_reader_first">Close the reader before restoring your books.</string>
     <string name="import_select_dictionary_archive">Select a .zip dictionary archive file.</string>
     <string name="import_select_hoshi_backup">Select a .hoshi backup file.</string>
     <string name="import_select_font">Select a .ttf, .otf, .woff, or .woff2 font file.</string>
@@ -73,7 +75,7 @@
     <string name="ai_chat_request_notification_title">Finishing your translation</string>
     <string name="ai_chat_request_notification_text">The reply will be saved to ChatGPT history.</string>
     <string name="ai_translation_settings_loading">Translation is still loading—tap again in a moment.</string>
-    <string name="ai_translation_configuration_missing">Set your OpenAI API key in Settings → ChatGPT, or turn on on-device translation to work offline.</string>
+    <string name="ai_translation_configuration_missing">Add an API key for your selected model in Settings → Translation model, or enable on-device translation to read offline.</string>
     <string name="ai_translation_failed">Translation failed.</string>
     <string name="ai_translation_epub_pretranslated_debug">Offline EPUB pre-translation</string>
     <string name="settings_appearance">Appearance</string>
@@ -1032,4 +1034,37 @@
     <string name="manga_preview_original_size">Original size</string>
     <string name="manga_preview_save_note">Viewing original size. Save settings keeps your adjustments.</string>
     <string name="manga_preview_tuning_note" formatted="false">100% raises small text to the cutoff (image pixels).</string>
+    <string name="update_invalid_apk">Could not verify this app update. Download it again.</string>
+    <string name="update_storage_unavailable">Download storage is unavailable.</string>
+    <string name="update_allow_installs">Allow %1$s to install unknown apps, then tap Install again.</string>
+    <string name="update_allow_installs_settings">Allow %1$s to install unknown apps in Android settings, then tap Install again.</string>
+    <string name="update_no_installer">No APK installer is available on this device.</string>
+    <string name="update_installer_blocked">Android blocked the installer. Allow %1$s to install unknown apps, then tap Install again.</string>
+    <string name="offline_error_integrity">The model download failed verification. Please retry.</string>
+    <string name="offline_error_space">There is not enough space for this model.</string>
+    <string name="about_credits">Credits</string>
+    <string name="about_credits_body">Sui Manga Reader is a manga-focused fork of the original Hoshi Reader project. Huge thanks to the upstream maintainers and to the open-source ecosystem this reader builds on:</string>
+    <string name="about_credit_android">Hoshi Reader Android (upstream fork)</string>
+    <string name="about_credit_android_body">by HuangAntimony — the EPUB reader codebase this manga fork is built on.</string>
+    <string name="about_credit_original">Hoshi Reader (original web + iOS)</string>
+    <string name="about_credit_original_body">by Manhhao — the original Hoshi Reader project the Android port grew from.</string>
+    <string name="about_credit_mokuro">mokuro</string>
+    <string name="about_credit_mokuro_body">by kha-white — the OCR pipeline that produces the manga sidecar files this reader consumes.</string>
+    <string name="about_credit_mokuro_reader">mokuro-reader (Gnathonic fork)</string>
+    <string name="about_credit_mokuro_reader_body">by Gnathonic — the reference web reader whose OCR shrink-to-fit + word-wrap algorithm this app ports.</string>
+    <string name="about_credit_yomitan">Yomitan / hoshidicts</string>
+    <string name="about_credit_yomitan_body">Yomitan dictionary format (foosoft) + the hoshidicts native lookup engine (de.manhhao).</string>
+    <string name="about_credit_anki">AnkiDroid</string>
+    <string name="about_credit_anki_body">Anki on Android — the host for the card-mining integration that adds manga lookups to your reviews.</string>
+    <string name="about_license_heading">License</string>
+    <string name="about_license_body">Sui Manga Reader is licensed under the GNU General Public License, version 3. Source code, license terms, and full third-party attribution are available on GitHub.</string>
+    <string name="about_open_gpl">View GPLv3</string>
+    <string name="app_version_build">%1$s %2$s · %3$s</string>
+    <string name="diagnostics_load_failed">Unable to load diagnostics.</string>
+    <string name="diagnostics_share_failed">Unable to share diagnostics.</string>
+    <string name="manga_translate_bubble">Translate bubble text</string>
+    <string name="manga_copy_bubble">Copy bubble text</string>
+    <string name="offline_context_exceeded">The selected text is too long for this on-device model.</string>
+    <string name="news_pretranslate_service_unavailable">Android could not keep translation running. Open Hoshi and try again.</string>
+    <string name="ai_cloud_translation_key_missing">Add an API key for your selected model in Settings → Translation model.</string>
 </resources>

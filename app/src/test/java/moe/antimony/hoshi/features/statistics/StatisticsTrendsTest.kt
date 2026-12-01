@@ -62,6 +62,11 @@ class StatisticsTrendsTest {
 
     @Test
     fun axisTopsAreRoundNumbers() {
+        assertEquals(2.0, niceAxisMax(Double.NaN), 0.0)
+        assertEquals(2.0, niceAxisMax(Double.POSITIVE_INFINITY), 0.0)
+        assertEquals(Double.MAX_VALUE, niceAxisMax(Double.MAX_VALUE), 0.0)
+        assertEquals(Double.MIN_VALUE, niceAxisMax(Double.MIN_VALUE), 0.0)
+        assertEquals(5e-15, niceAxisMax(4.2e-15), 1e-28)
         assertEquals(2.0, niceAxisMax(0.0), 0.0)
         assertEquals(10.0, niceAxisMax(7.0), 0.0)
         assertEquals(50.0, niceAxisMax(42.0), 0.0)

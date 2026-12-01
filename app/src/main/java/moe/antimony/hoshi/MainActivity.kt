@@ -38,9 +38,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        pendingImportUri = intent.importUri()
-        pendingNewsUrl = intent.sharedNewsUrl()
-        pendingPodcasts = intent.getBooleanExtra(PodcastKeys.OPEN_EXTRA, false)
+        if (savedInstanceState == null) {
+            pendingImportUri = intent.importUri()
+            pendingNewsUrl = intent.sharedNewsUrl()
+            pendingPodcasts = intent.getBooleanExtra(PodcastKeys.OPEN_EXTRA, false)
+        } else {
+            pendingImportUri = savedInstanceState.getString("pendingImportUri")?.let(Uri::parse)
+            pendingNewsUrl = savedInstanceState.getString("pendingNewsUrl")
+            pendingPodcasts = savedInstanceState.getBoolean("pendingPodcasts")
+        }
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
@@ -103,6 +109,13 @@ class MainActivity : ComponentActivity() {
             return true
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("pendingImportUri", pendingImportUri?.toString())
+        outState.putString("pendingNewsUrl", pendingNewsUrl)
+        outState.putBoolean("pendingPodcasts", pendingPodcasts)
     }
 
     override fun onNewIntent(intent: Intent) {

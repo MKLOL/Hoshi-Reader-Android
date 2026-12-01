@@ -34,7 +34,7 @@ class OfflineInferenceInstrumentedTest {
         val modelFile = OfflineLlmManager.modelFile(context, model)
         assumeTrue(
             "Stage the real model at ${modelFile.absolutePath} to run this test.",
-            modelFile.exists() && modelFile.length() > 1_000_000_000L,
+            runBlocking { OfflineLlmManager.isDownloaded(context, model) },
         )
 
         // Realistic mokuro bubbles: multi-line (\n between OCR lines), casual, full-width

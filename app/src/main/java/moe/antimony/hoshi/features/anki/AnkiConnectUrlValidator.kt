@@ -13,7 +13,9 @@ object AnkiConnectUrlValidator {
             ?: throw AnkiConnectUrlException(InvalidUrlMessage)
         val scheme = uri.scheme?.lowercase()
         val host = uri.host?.lowercase()
-        if (scheme !in setOf("http", "https") || host.isNullOrBlank()) {
+        if (scheme !in setOf("http", "https") || host.isNullOrBlank() ||
+            uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null
+        ) {
             throw AnkiConnectUrlException(InvalidUrlMessage)
         }
         if (scheme == "http" && !host.isPrivateHttpHost()) {

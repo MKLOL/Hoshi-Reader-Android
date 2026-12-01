@@ -27,6 +27,20 @@ class UpdateDownloadCoordinatorTest {
         sha256 = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) },
     )
 
+    @Test fun archiveIdentityMustBeANewerSignedReleaseOfThisPackage() {
+        fun accepts(pkg: String = "hoshi", code: Long = 2, version: String = "2.0.0",
+                    signers: Set<String> = setOf("key"), history: Set<String> = emptySet()) =
+            isVerifiedUpgrade("hoshi", 1, setOf("key"), pkg, code, version, "2.0.0", signers, history)
+        assertTrue(accepts())
+        assertTrue(accepts(signers = setOf("rotated"), history = setOf("key", "rotated")))
+        assertFalse(accepts(pkg = "other"))
+        assertFalse(accepts(code = 1))
+        assertFalse(accepts(version = "1.0.0"))
+        assertFalse(accepts(signers = setOf("other")))
+        assertFalse(accepts(signers = emptySet()))
+        assertFalse(isHttpsUpdateUrl("http://github.com/owner/release.apk"))
+    }
+
     @Test fun pausedAndFailedTransfersReplaceHistoricalDownloadStartedMessage() = runBlocking {
         fixture().use { f ->
             val id = f.manager.enqueue(update)
@@ -71,7 +85,12 @@ class UpdateDownloadCoordinatorTest {
             val started = AboutUpdateCheckState.Result(UpdateCheckOutcome.DownloadStarted(update, id))
             assertEquals(UiText.Resource(R.string.about_update_downloaded_format, update.versionName), aboutUpdateStatus(started, completed))
             assertTrue(f.manager.statusFor(update) is UpdateDownloadStatus.Downloaded)
+            val verified = (f.manager.statusFor(update) as UpdateDownloadStatus.Downloaded).file
+            f.backend.targets.getValue(id).writeText("external file changed")
+            assertArrayEquals(bytes, verified.readBytes())
             f.backend.targets.getValue(id).delete()
+            assertEquals(UpdateDownloadRecordStatus.Downloaded, f.manager.refresh()?.status)
+            verified.delete()
             assertEquals(UpdateDownloadRecordStatus.Failed, f.manager.refresh()?.status)
             assertEquals(UpdateDownloadStatus.None, f.manager.statusFor(update))
         }
@@ -329,7 +348,7 @@ class UpdateDownloadCoordinatorTest {
         val scope = CoroutineScope(Dispatchers.IO + Job())
         val store = UpdateDownloadStore(PreferenceDataStoreFactory.create(scope = scope) { File(directory, "state.preferences_pb") })
         val backend = FakeBackend()
-        return Fixture(store, backend, UpdateDownloadCoordinator(store, backend, File(directory, "downloads")), scope)
+        return Fixture(store, backend, UpdateDownloadCoordinator(store, backend, File(directory, "downloads"), File(directory, "verified"), { _, _ -> true }) { "Storage unavailable" }, scope)
     }
 
     private class Fixture(val store: UpdateDownloadStore, val backend: FakeBackend, val manager: UpdateDownloadCoordinator, val scope: CoroutineScope) : AutoCloseable {

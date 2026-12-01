@@ -25,6 +25,26 @@ import java.util.zip.ZipOutputStream
 
 class HoshiBackupRepositoryTest {
     @Test
+    fun failedDictionaryRebuildRestoresTheOriginalDirectory() = runBlocking {
+        val files = Files.createTempDirectory("restore-dict-rollback").toFile()
+        try {
+            val dictionaries = files.resolve("Dictionaries").apply { mkdirs() }
+            dictionaries.resolve("original.txt").writeText("original")
+            var rebuilds = 0
+            val repository = HoshiBackupRepository(files, dictionariesRestored = {
+                if (++rebuilds == 1) error("Cannot read restored dictionary")
+            })
+            val failure = runCatching { repository.restoreDictionaries(zipBytes("new.txt" to byteArrayOf(1)).inputStream()) }
+            assertTrue(failure.isFailure)
+            assertEquals(2, rebuilds)
+            assertEquals("original", dictionaries.resolve("original.txt").readText())
+            assertFalse(dictionaries.resolve("new.txt").exists())
+        } finally {
+            files.deleteRecursively()
+        }
+    }
+
+    @Test
     fun cancellationWhileArchiveReadFinishesKeepsOriginalCollectionAndRemovesStaging() = runBlocking {
         for (folder in listOf("Books", "Dictionaries")) {
             val filesDir = Files.createTempDirectory("hoshi-cancelled-restore").toFile()

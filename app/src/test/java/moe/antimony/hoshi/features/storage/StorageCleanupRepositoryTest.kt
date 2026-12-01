@@ -12,6 +12,41 @@ class StorageCleanupRepositoryTest {
     val temporaryFolder = TemporaryFolder()
 
     @Test
+    fun cleanCannotUnlinkAFileClaimedSincePreviewEvenIfItsTimestampIsOld() {
+        val files = temporaryFolder.newFolder("claimed-files")
+        val cache = temporaryFolder.newFolder("claimed-cache")
+        val job = files.resolve("ImportTemp/job").apply { mkdirs() }
+        val file = job.resolve("part").apply { writeText("writing") }
+        val repository = StorageCleanupRepository(files, cache, now = { System.currentTimeMillis() + 3_600_000 })
+        val preview = repository.scan()
+        StorageCleanupWork.hold(job).use {
+            assertFalse(repository.scan().hasCleanableItems)
+            repository.clean(preview)
+            assertTrue(file.isFile)
+        }
+        repository.clean(preview)
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun freshWorkAndFilesAddedSincePreviewSurvive() {
+        val files = temporaryFolder.newFolder("active-files")
+        val cache = temporaryFolder.newFolder("active-cache")
+        val job = files.resolve("ImportTemp/job").apply { mkdirs() }
+        val staged = job.resolve("old").apply { writeText("old") }
+        val repository = StorageCleanupRepository(files, cache)
+        assertFalse(repository.scan().hasCleanableItems)
+        val past = System.currentTimeMillis() - 3_600_000
+        files.resolve("ImportTemp").walkBottomUp().forEach { it.setLastModified(past) }
+        val preview = repository.scan()
+        assertTrue(preview.hasCleanableItems)
+        val added = job.resolve("new").apply { writeText("keep") }
+        repository.clean(preview)
+        assertTrue(added.exists())
+        assertTrue(staged.exists())
+    }
+
+    @Test
     fun scanFindsPrivateRestoreImportCacheAndOrphanAudioResidues() {
         val filesDir = temporaryFolder.newFolder("files")
         val cacheDir = temporaryFolder.newFolder("cache")
@@ -47,7 +82,7 @@ class StorageCleanupRepositoryTest {
             file.writeBytes(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8))
         }
 
-        val report = StorageCleanupRepository(filesDir, cacheDir).scan()
+        val report = StorageCleanupRepository(filesDir, cacheDir, now = { System.currentTimeMillis() + 3_600_000 }).scan()
 
         assertEquals(
             listOf(
@@ -82,7 +117,7 @@ class StorageCleanupRepositoryTest {
             file.writeText("delete")
         }
 
-        val repository = StorageCleanupRepository(filesDir, cacheDir)
+        val repository = StorageCleanupRepository(filesDir, cacheDir, now = { System.currentTimeMillis() + 3_600_000 })
         val report = repository.scan()
         repository.clean(report)
 
@@ -97,7 +132,7 @@ class StorageCleanupRepositoryTest {
         val cacheDir = temporaryFolder.newFolder("empty-cache")
         filesDir.resolve("ImportTemp").mkdirs()
 
-        val report = StorageCleanupRepository(filesDir, cacheDir).scan()
+        val report = StorageCleanupRepository(filesDir, cacheDir, now = { System.currentTimeMillis() + 3_600_000 }).scan()
 
         assertTrue(report.hasCleanableItems)
         assertEquals(listOf(StorageCleanupCategoryId.EpubImportResidue), report.categories.map { it.id })
@@ -123,7 +158,7 @@ class StorageCleanupRepositoryTest {
             file.writeText("new")
         }
 
-        val repository = StorageCleanupRepository(filesDir, cacheDir)
+        val repository = StorageCleanupRepository(filesDir, cacheDir, now = { System.currentTimeMillis() + 3_600_000 })
         repository.clean(repository.scan())
 
         assertFalse(completedBackup.exists())
@@ -147,7 +182,7 @@ class StorageCleanupRepositoryTest {
             file.writeText("new")
         }
 
-        val repository = StorageCleanupRepository(filesDir, cacheDir)
+        val repository = StorageCleanupRepository(filesDir, cacheDir, now = { System.currentTimeMillis() + 3_600_000 })
         repository.clean(repository.scan())
 
         assertFalse(completedBackup.exists())
@@ -163,7 +198,7 @@ class StorageCleanupRepositoryTest {
         val newlyLinked = audio.resolve("selected.m4b").apply { writeText("keep") }
         val oldOrphan = audio.resolve("old.mp3").apply { writeText("delete") }
         val playback = book.resolve("sasayaki_playback.json").apply { writeText("{}") }
-        val repository = StorageCleanupRepository(filesDir, cacheDir)
+        val repository = StorageCleanupRepository(filesDir, cacheDir, now = { System.currentTimeMillis() + 3_600_000 })
         val preview = repository.scan()
 
         playback.writeText("""{"audioFileName":"selected.m4b"}""")
@@ -185,7 +220,7 @@ class StorageCleanupRepositoryTest {
             writeText("keep")
         }
         val playback = book.resolve("sasayaki_playback.json").apply { writeText("{}") }
-        val repository = StorageCleanupRepository(filesDir, cacheDir)
+        val repository = StorageCleanupRepository(filesDir, cacheDir, now = { System.currentTimeMillis() + 3_600_000 })
         val preview = repository.scan()
 
         playback.writeText("""{"audioFileName":"book.m4b"""")
@@ -208,7 +243,7 @@ class StorageCleanupRepositoryTest {
             parentFile!!.mkdirs()
             writeText("only remaining dictionary")
         }
-        val repository = StorageCleanupRepository(filesDir, cacheDir)
+        val repository = StorageCleanupRepository(filesDir, cacheDir, now = { System.currentTimeMillis() + 3_600_000 })
         val preview = repository.scan()
         assertEquals(2, preview.totalItemCount)
 

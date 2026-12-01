@@ -2,9 +2,15 @@ package moe.antimony.hoshi.importing
 
 import android.content.Context
 
+internal class ArchiveLimitException : IllegalArgumentException()
+internal class RestoreWhileReadingException : IllegalStateException()
+
+internal val Throwable.importMessageResource: Int? get() = when (this) {
+    is UnsupportedImportFileTypeException -> messageRes
+    is ArchiveLimitException -> moe.antimony.hoshi.R.string.import_archive_limit
+    is RestoreWhileReadingException -> moe.antimony.hoshi.R.string.backup_close_reader_first
+    else -> null
+}
+
 fun Throwable.localizedImportMessage(context: Context, fallback: String): String =
-    if (this is UnsupportedImportFileTypeException) {
-        context.getString(messageRes)
-    } else {
-        localizedMessage ?: fallback
-    }
+    importMessageResource?.let { context.getString(it) } ?: localizedMessage ?: fallback

@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.news
 
+import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -140,8 +141,26 @@ internal class NewsRepository(
             val extracted = extractor.extractArticle(source, article.url)
             // Japanese text is read vertically as often as not; full-width digits stay upright there.
             val japanese = source.language.startsWith("ja")
-            val body = withContext(Dispatchers.Default) {
-                NewsArticleXhtml.sanitize(extracted.xhtml, fullWidthDigits = japanese)
+            val body = withContext(ioDispatcher) {
+                val images = mutableMapOf<String, String?>()
+                var remaining = 6 * 1024 * 1024
+                NewsArticleXhtml.sanitize(extracted.xhtml, fullWidthDigits = japanese) { url ->
+                    ensureActive()
+                    if (url !in images && images.size < 8 && remaining > 0) {
+                        val bytes = try {
+                            http.getBytesBlocking(url, minOf(remaining, 2 * 1024 * 1024))
+                        } catch (_: java.io.IOException) {
+                            null
+                        }
+                        images[url] = bytes?.let { data ->
+                            remaining -= data.size
+                            NewsArticleEpubWriter.imageMediaType(data)?.let { mime ->
+                                "data:$mime;base64," + java.util.Base64.getEncoder().encodeToString(data)
+                            }
+                        }
+                    }
+                    images[url]
+                }
                     ?: NewsArticleXhtml.paragraphsFromText(extracted.text, fullWidthDigits = japanese)
             }
             val cover = (extracted.imageUrl ?: article.imageUrl)?.let { url ->
@@ -151,10 +170,12 @@ internal class NewsRepository(
             // The visible headline keeps the page's furigana; the plain title stays in metadata.
             val titleXhtml = extracted.titleXhtml?.let { NewsArticleXhtml.sanitizeTitle(it, fullWidthDigits = japanese) }
                 ?: if (japanese) NewsArticleXhtml.fullWidthDigits(NewsArticleXhtml.escape(title)) else null
-            val tempRoot = withContext(ioDispatcher) {
-                File(filesDir, "ImportTemp/${UUID.randomUUID()}").canonicalFile.also { root ->
+            val tempRoot = File(filesDir, "ImportTemp/${UUID.randomUUID()}")
+            val cleanupLease = moe.antimony.hoshi.features.storage.StorageCleanupWork.hold(tempRoot)
+            val bookId = try {
+                withContext(ioDispatcher) {
                     NewsArticleEpubWriter.write(
-                        root,
+                        tempRoot,
                         NewsArticleEpubWriter.Input(
                             title = title,
                             bodyXhtml = body,
@@ -167,11 +188,11 @@ internal class NewsRepository(
                         ),
                     )
                 }
+                bookshelf.importExtractedEpubDirectory(tempRoot, folderName = articleFolderName(title, article.url))
+            } finally {
+                withContext(kotlinx.coroutines.NonCancellable + ioDispatcher) { tempRoot.deleteRecursively() }
+                cleanupLease.close()
             }
-            val bookId = bookshelf.importExtractedEpubDirectory(
-                tempRoot,
-                folderName = articleFolderName(title, article.url),
-            )
             runCatching { ensureOnNewsShelf(bookId) }
             val saved = SavedNewsArticle(
                 articleId = article.id,

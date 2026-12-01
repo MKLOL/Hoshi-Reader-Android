@@ -92,6 +92,7 @@ internal fun ChapterWebView(
     fontManager: ReaderFontManager,
     systemDark: Boolean,
     modifier: Modifier = Modifier,
+    onRendererLost: () -> Unit = {},
 ) {
     val currentOnTextSelected = rememberUpdatedState(onTextSelected)
     val currentOnSaveBookmark = rememberUpdatedState(onSaveBookmark)
@@ -153,7 +154,9 @@ internal fun ChapterWebView(
         readerSetupReloadKey = readerSetupReloadKey,
         webViewViewportSize = webViewViewportSize,
     )
+    val popupHostScript = readerPopupResourceHandler.popupHostScript
     val readerSetupScript = remember(
+        popupHostScript,
         chapter,
         chapterPosition.progress,
         chapterFragment,
@@ -170,6 +173,7 @@ internal fun ChapterWebView(
         loadKey,
     ) {
         readerSetupScript(
+            popupHostScript = popupHostScript,
             initialProgress = chapterPosition.progress,
             initialFragment = chapterFragment,
             settings = readerSettings,
@@ -360,97 +364,112 @@ internal fun ChapterWebView(
     // Plain object, not Compose state: the update block runs during layout, and a snapshot write
     // from there would invalidate the very pass that made it.
     val listenerWiring = remember { ReaderWebViewListenerWiring() }
-    AndroidView(
-        modifier = modifier
-            .onSizeChanged(onReaderViewportSizeChanged)
-            .background(Color(readerSettings.backgroundColor(systemDark))),
-        onRelease = { webView ->
-            // Runs the pending save rather than dropping it (the reader flushes on dispose too,
-            // and whichever runs first wins), then leaves nothing behind in the process-wide map.
-            webView.flushPendingProgressSave()
-            webView.setOnScrollChangeListener(null)
-            webView.setOnTouchListener(null)
-            listenerWiring.reset()
-        },
-        factory = { context ->
-            HoshiReaderWebView(context).apply {
-                applyHoshiWebViewSecurityDefaults()
-                isVerticalScrollBarEnabled = false
-                isHorizontalScrollBarEnabled = false
-                this.onHighlightCreated = { color, id, creation ->
-                    currentOnHighlightCreated.value(color, id, creation)
+    var rendererGeneration by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val rendererLost: (WebView) -> Unit = { view ->
+        if (readerWebView === view) {
+            view.cancelPendingProgressSave()
+            readerWebView = null
+            readerPageReadyKey = null
+            onRendererLost()
+            rendererGeneration++
+        }
+    }
+    androidx.compose.runtime.key(rendererGeneration) {
+        AndroidView(
+            modifier = modifier
+                .onSizeChanged(onReaderViewportSizeChanged)
+                .background(Color(readerSettings.backgroundColor(systemDark))),
+            onRelease = { webView ->
+                // Runs the pending save rather than dropping it (the reader flushes on dispose too,
+                // and whichever runs first wins), then leaves nothing behind in the process-wide map.
+                webView.flushPendingProgressSave()
+                webView.setOnScrollChangeListener(null)
+                webView.setOnTouchListener(null)
+                listenerWiring.reset()
+                webView.destroy()
+            },
+            factory = { context ->
+                HoshiReaderWebView(context).apply {
+                    applyHoshiWebViewSecurityDefaults()
+                    isVerticalScrollBarEnabled = false
+                    isHorizontalScrollBarEnabled = false
+                    this.onHighlightCreated = { color, id, creation ->
+                        currentOnHighlightCreated.value(color, id, creation)
+                    }
+                    hideForReaderRestore()
+                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                    addJavascriptInterface(
+                        ReaderSelectionBridge(this) { selection, selectionRects ->
+                            currentOnTextSelected.value(selection, selectionRects)
+                        },
+                        "HoshiTextSelection",
+                    )
+                    addJavascriptInterface(
+                        ReaderRestoreBridge(this) { restoredWebView, restoreToken ->
+                            currentOnFragmentRestored.value(restoredWebView, restoreToken)
+                        },
+                        "HoshiReaderRestore",
+                    )
+                    addJavascriptInterface(
+                        ReaderImageTapBridge(this) { sourceUrl ->
+                            currentOnImageTapped.value(sourceUrl)
+                        },
+                        "HoshiReaderImage",
+                    )
+                    addJavascriptInterface(
+                        ReaderSentenceTranslationBridge(this) { id -> currentOnSentenceTranslation.value(id) },
+                        "HoshiSentenceTranslation",
+                    )
+                    if (readerIframePopupSupported) {
+                        ReaderLookupPopupWebBridge.install(this, readerPopupBridgeHolder)
+                    }
+                    webViewClient = EpubWebViewClient(
+                        book = book,
+                        fontManager = fontManager,
+                        onInternalLink = onInternalLink,
+                        popupResourceHandler = { currentReaderPopupResourceHandler.value },
+                        onRendererLost = rendererLost,
+                    ) { view ->
+                        view.evaluateJavascript(readerSetupScript) {
+                            readerPageReadyKey = loadKey
+                        }
+                    }
+                    readerWebView = this
+                    onWebViewReady(this)
                 }
-                hideForReaderRestore()
-                setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                addJavascriptInterface(
-                    ReaderSelectionBridge(this) { selection, selectionRects ->
-                        currentOnTextSelected.value(selection, selectionRects)
-                    },
-                    "HoshiTextSelection",
-                )
-                addJavascriptInterface(
-                    ReaderRestoreBridge(this) { restoredWebView, restoreToken ->
-                        currentOnFragmentRestored.value(restoredWebView, restoreToken)
-                    },
-                    "HoshiReaderRestore",
-                )
-                addJavascriptInterface(
-                    ReaderImageTapBridge(this) { sourceUrl ->
-                        currentOnImageTapped.value(sourceUrl)
-                    },
-                    "HoshiReaderImage",
-                )
-                addJavascriptInterface(
-                    ReaderSentenceTranslationBridge(this) { id -> currentOnSentenceTranslation.value(id) },
-                    "HoshiSentenceTranslation",
-                )
-                if (readerIframePopupSupported) {
-                    ReaderLookupPopupWebBridge.install(this, readerPopupBridgeHolder)
-                }
-                webViewClient = EpubWebViewClient(
-                    book = book,
-                    fontManager = fontManager,
-                    onInternalLink = onInternalLink,
-                    popupResourceHandler = { currentReaderPopupResourceHandler.value },
-                ) { view ->
-                    view.evaluateJavascript(readerSetupScript) {
-                        readerPageReadyKey = loadKey
+            },
+            update = { webView ->
+                if (listenerWiring.needsWiring(webView, readerSettings.continuousMode)) {
+                    if (readerSettings.continuousMode) {
+                        webView.setOnTouchListener(continuousScrollTouchListener)
+                        webView.setOnScrollChangeListener(continuousScrollListener)
+                    } else {
+                        webView.cancelPendingProgressSave()
+                        webView.setOnScrollChangeListener(null)
+                        webView.setOnTouchListener(swipePageTouchListener)
                     }
                 }
-                readerWebView = this
-                onWebViewReady(this)
-            }
-        },
-        update = { webView ->
-            if (listenerWiring.needsWiring(webView, readerSettings.continuousMode)) {
-                if (readerSettings.continuousMode) {
-                    webView.setOnTouchListener(continuousScrollTouchListener)
-                    webView.setOnScrollChangeListener(continuousScrollListener)
-                } else {
-                    webView.cancelPendingProgressSave()
-                    webView.setOnScrollChangeListener(null)
-                    webView.setOnTouchListener(swipePageTouchListener)
-                }
-            }
-            if (!readerWebViewReadyToLoad(webViewViewportSize)) return@AndroidView
-            if (webView.tag != loadKey) {
-                webView.tag = loadKey
-                webView.hideForReaderRestore()
-                currentOnRestoreStarted.value()
-                webView.webViewClient = EpubWebViewClient(
-                    book = book,
-                    fontManager = fontManager,
-                    onInternalLink = onInternalLink,
-                    popupResourceHandler = { currentReaderPopupResourceHandler.value },
-                ) { view ->
-                    view.evaluateJavascript(readerSetupScript) {
-                        readerPageReadyKey = loadKey
+                if (!readerWebViewReadyToLoad(webViewViewportSize)) return@AndroidView
+                if (webView.tag != loadKey) {
+                    webView.tag = loadKey
+                    webView.hideForReaderRestore()
+                    currentOnRestoreStarted.value()
+                    webView.webViewClient = EpubWebViewClient(
+                        book = book,
+                        fontManager = fontManager,
+                        onInternalLink = onInternalLink,
+                        popupResourceHandler = { currentReaderPopupResourceHandler.value },
+                        onRendererLost = rendererLost,
+                    ) { view ->
+                        view.evaluateJavascript(readerSetupScript) {
+                            readerPageReadyKey = loadKey
+                        }
                     }
+                    webView.loadUrl(baseUrl)
                 }
-                webView.loadUrl(baseUrl)
-            }
-        },
-    )
+            },
+        )
+    }
 }
 
 internal fun readerWebViewReadyToLoad(webViewViewportSize: IntSize): Boolean =
@@ -733,6 +752,7 @@ private class EpubWebViewClient(
     private val fontManager: ReaderFontManager,
     private val onInternalLink: (ReaderInternalLinkTarget) -> Unit,
     private val popupResourceHandler: () -> ReaderLookupPopupResourceHandler?,
+    private val onRendererLost: (WebView) -> Unit,
     private val onReaderPageFinished: (WebView) -> Unit,
 ) : WebViewClient() {
     private val resourceBridge = ReaderWebResourceBridge(book, fontManager)
@@ -754,18 +774,23 @@ private class EpubWebViewClient(
     }
 
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-        val uri = request.url ?: return null
+        val uri = request.url
+        if (uri.scheme != "https" || uri.encodedAuthority != "hoshi.local") {
+            return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), null)
+        }
         return popupResourceHandler()?.handle(uri)
             ?: resourceBridge.resourceForUrl(uri.toString())?.toWebResourceResponse()
+            ?: WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), null)
     }
 
     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-        view.destroy()
+        onRendererLost(view)
         return true
     }
 }
 
 private fun readerSetupScript(
+    popupHostScript: String,
     initialProgress: Double,
     initialFragment: String?,
     settings: ReaderSettings,
@@ -817,12 +842,7 @@ private fun readerSetupScript(
           window.scanNonJapaneseText = $scanNonJapaneseText;
           $selectionScript
           $translationScript
-          if (!document.getElementById('hoshi-reader-popup-host-script')) {
-            var popupHostScript = document.createElement('script');
-            popupHostScript.id = 'hoshi-reader-popup-host-script';
-            popupHostScript.src = 'https://hoshi.local/popup/reader-popup-host.js';
-            document.head.appendChild(popupHostScript);
-          }
+          $popupHostScript
           $paginationScript
           $translationInvocation
         })();

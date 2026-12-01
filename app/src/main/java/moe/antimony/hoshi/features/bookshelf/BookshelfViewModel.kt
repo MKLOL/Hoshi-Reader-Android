@@ -19,7 +19,7 @@ import moe.antimony.hoshi.epub.bookContentType
 import moe.antimony.hoshi.features.sync.StatisticsSyncMode
 import moe.antimony.hoshi.features.sync.SyncDirection
 import moe.antimony.hoshi.features.sync.SyncResult
-import moe.antimony.hoshi.importing.UnsupportedImportFileTypeException
+import moe.antimony.hoshi.importing.importMessageResource
 import moe.antimony.hoshi.ui.UiText
 
 internal data class BookImportItem(
@@ -37,6 +37,7 @@ internal class BookshelfViewModel(
     private val repository: BookshelfRepository,
     coroutineScope: CoroutineScope? = null,
     private val importGate: PendingImportGate<String> = PendingImportGate(),
+    private val ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
     private val ownedScope = if (coroutineScope == null) {
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -70,15 +71,18 @@ internal class BookshelfViewModel(
             _uiState.update { it.copy(errorMessage = null) }
             try {
                 val bookId = repository.openBook(entry)
+                val contentType = kotlinx.coroutines.withContext(ioDispatcher) { bookContentType(entry.root) }
                 _uiState.update {
                     it.copy(
                         openReaderRequest = OpenReaderRequest(
                             bookId = bookId,
-                            contentType = bookContentType(entry.root),
+                            contentType = contentType,
                         ),
                     )
                 }
-            } catch (error: Throwable) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
                 _uiState.update {
                     it.copy(
                         errorMessage = error.localizedMessage?.let(UiText::Literal)
@@ -213,7 +217,9 @@ internal class BookshelfViewModel(
                     return@launch
                 }
                 importBooksBatch(imports, importKey)
-            } catch (error: Throwable) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
                 _uiState.update {
                     it.copy(
                         errorMessage = error.importErrorMessage(
@@ -514,7 +520,9 @@ internal class BookshelfViewModel(
             }
             try {
                 block()
-            } catch (error: Throwable) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
                 _uiState.update {
                     it.copy(
                         errorMessage = error.importErrorMessage(errorPrefix),
@@ -533,11 +541,7 @@ internal class BookshelfViewModel(
 }
 
 private fun Throwable.importErrorMessage(fallback: UiText): UiText =
-    if (this is UnsupportedImportFileTypeException) {
-        UiText.Resource(messageRes)
-    } else {
-        localizedMessage?.let(UiText::Literal) ?: fallback
-    }
+    importMessageResource?.let { UiText.Resource(it) } ?: localizedMessage?.let(UiText::Literal) ?: fallback
 
 private fun PendingBookImport.failureDisplayName(): String =
     displayName?.takeIf { it.isNotBlank() }

@@ -32,7 +32,7 @@ class AndroidSasayakiMediaSessionHandle(
         context = context,
         player = player,
         title = title,
-        artwork = SasayakiMediaSession.loadCoverArt(artworkFile),
+        artworkFile = artworkFile,
         onPlay = onPlay,
         onPause = onPause,
         onSkipToPrevious = onSkipToPrevious,
@@ -50,12 +50,7 @@ class AndroidSasayakiMediaSessionHandle(
         durationMs: Long,
         rate: Float,
     ) {
-        session.update(
-            isPlaying = isPlaying,
-            currentTimeMs = currentTimeMs,
-            durationMs = durationMs,
-            rate = rate,
-        )
+        // Media3 observes the session player and updates its playback notification directly.
     }
 
     override fun release() {

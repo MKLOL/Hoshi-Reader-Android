@@ -90,7 +90,7 @@ internal class DictionaryStorageDataSource(
 
     fun saveConfig(config: DictionaryConfig) {
         dictionariesDir.mkdirs()
-        configFile.writeText(json.encodeToString(config))
+        moe.antimony.hoshi.storage.writeSidecarAtomically(configFile, json.encodeToString(config))
     }
 
     fun deleteDictionary(type: DictionaryType, fileName: String) {

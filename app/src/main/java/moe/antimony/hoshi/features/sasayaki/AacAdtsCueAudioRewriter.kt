@@ -1,10 +1,10 @@
 package moe.antimony.hoshi.features.sasayaki
 
-import java.io.ByteArrayOutputStream
 import java.io.File
 
 internal object AacAdtsCueAudioRewriter {
     fun rewrite(input: File, output: File): Boolean = runCatching {
+        if (input.length() !in 1L..(32L * 1024 * 1024)) return@runCatching false
         val bytes = input.readBytes()
         val moov = boxes(bytes, 0, bytes.size).firstOrNull { it.type == "moov" }
             ?: return@runCatching false
@@ -17,14 +17,15 @@ internal object AacAdtsCueAudioRewriter {
             return@runCatching false
         }
 
-        ByteArrayOutputStream(bytes.size).use { out ->
+        output.parentFile?.mkdirs()
+        output.outputStream().buffered().use { out ->
             var sampleIndex = 0
             chunkOffsets.forEachIndexed { chunkIndex, chunkOffset ->
                 var sampleOffset = chunkOffset
                 repeat(chunkSamples[chunkIndex]) {
                     if (sampleIndex >= sampleSizes.size) return@runCatching false
                     val sampleSize = sampleSizes[sampleIndex++]
-                    if (sampleSize <= 0 || sampleOffset < 0 || sampleOffset + sampleSize > bytes.size) {
+                    if (sampleSize !in 1..(8191 - AdtsHeaderSize) || sampleOffset !in 0..(bytes.size - sampleSize)) {
                         return@runCatching false
                     }
                     out.write(adtsHeader(config, sampleSize + AdtsHeaderSize))
@@ -33,8 +34,6 @@ internal object AacAdtsCueAudioRewriter {
                 }
             }
             if (sampleIndex != sampleSizes.size) return@runCatching false
-            output.parentFile?.mkdirs()
-            output.writeBytes(out.toByteArray())
         }
         output.isFile && output.length() > 0L
     }.getOrDefault(false)
@@ -62,33 +61,37 @@ internal object AacAdtsCueAudioRewriter {
         return aacConfig(asc)
     }
 
-    private fun findAudioSpecificConfig(bytes: ByteArray, start: Int, end: Int): ByteArray? {
-        var pos = start
-        while (pos < end - 2) {
-            if (bytes[pos].toInt() and 0xff == AudioSpecificConfigTag) {
-                val length = descriptorLength(bytes, pos + 1, end) ?: run {
-                    pos++
-                    continue
-                }
-                val payloadStart = length.first
-                val payloadLength = length.second
-                if (payloadLength >= 2 && payloadStart + payloadLength <= end) {
-                    return bytes.copyOfRange(payloadStart, payloadStart + payloadLength)
-                }
-            }
-            pos++
+    internal fun findAudioSpecificConfig(bytes: ByteArray, start: Int, end: Int): ByteArray? {
+        fun descriptor(offset: Int, limit: Int, tag: Int): IntRange? {
+            if (offset >= limit || bytes[offset].toInt() and 0xff != tag) return null
+            val (first, length) = descriptorLength(bytes, offset + 1, limit) ?: return null
+            if (length > limit - first) return null
+            return first until first + length
         }
-        return null
+        val es = descriptor(start, end, 0x03) ?: return null
+        if (es.count() < 3) return null
+        val flags = bytes[es.first + 2].toInt() and 0xff
+        var offset = es.first + 3
+        if (flags and 0x80 != 0) offset += 2
+        if (flags and 0x40 != 0) {
+            if (offset !in es) return null
+            offset += 1 + (bytes[offset].toInt() and 0xff)
+        }
+        if (flags and 0x20 != 0) offset += 2
+        val decoder = descriptor(offset, es.last + 1, 0x04) ?: return null
+        val config = descriptor(decoder.first + 13, decoder.last + 1, AudioSpecificConfigTag) ?: return null
+        if (config.count() < 2) return null
+        return bytes.copyOfRange(config.first, config.first + 2)
     }
 
     private fun readSampleSizes(bytes: ByteArray, stbl: Box): IntArray {
         val stsz = child(bytes, stbl, "stsz") ?: return IntArray(0)
         val sampleSize = uint32(bytes, stsz.contentStart + FullBoxHeaderSize).toInt()
         val sampleCount = uint32(bytes, stsz.contentStart + FullBoxHeaderSize + IntSize).toInt()
-        if (sampleCount <= 0) return IntArray(0)
+        if (sampleCount !in 1..bytes.size) return IntArray(0)
         if (sampleSize > 0) return IntArray(sampleCount) { sampleSize }
         val start = stsz.contentStart + FullBoxHeaderSize + IntSize + IntSize
-        if (start + sampleCount * IntSize > stsz.end) return IntArray(0)
+        if (start + sampleCount.toLong() * IntSize > stsz.end) return IntArray(0)
         return IntArray(sampleCount) { index -> uint32(bytes, start + index * IntSize).toInt() }
     }
 
@@ -96,13 +99,13 @@ internal object AacAdtsCueAudioRewriter {
         child(bytes, stbl, "stco")?.let { stco ->
             val count = uint32(bytes, stco.contentStart + FullBoxHeaderSize).toInt()
             val start = stco.contentStart + FullBoxHeaderSize + IntSize
-            if (count <= 0 || start + count * IntSize > stco.end) return IntArray(0)
+            if (count <= 0 || start + count.toLong() * IntSize > stco.end) return IntArray(0)
             return IntArray(count) { index -> uint32(bytes, start + index * IntSize).toInt() }
         }
         child(bytes, stbl, "co64")?.let { co64 ->
             val count = uint32(bytes, co64.contentStart + FullBoxHeaderSize).toInt()
             val start = co64.contentStart + FullBoxHeaderSize + IntSize
-            if (count <= 0 || start + count * LongSize > co64.end) return IntArray(0)
+            if (count <= 0 || start + count.toLong() * LongSize > co64.end) return IntArray(0)
             return IntArray(count) { index -> uint64(bytes, start + index * LongSize).toInt() }
         }
         return IntArray(0)
@@ -112,7 +115,7 @@ internal object AacAdtsCueAudioRewriter {
         val stsc = child(bytes, stbl, "stsc") ?: return IntArray(0)
         val entryCount = uint32(bytes, stsc.contentStart + FullBoxHeaderSize).toInt()
         val start = stsc.contentStart + FullBoxHeaderSize + IntSize
-        if (entryCount <= 0 || start + entryCount * StscEntrySize > stsc.end) return IntArray(0)
+        if (entryCount <= 0 || start + entryCount.toLong() * StscEntrySize > stsc.end) return IntArray(0)
         val entries = List(entryCount) { index ->
             val offset = start + index * StscEntrySize
             StscEntry(
@@ -134,7 +137,7 @@ internal object AacAdtsCueAudioRewriter {
         val objectType = bits.substring(0, 5).toInt(2)
         val sampleRateIndex = bits.substring(5, 9).toInt(2)
         val channelConfig = bits.substring(9, 13).toInt(2)
-        if (objectType <= 0 || sampleRateIndex == 15 || channelConfig <= 0) return null
+        if (objectType !in 1..4 || sampleRateIndex !in 0..12 || channelConfig !in 1..7) return null
         return AacConfig(profile = objectType - 1, sampleRateIndex = sampleRateIndex, channelConfig = channelConfig)
     }
 

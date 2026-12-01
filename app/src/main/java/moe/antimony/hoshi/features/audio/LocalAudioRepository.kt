@@ -43,7 +43,7 @@ class LocalAudioRepository(private val filesDir: File) {
     val dbFile: File
         get() = privateDbFile
 
-    fun deleteDatabase() {
+    fun deleteDatabase() = synchronized(sourceConfigCache) {
         privateDbFile.delete()
         sourceConfigFile.delete()
         sourceConfigCache.clear()
@@ -52,13 +52,12 @@ class LocalAudioRepository(private val filesDir: File) {
     fun databaseSizeBytes(): Long? =
         dbFile.takeIf { it.isFile }?.length()
 
-    fun canOpenDatabase(): Boolean =
-        withReadOnlyDatabase { db ->
-            db.rawQuery("SELECT name FROM sqlite_master LIMIT 1", null).use { cursor ->
-                cursor.moveToFirst()
-                true
-            }
-        } == true
+    fun canOpenDatabase(): Boolean = withReadOnlyDatabase { db -> validateSchema(db); true } == true
+
+    private fun validateSchema(db: SQLiteDatabase) {
+        db.rawQuery("SELECT source, expression, reading, file FROM entries LIMIT 0", null).use { it.count }
+        db.rawQuery("SELECT source, file, data FROM android LIMIT 0", null).use { it.count }
+    }
 
     fun importDatabase(contentResolver: ContentResolver, uri: Uri, onProgress: (LocalAudioImportProgress) -> Unit = {}): Long {
         contentResolver.validateImportFile(uri, ImportFileType.LocalAudioDatabase)
@@ -138,6 +137,7 @@ class LocalAudioRepository(private val filesDir: File) {
                 null,
             ).use { cursor ->
                 while (cursor.moveToNext()) {
+                    if (cursor.isNull(0) || cursor.isNull(1) || cursor.isNull(3)) continue
                     rows += LocalAudioEntry(
                         source = cursor.getString(0),
                         expression = cursor.getString(1),
@@ -166,7 +166,7 @@ class LocalAudioRepository(private val filesDir: File) {
                 null,
             ).use { cursor ->
                 while (cursor.moveToNext()) {
-                    rows += cursor.getString(0)
+                    if (!cursor.isNull(0)) rows += cursor.getString(0)
                 }
             }
             rows
@@ -192,7 +192,7 @@ class LocalAudioRepository(private val filesDir: File) {
     }
 
     private inline fun <T> withReadOnlyDatabase(block: (SQLiteDatabase) -> T): T? {
-        return runCatching {
+        return synchronized(sourceConfigCache) { runCatching {
             if (!dbFile.isFile) return null
             SQLiteDatabase.openDatabase(
                 dbFile.absolutePath,
@@ -201,7 +201,7 @@ class LocalAudioRepository(private val filesDir: File) {
             ).use(block)
         }.onFailure { error ->
             Log.w("HoshiLocalAudio", "Unable to open local audio database.", error)
-        }.getOrNull()
+        }.getOrNull() }
     }
 
     private fun readSourceConfig(): LocalAudioSourceConfig? =
@@ -223,10 +223,13 @@ class LocalAudioRepository(private val filesDir: File) {
         input: InputStream,
         expectedSizeBytes: Long?,
         onProgress: (LocalAudioImportProgress) -> Unit = {},
+        validate: (File) -> Unit = { file ->
+            SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use(::validateSchema)
+        },
     ): Long {
         privateDbFile.parentFile?.mkdirs()
-        val tempFile = File(privateDbFile.parentFile, "${privateDbFile.name}.tmp")
-        tempFile.delete()
+        val tempFile = File.createTempFile("audio-", ".tmp", privateDbFile.parentFile)
+        val cleanupLease = moe.antimony.hoshi.features.storage.StorageCleanupWork.hold(tempFile)
         var copied = 0L
         val buffer = ByteArray(DatabaseCopyBufferSizeBytes)
         try {
@@ -245,11 +248,12 @@ class LocalAudioRepository(private val filesDir: File) {
             if (expectedSizeBytes != null && copied != expectedSizeBytes) {
                 error("Incomplete audio database copy: copied $copied of $expectedSizeBytes bytes.")
             }
-            moveReplacing(tempFile, privateDbFile)
+            validate(tempFile)
+            synchronized(sourceConfigCache) { moveReplacing(tempFile, privateDbFile) }
             return copied
-        } catch (error: Throwable) {
+        } finally {
             tempFile.delete()
-            throw error
+            cleanupLease.close()
         }
     }
 

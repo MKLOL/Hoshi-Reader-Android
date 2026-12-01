@@ -15,7 +15,7 @@ class LlmModelCatalogTest {
     @Test
     fun gemmaDownloadUrlMatchesHuggingFaceFormat() {
         assertEquals(
-            "https://huggingface.co/webbigdata/gemma-2-2b-jpn-it-translate-gguf/resolve/main/" +
+            "https://huggingface.co/webbigdata/gemma-2-2b-jpn-it-translate-gguf/resolve/e9c0c0452c774b1528768ffe0980968f116196dc/" +
                 "gemma-2-2b-jpn-it-translate-Q8_0.gguf?download=true",
             LlmModelCatalog.GEMMA_TRANSLATE_Q8.downloadUrl,
         )
@@ -24,8 +24,21 @@ class LlmModelCatalogTest {
     @Test
     fun byIdRoundTripsEveryModel() {
         for (model in LlmModelCatalog.ALL) {
+            assertTrue(model.revision.matches(Regex("[0-9a-f]{40}")))
+            assertTrue(model.sha256.matches(Regex("[0-9a-f]{64}")))
+            assertTrue(model.sizeBytes > 0)
             assertEquals(model, LlmModelCatalog.byId(model.id))
         }
+    }
+
+    @Test
+    fun resumeRequiresTheWholePinnedSuffixAtTheRequestedOffset() {
+        assertTrue(matchesModelResponse(100, 40, true, 60, "bytes 40-99/100"))
+        assertTrue(matchesModelResponse(100, 40, true, -1, "bytes 40-99/100"))
+        assertTrue(!matchesModelResponse(100, 40, true, 60, "bytes 0-59/100"))
+        assertTrue(!matchesModelResponse(100, 40, true, 50, "bytes 40-89/100"))
+        assertTrue(!matchesModelResponse(100, 40, true, 60, null))
+        assertTrue(!matchesModelResponse(100, 0, false, 99, null))
     }
 
     @Test

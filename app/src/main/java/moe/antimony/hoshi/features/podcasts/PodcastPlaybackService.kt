@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.podcasts
 
+import kotlinx.coroutines.Job
 import android.app.PendingIntent
 import android.content.Intent
 import androidx.media3.common.AudioAttributes
@@ -22,6 +23,7 @@ import moe.antimony.hoshi.MainActivity
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PodcastPlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
+    private var positionUpdates: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val positions by lazy { getSharedPreferences(PodcastKeys.POSITIONS_PREFS, MODE_PRIVATE) }
     private val repository by lazy { PodcastRepository.getInstance(this) }
@@ -33,7 +35,13 @@ class PodcastPlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true).setWakeMode(C.WAKE_MODE_LOCAL).build()
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) { savePosition() }
-            override fun onIsPlayingChanged(isPlaying: Boolean) { savePosition() }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                positionUpdates?.cancel()
+                savePosition()
+                if (isPlaying) positionUpdates = scope.launch {
+                    while (true) { delay(5_000); savePosition() }
+                }
+            }
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                 // A seek within the lesson must remember where it landed, not where it left.
                 if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) savePosition()
@@ -67,7 +75,6 @@ class PodcastPlaybackService : MediaSessionService() {
                 }
             }
         }
-        scope.launch { while (true) { delay(5_000); savePosition() } }
     }
 
     private fun savePosition() {

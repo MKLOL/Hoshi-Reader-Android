@@ -23,6 +23,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.TextButton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -66,21 +70,24 @@ internal fun PodcastsView(modifier: Modifier = Modifier, onOpenTranscript: (Stri
     var controller by remember { mutableStateOf<MediaController?>(null) }
     var playingTitle by remember { mutableStateOf("") }
     var playerError by remember { mutableStateOf<String?>(null) }
+    val playbackScope = rememberCoroutineScope()
     val fileMissingReason = stringResource(R.string.podcasts_reason_file_missing)
     DisposableEffect(available) {
+        var disposed = false
         val future = if (available) MediaController.Builder(context, SessionToken(context, ComponentName(context, PodcastPlaybackService::class.java))).buildAsync() else null
         val listener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { playingTitle = mediaItem?.mediaMetadata?.title?.toString().orEmpty() }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) { playerError = error.errorCodeName }
         }
         future?.addListener({
-            if (!future.isCancelled) runCatching { future.get() }.onSuccess {
+            if (!disposed && !future.isCancelled) runCatching { future.get() }.onSuccess {
                 controller = it
                 it.addListener(listener)
                 playingTitle = it.currentMediaItem?.mediaMetadata?.title?.toString().orEmpty()
             }.onFailure { playerError = (it.cause ?: it).javaClass.simpleName }
         }, ContextCompat.getMainExecutor(context))
         onDispose {
+            disposed = true
             controller?.removeListener(listener)
             controller = null
             future?.let(MediaController::releaseFuture)
@@ -234,23 +241,30 @@ internal fun PodcastsView(modifier: Modifier = Modifier, onOpenTranscript: (Stri
                     }
                     when {
                         episode.id in state.downloaded -> Button(enabled = controller != null, onClick = {
-                            val account = podcastAccount(repository.credentials)
-                            val id = "$account:${episode.id}"
-                            if (!repository.files.audio(account, episode.id).isFile) {
-                                // The file went away since the last refresh: say so instead of playing nothing.
-                                playerError = fileMissingReason
-                                model.retry()
-                                return@Button
-                            }
-                            controller?.let { player ->
-                                if (player.currentMediaItem?.mediaId != id) {
-                                    val savedPosition = context.getSharedPreferences(PodcastKeys.POSITIONS_PREFS, Context.MODE_PRIVATE).getLong(id, 0)
-                                    val position = podcastResumePosition(savedPosition, episode.lessonDurationSeconds)
-                                    player.setMediaItem(MediaItem.Builder().setMediaId(id).setMediaMetadata(MediaMetadata.Builder().setTitle(episode.title).build()).build(), position)
-                                    player.prepare()
+                            playbackScope.launch {
+                                val account = repository.account.value ?: return@launch
+                                val id = "$account:${episode.id}"
+                                val savedPosition = withContext(Dispatchers.IO) {
+                                    if (repository.files.audio(account, episode.id).isFile) {
+                                        context.getSharedPreferences(PodcastKeys.POSITIONS_PREFS, Context.MODE_PRIVATE).getLong(id, 0)
+                                    } else null
                                 }
-                                playerError = null
-                                androidx.media3.common.util.Util.handlePlayButtonAction(player)
+                                if (repository.account.value != account) return@launch
+                                if (savedPosition == null) {
+                                    // The file went away since the last refresh: say so instead of playing nothing.
+                                    playerError = fileMissingReason
+                                    model.retry()
+                                    return@launch
+                                }
+                                controller?.let { player ->
+                                    if (player.currentMediaItem?.mediaId != id) {
+                                        val position = podcastResumePosition(savedPosition, episode.lessonDurationSeconds)
+                                        player.setMediaItem(MediaItem.Builder().setMediaId(id).setMediaMetadata(MediaMetadata.Builder().setTitle(episode.title).build()).build(), position)
+                                        player.prepare()
+                                    }
+                                    playerError = null
+                                    androidx.media3.common.util.Util.handlePlayButtonAction(player)
+                                }
                             }
                         }) { Text(stringResource(R.string.podcasts_play)) }
                         episode.id in state.downloads -> Text(stringResource(R.string.podcasts_download_progress, state.downloads.getValue(episode.id)))

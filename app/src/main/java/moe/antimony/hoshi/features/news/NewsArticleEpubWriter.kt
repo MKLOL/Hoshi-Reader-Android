@@ -32,6 +32,7 @@ object NewsArticleEpubWriter {
 
     fun write(root: File, input: Input) {
         val title = input.title.trim().ifEmpty { input.sourceUrl }
+        val language = NewsArticleXhtml.escape(input.language)
         val identifier = "urn:hoshi-news:" + sha256Hex(input.sourceUrl).take(32)
         val modified = DateTimeFormatter.ISO_INSTANT.format(Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS))
         val published = input.publishedAt?.let { DateTimeFormatter.ISO_LOCAL_DATE.format(Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC)) }
@@ -56,11 +57,11 @@ object NewsArticleEpubWriter {
         File(root, "OEBPS/content.opf").writeText(
             buildString {
                 appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
-                appendLine("""<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id" xml:lang="${input.language}">""")
+                appendLine("""<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id" xml:lang="$language">""")
                 appendLine("""  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">""")
                 appendLine("""    <dc:identifier id="pub-id">$identifier</dc:identifier>""")
                 appendLine("""    <dc:title>${NewsArticleXhtml.escape(title)}</dc:title>""")
-                appendLine("""    <dc:language>${input.language}</dc:language>""")
+                appendLine("""    <dc:language>$language</dc:language>""")
                 appendLine("""    <dc:publisher>${NewsArticleXhtml.escape(input.sourceName)}</dc:publisher>""")
                 appendLine("""    <dc:source>${NewsArticleXhtml.escape(input.sourceUrl)}</dc:source>""")
                 if (published != null) appendLine("""    <dc:date>$published</dc:date>""")
@@ -92,7 +93,7 @@ object NewsArticleEpubWriter {
         File(root, "OEBPS/article.xhtml").writeText(
             buildString {
                 appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
-                appendLine("""<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="${input.language}" lang="${input.language}">""")
+                appendLine("""<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="$language" lang="$language">""")
                 appendLine("""<head><meta charset="utf-8"/><title>${NewsArticleXhtml.escape(title)}</title><link rel="stylesheet" type="text/css" href="style.css"/></head>""")
                 appendLine("""<body>""")
                 appendLine("""<h1>${input.titleXhtml?.takeIf { it.isNotBlank() } ?: NewsArticleXhtml.escape(title)}</h1>""")
@@ -129,11 +130,14 @@ object NewsArticleEpubWriter {
         if (hasCover) File(root, "OEBPS/$coverName").writeBytes(input.cover!!)
     }
 
+    internal fun imageMediaType(bytes: ByteArray): String? = imageType(bytes)?.mediaType
+
     private data class ImageType(val extension: String, val mediaType: String)
 
     /** Sniffs the container from magic bytes; sites often serve PNG or WebP under a `.jpg` name. */
     private fun imageType(bytes: ByteArray): ImageType? = when {
         bytes.size < 12 -> null
+        bytes.copyOfRange(0, 6).decodeToString() in setOf("GIF87a", "GIF89a") -> ImageType("gif", "image/gif")
         bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() -> ImageType("jpg", "image/jpeg")
         bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte() && bytes[2] == 'N'.code.toByte() && bytes[3] == 'G'.code.toByte() -> ImageType("png", "image/png")
         bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&

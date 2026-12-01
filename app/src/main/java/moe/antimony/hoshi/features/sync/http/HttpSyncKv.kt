@@ -1,5 +1,7 @@
 package moe.antimony.hoshi.features.sync.http
 
+import moe.antimony.hoshi.network.readLimited
+import moe.antimony.hoshi.network.HttpEndpoints
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -25,7 +27,7 @@ import java.io.File
 import java.io.InputStream
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
-import java.net.URL
+import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -48,7 +50,7 @@ data class HttpSyncKvKeyMeta(
     val key: String,
     val lastModified: String,
     val etag: String,
-    val size: Int,
+    val size: Long,
     val contentType: String,
 )
 
@@ -66,7 +68,7 @@ data class HttpSyncKvWriteResponse(
     val key: String,
     val lastModified: String,
     val etag: String,
-    val size: Int,
+    val size: Long,
     val contentType: String,
 )
 
@@ -525,7 +527,7 @@ class HttpSyncKvClient(
                     key = response.key,
                     lastModified = response.lastModified,
                     etag = response.etag,
-                    size = response.size.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                    size = response.size,
                     contentType = response.contentType ?: fallbackContentType,
                 )
             }
@@ -554,13 +556,13 @@ class HttpSyncKvClient(
     }
 
     private suspend fun getWithLimit(key: String, maxBytes: Int?): HttpSyncKvFetched? = withContext(ioDispatcher) {
-        val connection = openConnection(makeRequest("get") { put("key", key) })
+        val connection = openGet(makeRequest("get") { put("key", key) })
         try {
             val code = connection.responseCode
             if (code == 404) return@withContext null
             if (code !in 200..299) {
                 val raw = (connection.errorStream ?: connection.inputStream)
-                    ?.bufferedReader()?.use { it.readText() }
+                    ?.use { it.readLimited(8 * 1024 * 1024).toString(Charsets.UTF_8) }
                     .orEmpty()
                 throw HttpSyncException(parseError(code, raw), httpCode = code)
             }
@@ -600,7 +602,7 @@ class HttpSyncKvClient(
                 downloadHttpSyncFile(
                     target = targetFile,
                     identity = "$cacheIdentity\n$key",
-                    openConnection = { openConnection(makeRequest("get") { put("key", key) }) },
+                    openConnection = { configure -> openGet(makeRequest("get") { put("key", key) }, configure) },
                     progress = onByteProgress,
                 )
             } catch (cancelled: CancellationException) {
@@ -615,7 +617,7 @@ class HttpSyncKvClient(
     override suspend fun getRange(key: String, start: Long?, length: Int): HttpSyncKvRange? = withContext(ioDispatcher) {
         require(length > 0) { "Range length must be positive." }
         require(start == null || start >= 0) { "Range start must not be negative." }
-        val connection = openConnection(makeRequest("range") {
+        val connection = openGet(makeRequest("range") {
             put("key", key)
             put("start", start)
             put("length", length)
@@ -626,7 +628,7 @@ class HttpSyncKvClient(
             if (code == 404 || code == 416 || code == 200) return@withContext null
             if (code != 206) {
                 val raw = (connection.errorStream ?: connection.inputStream)
-                    ?.bufferedReader()?.use { it.readText() }
+                    ?.use { it.readLimited(8 * 1024 * 1024).toString(Charsets.UTF_8) }
                     .orEmpty()
                 throw HttpSyncException(parseError(code, raw), httpCode = code)
             }
@@ -666,7 +668,7 @@ class HttpSyncKvClient(
         cursor: String?,
         limit: Int?,
     ): HttpSyncKvList = withContext(ioDispatcher) {
-        val connection = openConnection(makeRequest("list") {
+        val connection = openGet(makeRequest("list") {
             put("prefix", prefix)
             put("since", since)
             put("cursor", cursor)
@@ -693,7 +695,7 @@ class HttpSyncKvClient(
                 // 204 (deleted) and 404 (already gone) both satisfy the post-condition.
                 if (code == 204 || code == 404) return@withContext
                 val raw = (connection.errorStream ?: connection.inputStream)
-                    ?.bufferedReader()?.use { it.readText() }
+                    ?.use { it.readLimited(8 * 1024 * 1024).toString(Charsets.UTF_8) }
                     .orEmpty()
                 throw HttpSyncException(parseError(code, raw), httpCode = code)
             } catch (e: HttpSyncException) {
@@ -731,8 +733,37 @@ class HttpSyncKvClient(
         )
     }
 
+    /** Replay read headers only within the configured origin. Writes are never redirected. */
+    private suspend fun openGet(
+        request: Request,
+        configure: (HttpURLConnection) -> Unit = {},
+    ): HttpURLConnection {
+        var current = request
+        repeat(6) {
+            val connection = openConnection(current)
+            try {
+                configure(connection)
+                val code = connection.runCancellable { connection.responseCode }
+                if (code !in setOf(301, 302, 303, 307, 308)) return connection
+                val location = connection.getHeaderField("Location") ?: throw HttpSyncException("Invalid sync redirect", code)
+                val next = java.net.URI(current.url).resolve(location)
+                if (!HttpEndpoints.sameOrigin(current.url, next.toString())) {
+                    throw HttpSyncException("Sync server redirected to a different origin", code)
+                }
+                current = current.copy(url = next.toString())
+            } catch (error: Throwable) {
+                connection.disconnect()
+                throw error
+            }
+            connection.disconnect()
+        }
+        throw HttpSyncException("Too many sync redirects")
+    }
+
     private fun openConnection(request: Request): HttpURLConnection {
-        val connection = URL(request.url).openConnection() as HttpURLConnection
+        val url = HttpEndpoints.configured(request.url) ?: throw IOException("Invalid sync endpoint")
+        val connection = url.toURL().openConnection() as HttpURLConnection
+        connection.instanceFollowRedirects = false
         connection.requestMethod = request.method
         connection.connectTimeout = 15_000
         connection.readTimeout = 30_000
@@ -745,13 +776,15 @@ class HttpSyncKvClient(
     private fun readBody(connection: HttpURLConnection): Pair<Int, String> {
         val code = connection.responseCode
         val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-        val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        val body = stream?.use { it.readLimited(8 * 1024 * 1024).toString(Charsets.UTF_8) }.orEmpty()
         return code to body
     }
 
     private suspend fun <T> HttpURLConnection.runCancellable(block: () -> T): T =
         suspendCancellableCoroutine { continuation ->
-            continuation.invokeOnCancellation { disconnect() }
+            continuation.invokeOnCancellation {
+                Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext, Runnable { disconnect() })
+            }
             try {
                 val result = block()
                 if (continuation.isActive) {

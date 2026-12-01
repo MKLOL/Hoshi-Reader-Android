@@ -596,7 +596,7 @@ private class CountingMapTransport : HttpSyncKvTransport {
         val etag = body.etag()
         val timestamp = "2026-08-26T12:00:${clock.toString().padStart(2, '0')}Z"
         values[key] = Stored(body.copyOf(), contentType, timestamp, etag)
-        return HttpSyncKvWriteResponse(key, timestamp, etag, body.size, contentType)
+        return HttpSyncKvWriteResponse(key, timestamp, etag, body.size.toLong(), contentType)
     }
 
     override suspend fun get(key: String): HttpSyncKvFetched? {
@@ -618,7 +618,7 @@ private class CountingMapTransport : HttpSyncKvTransport {
     ): HttpSyncKvList {
         listCalls += 1
         val matching = values.filterKeys { prefix == null || it.startsWith(prefix) }.map { (key, value) ->
-                HttpSyncKvKeyMeta(key, value.lastModified, value.etag, value.body.size, value.contentType)
+                HttpSyncKvKeyMeta(key, value.lastModified, value.etag, value.body.size.toLong(), value.contentType)
             }.sortedBy { it.key }.filter { cursor == null || it.key > cursor }
         val pageSize = limit ?: matching.size
         val page = matching.take(pageSize)

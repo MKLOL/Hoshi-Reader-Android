@@ -1,16 +1,20 @@
 package moe.antimony.hoshi.features.sasayaki
 
-import android.annotation.SuppressLint
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.cancel
 import android.app.PendingIntent
+import android.content.ComponentName
+import android.content.ServiceConnection
+import android.os.IBinder
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.annotation.OptIn
-import androidx.core.app.NotificationCompat
 import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -18,7 +22,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaStyleNotificationHelper
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import moe.antimony.hoshi.R
@@ -31,18 +34,22 @@ class SasayakiMediaSession(
     context: Context,
     private val player: Player,
     private val title: String,
-    private val artwork: Bitmap?,
+    artworkFile: File?,
     private val onPlay: () -> Unit,
     private val onPause: () -> Unit,
     private val onSkipToPrevious: () -> Unit,
     private val onSkipToNext: () -> Unit,
     private val onSeekTo: (Long) -> Unit,
 ) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val appContext = context.applicationContext
-    private val notificationManager = appContext.getSystemService(NotificationManager::class.java)
-    private var isPlaying = false
-    private var notificationPlaying: Boolean? = null
-    private var hasPublishedNotification = false
+    private var bound = false
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+            if (bound) (binder as SasayakiPlaybackService.SessionBinder).attach(session)
+        }
+        override fun onServiceDisconnected(name: ComponentName) = Unit
+    }
     private val sessionPlayer = SasayakiSessionPlayer(
         player = player,
         onPlay = onPlay,
@@ -73,36 +80,33 @@ class SasayakiMediaSession(
         .build()
 
     init {
-        ensureNotificationChannel()
-        publishMetadata()
-    }
-
-    fun activate() {
-        publishNotification()
-    }
-
-    fun update(
-        isPlaying: Boolean,
-        currentTimeMs: Long,
-        durationMs: Long,
-        rate: Float,
-    ) {
-        this.isPlaying = isPlaying
-        if ((session.connectedControllers.isNotEmpty() || hasPublishedNotification) && notificationPlaying != isPlaying) {
-            publishNotification()
+        publishMetadata(null)
+        if (artworkFile != null) scope.launch {
+            val bytes = withContext(Dispatchers.IO) { artworkBytes(loadCoverArt(artworkFile)) }
+            if (bytes != null) publishMetadata(bytes)
         }
     }
 
-    fun release() {
-        notificationManager.cancel(NotificationId)
-        session.release()
+    fun activate() {
+        if (bound) return
+        val intent = Intent(appContext, SasayakiPlaybackService::class.java).setAction(SasayakiPlaybackService.Attach)
+        bound = appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)
     }
 
-    private fun publishMetadata() {
+    fun release() {
+        scope.cancel()
+        session.release()
+        if (bound) {
+            bound = false
+            appContext.unbindService(connection)
+        }
+    }
+
+    private fun publishMetadata(artworkData: ByteArray?) {
         val metadata = MediaMetadata.Builder()
             .setTitle(title)
             .apply {
-                artworkBytes()?.let { bytes ->
+                artworkData?.let { bytes ->
                     setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
                 }
             }
@@ -116,41 +120,6 @@ class SasayakiMediaSession(
         } else {
             player.replaceMediaItem(player.currentMediaItemIndex.coerceAtLeast(0), mediaItem)
         }
-    }
-
-    private fun ensureNotificationChannel() {
-        notificationManager.createNotificationChannel(
-            NotificationChannel(
-                ChannelId,
-                appContext.getString(R.string.sasayaki_playback),
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                setSound(null, null)
-                enableVibration(false)
-            },
-        )
-    }
-
-    @SuppressLint("NotificationPermission")
-    private fun publishNotification() {
-        val builder = NotificationCompat.Builder(appContext, ChannelId)
-            .setSmallIcon(R.drawable.ic_stat_hoshi)
-            .setContentTitle(title)
-            .setContentText(appContext.getString(R.string.sasayaki_title))
-            .setContentIntent(contentIntent())
-            .setCategory(Notification.CATEGORY_TRANSPORT)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setOngoing(isPlaying)
-            .setOnlyAlertOnce(true)
-            .setStyle(
-                MediaStyleNotificationHelper.MediaStyle(session)
-                    .setShowActionsInCompactView(0, 1),
-            )
-        artwork?.let { builder.setLargeIcon(artwork) }
-        val notification = builder.build()
-        notificationManager.notify(NotificationId, notification)
-        notificationPlaying = isPlaying
-        hasPublishedNotification = true
     }
 
     private fun contentIntent(): PendingIntent? =
@@ -167,8 +136,8 @@ class SasayakiMediaSession(
                 )
             }
 
-    private fun artworkBytes(): ByteArray? {
-        val image = artwork ?: return null
+    private fun artworkBytes(image: Bitmap?): ByteArray? {
+        if (image == null) return null
         return ByteArrayOutputStream().use { output ->
             image.compress(Bitmap.CompressFormat.PNG, 100, output)
             output.toByteArray()
@@ -234,8 +203,6 @@ class SasayakiMediaSession(
     }
 
     companion object {
-        private const val ChannelId = "sasayaki_playback"
-        private const val NotificationId = 2407
         private const val MaxArtworkDimensionPx = 900
 
         fun loadCoverArt(file: File?): Bitmap? {

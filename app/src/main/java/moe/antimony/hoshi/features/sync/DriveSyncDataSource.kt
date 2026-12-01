@@ -25,5 +25,5 @@ interface DriveSyncDataSource {
 
     suspend fun updateAudioBookFile(folderId: String, fileId: String?, audioBook: TtuAudioBook)
 
-    fun clearCache()
+    suspend fun clearCache()
 }

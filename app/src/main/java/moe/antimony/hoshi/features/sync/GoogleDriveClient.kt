@@ -10,6 +10,8 @@ import java.nio.charset.StandardCharsets
 import java.util.UUID
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -27,6 +29,7 @@ class GoogleDriveClient(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : DriveSyncDataSource {
     private val cachePreferences = context.applicationContext.getSharedPreferences(CacheName, Context.MODE_PRIVATE)
+    private val folderLock = Mutex()
     private var rootFolderId: String? = cachePreferences.getString(RootFolderIdKey, null)
     private var titleToFolderId: MutableMap<String, String> = cachePreferences
         .getStringSet(TitleFolderIdsKey, emptySet())
@@ -43,7 +46,7 @@ class GoogleDriveClient(
         ?.toMutableMap()
         ?: mutableMapOf()
 
-    override suspend fun findRootFolder(): String {
+    override suspend fun findRootFolder(): String = folderLock.withLock {
         rootFolderId?.let { return it }
         val list = listFiles(
             query = "trashed=false and 'root' in parents and mimeType='$FolderMimeType' and name = '$RootFolderName'",
@@ -59,7 +62,7 @@ class GoogleDriveClient(
         bookTitle: String,
         rootFolderId: String,
         coverImageDataProvider: (suspend () -> ByteArray?)?,
-    ): String {
+    ): String = folderLock.withLock {
         val sanitizedTitle = TtuSyncRules.sanitizeTtuFilename(bookTitle)
         titleToFolderId[sanitizedTitle]?.let { return it }
         val list = listFiles(
@@ -125,7 +128,7 @@ class GoogleDriveClient(
         )
     }
 
-    override fun clearCache() {
+    override suspend fun clearCache(): Unit = folderLock.withLock {
         rootFolderId = null
         titleToFolderId.clear()
         cachePreferences.edit()
@@ -232,27 +235,27 @@ class GoogleDriveClient(
         retry: Boolean = true,
     ): ByteArray = withContext(ioDispatcher) {
         val token = tokenProvider.accessToken()
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = method
-            setRequestProperty("Authorization", "Bearer $token")
-            contentType?.let { setRequestProperty("Content-Type", it) }
+        val connection = URL(url).openConnection() as HttpURLConnection
+        val (statusCode, responseBytes) = try {
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 30_000
+            connection.requestMethod = method
+            connection.setRequestProperty("Authorization", "Bearer $token")
+            contentType?.let { connection.setRequestProperty("Content-Type", it) }
             if (body != null) {
-                doOutput = true
-                outputStream.use { it.write(body) }
+                connection.doOutput = true
+                connection.outputStream.use { it.write(body) }
             }
-        }
-        val statusCode = connection.responseCode
-        if (statusCode == HttpURLConnection.HTTP_UNAUTHORIZED && retry) {
+            val code = connection.responseCode
+            val stream = if (code >= 400) connection.errorStream else connection.inputStream
+            code to (stream?.use { it.readBytes() } ?: ByteArray(0))
+        } finally {
             connection.disconnect()
+        }
+        if (statusCode == HttpURLConnection.HTTP_UNAUTHORIZED && retry) {
             tokenProvider.clearAccessToken(token)
             return@withContext performRequest(url, method, body, contentType, retry = false)
         }
-        val responseBytes = if (statusCode >= 400) {
-            connection.errorStream?.use { it.readBytes() } ?: ByteArray(0)
-        } else {
-            connection.inputStream.use { it.readBytes() }
-        }
-        connection.disconnect()
         if (statusCode >= 400) {
             throw GoogleDriveApiException(
                 message = responseBytes.driveErrorMessage() ?: "Request failed with status $statusCode",

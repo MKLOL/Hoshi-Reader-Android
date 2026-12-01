@@ -72,6 +72,26 @@ class SasayakiCueAudioRangeResolverTest {
         assertEquals(12.75, range.endTime, 0.0001)
     }
 
+    @Test
+    fun emptyAndDistantNeighborsDoNotExtendAMinedClip() {
+        val target = cue(id = "b", start = 4.0, end = 6.0, text = "私")
+        val matches = SasayakiMatchData(listOf(
+            cue("a", 1.0, 2.0, ""), target, cue("c", 100.0, 102.0, "だ"),
+        ), 0)
+        assertEquals(SasayakiCueAudioRange(4.0, 6.0),
+            SasayakiCueAudioRangeResolver.resolve(matches, target, "私だ", 0.0))
+    }
+
+    @Test
+    fun adtsConfigurationComesFromTheNestedDescriptor() {
+        // Valid ES_ID and bitrate fields may also contain the decoder-specific tag value.
+        val config = byteArrayOf(5, 2, 0x12, 0x10)
+        val decoder = byteArrayOf(4, 17) + ByteArray(13) { 5 } + config
+        val es = byteArrayOf(3, (3 + decoder.size).toByte(), 5, 2, 0) + decoder
+        org.junit.Assert.assertArrayEquals(byteArrayOf(0x12, 0x10), AacAdtsCueAudioRewriter.findAudioSpecificConfig(es, 0, es.size))
+        org.junit.Assert.assertNull(AacAdtsCueAudioRewriter.findAudioSpecificConfig(es, 0, es.size - 1))
+    }
+
     private fun cue(
         id: String,
         start: Double,

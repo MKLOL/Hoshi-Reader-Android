@@ -8,6 +8,13 @@ import org.junit.Test
 
 class NewsArticleXhtmlTest {
     @Test
+    fun savedArticleOmitsUnfetchedImagesAndPreservesLegalUnicode() {
+        val html = NewsArticleXhtml.sanitize("""<div><p>本文</p><img src="https://example.jp/photo.jpg"/></div>""")
+        assertEquals("<p>本文</p>", html)
+        assertEquals("字📖&amp;", NewsArticleXhtml.escape("字\u0001📖&\uFFFF"))
+    }
+
+    @Test
     fun keepsParagraphsRubyAndImagesAndDropsScriptsStylesAndAttributes() {
         val input = """
             <div xmlns="http://www.w3.org/1999/xhtml" class="article-body" onclick="x()">
@@ -21,13 +28,16 @@ class NewsArticleXhtmlTest {
             </div>
         """.trimIndent()
 
-        val output = NewsArticleXhtml.sanitize(input)!!
+        val output = NewsArticleXhtml.sanitize(input) { url ->
+            assertEquals("https://example.jp/a.jpg", url)
+            "data:image/jpeg;base64,Zm9v"
+        }!!
 
         assertTrue(output, output.contains("<p><ruby>東京<rt>とうきょう</rt></ruby>で雨が降りました。</p>"))
         // The serializer orders attributes alphabetically, so check them independently.
         val img = Regex("""<img [^>]*/>""").find(output)?.value ?: error("no img in $output")
-        // Plain-http sources are upgraded to https so the iOS reader (App Transport Security) can load them.
-        assertTrue(img, img.contains("""src="https://example.jp/a.jpg"""") && img.contains("""alt="写真"""") && !img.contains("width") && !img.contains("data-"))
+        // Online illustrations become embedded resources at import.
+        assertTrue(img, img.contains("""src="data:image/jpeg;base64,Zm9v"""") && img.contains("""alt="写真"""") && !img.contains("width") && !img.contains("data-"))
         assertTrue(output, output.contains("<figcaption>写真です</figcaption>"))
         assertFalse(output, output.contains("script"))
         assertFalse(output, output.contains("style"))
@@ -41,13 +51,13 @@ class NewsArticleXhtmlTest {
 
     @Test
     fun japaneseArticlesGetFullWidthDigitsSoVerticalTextKeepsThemUpright() {
-        val input = """<div xmlns="http://www.w3.org/1999/xhtml"><p>4人が2025年10月に来ました。</p><figure><img src="https://example.jp/1.jpg" alt="写真1"/></figure></div>"""
+        val input = """<div xmlns="http://www.w3.org/1999/xhtml"><p>4人が2025年10月に来ました。</p><figure><img src="data:image/png;base64,Zm9v" alt="写真1"/></figure></div>"""
 
         val output = NewsArticleXhtml.sanitize(input, fullWidthDigits = true)!!
 
         assertTrue(output, output.contains("<p>４人が２０２５年１０月に来ました。</p>"))
         // Attribute values (URLs, alt text) are data, not typeset text.
-        assertTrue(output, output.contains("""src="https://example.jp/1.jpg"""") && output.contains("""alt="写真1""""))
+        assertTrue(output, output.contains("""src="data:image/png;base64,Zm9v"""") && output.contains("""alt="写真1""""))
         assertTrue(NewsArticleXhtml.sanitize(input)!!.contains("<p>4人が2025年10月に来ました。</p>"))
         assertEquals("<p>４人</p>", NewsArticleXhtml.paragraphsFromText("4人", fullWidthDigits = true))
         assertEquals("<p>4人</p>", NewsArticleXhtml.paragraphsFromText("4人"))

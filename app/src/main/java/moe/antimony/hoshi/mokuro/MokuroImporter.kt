@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.mokuro
 
+import kotlinx.coroutines.ensureActive
 import android.content.ContentResolver
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
@@ -81,13 +82,17 @@ class MokuroImporter(
     ): MokuroImportResult = withContext(ioDispatcher) {
         contentResolver.validateImportFile(uri, ImportFileType.Mokuro)
         val staging = createStagingDirectory()
+        val cleanupLease = moe.antimony.hoshi.features.storage.StorageCleanupWork.hold(staging)
         runCatching {
             contentResolver.openInputStream(uri).use { input ->
                 requireNotNull(input) { "Unable to open the selected manga archive." }
                 extractArchive(input, staging)
             }
             assembleMokuroBook(staging, targetRootFactory)
-        }.also { staging.deleteRecursively() }.getOrThrow()
+        }.also {
+            staging.deleteRecursively()
+            cleanupLease.close()
+        }.getOrThrow()
     }
 
     /**
@@ -102,10 +107,14 @@ class MokuroImporter(
         targetRootFactory: suspend (title: String) -> File,
     ): MokuroImportResult = withContext(ioDispatcher) {
         val staging = createStagingDirectory()
+        val cleanupLease = moe.antimony.hoshi.features.storage.StorageCleanupWork.hold(staging)
         runCatching {
             copyTreeToStaging(tree, staging, openInputStream)
             assembleMokuroBook(staging, targetRootFactory)
-        }.also { staging.deleteRecursively() }.getOrThrow()
+        }.also {
+            staging.deleteRecursively()
+            cleanupLease.close()
+        }.getOrThrow()
     }
 
     /**
@@ -185,21 +194,25 @@ class MokuroImporter(
         File(importTempRoot, UUID.randomUUID().toString()).apply { mkdirs() }
 
     /** Extracts a zip/cbz [input] into [staging], rejecting path-traversing entries. */
-    private fun extractArchive(input: InputStream, staging: File) {
+    private suspend fun extractArchive(input: InputStream, staging: File) {
         val stagingRoot = staging.canonicalFile
+        val job = kotlinx.coroutines.currentCoroutineContext()
+        val budget = moe.antimony.hoshi.storage.ArchiveBudget.forDirectory(stagingRoot) { job.ensureActive() }
         ZipInputStream(input).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {
+                budget.begin(entry)
                 val output = stagingRoot.resolve(entry.name).canonicalFile
                 require(
                     output.path == stagingRoot.path ||
                         output.path.startsWith(stagingRoot.path + File.separator),
                 ) { "Unsafe archive entry: ${entry.name}" }
                 if (entry.isDirectory) {
+                    require(zip.read() == -1)
                     output.mkdirs()
                 } else {
                     output.parentFile?.mkdirs()
-                    output.outputStream().use { zip.copyTo(it) }
+                    output.outputStream().use { budget.copy(zip, it) }
                 }
                 zip.closeEntry()
                 entry = zip.nextEntry

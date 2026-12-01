@@ -112,7 +112,7 @@ class UsageLog(
     internal suspend fun firstReadingDay(resetHour: Int, legacyZone: ZoneId): LocalDate? = withContext(io) {
         (listOf(directory) + deviceFolders()).mapNotNull { folder ->
             dayFilesIn(folder).sortedBy { it.name }.asSequence()
-                .take(3).flatMap { readEvents(it).asSequence() }
+                .map { readEvents(it) }.filter { it.isNotEmpty() }.take(3).flatten()
                 .minOfOrNull { streakDate(statisticsClock(it.localTime(), resetHour, legacyZone), resetHour) }
         }.minOrNull()
     }
@@ -142,6 +142,7 @@ class UsageLog(
 
     /** Stores another device's own day file for [date] as it sent it (replacing an older copy). */
     suspend fun storeDeviceDay(deviceId: String, date: LocalDate, text: String) = withContext(io) {
+        require(moe.antimony.hoshi.features.sync.http.isValidSyncId(deviceId) && deviceId.trim('.').isNotEmpty())
         val folder = File(File(directory, DEVICES_DIRECTORY), deviceId)
         folder.mkdirs()
         val target = File(folder, DateTimeFormatter.ISO_LOCAL_DATE.format(date) + FILE_SUFFIX)
@@ -190,6 +191,30 @@ class UsageLog(
         } catch (_: SecurityException) {
             emptyList()
         }
+    }
+
+    internal data class OwnDay(val date: LocalDate, val stamp: String)
+
+    private fun stamp(file: File) = "${file.name}:${file.length()}:${file.lastModified()}"
+
+    internal suspend fun ownDays(): List<OwnDay> = withContext(io) {
+        dayFilesIn(directory).sortedBy { it.name }.mapNotNull { file ->
+            val date = runCatching { LocalDate.parse(file.name.removeSuffix(FILE_SUFFIX)) }.getOrNull()
+            date?.let { OwnDay(it, stamp(file)) }
+        }
+    }
+
+    /** Capture the upload bytes and the stamp used to acknowledge them in one writer turn. */
+    internal suspend fun snapshotDays(days: List<OwnDay>): Pair<String, ByteArray> = withContext(io) {
+        val output = java.io.ByteArrayOutputStream()
+        val stamps = days.map { day ->
+            val file = fileFor(day.date)
+            val bytes = file.readBytes()
+            output.write(bytes)
+            if (bytes.isNotEmpty() && bytes.last() != '\n'.code.toByte()) output.write('\n'.code)
+            stamp(file)
+        }
+        stamps.joinToString("|") to output.toByteArray()
     }
 
     /** The local calendar day an epoch-millisecond instant falls on. */

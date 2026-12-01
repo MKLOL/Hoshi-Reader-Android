@@ -782,7 +782,7 @@ private class FakeDriveSyncDataSource(
         updatedAudioBook = audioBook
     }
 
-    override fun clearCache() {
+    override suspend fun clearCache() {
         clearCacheCalls += 1
     }
 }

@@ -12,6 +12,7 @@ class AudioRequestHandlerTest {
         var fetchedTarget: String? = null
         val handler = AudioRequestHandler(
             localAudioRepository = LocalAudioRepository(filesDir),
+            settings = { AudioSettings(audioSources = listOf(AudioSource("AnkiConnect", AudioSettings.LocalAudioUrl))) },
             fetchRemoteAudioList = { target ->
                 fetchedTarget = target
                 """{"type":"audioSourceList","audioSources":[{"name":"nhk16","url":"http://localhost:8765/localaudio/nhk16/yomu.mp3"}]}""".toByteArray()
@@ -33,6 +34,7 @@ class AudioRequestHandlerTest {
         val filesDir = Files.createTempDirectory("hoshi-audio-request").toFile()
         val handler = AudioRequestHandler(
             localAudioRepository = LocalAudioRepository(filesDir),
+            settings = { AudioSettings().withLocalAudioEnabled(true) },
             findLocalAudio = { term, reading ->
                 assertEquals("食べる", term)
                 assertEquals("たべる", reading)
@@ -59,6 +61,7 @@ class AudioRequestHandlerTest {
         val filesDir = Files.createTempDirectory("hoshi-audio-request").toFile()
         val handler = AudioRequestHandler(
             localAudioRepository = LocalAudioRepository(filesDir),
+            settings = { AudioSettings().withLocalAudioEnabled(true) },
             findLocalAudio = { _, _ ->
                 LocalAudioResolver.resolve(
                     term = "食べる",
@@ -79,6 +82,18 @@ class AudioRequestHandlerTest {
             """{"type":"audioSourceList","audioSources":[{"name":"forvo","url":"hoshi-local-audio://forvo/audio%2Fforvo.mp3"}]}""",
             body?.toString(Charsets.UTF_8),
         )
+    }
+
+    @Test
+    fun onlyEnabledAudioListTemplatesCanStartARequest() {
+        val handler = AudioRequestHandler(
+            localAudioRepository = LocalAudioRepository(Files.createTempDirectory("hoshi-audio-request").toFile()),
+            settings = { AudioSettings() },
+            fetchRemoteAudioList = { error("Unconfigured source was requested") },
+        )
+        val url = "https://example.org/audio/list?term=book".urlEncodeForQuery()
+        val body = handler.handleAudioRequestBody("https://hoshi.local/audio?url=$url")
+        assertEquals("""{"type":"audioSourceList","audioSources":[]}""", body?.decodeToString())
     }
 
     private fun String.urlEncodeForQuery(): String =

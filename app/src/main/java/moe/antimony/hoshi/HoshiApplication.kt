@@ -23,9 +23,10 @@ import moe.antimony.hoshi.features.update.updateDownloadStore
 class HoshiApplication : Application() {
     internal val hadPreviousAppUse by lazy { hasPriorAppUse(filesDir) }
     internal val appContainer by lazy { HoshiAppContainer(this) }
+    private val podcastForeground = kotlinx.coroutines.flow.MutableStateFlow(false)
     internal val podcastRepository by lazy {
         moe.antimony.hoshi.features.podcasts.PodcastRepository(
-            this, httpSyncSettingsRepository(),
+            this, httpSyncSettingsRepository(), podcastForeground,
         )
     }
     override fun onCreate() {
@@ -45,13 +46,16 @@ class HoshiApplication : Application() {
                 if (started == 0) {
                     inForeground = false
                     appContainer.httpSyncBookmarkScheduler.setForeground(false)
+                    podcastForeground.value = false
                 }
             }
 
             override fun onActivityStarted(activity: Activity) {
+                if (activity is moe.antimony.hoshi.features.dictionary.ProcessTextLookupActivity) return
                 started += 1
                 handler.removeCallbacks(leave)
                 appContainer.httpSyncBookmarkScheduler.setForeground(true)
+                podcastForeground.value = true
                 // Each return from the background (not a rotation or a quick lookup round trip).
                 // Background-only starts (sync jobs, podcast playback) are not app use. The
                 // reporter waits and works on IO, gates itself and never throws.
@@ -62,6 +66,7 @@ class HoshiApplication : Application() {
             }
 
             override fun onActivityStopped(activity: Activity) {
+                if (activity is moe.antimony.hoshi.features.dictionary.ProcessTextLookupActivity) return
                 started = (started - 1).coerceAtLeast(0)
                 // A rotation stops and restarts the activity, and a quick switch (a lookup
                 // from another app) comes straight back: neither is leaving the app.
@@ -110,15 +115,16 @@ class HoshiApplication : Application() {
             deleteCurrentVersionApks = cleanup::deleteCurrentVersionApks,
             refresh = { downloadManager.refresh() },
         )
-        // Only the persisted record is read synchronously. Reconciling with DownloadManager
-        // parses and hashes APKs, so it runs in the background; the prompt and About observe
-        // the record flow and update when it finishes. The scheduled check follows the
-        // reconciliation so an already-installed update is discarded before a newer release
-        // can replace its record.
-        UpdateStartupSnapshot.initialRecord = runBlocking(Dispatchers.IO) { startup.snapshot() }
         CoroutineScope(Dispatchers.IO).launch {
-            startup.reconcile()
-            UpdateScheduler.syncNow(this@HoshiApplication)
+            try {
+                UpdateStartupSnapshot.initialRecord.value = startup.snapshot()
+                startup.reconcile()
+                UpdateScheduler.syncNow(this@HoshiApplication)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                android.util.Log.w("HoshiUpdate", "Startup update check failed", failure)
+            }
         }
     }
 }

@@ -214,18 +214,18 @@ fun StatisticsScreenContent(
     zone: ZoneId = ZoneId.systemDefault(),
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    val streak = overview?.let { statistics ->
-        val older = statistics.olderStreakDays
-        val recent = statistics.recentStreakDays
-        val revision = statistics.streakHistoryRevision
-        val goal = minimumMinutes * 60.0
-        when {
-            // Wait for the cached window for the new date rather than rebuilding the old history.
-            statistics.streakWindowDay != null && statistics.streakWindowDay != streakToday -> null
-            older != null && recent != null && revision != null ->
-                ReadingStreakCache.shared.compute(older, recent, revision, goal, streakToday)
-            else -> remember(statistics.streakDaily, goal, streakToday) {
-                computeReadingStreak(statistics.streakDaily, goal, streakToday)
+    val streak by androidx.compose.runtime.produceState<ReadingStreak?>(null, overview, minimumMinutes, streakToday) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val statistics = overview ?: return@withContext null
+            val older = statistics.olderStreakDays
+            val recent = statistics.recentStreakDays
+            val revision = statistics.streakHistoryRevision
+            val goal = minimumMinutes * 60.0
+            when {
+                statistics.streakWindowDay != null && statistics.streakWindowDay != streakToday -> null
+                older != null && recent != null && revision != null ->
+                    ReadingStreakCache.shared.compute(older, recent, revision, goal, streakToday)
+                else -> computeReadingStreak(statistics.streakDaily, goal, streakToday)
             }
         }
     }

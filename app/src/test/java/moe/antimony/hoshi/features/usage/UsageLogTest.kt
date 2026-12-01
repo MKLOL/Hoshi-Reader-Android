@@ -21,6 +21,20 @@ class UsageLogTest {
     private fun log(directory: File = folder.root) = UsageLog(directory, clock = { now }, zone = { tokyo })
 
     @Test
+    fun firstReadingDaySkipsUnreadableHistoryAndSnapshotsMatchRecordedBytes() = runBlocking {
+        val log = log()
+        for (day in 10..14) folder.root.resolve("2026-09-$day.ndjson").writeText("unreadable")
+        val day = LocalDate.parse("2026-09-23")
+        log.append(log.newEvent(UsageEventType.ReaderOpened))
+        assertEquals(day, log.firstReadingDay(0, tokyo))
+        val before = log.ownDays().single { it.date == day }
+        log.append(log.newEvent(UsageEventType.ReaderClosed))
+        val (stamp, bytes) = log.snapshotDays(listOf(before))
+        assertTrue(stamp != before.stamp)
+        assertEquals(folder.root.resolve("$day.ndjson").readText(), bytes.decodeToString())
+    }
+
+    @Test
     fun eventsLandInTheFileOfTheirLocalDayWithTheirUtcOffset() = runBlocking {
         val log = log()
         log.append(log.newEvent(UsageEventType.ReaderOpened).copy(bookTitle = "Before midnight"))

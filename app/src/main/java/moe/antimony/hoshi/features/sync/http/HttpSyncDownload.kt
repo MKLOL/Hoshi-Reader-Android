@@ -23,7 +23,7 @@ private data class DownloadCheckpoint(val identity: String, val etag: String, va
 internal suspend fun downloadHttpSyncFile(
     target: File,
     identity: String,
-    openConnection: () -> HttpURLConnection,
+    openConnection: suspend ((HttpURLConnection) -> Unit) -> HttpURLConnection,
     progress: ((Long, Long) -> Unit)?,
 ): HttpSyncKvFileFetched? {
     val checkpointFile = File(target.path + ".resume")
@@ -37,13 +37,16 @@ internal suspend fun downloadHttpSyncFile(
                 target.isFile && target.length() in 1..it.size
         }
         val offset = if (saved == null) 0L else target.length()
-        val connection = openConnection()
-        connection.setRequestProperty("Accept-Encoding", "identity")
-        if (offset > 0) {
-            connection.setRequestProperty("Range", "bytes=$offset-")
-            connection.setRequestProperty("If-Range", saved!!.etag)
-        }
+        var activeConnection: HttpURLConnection? = null
         try {
+            val connection = openConnection { candidate ->
+                candidate.setRequestProperty("Accept-Encoding", "identity")
+                if (offset > 0) {
+                    candidate.setRequestProperty("Range", "bytes=$offset-")
+                    candidate.setRequestProperty("If-Range", saved!!.etag)
+                }
+            }
+            activeConnection = connection
             val context = currentCoroutineContext()
             return suspendCancellableCoroutine { continuation ->
                 continuation.invokeOnCancellation { connection.disconnect() }
@@ -127,7 +130,7 @@ internal suspend fun downloadHttpSyncFile(
             currentCoroutineContext().ensureActive()
             if (attempt == 2) throw error
         } finally {
-            connection.disconnect()
+            activeConnection?.disconnect()
         }
         delay(500L * (attempt + 1))
     }

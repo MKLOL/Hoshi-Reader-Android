@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.sync.http
 
+import moe.antimony.hoshi.network.HttpEndpoints
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
@@ -69,7 +70,7 @@ data class HttpSyncSettings(
     val hasCompletedDictionaryOnboarding: Boolean = false,
 ) {
     val isConfigured: Boolean
-        get() = baseUrl.isNotBlank() && bearerToken.isNotBlank()
+        get() = bearerToken.isNotBlank() && HttpEndpoints.configured(baseUrl.trim()) != null
 
     companion object {
         /**

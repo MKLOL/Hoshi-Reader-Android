@@ -369,7 +369,7 @@ class V3SyncEngineTest {
         val transport = object : HttpSyncKvTransport by FakeKvTransport() {
             override suspend fun put(key: String, contentType: String, body: ByteArray): HttpSyncKvWriteResponse {
                 if ("/bad/" in key) throw HttpSyncException("simulated server error for bad")
-                return HttpSyncKvWriteResponse(key, "2030-01-01T00:00:00Z", "etag", body.size, contentType)
+                return HttpSyncKvWriteResponse(key, "2030-01-01T00:00:00Z", "etag", body.size.toLong(), contentType)
             }
         }
         val engine = engineFor(repo, transport)

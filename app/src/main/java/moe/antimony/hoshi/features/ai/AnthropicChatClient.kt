@@ -40,7 +40,7 @@ object AnthropicChatClient {
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
     ): String = withContext(dispatcher) {
         if (apiKey.isBlank()) {
-            throw AnthropicException("Set your Anthropic API key in Settings → Translation model.")
+            throw MissingChatApiKey("Set your Anthropic API key in Settings → Translation model.")
         }
         completeRequest(apiKey, buildRequestBody(model, prompt, bubbleText))
     }
@@ -54,7 +54,7 @@ object AnthropicChatClient {
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
     ): String = withContext(dispatcher) {
         if (apiKey.isBlank()) {
-            throw AnthropicException("Set your Anthropic API key in Settings → Translation model.")
+            throw MissingChatApiKey("Set your Anthropic API key in Settings → Translation model.")
         }
         completeRequest(apiKey, buildImageRequestBody(model, prompt, imageBase64, imageMimeType))
     }

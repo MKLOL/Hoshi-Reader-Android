@@ -123,6 +123,9 @@ fun DictionarySearchView(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    androidx.compose.runtime.DisposableEffect(context) {
+        onDispose { WordAudioPlayer.get(context).stop() }
+    }
     val appContainer = LocalHoshiAppContainer.current
     val assets = remember(context) { LookupPopupAssets.load(context) }
     val searchViewModel: DictionarySearchViewModel = viewModel(
@@ -504,7 +507,7 @@ private fun DictionaryResultWebView(
         modifier = modifier.fillMaxSize(),
         factory = { context ->
             val audioRequestHandler = AudioRequestHandler(
-                localAudioRepository,
+                localAudioRepository, settings = { audioSettings },
             )
             PopupActionButtonWebView(context).apply {
                 applyHoshiWebViewSecurityDefaults()
@@ -532,7 +535,7 @@ private fun DictionaryResultWebView(
             webView.webViewClient = PopupMessageWebViewClient(
                 callbackHolder,
                 AudioRequestHandler(
-                    localAudioRepository,
+                    localAudioRepository, settings = { audioSettings },
                 ),
                 assets,
                 fontManager,

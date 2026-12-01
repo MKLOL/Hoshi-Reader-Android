@@ -51,6 +51,7 @@ struct HoshiLlamaSession {
     llama_context *ctx = nullptr;
     const llama_vocab *vocab = nullptr;
     int n_ctx = 0;
+    std::atomic<bool> cancelled{false};
     // Live generation progress, polled from Kotlin (nativeProgress) on another thread while the
     // blocking nativeTranslate runs. Atomics so the cross-thread read is safe.
     std::atomic<int> gen_tokens{0};
@@ -145,6 +146,9 @@ Java_moe_antimony_hoshi_features_ai_offline_LlamaBridge_nativeLoadModel(
     auto *session = new HoshiLlamaSession();
     session->model = model;
     session->ctx = ctx;
+    llama_set_abort_callback(ctx, [](void *state) {
+        return static_cast<HoshiLlamaSession *>(state)->cancelled.load();
+    }, session);
     session->vocab = llama_model_get_vocab(model);
     session->n_ctx = static_cast<int>(llama_n_ctx(ctx));
     return reinterpret_cast<jlong>(session);
@@ -164,6 +168,12 @@ Java_moe_antimony_hoshi_features_ai_offline_LlamaBridge_nativeFreeModel(
         llama_model_free(session->model);
     }
     delete session;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_moe_antimony_hoshi_features_ai_offline_LlamaBridge_nativeSetCancelled(
+    JNIEnv *, jobject, jlong handle, jboolean cancelled) {
+    reinterpret_cast<HoshiLlamaSession *>(handle)->cancelled.store(cancelled == JNI_TRUE);
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
@@ -222,6 +232,13 @@ Java_moe_antimony_hoshi_features_ai_offline_LlamaBridge_nativeTranslate(
         prompt_tokens.insert(prompt_tokens.begin(), bos_token);
     }
 
+    if (prompt_tokens.size() > static_cast<size_t>(session->n_ctx)) {
+        llama_sampler_free(sampler);
+        const jdouble overflow = -1;
+        env->SetDoubleArrayRegion(metrics_out, 1, 1, &overflow);
+        return std_string_to_jbytes(env, "");
+    }
+
     std::string response;
     llama_batch batch = llama_batch_get_one(prompt_tokens.data(),
                                             static_cast<int32_t>(prompt_tokens.size()));
@@ -231,7 +248,7 @@ Java_moe_antimony_hoshi_features_ai_offline_LlamaBridge_nativeTranslate(
     session->gen_tokens.store(0);
     session->gen_elapsed_ms.store(0);
     const auto gen_start = std::chrono::steady_clock::now();
-    while (generated < token_budget) {
+    while (generated < token_budget && !session->cancelled.load()) {
         const int n_ctx_used = llama_memory_seq_pos_max(llama_get_memory(ctx), 0) + 1;
         if (n_ctx_used + batch.n_tokens > session->n_ctx) {
             break;  // Out of context window.

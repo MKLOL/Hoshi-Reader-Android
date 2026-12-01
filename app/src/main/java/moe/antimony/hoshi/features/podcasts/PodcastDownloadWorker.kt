@@ -1,5 +1,10 @@
 package moe.antimony.hoshi.features.podcasts
 
+import java.io.File
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
@@ -17,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.sync.http.httpSyncSettingsRepository
@@ -36,7 +42,10 @@ class PodcastDownloadWorker(context: Context, params: WorkerParameters) : Corout
         val transcript = inputData.getString(PodcastKeys.INPUT_KIND) == PodcastKeys.KIND_TRANSCRIPT
         val files = PodcastFiles(applicationContext)
         val destination = if (transcript) files.original(account, id) else files.audio(account, id)
-        val temporary = java.io.File(destination.path + ".part")
+        val temporary = File(destination.path + ".part")
+        var cancelRequest: Job? = null
+        val transcriptTarget = files.transcript(account, id)
+        val transcriptPart = File(transcriptTarget.path + ".part")
         try {
             // Android 12+ refuses a foreground promotion from the background (a deferred or retried
             // start). The transfer is bounded and constrained, so it proceeds as ordinary work.
@@ -46,14 +55,18 @@ class PodcastDownloadWorker(context: Context, params: WorkerParameters) : Corout
             val transcriptText = if (!transcript) null else api.transcript(settings, id).also {
                 if (parsePodcastTranscript(it, id) == null) throw DownloadProblem("transcript_invalid")
             }
-            api.client.newCall(api.request(settings, if (transcript) "/$id/original" else "/$id/audio")).execute().use { response ->
+            val call = api.client.newCall(api.request(settings, if (transcript) "/$id/original" else "/$id/audio"))
+            cancelRequest = CoroutineScope(currentCoroutineContext()).launch(start = CoroutineStart.UNDISPATCHED) {
+                try { awaitCancellation() } finally { call.cancel() }
+            }
+            call.execute().use { response ->
                 if (!response.isSuccessful) {
                     if (response.code in listOf(401, 403) && account == podcastAccount(settingsRepo.settings.first())) {
                         PodcastRepository.getInstance(applicationContext).invalidate()
                     }
                     return@withContext if (response.code in listOf(429, 503) && runAttemptCount < 2) Result.retry() else failed("http:${response.code}")
                 }
-                if (response.header("Content-Type")?.substringBefore(';') != "audio/mpeg") throw DownloadProblem("content_type")
+                if (response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase() != "audio/mpeg") throw DownloadProblem("content_type")
                 val body = response.body ?: throw DownloadProblem("empty")
                 val total = body.contentLength()
                 val limit = 512L * 1024 * 1024
@@ -66,7 +79,6 @@ class PodcastDownloadWorker(context: Context, params: WorkerParameters) : Corout
                         val buffer = ByteArray(256 * 1024)
                         while (true) {
                             currentCoroutineContext().ensureActive()
-                            if (account != podcastAccount(settingsRepo.settings.first())) return@withContext failed("account_changed")
                             val size = source.read(buffer)
                             if (size < 0) break
                             downloaded += size
@@ -79,17 +91,17 @@ class PodcastDownloadWorker(context: Context, params: WorkerParameters) : Corout
                         }
                     }
                 }
-                if (downloaded == 0L || (total >= 0 && total != downloaded)) throw DownloadProblem("incomplete")
+                if (downloaded == 0L) throw DownloadProblem("empty")
+                if (total >= 0 && total != downloaded) throw DownloadProblem("incomplete")
                 if (account != podcastAccount(settingsRepo.settings.first())) return@withContext failed("account_changed")
-                if (!temporary.renameTo(destination)) throw DownloadProblem("save_failed")
-            }
-            // Written last: the transcript screen opens only once both halves are on disk.
-            transcriptText?.let { text ->
-                val target = files.transcript(account, id)
-                val part = java.io.File(target.path + ".part")
-                part.writeText(text)
-                if (!part.renameTo(target)) {
-                    part.delete()
+                currentCoroutineContext().ensureActive()
+                val hadTranscript = transcriptTarget.exists()
+                if (transcriptText != null) {
+                    transcriptPart.writeText(transcriptText)
+                    if (!transcriptPart.renameTo(transcriptTarget)) throw DownloadProblem("save_failed")
+                }
+                if (!temporary.renameTo(destination)) {
+                    if (transcript && !hadTranscript) transcriptTarget.delete()
                     throw DownloadProblem("save_failed")
                 }
             }
@@ -102,10 +114,15 @@ class PodcastDownloadWorker(context: Context, params: WorkerParameters) : Corout
                 PodcastRepository.getInstance(applicationContext).invalidate()
             }
             if (error.status in listOf(429, 503) && runAttemptCount < 2) Result.retry() else failed("http:${error.status}")
+        } catch (error: DownloadProblem) {
+            if (error.code == "incomplete" && runAttemptCount < 2) Result.retry() else failed(error.code)
         } catch (error: Exception) {
+            currentCoroutineContext().ensureActive()
             Log.w("PodcastDownloadWorker", "Download attempt ${runAttemptCount + 1} failed (${error.javaClass.simpleName})")
-            if (runAttemptCount < 2) Result.retry() else failed(if (error is DownloadProblem) error.code else "exception:" + error.javaClass.simpleName)
+            if (runAttemptCount < 2) Result.retry() else failed("exception:" + error.javaClass.simpleName)
         } finally {
+            cancelRequest?.cancel()
+            if (transcript) transcriptPart.delete()
             temporary.delete()
         }
     }

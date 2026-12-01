@@ -6,6 +6,8 @@ import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
 
 class SasayakiPlaybackPersistenceState(
@@ -32,18 +34,18 @@ class SasayakiPlaybackPersistenceState(
         save()
     }
 
-    fun importAudio(audioUri: Uri, copiedAudioFileName: String?) {
+    fun importAudio(audioUri: Uri, copiedAudioFileName: String?, afterSave: suspend () -> Unit = {}) {
         playback = audioSourceRepository.importedPlayback(playback, audioUri, copiedAudioFileName)
-        save()
+        save(afterSave)
     }
 
-    fun clearAudioMetadata() {
+    fun clearAudioMetadata(afterSave: suspend () -> Unit = {}) {
         playback = playback.copy(
             lastPosition = 0.0,
             audioUri = null,
             audioFileName = null,
         )
-        save()
+        save(afterSave)
     }
 
     fun savePosition(seconds: Double) {
@@ -51,7 +53,10 @@ class SasayakiPlaybackPersistenceState(
         save()
     }
 
-    private fun save() {
-        playbackRepository.enqueueSave(playback, persistenceScope)
+    private fun save(afterSave: (suspend () -> Unit)? = null) {
+        val write = playbackRepository.enqueueSave(playback, persistenceScope)
+        if (afterSave != null) write.invokeOnCompletion { error ->
+            if (error == null) persistenceScope.launch(Dispatchers.IO) { afterSave() }
+        }
     }
 }

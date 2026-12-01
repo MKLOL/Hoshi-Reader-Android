@@ -186,7 +186,7 @@ class MangaPaceSyncIntegrationTest {
                 val meta = client.list().keys.single { it.key == statisticsKey(syncId) }
                 return sync.sync(
                     client, root, syncId, StatisticsSyncKind.Reading,
-                    StatisticsRemoteListing.Listed(meta.size, meta.lastModified, meta.etag),
+                    StatisticsRemoteListing.Listed(meta.size.toInt(), meta.lastModified, meta.etag),
                 )
             }
 

@@ -135,7 +135,8 @@ private fun MangaTextSizePreview(source: MangaTextPreviewSource, initial: Reader
     CompositionLocalProvider(LocalContentColor provides Color.White) {
         BoxWithConstraints(Modifier.fillMaxSize().background(Color(background)).testTag("manga-page-text-preview")) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
-                val config = MangaPageRenderConfig(backgroundCssColor = backgroundCss, scanNonJapaneseText = false,
+                val config = MangaPageRenderConfig(translateLabel = stringResource(R.string.manga_translate_bubble),
+                    copyLabel = stringResource(R.string.manga_copy_bubble), backgroundCssColor = backgroundCss, scanNonJapaneseText = false,
                     eInkMode = initial.eInkMode, viewportCssWidth = maxWidth.value.roundToInt(), viewportCssHeight = maxHeight.value.roundToInt(),
                     useNotoSansJpFont = initial.mangaUseNotoSansJp, showCopyButton = initial.mangaShowCopyButton,
                     enlargeSmallText = !original && draft.mangaEnlargeSmallText,

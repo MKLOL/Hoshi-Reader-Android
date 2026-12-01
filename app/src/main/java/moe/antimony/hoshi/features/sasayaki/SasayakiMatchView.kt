@@ -1,5 +1,8 @@
 package moe.antimony.hoshi.features.sasayaki
 
+import okio.buffer
+import okio.source
+
 import moe.antimony.hoshi.epub.SasayakiMatchData
 
 import android.net.Uri
@@ -105,7 +108,9 @@ fun SasayakiMatchView(
             runCatching {
                 withContext(Dispatchers.IO) {
                     val srtBytes = context.contentResolver.openInputStream(uri).use { input ->
-                        requireNotNull(input) { resources.getString(R.string.sasayaki_open_srt_failed) }.readBytes()
+                        val source = requireNotNull(input) { resources.getString(R.string.sasayaki_open_srt_failed) }.source().buffer()
+                        require(!source.request(8L * 1024 * 1024 + 1)) { resources.getString(R.string.sasayaki_open_srt_failed) }
+                        source.readByteArray()
                     }
                     val book = EpubBookParser().parse(bookEntry.root)
                     val nextMatch = SasayakiMatcher.match(

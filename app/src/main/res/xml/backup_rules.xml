@@ -1,10 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
+    <!-- Portable preferences fit the cloud quota. The manual archive carries the library. -->
+    <include domain="file" path="datastore/" />
+    <include domain="sharedpref" path="." />
+    <!-- Android 9–11 uses this same XML for cloud backup and device transfer. -->
+    <include domain="file" path="Books/" requireFlags="deviceToDeviceTransfer" />
+    <include domain="file" path="Dictionaries/" requireFlags="deviceToDeviceTransfer" />
+    <include domain="file" path="Audio/" requireFlags="deviceToDeviceTransfer" />
+    <include domain="file" path="Fonts/" requireFlags="deviceToDeviceTransfer" />
+    <include domain="file" path="News/" requireFlags="deviceToDeviceTransfer" />
+    <include domain="file" path="ReadingPositions/" requireFlags="deviceToDeviceTransfer" />
+    <include domain="file" path="sentence_reader_positions.json" requireFlags="deviceToDeviceTransfer" />
+    <include domain="file" path="sentence_mode_positions.json" requireFlags="deviceToDeviceTransfer" />
+    <include domain="file" path="offline-llm/" requireFlags="deviceToDeviceTransfer" />
+    <include domain="external" path="offline-llm/" requireFlags="deviceToDeviceTransfer" />
+    <exclude domain="file" path="datastore/update-downloads.preferences_pb" />
+    <exclude domain="sharedpref" path="google-drive-sync-cache.xml" />
     <exclude domain="file" path="datastore/ai-chat-settings.preferences_pb" />
     <exclude domain="file" path="datastore/http-sync-settings.preferences_pb" />
     <exclude domain="sharedpref" path="google-drive-device-code-auth.xml" />
     <exclude domain="sharedpref" path="podcast-access.xml" />
     <exclude domain="sharedpref" path="podcast-positions.xml" />
-    <!-- The usage log holds looked-up words and bubble text; only HTTP sync (to the user's own server) carries it. -->
-    <exclude domain="file" path="usage-log/" />
 </full-backup-content>

@@ -432,6 +432,8 @@ internal class ReaderLookupPopupResourceHandler(
     private val imageRequestHandler: DictionaryImageRequestHandler = DictionaryImageRequestHandler(),
     private val iframeDocument: () -> String,
 ) {
+    val popupHostScript: String get() = assets.readerPopupHostJs
+
     fun handle(uri: Uri): WebResourceResponse? =
         handlePopupAssetRequest(uri)
             ?: handleFontRequest(uri)

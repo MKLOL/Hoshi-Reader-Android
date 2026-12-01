@@ -40,7 +40,11 @@ class MangaPageZoomInstrumentedTest {
     @Test
     fun widePagesWithEdgeOcrFitAndAllowSwipesInBothDirections() = verifyPageNavigation(edgeOcr = true)
 
-    private fun verifyPageNavigation(edgeOcr: Boolean) {
+    @Test
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    fun rendererReplacementRestoresTheOpenPage() = verifyPageNavigation(edgeOcr = false, replaceRenderer = true)
+
+    private fun verifyPageNavigation(edgeOcr: Boolean, replaceRenderer: Boolean = false) {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val root = File(context.cacheDir, "page-zoom-test").apply { mkdirs() }
         val bitmap = Bitmap.createBitmap(400, 600, Bitmap.Config.ARGB_8888)
@@ -81,6 +85,14 @@ class MangaPageZoomInstrumentedTest {
         onMain { webView.scrollTo(100, 100) }
         compose.runOnIdle { page = 1 }
         compose.waitUntil(15_000) { ready.get() == 1 }
+        if (replaceRenderer) {
+            val previous = webView
+            ready.set(-1)
+            onMain { org.junit.Assert.assertTrue(previous.webViewRenderProcess?.terminate() == true) }
+            compose.waitUntil(15_000) { ready.get() == 1 && webView !== previous }
+            assertFitted(webView)
+            return
+        }
         assertFitted(webView)
         compose.onRoot().performTouchInput { advanceEventTime(500); swipeRight() }
         compose.waitUntil(15_000) { ready.get() == 2 }

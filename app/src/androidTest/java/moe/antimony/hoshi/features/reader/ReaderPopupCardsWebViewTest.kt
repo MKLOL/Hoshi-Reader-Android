@@ -16,6 +16,7 @@ import de.manhhao.hoshi.TermResult
 import moe.antimony.hoshi.epub.EpubBook
 import moe.antimony.hoshi.epub.EpubChapter
 import moe.antimony.hoshi.epub.EpubResource
+import moe.antimony.hoshi.features.audio.AudioSettings
 import moe.antimony.hoshi.features.audio.AudioRequestHandler
 import moe.antimony.hoshi.features.audio.LocalAudioRepository
 import moe.antimony.hoshi.features.dictionary.LookupPopupAssets
@@ -48,13 +49,20 @@ class ReaderPopupCardsWebViewTest {
         var restoring by mutableStateOf(false)
         val document = AtomicReference("")
         val uiScale = AtomicReference(1.0)
+        val viewport = AtomicReference(0.0)
+        val word = ReaderSelectionRect(4.0, 100.0, 12.0, 25.0)
+        fun expectedWidth(requested: Double): Double {
+            // Vertical script puts the card beside the word, with a 4dp word gap and 6dp edge.
+            val available = if (vertical) viewport.get() - word.x - word.width - 10 else viewport.get() - 12
+            return minOf(requested * uiScale.get(), available)
+        }
         val fontManager = ReaderFontManager(context.filesDir)
         val resources = ReaderLookupPopupResourceHandler(
             context, LookupPopupAssets.load(context), fontManager,
-            AudioRequestHandler(LocalAudioRepository.fromContext(context)),
+            AudioRequestHandler(LocalAudioRepository.fromContext(context), settings = { AudioSettings() }),
             iframeDocument = { document.get() },
         )
-        val html = """<html xmlns="http://www.w3.org/1999/xhtml"><body><p id="sample">本を読む。日本語の本です。</p></body></html>"""
+        val html = """<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Sample</title><script>document.title = "Scripted title";</script></head><body><p id="sample">本を読む。日本語の本です。</p></body></html>"""
         val book = EpubBook(
             title = "Popup regression",
             chapters = listOf(EpubChapter("chapter", "chapter.xhtml", "application/xhtml+xml", html, 0)),
@@ -71,13 +79,14 @@ class ReaderPopupCardsWebViewTest {
                     val style = settings.dictionaryCardStyle(currentPopupReadability())
                     val scale = currentLargeScreenUiScale()
                     uiScale.set(scale)
+                    viewport.set(maxWidth.value.toDouble())
                     val iframeHtml = LookupPopupHtml.renderIframeDocument(
                         popupScale = style.scale, fontScale = style.fontScale, uiScale = scale,
                         eInkMode = boox,
                     )
                     document.set(iframeHtml)
                     val popup = LookupPopupItem(id = "epub-card", state = LookupPopupState(
-                        selection = ReaderSelectionData("本", "本を読む。", ReaderSelectionRect(80.0, 100.0, 25.0, 25.0), null, null),
+                        selection = ReaderSelectionData("本", "本を読む。", word, null, null),
                         results = listOf(result), isVertical = vertical, eInkMode = boox,
                         cardStyle = settings.dictionaryCard,
                     ))
@@ -109,46 +118,54 @@ class ReaderPopupCardsWebViewTest {
                 }
             }
         }
+        compose.waitUntil(10_000) { viewport.get() > 0 }
         val frameMultiplier = if (boox) 1.4 else 1.0
         val textMultiplier = if (boox) 1.6 else 1.0
-        awaitCard({ webView }, 320 * frameMultiplier * uiScale.get(), 250 * frameMultiplier * uiScale.get(), textMultiplier * uiScale.get(), 26.0)
+        awaitCard({ webView }, expectedWidth(320 * frameMultiplier), 250 * frameMultiplier * uiScale.get(), textMultiplier * uiScale.get(), 26.0)
+        assertEquals("\"Sample\"", evaluate(webView!!, "document.title"))
         val originalWebView = webView
         evaluate(webView!!, "window.chapterSentinel = 91; 91")
         compose.runOnIdle { settings = settings.copy(dictionaryCard = PopupCardStyle(380.0, 300.0, 1.3, 1.45)) }
-        awaitCard({ webView }, 380 * uiScale.get(), 300 * uiScale.get(), 1.3 * uiScale.get(), 26 * 1.45)
+        awaitCard({ webView }, expectedWidth(380.0), 300 * uiScale.get(), 1.3 * uiScale.get(), 26 * 1.45)
         assertSame(originalWebView, webView)
         assertEquals("91", evaluate(webView!!, "window.chapterSentinel"))
         assertEquals("\"本を読む。日本語の本です。\"", evaluate(webView!!, "document.getElementById('sample').textContent"))
         compose.runOnIdle { settings = settings.resetDictionaryCard() }
-        awaitCard({ webView }, 320 * frameMultiplier * uiScale.get(), 250 * frameMultiplier * uiScale.get(), textMultiplier * uiScale.get(), 26.0)
+        awaitCard({ webView }, expectedWidth(320 * frameMultiplier), 250 * frameMultiplier * uiScale.get(), textMultiplier * uiScale.get(), 26.0)
         assertEquals("91", evaluate(webView!!, "window.chapterSentinel"))
     }
 
     private fun awaitCard(webView: () -> WebView?, width: Double, height: Double, zoom: Double, font: Double) {
         var last = JSONObject()
-        compose.waitUntil(20_000) {
-            webView()?.let {
-                last = runCatching { JSONObject(evaluate(it, """
-                    (() => {
-                      const frame = document.querySelector('.hoshi-reader-popup-iframe');
-                      const doc = frame?.contentDocument;
-                      const term = doc?.querySelector('.expression');
-                      if (!term) return {};
-                      const bounds = frame.parentElement.getBoundingClientRect();
-                      const shellStyle = getComputedStyle(frame.parentElement);
-                      return {width:bounds.width, height:bounds.height,
-                        visible:shellStyle.visibility === 'visible' && shellStyle.opacity === '1',
-                        glossary:doc.body.innerText.includes('book; volume'),
-                        zoom:parseFloat(getComputedStyle(doc.documentElement).zoom),
-                        font:parseFloat(getComputedStyle(term).fontSize)};
-                    })()
-                """.trimIndent())) }.getOrDefault(JSONObject())
+        try {
+            compose.waitUntil(20_000) {
+                webView()?.let {
+                    last = runCatching { JSONObject(evaluate(it, """
+                        (() => {
+                          const frame = document.querySelector('.hoshi-reader-popup-iframe');
+                          const doc = frame?.contentDocument;
+                          const term = doc?.querySelector('.expression');
+                          if (!term) return {host:!!window.hoshiReaderPopupHost,frame:frame?.src,
+                            frameText:doc?.body?.innerText?.slice(0,100),page:document.URL,
+                            viewportWidth:window.innerWidth,viewportHeight:window.innerHeight};
+                          const bounds = frame.parentElement.getBoundingClientRect();
+                          const shellStyle = getComputedStyle(frame.parentElement);
+                          return {width:bounds.width, height:bounds.height,
+                            visible:shellStyle.visibility === 'visible' && shellStyle.opacity === '1',
+                            glossary:doc.body.innerText.includes('book; volume'),
+                            zoom:parseFloat(getComputedStyle(doc.documentElement).zoom),
+                            font:parseFloat(getComputedStyle(term).fontSize)};
+                        })()
+                    """.trimIndent())) }.getOrDefault(JSONObject())
+                }
+                last.optBoolean("visible") && last.optBoolean("glossary") &&
+                    kotlin.math.abs(last.optDouble("width") - width) < 0.6 &&
+                    kotlin.math.abs(last.optDouble("height") - height) < 0.6 &&
+                    kotlin.math.abs(last.optDouble("zoom") - zoom) < 0.01 &&
+                    kotlin.math.abs(last.optDouble("font") - font) < 0.05
             }
-            last.optBoolean("visible") && last.optBoolean("glossary") &&
-                kotlin.math.abs(last.optDouble("width") - width) < 0.6 &&
-                kotlin.math.abs(last.optDouble("height") - height) < 0.6 &&
-                kotlin.math.abs(last.optDouble("zoom") - zoom) < 0.01 &&
-                kotlin.math.abs(last.optDouble("font") - font) < 0.05
+        } catch (timeout: androidx.compose.ui.test.ComposeTimeoutException) {
+            throw AssertionError("Expected card ${width}x${height}, zoom $zoom, font $font. Last WebView state: $last", timeout)
         }
         assertEquals(width, last.getDouble("width"), 0.6)
         assertEquals(height, last.getDouble("height"), 0.6)

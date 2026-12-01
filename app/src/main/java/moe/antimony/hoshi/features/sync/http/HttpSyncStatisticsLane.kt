@@ -464,7 +464,7 @@ class HttpSyncStatisticsLane(
                         if (meta != null && meta.size > MAX_STATISTICS_BLOB_BYTES) {
                             throw StatisticsDataException("Statistics at ${meta.key} exceed the $MAX_STATISTICS_BLOB_BYTES-byte limit.")
                         }
-                        val listed = meta?.let { StatisticsRemoteListing.Listed(it.size, it.lastModified, it.etag) }
+                        val listed = meta?.let { StatisticsRemoteListing.Listed(it.size.toInt(), it.lastModified, it.etag) }
                             ?: StatisticsRemoteListing.Absent
                         val outcome = statisticsSync.sync(transport, root.root, syncId, kind, listed)
                         if (outcome.downloaded) downloaded += syncId

@@ -1,6 +1,6 @@
 package moe.antimony.hoshi.navigation
 
-import android.content.Intent
+import moe.antimony.hoshi.features.dictionary.openPopupExternalLink
 import android.net.Uri
 import android.view.KeyEvent
 import androidx.compose.animation.AnimatedContentTransitionScope
@@ -242,12 +242,7 @@ fun AppShell(
                             when (destination) {
                                 SettingsDestination.Anki -> openSettingsDetail(destination.toSection())
                                 SettingsDestination.Statistics -> backStack.openStatisticsRoute()
-                                SettingsDestination.ReportIssue -> context.startActivity(
-                                    Intent(
-                                        Intent.ACTION_VIEW,
-                                        Uri.parse(ReportIssueUrl),
-                                    ),
-                                )
+                                SettingsDestination.ReportIssue -> context.openPopupExternalLink(ReportIssueUrl)
                                 else -> openSettingsDetail(destination.toSection())
                             }
                         },
@@ -495,8 +490,6 @@ private fun SettingsDetailDestination(
             onClose = onClose,
         )
         SettingsDetailSection.Advanced -> AdvancedSettingsView(
-            readerSettings = readerSettings,
-            onReaderSettingsChange = onReaderSettingsChange,
             onClose = onClose,
             onBooksRestored = onBooksRestored,
             modifier = Modifier.fillMaxSize(),

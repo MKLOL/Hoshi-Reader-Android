@@ -32,7 +32,7 @@ class HttpSyncStatisticsEtagTest {
         override suspend fun put(key: String, contentType: String, body: ByteArray): HttpSyncKvWriteResponse {
             delegate.put(key, contentType, body)
             delegate.kv[key] = delegate.kv.getValue(key).copy(lastModified = stamp)
-            return HttpSyncKvWriteResponse(key, stamp, etag(body), body.size, contentType)
+            return HttpSyncKvWriteResponse(key, stamp, etag(body), body.size.toLong(), contentType)
         }
 
         override suspend fun get(key: String): HttpSyncKvFetched? {

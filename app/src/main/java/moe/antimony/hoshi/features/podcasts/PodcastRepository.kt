@@ -27,6 +27,7 @@ import moe.antimony.hoshi.features.sync.http.HttpSyncSettingsRepository
 internal class PodcastRepository(
     private val context: Context,
     private val settingsRepository: HttpSyncSettingsRepository,
+    private val foreground: kotlinx.coroutines.flow.StateFlow<Boolean>,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val validation = context.getSharedPreferences(PodcastKeys.ACCESS_PREFS, Context.MODE_PRIVATE)
@@ -55,7 +56,8 @@ internal class PodcastRepository(
                         workManager.cancelAllWorkByTag(PodcastKeys.accountTag(podcastAccount(old)))
                         context.stopService(Intent(context, PodcastPlaybackService::class.java))
                     }
-                    if (settings.isConfigured) {
+                    if (settings.isConfigured) foreground.collectLatest { visible ->
+                        if (!visible) return@collectLatest
                         while (true) {
                             try {
                                 _access.value = api.access(settings)

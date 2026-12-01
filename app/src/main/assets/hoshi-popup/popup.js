@@ -492,12 +492,23 @@ function constructSingleGlossaryHtml(entryIndex) {
         } else {
             label = tags ? `(${tags})` : '';
         }
-        currentGlossary += `<li data-dictionary="${dictName}"><i>${label}</i> <span>${content}</span></li>`
+        currentGlossary += glossaryListItem(dictName, label, content);
         prevTags = currentTags;
     });
 
     flush();
     return glossaries;
+}
+
+function glossaryListItem(dictionary, label, contentHtml) {
+    const item = document.createElement('li');
+    item.dataset.dictionary = dictionary;
+    const heading = document.createElement('i');
+    heading.textContent = label;
+    const content = document.createElement('span');
+    content.innerHTML = contentHtml;
+    item.append(heading, ' ', content);
+    return item.outerHTML;
 }
 
 function constructGlossaryHtml(entryIndex) {
@@ -538,7 +549,7 @@ function constructGlossaryHtml(entryIndex) {
             label = tags ? `(${index}, ${tags})` : `(${index})`
         }
 
-        glossaryItems += `<li data-dictionary="${dictName}"><i>${label}</i> <span>${applyTableStyles(tempDiv.innerHTML)}</span></li>`;
+        glossaryItems += glossaryListItem(dictName, label, applyTableStyles(tempDiv.innerHTML));
         prevTags = currentTags;
 
         const css = window.dictionaryStyles?.[dictName];

@@ -283,7 +283,7 @@ class HttpSyncReaderSettingsIntegrationTest {
                 }
             }
             val fetched = store(key, contentType, body)
-            return HttpSyncKvWriteResponse(key, fetched.lastModified, fetched.etag, body.size, contentType)
+            return HttpSyncKvWriteResponse(key, fetched.lastModified, fetched.etag, body.size.toLong(), contentType)
         }
 
         private fun store(key: String, contentType: String, body: ByteArray): HttpSyncKvFetched {
@@ -302,7 +302,7 @@ class HttpSyncReaderSettingsIntegrationTest {
                 .filter { prefix == null || it.key.startsWith(prefix) }
                 .filter { since == null || it.value.lastModified >= since }
                 .filter { cursor == null || it.key > cursor }
-                .map { (key, value) -> HttpSyncKvKeyMeta(key, value.lastModified, value.etag, value.body.size, value.contentType) }
+                .map { (key, value) -> HttpSyncKvKeyMeta(key, value.lastModified, value.etag, value.body.size.toLong(), value.contentType) }
                 .sortedBy { it.key }.toList()
             val page = matching.take(limit ?: matching.size)
             val truncated = matching.size > page.size

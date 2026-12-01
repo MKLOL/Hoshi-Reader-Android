@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.sync.http
 
+import moe.antimony.hoshi.storage.BookCollectionAccess
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -86,7 +87,7 @@ class HttpSyncReconciler(
         settings: HttpSyncSettings,
         transportOverride: HttpSyncKvTransport? = null,
         onProgress: suspend (HttpSyncProgress) -> Unit = {},
-    ): HttpSyncResult = withContext(ioDispatcher) {
+    ): HttpSyncResult = BookCollectionAccess.use(ioDispatcher) {
         require(settings.isConfigured) { "HTTP sync is not configured." }
         val transport = transportOverride ?: transportFactory(settings)
 
@@ -729,7 +730,8 @@ class HttpSyncReconciler(
                     BookKeyKind.Statistics, BookKeyKind.MangaStatistics -> {
                         val kind = if (parsed.kind == BookKeyKind.Statistics) StatisticsSyncKind.Reading else StatisticsSyncKind.MangaText
                         val outcome = try {
-                            statisticsSync.sync(transport, root, parsed.syncId, kind, StatisticsRemoteListing.Listed(meta.size, meta.lastModified, meta.etag))
+                            require(meta.size in 0..MAX_STATISTICS_BLOB_BYTES.toLong()) { "Invalid statistics size" }
+                            statisticsSync.sync(transport, root, parsed.syncId, kind, StatisticsRemoteListing.Listed(meta.size.toInt(), meta.lastModified, meta.etag))
                         } catch (_: StatisticsSkippedException) {
                             StatisticsSyncOutcome.NONE
                         }

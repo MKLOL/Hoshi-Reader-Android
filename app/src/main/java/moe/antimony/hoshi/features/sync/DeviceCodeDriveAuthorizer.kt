@@ -8,6 +8,8 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -81,7 +83,7 @@ class DeviceCodeDriveAuthorizer(
         }
         if (response.statusCode < 400) {
             val token = DeviceCodeJson.decodeFromString(TokenResponse.serializer(), response.body.decodeToString())
-            saveTokens(token)
+            tokenLock.withLock { saveTokens(token) }
             return DriveAuthorizationResult.Authorized(token.accessToken)
         }
         val error = response.oauthError()
@@ -97,7 +99,7 @@ class DeviceCodeDriveAuthorizer(
         }
     }
 
-    override suspend fun accessToken(): String {
+    override suspend fun accessToken(): String = tokenLock.withLock {
         val accessToken = preferences.getString(AccessTokenKey, null)
         val expiresAtMillis = preferences.getLong(AccessTokenExpiresAtMillisKey, 0L)
         if (!accessToken.isNullOrBlank() && expiresAtMillis - System.currentTimeMillis() > TokenRefreshSkewMillis) {
@@ -106,7 +108,7 @@ class DeviceCodeDriveAuthorizer(
         return refreshAccessToken()
     }
 
-    override suspend fun clearAccessToken(token: String) {
+    override suspend fun clearAccessToken(token: String): Unit = tokenLock.withLock {
         if (preferences.getString(AccessTokenKey, null) == token) {
             preferences.edit()
                 .remove(AccessTokenKey)
@@ -115,7 +117,7 @@ class DeviceCodeDriveAuthorizer(
         }
     }
 
-    override suspend fun revokeAccess() {
+    override suspend fun revokeAccess(): Unit = tokenLock.withLock {
         // Sign out is intentionally local-only. The same Google Cloud project is shared with iOS/ッツ,
         // so revoking Google's grant here can also invalidate those clients for the same user.
         clearTokens()
@@ -220,6 +222,7 @@ class DeviceCodeDriveAuthorizer(
         statusCode == HttpURLConnection.HTTP_BAD_REQUEST && oauthError()?.error == "invalid_grant"
 
     companion object {
+        private val tokenLock = Mutex()
         const val DriveFileScope = "https://www.googleapis.com/auth/drive.file"
         const val MissingConfigurationMessage =
             "Configure a Google OAuth client before connecting Google Drive."

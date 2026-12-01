@@ -80,6 +80,7 @@ internal fun MangaReaderWebView(
     initialViewport: MangaPreviewViewport? = null,
     onPageLoadStarted: () -> Unit = {},
     actionInsets: Insets = Insets.NONE,
+    onRendererLost: () -> Unit = {},
 ) {
     val currentOnNavigate = rememberUpdatedState(onNavigate)
     val currentOnTextSelected = rememberUpdatedState(onTextSelected)
@@ -107,106 +108,112 @@ internal fun MangaReaderWebView(
         html = withContext(Dispatchers.IO) { pageRenderCache.htmlFor(page, renderConfig) }
     }
 
-    AndroidView(
-        modifier = modifier,
-        factory = { context ->
-            MangaWebView(context).apply {
-                pendingViewport = initialViewport
-                applyHoshiWebViewSecurityDefaults()
-                isVerticalScrollBarEnabled = false
-                isHorizontalScrollBarEnabled = false
-                setBackgroundColor(AndroidColor.TRANSPARENT)
-                settings.builtInZoomControls = true
-                settings.displayZoomControls = false
-                // OCR font sizes are derived from mokuro's image coordinates; Android's
-                // text zoom would resize only the DOM text, not the artwork it must track.
-                settings.textZoom = 100
-                // Android WebView ships with `minimumFontSize=8` by default — any CSS
-                // `font-size` below 8 px gets silently bumped up. That hurts the manga
-                // OCR overlay specifically: the parser clamp and the wrap-fallback both
-                // need to set sub-8-px fonts on tiny bubbles so the text fits the OCR
-                // box, and a silently larger render breaks the fit-to-box invariant the
-                // whole reveal pipeline depends on. Drop the floor.
-                settings.minimumFontSize = 1
-                settings.minimumLogicalFontSize = 1
-                // Deliberately NOT setting useWideViewPort / loadWithOverviewMode: those make
-                // the WebView size its layout viewport from a <meta viewport> tag (for zooming
-                // desktop pages to fit) and leave CSS vh / % heights resolving to 0 for our
-                // own generated document. Left at defaults, the layout viewport is the
-                // WebView's own size, so 100vh / height:100% work.
-                addJavascriptInterface(
-                    // The shared selection bridge now hands back a `selectionRects` callback
-                    // for the EPUB reader's Compose highlight overlay; the manga reader does
-                    // not use that — it highlights the matched word with the in-page CSS
-                    // Custom Highlight (see MangaPageHtml's `::highlight(hoshi-selection)`),
-                    // so it ignores `selectionRects` and applies the highlight here.
-                    ReaderSelectionBridge(this) { selection, _ ->
-                        currentOnTextSelected.value(selection, this)
-                    },
-                    "HoshiTextSelection",
-                )
-                addJavascriptInterface(
-                    // Lets a revealed bubble's copy button copy the whole bubble's OCR text.
-                    MangaClipboardBridge(context) { text -> currentOnBubbleCopied.value(text) },
-                    "HoshiMangaClipboard",
-                )
-                addJavascriptInterface(
-                    // Lets a revealed bubble's ChatGPT button send the bubble text for a
-                    // lookup; MangaReaderScreen turns it into the ChatGPT popup.
-                    MangaAiBridge { bubbleText, blockId -> currentOnAskAi.value(bubbleText, blockId) },
-                    "HoshiMangaAi",
-                )
-                addJavascriptInterface(
-                    MangaTapBridge(
-                        onSelectedNothing = { currentOnSelectionCleared.value() },
-                        onBubbleRevealed = { text, blockId -> currentOnBubbleRevealed.value(text, blockId) },
-                        onScrollableBubbleRegions = bubbleScrollRegions::update,
-                    ),
-                    "HoshiMangaTap",
-                )
-                webViewClient = MangaWebViewClient(resourceBridge, imageLoader) { readyPageIndex ->
-                    currentOnPageReady.value(readyPageIndex)
+    var rendererGeneration by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    androidx.compose.runtime.key(resourceBridge, rendererGeneration) {
+        AndroidView(
+            modifier = modifier,
+            factory = { context ->
+                MangaWebView(context).apply {
+                    pendingViewport = initialViewport
+                    applyHoshiWebViewSecurityDefaults()
+                    isVerticalScrollBarEnabled = false
+                    isHorizontalScrollBarEnabled = false
+                    setBackgroundColor(AndroidColor.TRANSPARENT)
+                    settings.builtInZoomControls = true
+                    settings.displayZoomControls = false
+                    // OCR font sizes are derived from mokuro's image coordinates; Android's
+                    // text zoom would resize only the DOM text, not the artwork it must track.
+                    settings.textZoom = 100
+                    // Android WebView ships with `minimumFontSize=8` by default — any CSS
+                    // `font-size` below 8 px gets silently bumped up. That hurts the manga
+                    // OCR overlay specifically: the parser clamp and the wrap-fallback both
+                    // need to set sub-8-px fonts on tiny bubbles so the text fits the OCR
+                    // box, and a silently larger render breaks the fit-to-box invariant the
+                    // whole reveal pipeline depends on. Drop the floor.
+                    settings.minimumFontSize = 1
+                    settings.minimumLogicalFontSize = 1
+                    // Deliberately NOT setting useWideViewPort / loadWithOverviewMode: those make
+                    // the WebView size its layout viewport from a <meta viewport> tag (for zooming
+                    // desktop pages to fit) and leave CSS vh / % heights resolving to 0 for our
+                    // own generated document. Left at defaults, the layout viewport is the
+                    // WebView's own size, so 100vh / height:100% work.
+                    addJavascriptInterface(
+                        // The shared selection bridge now hands back a `selectionRects` callback
+                        // for the EPUB reader's Compose highlight overlay; the manga reader does
+                        // not use that — it highlights the matched word with the in-page CSS
+                        // Custom Highlight (see MangaPageHtml's `::highlight(hoshi-selection)`),
+                        // so it ignores `selectionRects` and applies the highlight here.
+                        ReaderSelectionBridge(this) { selection, _ ->
+                            currentOnTextSelected.value(selection, this)
+                        },
+                        "HoshiTextSelection",
+                    )
+                    addJavascriptInterface(
+                        // Lets a revealed bubble's copy button copy the whole bubble's OCR text.
+                        MangaClipboardBridge(context) { text -> currentOnBubbleCopied.value(text) },
+                        "HoshiMangaClipboard",
+                    )
+                    addJavascriptInterface(
+                        // Lets a revealed bubble's ChatGPT button send the bubble text for a
+                        // lookup; MangaReaderScreen turns it into the ChatGPT popup.
+                        MangaAiBridge { bubbleText, blockId -> currentOnAskAi.value(bubbleText, blockId) },
+                        "HoshiMangaAi",
+                    )
+                    addJavascriptInterface(
+                        MangaTapBridge(
+                            onSelectedNothing = { currentOnSelectionCleared.value() },
+                            onBubbleRevealed = { text, blockId -> currentOnBubbleRevealed.value(text, blockId) },
+                            onScrollableBubbleRegions = bubbleScrollRegions::update,
+                        ),
+                        "HoshiMangaTap",
+                    )
+                    webViewClient = MangaWebViewClient(resourceBridge, imageLoader, onRendererLost = {
+                        onRendererLost()
+                        rendererGeneration++
+                    }) { readyPageIndex ->
+                        currentOnPageReady.value(readyPageIndex)
+                    }
+                    attachMangaTouchListener(currentOnNavigate)
+                    onWebViewReady(this)
                 }
-                attachMangaTouchListener(currentOnNavigate)
-                onWebViewReady(this)
-            }
-        },
-        onRelease = { webView ->
-            // Tear the WebView down when the reader leaves composition: it holds a
-            // JavaScript interface and, via the Activity context, can otherwise leak
-            // until GC. destroy() also stops any in-flight load.
-            webView.tag = null
-            webView.destroy()
-        },
-        update = { webView ->
-            if (webView.actionInsets != actionInsets) {
-                webView.actionInsets = actionInsets
-                webView.syncMangaHostScale()
-            }
-            // The WebViewClient and touch listener are attached once in factory(); both
-            // read rememberUpdatedState values, so they stay current without being
-            // re-allocated on every recomposition. update() only swaps the page content.
-            val pageHtml = html ?: return@AndroidView
-            val hash = pageHtml.hashCode()
-            val previous = webView.tag as? MangaPageLoadToken
-            if (previous?.pageIndex == page.index && previous.htmlHash == hash) return@AndroidView
-            if (previous != null) {
-                if (previous.pageIndex != page.index) webView.pendingViewport = null
-                else if (webView.readyLoad == previous) webView.pendingViewport = webView.captureMangaPreviewViewport()
-                // A superseded same-page load must keep the last ready viewport.
-            }
-            val token = MangaPageLoadToken(page.index, hash, ++webView.loadSequence, renderConfig.textSizePreview)
-            imageLoader?.onPageRequested(page.index)
-            webView.tag = token
-            webView.bubbleScrollRegions.reset(page.index)
-            onPageLoadStarted()
-            webView.loadDataWithBaseURL(
-                MangaPageHtml.BASE_URL,
-                pageHtml.replaceFirst("<head>", "<head><script>window.hoshiMangaLoadSequence=${token.sequence};</script>"),
-                "text/html", "utf-8", null,
-            )
-        },
-    )
+            },
+            onRelease = { webView ->
+                // Tear the WebView down when the reader leaves composition: it holds a
+                // JavaScript interface and, via the Activity context, can otherwise leak
+                // until GC. destroy() also stops any in-flight load.
+                webView.tag = null
+                webView.destroy()
+            },
+            update = { webView ->
+                if (webView.actionInsets != actionInsets) {
+                    webView.actionInsets = actionInsets
+                    webView.syncMangaHostScale()
+                }
+                // The WebViewClient and touch listener are attached once in factory(); both
+                // read rememberUpdatedState values, so they stay current without being
+                // re-allocated on every recomposition. update() only swaps the page content.
+                val pageHtml = html ?: return@AndroidView
+                val hash = pageHtml.hashCode()
+                val previous = webView.tag as? MangaPageLoadToken
+                if (previous?.pageIndex == page.index && previous.htmlHash == hash) return@AndroidView
+                if (previous != null) {
+                    if (previous.pageIndex != page.index) webView.pendingViewport = null
+                    else if (webView.readyLoad == previous) webView.pendingViewport = webView.captureMangaPreviewViewport()
+                    // A superseded same-page load must keep the last ready viewport.
+                }
+                val token = MangaPageLoadToken(page.index, hash, ++webView.loadSequence, renderConfig.textSizePreview)
+                imageLoader?.onPageRequested(page.index)
+                webView.tag = token
+                webView.bubbleScrollRegions.reset(page.index)
+                onPageLoadStarted()
+                webView.loadDataWithBaseURL(
+                    MangaPageHtml.BASE_URL,
+                    pageHtml.replaceFirst("<head>", "<head><script>window.hoshiMangaLoadSequence=${token.sequence};</script>"),
+                    "text/html", "utf-8", null,
+                )
+            },
+        )
+    }
 }
 
 private class MangaWebView(context: Context) : WebView(context) {
@@ -387,6 +394,7 @@ internal fun WebView.clearMangaRevealedBubbles() {
 private class MangaWebViewClient(
     private val resourceBridge: MangaWebResourceBridge,
     private val imageLoader: MangaImageLoaderBackend?,
+    private val onRendererLost: () -> Unit,
     private val onPageReady: (Int) -> Unit,
 ) : WebViewClient() {
     override fun shouldInterceptRequest(
@@ -466,7 +474,7 @@ private class MangaWebViewClient(
 
     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
         view.tag = null
-        view.destroy()
+        onRendererLost()
         return true
     }
 

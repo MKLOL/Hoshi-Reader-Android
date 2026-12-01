@@ -52,12 +52,12 @@ fun DiagnosticsView(
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    val report by produceState<ProcessExitDiagnosticsReport?>(initialValue = null) {
+    val result by produceState<Result<ProcessExitDiagnosticsReport>?>(initialValue = null) {
         value = withContext(Dispatchers.IO) {
-            loadProcessExitDiagnosticsReport(context)
+            runCatching { loadProcessExitDiagnosticsReport(context) }
         }
     }
-    val shareText = report?.toShareText().orEmpty()
+    val shareText = remember(result) { result?.getOrNull()?.toShareText().orEmpty() }
     BackHandler(onBack = onClose)
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri == null || shareText.isBlank()) return@rememberLauncherForActivityResult
@@ -95,20 +95,40 @@ fun DiagnosticsView(
                 actions = {
                     IconButton(
                         enabled = shareText.isNotBlank(),
-                        onClick = { saveLauncher.launch(diagnosticsExportFileName()) },
+                        onClick = {
+                            try {
+                                saveLauncher.launch(diagnosticsExportFileName())
+                            } catch (_: android.content.ActivityNotFoundException) {
+                                scope.launch { snackbarHostState.showSnackbar(resources.getString(R.string.diagnostics_save_failed)) }
+                            }
+                        },
                     ) {
                         Icon(Icons.Rounded.SaveAlt, contentDescription = stringResource(R.string.diagnostics_save))
                     }
                     IconButton(
                         enabled = shareText.isNotBlank(),
                         onClick = {
-                            val sendIntent = Intent(Intent.ACTION_SEND)
-                                .setType("text/plain")
-                                .putExtra(Intent.EXTRA_SUBJECT, resources.getString(R.string.diagnostics_share_subject))
-                                .putExtra(Intent.EXTRA_TEXT, shareText)
-                            context.startActivity(
-                                Intent.createChooser(sendIntent, resources.getString(R.string.diagnostics_share)),
-                            )
+                            scope.launch {
+                                try {
+                                    val uri = withContext(Dispatchers.IO) {
+                                        val dir = java.io.File(context.cacheDir, "diagnostics-exports").apply { mkdirs() }
+                                        val file = java.io.File(dir, diagnosticsExportFileName())
+                                        file.writeText(shareText)
+                                        dir.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86_400_000 }?.forEach { it.delete() }
+                                        androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                    }
+                                    val intent = Intent(Intent.ACTION_SEND).setType("text/plain")
+                                        .putExtra(Intent.EXTRA_STREAM, uri)
+                                        .putExtra(Intent.EXTRA_SUBJECT, resources.getString(R.string.diagnostics_share_subject))
+                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    intent.clipData = android.content.ClipData.newRawUri("diagnostics", uri)
+                                    context.startActivity(Intent.createChooser(intent, resources.getString(R.string.diagnostics_share)))
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    snackbarHostState.showSnackbar(resources.getString(R.string.diagnostics_share_failed))
+                                }
+                            }
                         },
                     ) {
                         Icon(Icons.Rounded.Share, contentDescription = stringResource(R.string.diagnostics_share))
@@ -121,7 +141,9 @@ fun DiagnosticsView(
             )
         },
     ) { innerPadding ->
-        if (report == null) {
+        if (result?.isFailure == true) {
+            Text(stringResource(R.string.diagnostics_load_failed), Modifier.padding(innerPadding).padding(16.dp))
+        } else if (result == null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()

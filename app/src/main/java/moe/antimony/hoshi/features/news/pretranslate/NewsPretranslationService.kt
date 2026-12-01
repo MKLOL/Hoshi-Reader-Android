@@ -11,7 +11,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,53 +30,56 @@ import moe.antimony.hoshi.R
  * re-checks the queue, and `stopSelfResult` refuses to stop when a newer start id exists.
  */
 class NewsPretranslationService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val lock = Any()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var latestStartId = 0
     private var job: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
-    private var latestStartId = 0
     @Volatile private var lastState: PretranslationJobState? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        synchronized(lock) { latestStartId = startId }
-        startForegroundCompat(buildNotification(lastState))
-        ensureDraining()
+        latestStartId = startId
+        try {
+            startForegroundCompat(buildNotification(lastState))
+        } catch (_: IllegalStateException) {
+            stopWork()
+            return START_NOT_STICKY
+        } catch (_: SecurityException) {
+            stopWork()
+            return START_NOT_STICKY
+        }
+        if (job?.isActive != true) {
+            acquireWakeLock()
+            job = scope.launch {
+                do {
+                    withContext(Dispatchers.IO) {
+                        NewsPretranslationManager.drain(this@NewsPretranslationService, ::updateNotification)
+                    }
+                } while (NewsPretranslationManager.hasPendingWork)
+                // Completion and onStartCommand both run on main. A pending newer start
+                // owns its own notification and will drain anything enqueued in between.
+                releaseWakeLock()
+                stopForegroundCompat()
+                stopSelfResult(latestStartId)
+            }
+        }
         return START_NOT_STICKY
     }
 
-    private fun ensureDraining() {
-        synchronized(lock) {
-            if (job?.isActive == true) return
-            acquireWakeLock()
-            job = scope.launch {
-                try {
-                    do {
-                        NewsPretranslationManager.drain(this@NewsPretranslationService) { state -> updateNotification(state) }
-                    } while (NewsPretranslationManager.hasPendingWork)
-                } finally {
-                    val stopped: Boolean
-                    synchronized(lock) {
-                        job = null
-                        releaseWakeLock()
-                        stopForegroundCompat()
-                        stopped = stopSelfResult(latestStartId)
-                    }
-                    // A start command arrived after the last queue check: serve it.
-                    if (!stopped) ensureDraining()
-                }
-            }
-        }
+    private fun stopWork() {
+        NewsPretranslationManager.stopForServiceLimit()
+        job?.cancel()
+        releaseWakeLock()
+        stopForegroundCompat()
+        stopSelf()
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) = stopWork()
+
     override fun onDestroy() {
-        synchronized(lock) {
-            job?.cancel()
-            job = null
-            releaseWakeLock()
-        }
         scope.cancel()
+        releaseWakeLock()
         super.onDestroy()
     }
 
@@ -151,9 +154,15 @@ class NewsPretranslationService : Service() {
         private const val WAKE_LOCK_TAG = "hoshi:news-pretranslation"
         private const val WAKE_LOCK_TIMEOUT_MS = 2L * 60L * 60L * 1000L
 
-        fun start(context: Context) {
+        fun start(context: Context): Boolean {
             val intent = Intent(context, NewsPretranslationService::class.java)
-            ContextCompat.startForegroundService(context, intent)
+            return try {
+                context.startService(intent) != null
+            } catch (_: IllegalStateException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            }
         }
     }
 }

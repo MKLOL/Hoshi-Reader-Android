@@ -1,8 +1,7 @@
 package moe.antimony.hoshi.features.update
 
-import android.content.Intent
+import moe.antimony.hoshi.features.dictionary.openPopupExternalLink
 import android.content.res.Resources
-import android.net.Uri
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -236,9 +235,7 @@ fun AboutScreen(
                         Spacer(Modifier.height(16.dp))
                         OutlinedButton(
                             onClick = {
-                                context.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse(GitHubRepositoryUrl)),
-                                )
+                                context.openPopupExternalLink(GitHubRepositoryUrl)
                             },
                         ) {
                             Icon(
@@ -261,62 +258,54 @@ fun AboutScreen(
                 AboutCard {
                     Column(Modifier.padding(16.dp)) {
                         Text(
-                            text = "Credits",
+                            text = stringResource(R.string.about_credits),
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            text = "Sui Manga Reader is a manga-focused fork of the original " +
-                                "Hoshi Reader project. Huge thanks to the upstream maintainers " +
-                                "and to the open-source ecosystem this reader builds on:",
+                            text = stringResource(R.string.about_credits_body),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.height(12.dp))
                         CreditRow(
-                            label = "Hoshi Reader Android (upstream fork)",
-                            description = "by HuangAntimony — the EPUB reader codebase " +
-                                "this manga fork is built on.",
+                            label = stringResource(R.string.about_credit_android),
+                            description = stringResource(R.string.about_credit_android_body),
                             url = "https://github.com/HuangAntimony/Hoshi-Reader-Android",
                             context = context,
                         )
                         Spacer(Modifier.height(10.dp))
                         CreditRow(
-                            label = "Hoshi Reader (original web + iOS)",
-                            description = "by Manhhao — the original Hoshi Reader project " +
-                                "the Android port grew from.",
+                            label = stringResource(R.string.about_credit_original),
+                            description = stringResource(R.string.about_credit_original_body),
                             url = "https://github.com/Manhhao/Hoshi-Reader",
                             context = context,
                         )
                         Spacer(Modifier.height(10.dp))
                         CreditRow(
-                            label = "mokuro",
-                            description = "by kha-white — the OCR pipeline that produces " +
-                                "the manga sidecar files this reader consumes.",
+                            label = stringResource(R.string.about_credit_mokuro),
+                            description = stringResource(R.string.about_credit_mokuro_body),
                             url = "https://github.com/kha-white/mokuro",
                             context = context,
                         )
                         Spacer(Modifier.height(10.dp))
                         CreditRow(
-                            label = "mokuro-reader (Gnathonic fork)",
-                            description = "by Gnathonic — the reference web reader whose " +
-                                "OCR shrink-to-fit + word-wrap algorithm this app ports.",
+                            label = stringResource(R.string.about_credit_mokuro_reader),
+                            description = stringResource(R.string.about_credit_mokuro_reader_body),
                             url = "https://github.com/Gnathonic/mokuro-reader",
                             context = context,
                         )
                         Spacer(Modifier.height(10.dp))
                         CreditRow(
-                            label = "Yomitan / hoshidicts",
-                            description = "Yomitan dictionary format (foosoft) + the " +
-                                "hoshidicts native lookup engine (de.manhhao).",
+                            label = stringResource(R.string.about_credit_yomitan),
+                            description = stringResource(R.string.about_credit_yomitan_body),
                             url = "https://github.com/yomidevs/yomitan",
                             context = context,
                         )
                         Spacer(Modifier.height(10.dp))
                         CreditRow(
-                            label = "AnkiDroid",
-                            description = "Anki on Android — the host for the card-mining " +
-                                "integration that adds manga lookups to your reviews.",
+                            label = stringResource(R.string.about_credit_anki),
+                            description = stringResource(R.string.about_credit_anki_body),
                             url = "https://github.com/ankidroid/Anki-Android",
                             context = context,
                         )
@@ -324,26 +313,19 @@ fun AboutScreen(
                         // License row — GPLv3 requires conspicuous notice in the running
                         // program, satisfied here.
                         Text(
-                            text = "License",
+                            text = stringResource(R.string.about_license_heading),
                             style = MaterialTheme.typography.titleSmall,
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Sui Manga Reader is licensed under the GNU General Public " +
-                                "License, version 3. Source code, license terms, and full " +
-                                "third-party attribution are available on GitHub.",
+                            text = stringResource(R.string.about_license_body),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.height(12.dp))
                         OutlinedButton(
                             onClick = {
-                                context.startActivity(
-                                    Intent(
-                                        Intent.ACTION_VIEW,
-                                        Uri.parse("https://www.gnu.org/licenses/gpl-3.0.html"),
-                                    ),
-                                )
+                                context.openPopupExternalLink("https://www.gnu.org/licenses/gpl-3.0.html")
                             },
                         ) {
                             Icon(
@@ -351,7 +333,7 @@ fun AboutScreen(
                                 contentDescription = null,
                                 modifier = Modifier.padding(end = 8.dp),
                             )
-                            Text("View GPLv3")
+                            Text(stringResource(R.string.about_open_gpl))
                         }
                     }
                 }
@@ -541,8 +523,10 @@ fun AboutScreen(
                             if (downloadedFile != null) {
                                 OutlinedButton(
                                     onClick = {
-                                        openDownloadedUpdate(context, downloadedFile)?.let { message ->
-                                            checkState = AboutUpdateCheckState.Error(message)
+                                        scope.launch {
+                                            openDownloadedUpdate(context, downloadedFile, actionableRecord)?.let { message ->
+                                                checkState = AboutUpdateCheckState.Error(message)
+                                            }
                                         }
                                     },
                                 ) {
@@ -598,7 +582,7 @@ fun AboutScreen(
                             }
                         }
                         TextButton(
-                            onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(UpdateConfig.LATEST_RELEASE_URL))) },
+                            onClick = { context.openPopupExternalLink(UpdateConfig.LATEST_RELEASE_URL) },
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
@@ -634,7 +618,7 @@ private fun CreditRow(
         )
         TextButton(
             onClick = {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                context.openPopupExternalLink(url)
             },
             contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
         ) {

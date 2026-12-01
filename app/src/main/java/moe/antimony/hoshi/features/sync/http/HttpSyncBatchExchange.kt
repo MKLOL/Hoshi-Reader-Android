@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.sync.http
 
+import moe.antimony.hoshi.storage.BookCollectionAccess
 import moe.antimony.hoshi.storage.writeSidecarAtomically
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -226,13 +227,13 @@ class HttpSyncBatchState(
         HttpSyncPayloadCodec().recoverInterruptedReplacements(booksRoot)
     }
 
-    suspend fun queueBookmark(bookRoot: File, title: String?, persistedSyncId: String? = null) = withContext(ioDispatcher) {
-        val bookmark = bookRepository.loadBookmark(bookRoot) ?: return@withContext
+    suspend fun queueBookmark(bookRoot: File, title: String?, persistedSyncId: String? = null) = BookCollectionAccess.use(ioDispatcher) {
+        val bookmark = bookRepository.loadBookmark(bookRoot) ?: return@use
         val metadata = bookRepository.loadMetadata(bookRoot)
         val syncId = persistedSyncId
             ?: metadata?.let(::syncIdForMetadata)
             ?: deriveSyncId(title, bookRoot.name)
-            ?: return@withContext
+            ?: return@use
         val key = bookmarkKey(syncId)
         val rev = revisionStore.bumpForLocalEdit(booksRoot, key)
         val body = json.encodeToString(
@@ -281,7 +282,7 @@ class HttpSyncBatchState(
         /** The maps are done, applied or failed; only the history lane remains. */
         onMapsEnded: () -> Unit = {},
         onMapsApplied: (HttpSyncMapChanges) -> Unit = {},
-    ): HttpSyncMapChanges = withContext(ioDispatcher) {
+    ): HttpSyncMapChanges = BookCollectionAccess.use(ioDispatcher) {
         onProgress(HttpSyncProgress(messageResource = R.string.http_sync_checking_changes))
         val catalogueActive = cloudCatalogueActive()
         var listed: List<HttpSyncKvKeyMeta>? = null
@@ -503,7 +504,7 @@ class HttpSyncBatchState(
         flush: Boolean = false,
         retryFailed: Boolean = false,
         onProgress: suspend (HttpSyncProgress) -> Unit = {},
-    ): StatisticsLaneResult = withContext(ioDispatcher) {
+    ): StatisticsLaneResult = BookCollectionAccess.use(ioDispatcher) {
         statisticsMutex.withLock {
             try {
                 statisticsLane.run(transport, listing, flush, retryFailed, onProgress)
@@ -568,7 +569,7 @@ class HttpSyncBatchState(
     internal suspend fun publishMaps(
         transport: HttpSyncKvTransport,
         acknowledgedLegacyEtags: Map<String, String> = emptyMap(),
-    ): HttpSyncMapChanges = withContext(ioDispatcher) {
+    ): HttpSyncMapChanges = BookCollectionAccess.use(ioDispatcher) {
         val catalogueActive = cloudCatalogueActive()
         syncMutex.withLock {
             val before = synchronized(stateLock) { loadStateLocked() }
@@ -639,8 +640,8 @@ class HttpSyncBatchState(
      * [publishMaps] applies it too, but only after the whole pass. A downloaded cloud manga
      * shows on the shelf before that, and opening it at the first page would publish that page.
      */
-    internal suspend fun applyKnownBookmarks(roots: Collection<File>): Int = withContext(ioDispatcher) {
-        if (roots.isEmpty()) return@withContext 0
+    internal suspend fun applyKnownBookmarks(roots: Collection<File>): Int = BookCollectionAccess.use(ioDispatcher) {
+        if (roots.isEmpty()) return@use 0
         syncMutex.withLock {
             val state = synchronized(stateLock) { loadStateLocked() }
             val wanted = roots.mapTo(mutableSetOf()) { it.canonicalPath }

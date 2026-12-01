@@ -166,7 +166,7 @@ class BookshelfViewModelTest {
     fun openingBookEmitsOpenReaderEventWithoutRefreshingShelf() {
         val entry = bookEntry("book-a")
         val repository = FakeBookshelfRepository(entries = listOf(entry), openBookId = "book-a")
-        val viewModel = BookshelfViewModel(repository, testScope())
+        val viewModel = BookshelfViewModel(repository, testScope(), ioDispatcher = Dispatchers.Unconfined)
 
         viewModel.openBook(entry)
 
@@ -190,7 +190,7 @@ class BookshelfViewModelTest {
         val entry = bookEntry("manga-a", root)
         val viewModel = BookshelfViewModel(
             FakeBookshelfRepository(entries = listOf(entry), openBookId = "manga-a"),
-            testScope(),
+            testScope(), ioDispatcher = Dispatchers.Unconfined,
         )
 
         viewModel.openBook(entry)

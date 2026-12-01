@@ -108,11 +108,17 @@ object NewsSourceCatalog {
     )
 
     /** The built-in source that owns [url], or [sharedLink] when none matches. */
-    fun sourceForUrl(url: String): NewsSource =
-        builtIn.firstOrNull { source -> homepageHost(source)?.let { host -> url.contains(host) } == true } ?: sharedLink
+    fun sourceForUrl(url: String): NewsSource {
+        val host = runCatching { java.net.URI(url).host }.getOrNull()?.lowercase()?.trimEnd('.') ?: return sharedLink
+        return builtIn.firstOrNull { source ->
+            val domain = java.net.URI(source.homepage).host.removePrefix("www.")
+            host == domain || host.endsWith(".$domain")
+        } ?: sharedLink
+    }
 
-    private fun homepageHost(source: NewsSource): String? =
-        runCatching { java.net.URI(source.homepage).host }.getOrNull()?.removePrefix("www.")?.takeIf { it.isNotEmpty() }
+    /** Only first-party, built-in dynamic publishers retain browser sessions. */
+    internal fun trustedWebListing(source: NewsSource, url: String): NewsSource? =
+        builtInById(source.id)?.takeIf { it.listing is NewsListing.WebPage && sourceForUrl(url) == it }
 
     fun builtInById(id: String): NewsSource? = builtIn.firstOrNull { it.id == id }
 
@@ -124,4 +130,13 @@ object NewsSourceCatalog {
         listing = NewsListing.Rss(url.trim()),
         builtIn = false,
     )
+}
+
+internal fun NewsSource.ownsWebNavigation(host: String?): Boolean {
+    val domain = host?.lowercase()?.trimEnd('.') ?: return false
+    return when (id) {
+        NewsSourceCatalog.NHK_EASY_ID -> domain.endsWith(".nhk") || domain == "nhk.or.jp" || domain.endsWith(".nhk.or.jp")
+        NewsSourceCatalog.MATCHA_EASY_ID -> domain == "matcha-jp.com" || domain.endsWith(".matcha-jp.com")
+        else -> false
+    }
 }

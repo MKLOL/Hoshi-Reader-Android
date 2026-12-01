@@ -38,19 +38,17 @@ import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.anki.AnkiConnectView
 import moe.antimony.hoshi.features.audio.AudioSettingsView
 import moe.antimony.hoshi.features.backup.BackupSettingsView
-import moe.antimony.hoshi.features.reader.ReaderSettings
+import androidx.compose.runtime.saveable.rememberSaveable
 import moe.antimony.hoshi.features.sasayaki.SasayakiSettingsView
 import moe.antimony.hoshi.features.sync.SyncSettingsView
 
 @Composable
 fun AdvancedSettingsView(
-    readerSettings: ReaderSettings,
-    onReaderSettingsChange: (ReaderSettings) -> Unit,
     onClose: () -> Unit,
     onBooksRestored: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    var destination by remember { mutableStateOf<AdvancedDestination?>(null) }
+    var destination by rememberSaveable { mutableStateOf<AdvancedDestination?>(null) }
     if (destination == AdvancedDestination.Audio) {
         AudioSettingsView(
             onClose = { destination = null },
@@ -132,10 +130,14 @@ fun AdvancedSettingsView(
             if (isAppLanguagePickerSupported()) {
                 item {
                     val context = LocalContext.current
+                    var language by remember(context, androidx.compose.ui.platform.LocalConfiguration.current) { mutableStateOf(context.currentAppLanguageMode()) }
                     GroupCard {
                         AppLanguageListItem(
-                            selected = context.currentAppLanguageMode(),
-                            onSelected = { mode -> context.setAppLanguageMode(mode) },
+                            selected = language,
+                            onSelected = { mode ->
+                                context.setAppLanguageMode(mode)
+                                language = mode
+                            },
                         )
                     }
                 }
@@ -166,8 +168,8 @@ fun AdvancedSettingsView(
             }
             item {
                 Text(
-                    text = "Sui Manga Reader ${moe.antimony.hoshi.BuildConfig.VERSION_NAME} · " +
-                        moe.antimony.hoshi.BuildConfig.GIT_SHA,
+                    text = stringResource(R.string.app_version_build, stringResource(R.string.app_name),
+                        moe.antimony.hoshi.BuildConfig.VERSION_NAME, moe.antimony.hoshi.BuildConfig.GIT_SHA),
                     style = MaterialTheme.typography.bodySmall,
                     color = colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),

@@ -47,21 +47,25 @@ class SasayakiAudioRestoreController(
             onSeekComplete = callbacks.onSeekComplete,
             onError = callbacks.onError,
         )
-        playbackLifecycle.attachEngine(engine)
-        releaseExistingMediaSession()
-        return SasayakiAudioRestoreResult(
-            mediaSession = AndroidSasayakiMediaSessionHandle(
-                context = appContext,
-                player = engine.media3Player,
-                title = bookTitle ?: bookRoot.name,
-                artworkFile = bookCoverFile,
-                onPlay = callbacks.onPlay,
-                onPause = callbacks.onPause,
-                onSkipToPrevious = callbacks.onSkipToPrevious,
-                onSkipToNext = callbacks.onSkipToNext,
-                onSeekTo = callbacks.onSeekTo,
-            ),
-            durationMs = engine.durationMs,
-        )
+        try {
+            releaseExistingMediaSession()
+            return SasayakiAudioRestoreResult(
+                mediaSession = AndroidSasayakiMediaSessionHandle(
+                    context = appContext,
+                    player = engine.media3Player,
+                    title = bookTitle ?: bookRoot.name,
+                    artworkFile = bookCoverFile,
+                    onPlay = callbacks.onPlay,
+                    onPause = callbacks.onPause,
+                    onSkipToPrevious = callbacks.onSkipToPrevious,
+                    onSkipToNext = callbacks.onSkipToNext,
+                    onSeekTo = callbacks.onSeekTo,
+                ),
+                durationMs = engine.durationMs,
+            ).also { playbackLifecycle.attachEngine(engine) }
+        } catch (error: RuntimeException) {
+            engine.release()
+            throw error
+        }
     }
 }

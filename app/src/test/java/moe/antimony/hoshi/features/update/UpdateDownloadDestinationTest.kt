@@ -44,7 +44,9 @@ class UpdateDownloadDestinationTest {
             assertArrayEquals(bytes, replacement.readBytes())
             fixture.backend.rows[second] = UpdateTransferSnapshot(UpdateDownloadRecordStatus.Downloaded)
             assertEquals(UpdateDownloadRecordStatus.Downloaded, fixture.manager.refresh()?.status)
-            assertEquals(UpdateDownloadStatus.Downloaded(replacement), fixture.manager.statusFor(update))
+            val verified = (fixture.manager.statusFor(update) as UpdateDownloadStatus.Downloaded).file
+            assertNotEquals(replacement, verified)
+            assertArrayEquals(bytes, verified.readBytes())
         }
     }
 
@@ -57,7 +59,9 @@ class UpdateDownloadDestinationTest {
             fixture.backend.rows[id] = UpdateTransferSnapshot(UpdateDownloadRecordStatus.Downloaded)
 
             assertEquals(UpdateDownloadRecordStatus.Downloaded, fixture.manager.refresh()?.status)
-            assertEquals(UpdateDownloadStatus.Downloaded(legacyFile), fixture.manager.statusFor(update))
+            val verified = (fixture.manager.statusFor(update) as UpdateDownloadStatus.Downloaded).file
+            assertNotEquals(legacyFile, verified)
+            assertArrayEquals(bytes, verified.readBytes())
             assertTrue(legacyFile.isFile)
         }
     }
@@ -70,7 +74,7 @@ class UpdateDownloadDestinationTest {
             File(directory, "state.preferences_pb")
         })
         val backend = DelayedCleanupBackend()
-        return Fixture(store, backend, downloads, UpdateDownloadCoordinator(store, backend, downloads), scope)
+        return Fixture(store, backend, downloads, UpdateDownloadCoordinator(store, backend, downloads, File(directory, "verified"), { _, _ -> true }) { "Storage unavailable" }, scope)
     }
 
     private class Fixture(

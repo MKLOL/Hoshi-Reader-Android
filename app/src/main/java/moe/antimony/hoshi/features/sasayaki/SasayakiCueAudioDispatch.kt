@@ -9,7 +9,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** State/source capture stays on the caller; encoding and rewriting never block the UI. */
-internal suspend fun dispatchSasayakiCueAudioExport(export: () -> File?): File? =
+internal suspend fun dispatchSasayakiCueAudioExport(export: suspend () -> File?): File? =
     withContext(Dispatchers.IO) { export() }
 
 /**

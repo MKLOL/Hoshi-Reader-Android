@@ -52,4 +52,11 @@ class ProcessTextLookupRequestTest {
 
         assertEquals("食べる", request?.query)
     }
+    @Test
+    fun capsIncomingSelectionAtACompleteCharacter() {
+        val prefix = "本".repeat(1999)
+        val request = ProcessTextLookupRequest.from("android.intent.action.PROCESS_TEXT", prefix + "𠮷野家")
+        assertEquals(prefix, request?.query)
+    }
+
 }

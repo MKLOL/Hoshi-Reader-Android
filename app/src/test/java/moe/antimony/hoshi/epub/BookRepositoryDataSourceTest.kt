@@ -9,6 +9,27 @@ import java.nio.file.Files
 
 class BookRepositoryDataSourceTest {
     @Test
+    fun sameTitleEpubKeepsMangaAndUsesSameEpubOnReimport() = runBlocking {
+        val files = Files.createTempDirectory("mixed-format-import").toFile()
+        try {
+            val source = BookImportDataSource(files, BookFileDataSource(files))
+            val manga = source.reserveBookDirectory("Shared", replaceEpub = false)
+            manga.resolve(MOKURO_SIDECAR_FILE).writeText("{}")
+            manga.resolve("page.jpg").writeText("image")
+            val staged = files.resolve("staged").apply { resolve("META-INF").mkdirs() }
+            staged.resolve("META-INF/container.xml").writeText("package")
+            val epub = source.installImportedEpub(staged, "Shared")
+            assertEquals("Shared-1", epub.name)
+            assertEquals("package", epub.resolve("META-INF/container.xml").readText())
+            assertEquals("image", manga.resolve("page.jpg").readText())
+            assertEquals("{}", manga.resolve(MOKURO_SIDECAR_FILE).readText())
+            assertEquals(epub, source.reserveBookDirectory("Shared", replaceEpub = true))
+        } finally {
+            files.deleteRecursively()
+        }
+    }
+
+    @Test
     fun fileDataSourceRejectsPathTraversalBookFolders() = runBlocking {
         val filesDir = Files.createTempDirectory("hoshi-book-files").toFile()
         val dataSource = BookFileDataSource(filesDir)

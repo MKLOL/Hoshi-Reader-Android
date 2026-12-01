@@ -8,8 +8,8 @@ import android.os.Build
 import androidx.annotation.RequiresApi
 import java.io.File
 import java.io.IOException
-import java.io.PrintWriter
-import java.io.StringWriter
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -65,7 +65,7 @@ data class ProcessExitDiagnosticsReport(
                 appendLine("Captured Crash ${index + 1}")
                 appendLine("Time: ${Instant.ofEpochMilli(crash.timestampMillis)}")
                 appendLine("Trace:")
-                appendLine(crash.text.takeBoundedTrace())
+                appendLine(privateCrashReportText(crash.text).takeBoundedTrace())
                 if (index != capturedCrashes.lastIndex) appendLine()
             }
             appendLine()
@@ -89,11 +89,11 @@ data class ProcessExitDiagnosticsReport(
             appendLine("PSS: ${record.pssKb} kB")
             appendLine("RSS: ${record.rssKb} kB")
             record.description?.takeIf { it.isNotBlank() }?.let {
-                appendLine("Description: $it")
+                appendLine("Description: ${redactDiagnostic(it).takeBoundedTrace()}")
             }
             record.trace?.readableDiagnosticTextOrNull()?.let {
                 appendLine("Trace:")
-                appendLine(it.takeBoundedTrace())
+                appendLine(redactDiagnostic(it).takeBoundedTrace())
             }
             if (index != records.lastIndex) appendLine()
         }
@@ -109,7 +109,7 @@ data class ProcessExitDiagnosticsReport(
             buildString {
                 append(trace.take(headLength))
                 appendLine()
-                appendLine("[trace truncated to first and last $MAX_TRACE_CHARS characters]")
+                appendLine("[trace truncated to first $headLength and last $tailLength characters]")
                 append(trace.takeLast(tailLength))
             }
         }
@@ -183,7 +183,7 @@ internal fun saveCapturedCrashDiagnostic(
     sdkInt: Int,
 ): File {
     diagnosticsDir.mkdirs()
-    val file = File(diagnosticsDir, "crash-$timestampMillis.txt")
+    val file = File.createTempFile("crash-$timestampMillis-", ".txt", diagnosticsDir)
     file.writeText(
         buildString {
             appendLine("Captured Sui Manga Reader crash")
@@ -191,10 +191,10 @@ internal fun saveCapturedCrashDiagnostic(
             appendLine("Package: $packageName")
             appendLine("Version: $versionName ($versionCode)")
             appendLine("Android SDK: $sdkInt")
-            appendLine("Thread: ${thread.name}")
+            appendLine("Thread: ${redactDiagnostic(thread.name).take(128)}")
             appendLine()
             appendLine(throwable.stackTraceText())
-        },
+        }.take(ProcessExitDiagnosticsReport.MAX_TRACE_CHARS),
     )
     pruneCapturedCrashDiagnostics(diagnosticsDir)
     return file
@@ -209,9 +209,12 @@ internal fun loadCapturedCrashDiagnostics(
         .sortedByDescending { it.name }
         .take(maxRecords)
         .mapNotNull { file ->
-            val text = runCatching { file.readText().readableDiagnosticTextOrNull() }.getOrNull() ?: return@mapNotNull null
+            val text = runCatching {
+                file.inputStream().use { it.readBytes(ProcessExitDiagnosticsReport.MAX_TRACE_BYTES) }
+                    .toString(Charsets.UTF_8).readableDiagnosticTextOrNull()?.let(::privateCrashReportText)
+            }.getOrNull() ?: return@mapNotNull null
             CapturedCrashRecord(
-                timestampMillis = file.name.removePrefix("crash-").removeSuffix(".txt").toLongOrNull() ?: file.lastModified(),
+                timestampMillis = file.name.removePrefix("crash-").removeSuffix(".txt").substringBefore('-').toLongOrNull() ?: file.lastModified(),
                 text = text,
             )
         }
@@ -224,11 +227,48 @@ private fun pruneCapturedCrashDiagnostics(diagnosticsDir: File) {
         .forEach { it.delete() }
 }
 
-private fun Throwable.stackTraceText(): String =
-    StringWriter().use { writer ->
-        PrintWriter(writer).use { printStackTrace(it) }
-        writer.toString()
+// Exception messages may contain selected book text, server bodies or user credentials.
+private fun Throwable.stackTraceText(): String = buildString {
+    val seen = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
+    var current: Throwable? = this@stackTraceText
+    while (current != null && seen.add(current) && length < ProcessExitDiagnosticsReport.MAX_TRACE_CHARS) {
+        appendLine(current.javaClass.name)
+        for (frame in current.stackTrace) {
+            if (length >= ProcessExitDiagnosticsReport.MAX_TRACE_CHARS) break
+            appendLine("\tat $frame")
+        }
+        current = current.cause
+        if (current != null) append("Caused by: ")
     }
+}
+
+// Older captures contain exception messages. Retain their header, exception types and
+// frames, dropping free-form messages and continuation lines written by printStackTrace.
+private val exceptionLine = Regex("""^(?:(?:Caused by|Suppressed): )?(?:[\w$]+\.)+[\w$]+(?::.*)?$""")
+private fun privateCrashReportText(text: String): String = redactDiagnostic(text).lineSequence()
+    .mapNotNull { line ->
+        val trimmed = line.trimStart()
+        when {
+            trimmed.startsWith("at ") || trimmed.startsWith("... ") -> line
+            exceptionLine.matches(trimmed) -> {
+                val prefix = listOf("Caused by: ", "Suppressed: ").firstOrNull(trimmed::startsWith).orEmpty()
+                prefix + trimmed.removePrefix(prefix).substringBefore(':')
+            }
+            trimmed.startsWith("Captured ") || listOf("Time: ", "Package: ", "Version: ", "Android SDK: ", "Thread: ").any(trimmed::startsWith) -> line
+            else -> null
+        }
+    }.joinToString("\n")
+
+private val credentialHeader = Regex("""(?im)\b(authorization|proxy-authorization|x-api-key|cookie|set-cookie)\s*:\s*[^\r\n]*""")
+private val bearer = Regex("""(?i)\bBearer\s+[^\s,;"']+""")
+private val credentialParam = Regex("""(?i)([?&](?:api[_-]?key|access_token|refresh_token|token|key|signature|password)=)[^&#\s]*""")
+private val providerKey = Regex("""\b(?:sk-[\w-]{8,}|AIza[\w-]{20,})""")
+
+internal fun redactDiagnostic(text: String): String = text
+    .replace(credentialHeader, "$1: [redacted]")
+    .replace(bearer, "Bearer [redacted]")
+    .replace(credentialParam, "$1[redacted]")
+    .replace(providerKey, "[redacted]")
 
 private fun Context.crashDiagnosticsDir(): File =
     File(filesDir, "diagnostics/crashes")

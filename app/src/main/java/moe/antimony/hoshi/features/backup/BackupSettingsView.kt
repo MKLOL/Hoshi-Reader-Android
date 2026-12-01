@@ -131,7 +131,6 @@ fun BackupSettingsView(
             val result = runCatching {
                 context.contentResolver.validateImportFile(uri, ImportFileType.HoshiBackup)
                 repository.restoreDictionaries(context.contentResolver, uri)
-                appContainer.dictionaryRepository.rebuildLookupQuery()
             }
             operation = null
             snackbarHostState.showSnackbar(

@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.backup
 
+import moe.antimony.hoshi.features.storage.StorageCleanupWork
 import android.content.ContentResolver
 import android.net.Uri
 import kotlinx.coroutines.CoroutineDispatcher
@@ -11,7 +12,6 @@ import moe.antimony.hoshi.features.sync.http.HttpSyncCloudBooks
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
-import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.Instant
@@ -27,6 +27,7 @@ import java.util.zip.ZipOutputStream
 class HoshiBackupRepository(
     private val filesDir: File,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val dictionariesRestored: () -> Unit = {},
 ) {
     suspend fun exportBooks(contentResolver: ContentResolver, uri: Uri) {
         exportFolder(contentResolver, uri, BackupTarget.Books)
@@ -82,9 +83,10 @@ class HoshiBackupRepository(
                     .forEach { file ->
                         val relativePath = file.relativeTo(root).invariantSeparatorsPath
                         val entryName = if (file.isDirectory) "$relativePath/" else relativePath
-                        zip.putNextEntry(file.toZipEntry(entryName))
+                        currentCoroutineContext().ensureActive()
+                        zip.putNextEntry(ZipEntry(entryName))
                         if (file.isFile) {
-                            file.inputStream().use { input -> input.copyTo(zip) }
+                            file.inputStream().use { input -> input.copyRestoreDataTo(zip) }
                         }
                         zip.closeEntry()
                     }
@@ -108,15 +110,17 @@ class HoshiBackupRepository(
             archiveFile.delete()
             tempRoot.deleteRecursively()
             check(tempRoot.mkdirs()) { "Unable to create restore directory." }
+            val cleanupLease = StorageCleanupWork.hold(tempRoot, archiveFile)
             try {
-                archiveFile.outputStream().use { output -> input.copyRestoreDataTo(output) }
+                val job = currentCoroutineContext()
+                val budget = moe.antimony.hoshi.storage.ArchiveBudget(1, Long.MAX_VALUE, (filesDir.usableSpace - 32L * 1024 * 1024).coerceIn(0, 256L shl 30)) { job.ensureActive() }
+                archiveFile.outputStream().use { output -> budget.copy(input, output) }
                 unzipInto(archiveFile, tempRoot)
                 replaceDestinationWithRestoredFolder(target, tempRoot, destination)
-            } catch (error: Throwable) {
-                tempRoot.deleteRecursively()
-                throw error
             } finally {
+                tempRoot.deleteRecursively()
                 archiveFile.delete()
+                cleanupLease.close()
             }
         }
     }
@@ -126,49 +130,47 @@ class HoshiBackupRepository(
         restoredFolder: File,
         destination: File,
     ) {
-        val coroutineContext = currentCoroutineContext()
-        coroutineContext.ensureActive()
-        val replacementBackup = destination.takeIf(File::exists)?.let { existing ->
-            filesDir.resolve(".${target.folderName.lowercase()}-restore-backup-${UUID.randomUUID()}")
-                .also { backup -> moveReplacing(existing, backup) }
-        }
-        try {
-            // Cancellation after moving the original aside must take the same rollback
-            // path as a failed replacement, before we discard the only original copy.
-            coroutineContext.ensureActive()
-            moveReplacing(restoredFolder, destination)
-            replacementBackup?.deleteRecursively()
-        } catch (error: Throwable) {
-            destination.deleteRecursively()
-            if (replacementBackup?.exists() == true) {
-                moveReplacing(replacementBackup, destination)
+        val job = currentCoroutineContext()
+        fun publish() {
+            job.ensureActive()
+            if (destination.exists()) {
+                uniffi.hoshiepub.exchangeDirectories(restoredFolder.path, destination.path)
+            } else {
+                Files.move(restoredFolder.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE)
             }
-            throw error
         }
-    }
-
-    private fun moveReplacing(source: File, target: File) {
-        runCatching {
-            Files.move(
-                source.toPath(),
-                target.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-        }.recoverCatching { error ->
-            if (error !is AtomicMoveNotSupportedException) throw error
-            Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        }.getOrThrow()
+        when (target) {
+            BackupTarget.Books -> moe.antimony.hoshi.storage.BookCollectionAccess.restore {
+                if (moe.antimony.hoshi.features.sync.http.HttpSyncActiveBooks.hasAny()) {
+                    throw moe.antimony.hoshi.importing.RestoreWhileReadingException()
+                }
+                publish()
+            }
+            BackupTarget.Dictionaries -> synchronized(moe.antimony.hoshi.dictionary.DictionaryRepository.lookupQueryLock) {
+                val hadOriginal = destination.exists()
+                publish()
+                try {
+                    dictionariesRestored()
+                } catch (error: Exception) {
+                    if (hadOriginal) uniffi.hoshiepub.exchangeDirectories(restoredFolder.path, destination.path)
+                    else Files.move(destination.toPath(), restoredFolder.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                    runCatching(dictionariesRestored).exceptionOrNull()?.let(error::addSuppressed)
+                    throw error
+                }
+            }
+        }
     }
 
     private suspend fun unzipInto(archiveFile: File, destinationRoot: File) {
         val destinationCanonical = destinationRoot.canonicalFile
         val coroutineContext = currentCoroutineContext()
+        val budget = moe.antimony.hoshi.storage.ArchiveBudget.forDirectory(destinationRoot, backup = true) { coroutineContext.ensureActive() }
         ZipFile(archiveFile).use { zip ->
             val entries = zip.entries()
             while (entries.hasMoreElements()) {
                 coroutineContext.ensureActive()
                 val entry = entries.nextElement()
+                budget.begin(entry)
                 val target = destinationCanonical.resolve(entry.name).canonicalFile
                 require(target.path == destinationCanonical.path || target.path.startsWith(destinationCanonical.path + File.separator)) {
                     "Unsafe backup entry: ${entry.name}"
@@ -179,7 +181,7 @@ class HoshiBackupRepository(
                     target.parentFile?.mkdirs()
                     val checksum = CRC32()
                     val copied = CheckedInputStream(zip.getInputStream(entry), checksum).use { input ->
-                        target.outputStream().use { output -> input.copyRestoreDataTo(output) }
+                        target.outputStream().use { output -> budget.copy(input, output) }
                     }
                     // ZipFile reads the central directory but does not verify entry checksums.
                     // Reject a damaged backup before replacing the existing library.
@@ -202,32 +204,6 @@ class HoshiBackupRepository(
             output.write(buffer, 0, count)
             copied += count
         }
-    }
-
-    private fun File.toZipEntry(entryName: String): ZipEntry {
-        val entry = ZipEntry(entryName)
-        if (isDirectory) {
-            entry.size = 0
-            entry.crc = 0
-            return entry
-        }
-
-        entry.size = length()
-        entry.crc = crc32()
-        return entry
-    }
-
-    private fun File.crc32(): Long {
-        val crc = CRC32()
-        inputStream().use { input ->
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-            while (true) {
-                val read = input.read(buffer)
-                if (read == -1) break
-                crc.update(buffer, 0, read)
-            }
-        }
-        return crc.value
     }
 
     private enum class BackupTarget(val folderName: String) {

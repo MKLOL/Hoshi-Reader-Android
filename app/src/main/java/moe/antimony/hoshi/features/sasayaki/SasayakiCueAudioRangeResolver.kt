@@ -38,10 +38,15 @@ internal object SasayakiCueAudioRangeResolver {
         var start = index
         var end = index
         val filteredSentence = sentence.filteredReaderText()
-        while (start > cues.indices.first && filteredSentence.contains(cues[start - 1].text.filteredReaderText())) {
+        fun included(candidate: SasayakiMatch): Boolean = candidate.text.filteredReaderText().let {
+            it.isNotEmpty() && filteredSentence.contains(it)
+        }
+        while (start > cues.indices.first && included(cues[start - 1]) &&
+            cue.endTime - cues[start - 1].startTime <= 60.0) {
             start -= 1
         }
-        while (end < cues.indices.last && filteredSentence.contains(cues[end + 1].text.filteredReaderText())) {
+        while (end < cues.indices.last && included(cues[end + 1]) &&
+            cues[end + 1].endTime - cues[start].startTime <= 60.0) {
             end += 1
         }
         return SasayakiCueAudioRange(startTime = cues[start].startTime, endTime = cues[end].endTime)

@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.news
 
+import moe.antimony.hoshi.network.HttpEndpoints
 import java.io.StringReader
 import java.io.StringWriter
 import javax.xml.XMLConstants
@@ -41,12 +42,16 @@ object NewsArticleXhtml {
      * [fullWidthDigits], ASCII digits in text become full-width so they stay upright when the
      * reader shows the article vertically; attributes such as image URLs are untouched.
      */
-    fun sanitize(xhtml: String, fullWidthDigits: Boolean = false): String? {
+    fun sanitize(
+        xhtml: String,
+        fullWidthDigits: Boolean = false,
+        embeddedImage: (String) -> String? = { null },
+    ): String? {
         val document = parse(xhtml) ?: return null
         val output = newDocument()
         val root = output.createElementNS(XHTML_NS, "div")
         output.appendChild(root)
-        copyChildren(document.documentElement, root, output, fullWidthDigits)
+        copyChildren(document.documentElement, root, output, fullWidthDigits, embeddedImage)
         dropEmptyBlocks(root)
         if (root.textContent.isNullOrBlank() && root.getElementsByTagName("img").length == 0) return null
         return serializeChildren(root)
@@ -94,7 +99,16 @@ object NewsArticleXhtml {
     }
 
     fun escape(text: String): String = buildString(text.length) {
-        for (char in text) {
+        var index = 0
+        while (index < text.length) {
+            val code = text.codePointAt(index)
+            index += Character.charCount(code)
+            if (code in 0x10000..0x10ffff) {
+                appendCodePoint(code)
+                continue
+            }
+            if (code !in 0x20..0xd7ff && code !in 0xe000..0xfffd && code != 9 && code != 10 && code != 13) continue
+            val char = code.toChar()
             when (char) {
                 '&' -> append("&amp;")
                 '<' -> append("&lt;")
@@ -105,7 +119,10 @@ object NewsArticleXhtml {
         }
     }
 
-    private fun copyChildren(from: Node, to: Element, output: Document, fullWidthDigits: Boolean) {
+    private fun copyChildren(
+        from: Node, to: Element, output: Document, fullWidthDigits: Boolean,
+        embeddedImage: (String) -> String? = { null },
+    ) {
         var child = from.firstChild
         while (child != null) {
             when (child.nodeType) {
@@ -122,20 +139,22 @@ object NewsArticleXhtml {
                             val copy = output.createElementNS(XHTML_NS, name)
                             if (name == "img") {
                                 val src = element.getAttribute("src").trim()
-                                if (src.isEmpty() || src.startsWith("data:", ignoreCase = true) && src.length > MAX_DATA_URI) {
+                                val image = if (src.length <= MAX_DATA_URI && RASTER_DATA.matches(src)) src else {
+                                    val https = if (src.startsWith("http://", true)) "https://" + src.substring(7) else src
+                                    if (HttpEndpoints.publicHttps(https)) embeddedImage(https) else null
+                                }
+                                if (image == null) {
                                     child = child.nextSibling
                                     continue
                                 }
-                                // Plain-http images are blocked by the iOS app's transport security, and the
-                                // https variant nearly always exists: both apps rewrite so saved articles match.
-                                copy.setAttribute("src", if (src.startsWith("http://", ignoreCase = true)) "https://" + src.substring("http://".length) else src)
+                                copy.setAttribute("src", image)
                                 element.getAttribute("alt").takeIf { it.isNotBlank() }?.let { copy.setAttribute("alt", it) }
                             }
                             to.appendChild(copy)
-                            copyChildren(element, copy, output, fullWidthDigits)
+                            copyChildren(element, copy, output, fullWidthDigits, embeddedImage)
                         }
                         // Unknown inline/structural wrappers (span, a, section, main, article...) are unwrapped.
-                        else -> copyChildren(element, to, output, fullWidthDigits)
+                        else -> copyChildren(element, to, output, fullWidthDigits, embeddedImage)
                     }
                 }
                 else -> Unit
@@ -195,6 +214,7 @@ object NewsArticleXhtml {
         return out.toString().replace(" xmlns=\"$XHTML_NS\"", "").trim()
     }
 
+    private val RASTER_DATA = Regex("""data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=\s]+""", RegexOption.IGNORE_CASE)
     private const val MAX_DATA_URI = 200_000
     private const val FULL_WIDTH_ZERO = 0xFF10
     private val TITLE_WRAPPERS = setOf("h1", "h2", "h3", "h4", "h5", "h6", "p", "div")

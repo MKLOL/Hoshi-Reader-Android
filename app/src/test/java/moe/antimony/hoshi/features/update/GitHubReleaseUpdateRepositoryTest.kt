@@ -38,38 +38,11 @@ class GitHubReleaseUpdateRepositoryTest {
     }
 
     @Test
-    fun fallsBackToMirroredLatestReleaseAndPrefersMirroredDownloads() = runBlocking {
-        // URLs are derived from [GitHubReleaseUpdateRepository.LatestReleaseUrl] so the test
-        // tracks the fork's configured GitHub owner/repo automatically.
-        val primaryApi = GitHubReleaseUpdateRepository.LatestReleaseUrl
-        val mirroredApi = "https://ghproxy.vip/$primaryApi"
-        val assetUrl = "https://example.com/Hoshi-Reader-v0.3.5.apk"
-        val client = FakeGitHubHttpClient(
-            responses = mapOf(
-                mirroredApi to """
-                    {
-                      "tag_name": "v0.3.5",
-                      "html_url": "https://example.com/releases/tag/v0.3.5",
-                      "assets": [
-                        {
-                          "name": "Hoshi-Reader-v0.3.5.apk",
-                          "browser_download_url": "$assetUrl"
-                        }
-                      ]
-                    }
-                """.trimIndent(),
-            ),
-            failures = setOf(primaryApi),
-        )
-        val repository = GitHubReleaseUpdateRepository(httpClient = client)
-
-        val release = repository.latestRelease()
-        val update = release.availableUpdateOrNull(currentVersionName = "0.3.4")
-
-        requireNotNull(update)
-        assertEquals(listOf(primaryApi, mirroredApi), client.requestedUrls.take(2))
-        assertEquals("https://gh-proxy.com/$assetUrl", update.downloadUrl)
-        assertTrue(update.fallbackDownloadUrls.contains(assetUrl))
+    fun metadataFailureDoesNotTrustAnAlternatePublisher() = runBlocking {
+        val primary = GitHubReleaseUpdateRepository.LatestReleaseUrl
+        val client = FakeGitHubHttpClient(responses = emptyMap(), failures = setOf(primary))
+        assertTrue(runCatching { GitHubReleaseUpdateRepository(httpClient = client).latestRelease() }.isFailure)
+        assertEquals(listOf(primary), client.requestedUrls)
     }
 
     @Test
@@ -83,6 +56,7 @@ class GitHubReleaseUpdateRepositoryTest {
                       "assets": [
                         {
                           "name": "Hoshi-Reader-v0.3.5.apk",
+                          "digest": "sha256:7977f9e95adec03fce35ef0640fdd2fe662c6521d625dc12242df5b66fb2254b",
                           "browser_download_url": "https://github.com/HuangAntimony/Hoshi-Reader-Android/releases/download/v0.3.5/Hoshi-Reader-v0.3.5.apk"
                         }
                       ]

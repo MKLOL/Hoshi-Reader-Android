@@ -58,10 +58,11 @@ object LocalAudioResolver {
         val tail = url.removePrefix("$LOCAL_AUDIO_SCHEME://")
         val slash = tail.indexOf('/')
         if (slash <= 0 || slash == tail.lastIndex) return null
-        return LocalAudioFile(
-            source = tail.substring(0, slash).urlDecode(),
-            file = tail.substring(slash + 1).urlDecode(),
-        )
+        return try {
+            LocalAudioFile(source = tail.substring(0, slash).urlDecode(), file = tail.substring(slash + 1).urlDecode())
+        } catch (_: IllegalArgumentException) {
+            null
+        }
     }
 
     fun isSupportedAudioFile(file: String): Boolean =

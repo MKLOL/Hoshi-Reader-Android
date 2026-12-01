@@ -63,7 +63,6 @@ fun computeReadingStreak(daily: List<DailyReading>, minimumSeconds: Double, toda
 /** Keep the completed run and the all-time record while only the last three days change. */
 internal class ReadingStreakCache {
     companion object {
-        // Used on the UI thread by the Statistics screen across navigation.
         val shared = ReadingStreakCache()
     }
 
@@ -72,6 +71,7 @@ internal class ReadingStreakCache {
     private var through: LocalDate? = null
     private var historical: JsonObject? = null
 
+    @Synchronized
     fun compute(
         older: List<DailyReading>,
         recent: List<DailyReading>,

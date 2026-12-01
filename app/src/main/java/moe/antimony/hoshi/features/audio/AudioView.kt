@@ -1,5 +1,7 @@
 package moe.antimony.hoshi.features.audio
 
+import kotlinx.coroutines.ensureActive
+
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -139,7 +141,9 @@ fun AudioSettingsView(
             runCatching {
                 withContext(Dispatchers.IO) {
                     var lastProgressUpdate = 0L
+                    val importing = kotlinx.coroutines.currentCoroutineContext()
                     repository.importDatabase(context.contentResolver, uri) { progress ->
+                        importing.ensureActive()
                         val shouldUpdate = progress.totalBytes == progress.copiedBytes ||
                             progress.copiedBytes - lastProgressUpdate >= ProgressUpdateBytes
                         if (shouldUpdate) {
@@ -252,7 +256,7 @@ fun AudioSettingsView(
                                     nameInput = ""
                                     urlInput = ""
                                 },
-                                enabled = nameInput.isNotBlank() && urlInput.isNotBlank(),
+                                enabled = nameInput.isNotBlank() && isAudioSourceTemplate(urlInput.trim()),
                             ) {
                                 Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.audio_add_source))
                             }
@@ -364,11 +368,13 @@ fun AudioSettingsView(
                                         OutlinedButton(
                                             enabled = !isImporting,
                                             onClick = {
-                                                repository.deleteDatabase()
-                                                importedSize = null
-                                                localAudioSourceConfig = null
-                                                importError = null
-                                                importProgress = null
+                                                scope.launch {
+                                                    withContext(Dispatchers.IO) { repository.deleteDatabase() }
+                                                    importedSize = null
+                                                    localAudioSourceConfig = null
+                                                    importError = null
+                                                    importProgress = null
+                                                }
                                             },
                                         ) {
                                             Text(stringResource(R.string.action_delete))

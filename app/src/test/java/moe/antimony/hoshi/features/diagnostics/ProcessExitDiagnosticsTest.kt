@@ -100,7 +100,7 @@ class ProcessExitDiagnosticsTest {
 
         assertTrue("missing trace prefix in ${text.take(500)}", text.contains(tracePrefix.trimEnd()))
         assertTrue("missing trace suffix in ${text.takeLast(500)}", text.contains(traceSuffix.trimStart()))
-        assertTrue(text.contains("[trace truncated to first and last"))
+        assertTrue(text.contains("[trace truncated to first 6000 and last 6000"))
         assertFalse(text.contains(longTrace))
     }
 
@@ -156,9 +156,10 @@ class ProcessExitDiagnosticsTest {
 
         assertEquals(1, crashes.size)
         assertTrue(crashes.first().text.contains("Thread: main"))
-        assertTrue(crashes.first().text.contains("java.lang.IllegalStateException: outer"))
+        assertTrue(crashes.first().text.contains("java.lang.IllegalStateException"))
+        assertFalse(crashes.first().text.contains(": outer"))
         assertTrue(crashes.first().text.contains("java.util.regex.PatternSyntaxException"))
-        assertTrue(crashes.first().text.contains("""\{[^}]+}"""))
+        assertFalse(crashes.first().text.contains("""\{[^}]+}"""))
     }
 
     @Test
@@ -167,6 +168,32 @@ class ProcessExitDiagnosticsTest {
             "hoshi-diagnostics-20231114-221320.txt",
             diagnosticsExportFileName(1_700_000_000_000),
         )
+    }
+
+    @Test
+    fun secretsAreRemovedFromPreviouslyCapturedTextAndOperatingSystemRecords() {
+        val privateText = "Authorization: Bearer private-header\nhttps://example.org?q=ok&access_token=private-query\nsk-exampleSecret123"
+        val report = ProcessExitDiagnosticsReport("example", "1", 1, 36,
+            listOf(CapturedCrashRecord(1, privateText)),
+            listOf(ProcessExitRecord(2, ProcessExitReason.JavaCrash, 0, 0, 0, 0, privateText, privateText)))
+        val rendered = report.toShareText()
+        assertFalse(rendered.contains("private-header"))
+        assertFalse(rendered.contains("private-query"))
+        assertFalse(rendered.contains("sk-exampleSecret123"))
+        assertFalse(report.copy(capturedCrashes = listOf(CapturedCrashRecord(1, "java.lang.Exception: reading passage\\nsecond line of book"))).toShareText().contains("reading passage"))
+        assertTrue(rendered.contains("example.org?q=ok"))
+    }
+
+    @Test
+    fun simultaneousCrashTimestampsKeepSeparateBoundedRecords() {
+        val dir = Files.createTempDirectory("hoshi-bounded-diagnostics").toFile()
+        repeat(2) {
+            saveCapturedCrashDiagnostic(dir, Thread("worker"), IllegalStateException("book text".repeat(15000)),
+                1_700_000_000_000, "example", "1", 1, 36)
+        }
+        val crashes = loadCapturedCrashDiagnostics(dir)
+        assertEquals(2, crashes.size)
+        assertTrue(crashes.all { it.timestampMillis == 1_700_000_000_000L && it.text.length <= 12000 && !it.text.contains("book text") })
     }
 
 }

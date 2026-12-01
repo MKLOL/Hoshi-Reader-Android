@@ -2,6 +2,13 @@ package moe.antimony.hoshi.features.anki
 
 import android.content.ContextWrapper
 import java.nio.file.Files
+import moe.antimony.hoshi.features.audio.AudioSettings
+import moe.antimony.hoshi.features.audio.AudioSource
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -14,6 +21,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AnkiRepositoryBackendSelectionTest {
+    @get:Rule val appFiles = TemporaryFolder()
+    @get:Rule val audioServer = MockWebServer()
+
+    private fun trackUrl(name: String, data: ByteArray): String {
+        audioServer.enqueue(MockResponse().setBody(Buffer().write(data)))
+        return audioServer.url("/$name").toString()
+    }
+
     @Test
     fun malformedAnkiConnectFetchKeepsSavedConfigurationAndShowsLocalizedFailure() = runBlocking {
         val saved = AnkiSettings(
@@ -308,7 +323,7 @@ class AnkiRepositoryBackendSelectionTest {
         val deck = AnkiDeck(10L, "Mining")
         val noteType = AnkiNoteType(20L, "Lapis", listOf("Expression", "Cover"))
         val ankiConnect = RecordingBackend(decks = listOf(deck), noteTypes = listOf(noteType))
-        val cover = Files.createTempFile("hoshi-cover", ".png").also { Files.write(it, byteArrayOf(1, 2, 3)) }
+        val cover = Files.createTempFile(appFiles.root.toPath(), "hoshi-cover", ".png").also { Files.write(it, byteArrayOf(1, 2, 3)) }
         val repository = repository(
             settingsRepository = InMemoryAnkiSettingsRepository(
                 AnkiSettings(
@@ -367,9 +382,9 @@ class AnkiRepositoryBackendSelectionTest {
         val deck = AnkiDeck(10L, "Mining")
         val noteType = AnkiNoteType(20L, "Basic", listOf("Expression"))
         val ankiConnect = RecordingBackend(decks = listOf(deck), noteTypes = listOf(noteType))
-        val cover = Files.createTempFile("hoshi-cover", ".png").also { Files.write(it, byteArrayOf(1)) }
-        val sasayaki = Files.createTempFile("hoshi-sasayaki", ".m4a").also { Files.write(it, byteArrayOf(2)) }
-        val wordAudio = Files.createTempFile("hoshi-word", ".mp3").also { Files.write(it, byteArrayOf(3)) }
+        val cover = Files.createTempFile(appFiles.root.toPath(), "hoshi-cover", ".png").also { Files.write(it, byteArrayOf(1)) }
+        val sasayaki = Files.createTempFile(appFiles.root.toPath(), "hoshi-sasayaki", ".m4a").also { Files.write(it, byteArrayOf(2)) }
+        val wordAudio = trackUrl("word.mp3", byteArrayOf(3))
         val repository = repository(
             settingsRepository = InMemoryAnkiSettingsRepository(
                 AnkiSettings(
@@ -389,7 +404,7 @@ class AnkiRepositoryBackendSelectionTest {
 
         assertTrue(
             repository.mineEntry(
-                rawPayload = """{"expression":"食べる","audio":"${wordAudio.toUri()}"}""",
+                rawPayload = """{"expression":"食べる","audio":"$wordAudio"}""",
                 context = AnkiMiningContext(
                     sentence = "パンを食べる。",
                     coverPath = cover.toString(),
@@ -409,8 +424,8 @@ class AnkiRepositoryBackendSelectionTest {
         val deck = AnkiDeck(10L, "Mining")
         val noteType = AnkiNoteType(20L, "Basic", listOf("Media"))
         val ankiConnect = RecordingBackend(decks = listOf(deck), noteTypes = listOf(noteType))
-        val sasayaki = Files.createTempFile("hoshi-sasayaki", ".m4a").also { Files.write(it, byteArrayOf(2)) }
-        val wordAudio = Files.createTempFile("hoshi-word", ".mp3").also { Files.write(it, byteArrayOf(3)) }
+        val sasayaki = Files.createTempFile(appFiles.root.toPath(), "hoshi-sasayaki", ".m4a").also { Files.write(it, byteArrayOf(2)) }
+        val wordAudio = trackUrl("word.mp3", byteArrayOf(3))
         val repository = repository(
             settingsRepository = InMemoryAnkiSettingsRepository(
                 AnkiSettings(
@@ -430,7 +445,7 @@ class AnkiRepositoryBackendSelectionTest {
 
         assertTrue(
             repository.mineEntry(
-                rawPayload = """{"expression":"食べる","audio":"${wordAudio.toUri()}"}""",
+                rawPayload = """{"expression":"食べる","audio":"$wordAudio"}""",
                 context = AnkiMiningContext(
                     sentence = "パンを食べる。",
                     sasayakiAudioPath = sasayaki.toString(),
@@ -450,7 +465,7 @@ class AnkiRepositoryBackendSelectionTest {
         val deck = AnkiDeck(10L, "Mining")
         val noteType = AnkiNoteType(20L, "Basic", listOf("Media"))
         val ankiConnect = RecordingBackend(decks = listOf(deck), noteTypes = listOf(noteType))
-        val wordAudio = Files.createTempFile("hoshi-word", ".opus").also { Files.write(it, byteArrayOf(3, 4, 5)) }
+        val wordAudio = trackUrl("word.opus", byteArrayOf(3, 4, 5))
         val repository = repository(
             settingsRepository = InMemoryAnkiSettingsRepository(
                 AnkiSettings(
@@ -470,7 +485,7 @@ class AnkiRepositoryBackendSelectionTest {
 
         assertTrue(
             repository.mineEntry(
-                rawPayload = """{"expression":"食べる","audio":"${wordAudio.toUri()}"}""",
+                rawPayload = """{"expression":"食べる","audio":"$wordAudio"}""",
                 context = AnkiMiningContext(sentence = "パンを食べる。"),
                 decks = emptyList(),
                 noteTypes = emptyList(),
@@ -538,12 +553,16 @@ class AnkiRepositoryBackendSelectionTest {
         return AnkiRepository(
             context = object : ContextWrapper(null) {
                 override fun getCacheDir() = cacheDir
+                override fun getFilesDir() = appFiles.root
             },
             backend = backend,
             settingsRepository = settingsRepository,
             localAudioRepository = LocalAudioRepository(Files.createTempDirectory("hoshi-anki-test").toFile()),
             ankiConnectBackendFactory = ankiConnectBackendFactory,
             loadDictionaryMedia = loadDictionaryMedia,
+            loadAudioSettings = {
+                AudioSettings(audioSources = listOf(AudioSource("Test audio", audioServer.url("/list").toString())))
+            },
         )
     }
 

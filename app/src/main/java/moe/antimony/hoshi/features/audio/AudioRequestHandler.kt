@@ -1,13 +1,14 @@
 package moe.antimony.hoshi.features.audio
 
+import moe.antimony.hoshi.network.readLimited
+import moe.antimony.hoshi.network.HttpEndpoints
 import android.webkit.WebResourceResponse
 import java.io.ByteArrayInputStream
-import java.net.HttpURLConnection
 import java.net.URI
-import java.net.URL
 
 class AudioRequestHandler(
     private val localAudioRepository: LocalAudioRepository,
+    private val settings: () -> AudioSettings,
     private val fetchRemoteAudioList: (String) -> ByteArray = ::fetchRemoteAudioList,
     private val findLocalAudio: (term: String, reading: String) -> LocalAudioEntry? = localAudioRepository::findAudio,
 ) {
@@ -18,19 +19,21 @@ class AudioRequestHandler(
 
     internal fun handleAudioRequestBody(url: String): ByteArray? {
         val uri = audioRequestUri(url) ?: return null
-        val target = queryParameters(uri.rawQuery.orEmpty())["url"]
+        val target = queryParameters(uri.rawQuery.orEmpty())?.get("url")
             ?: return emptyAudioResponse()
 
-        return if (target.startsWith(AudioSettings.InternalLocalAudioUrl.substringBefore("?"))) {
-            localAudioResponse(target)
-        } else {
-            fetchRemoteAudioList(target)
+        val current = settings()
+        return when {
+            target.substringBefore('?') == AudioSettings.InternalLocalAudioUrl.substringBefore('?') && current.enableLocalAudio ->
+                localAudioResponse(target)
+            current.allowsAudioList(target) -> runCatching { fetchRemoteAudioList(target) }.getOrElse { emptyAudioResponse() }
+            else -> emptyAudioResponse()
         }
     }
 
     private fun localAudioResponse(targetUrl: String): ByteArray {
-        val uri = URI(targetUrl)
-        val query = queryParameters(uri.rawQuery.orEmpty())
+        val uri = runCatching { URI(targetUrl) }.getOrNull() ?: return emptyAudioResponse()
+        val query = queryParameters(uri.rawQuery.orEmpty()) ?: return emptyAudioResponse()
         val term = query["term"].orEmpty()
         val reading = query["reading"].orEmpty()
         val entry = findLocalAudio(term, reading) ?: return emptyAudioResponse()
@@ -44,7 +47,7 @@ class AudioRequestHandler(
             "UTF-8",
             ByteArrayInputStream(body),
         ).apply {
-            responseHeaders = mapOf("Access-Control-Allow-Origin" to "*")
+            responseHeaders = mapOf("Access-Control-Allow-Origin" to "https://hoshi.local")
         }
 
     private fun emptyAudioResponse(): ByteArray =
@@ -60,7 +63,7 @@ class AudioRequestHandler(
         return uri
     }
 
-    private fun queryParameters(rawQuery: String): Map<String, String> =
+    private fun queryParameters(rawQuery: String): Map<String, String>? = runCatching {
         rawQuery
             .split('&')
             .filter { it.contains('=') }
@@ -69,18 +72,12 @@ class AudioRequestHandler(
                 val value = java.net.URLDecoder.decode(part.substringAfter('='), Charsets.UTF_8.name())
                 name to value
             }
+    }.getOrNull()
 }
 
 private fun fetchRemoteAudioList(targetUrl: String): ByteArray =
-    runCatching {
-        val connection = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 4000
-            readTimeout = 4000
-            requestMethod = "GET"
-        }
-        connection.inputStream.use { it.readBytes() }
-    }.getOrElse {
-        """{"type":"audioSourceList","audioSources":[]}""".toByteArray()
+    HttpEndpoints.get(targetUrl, configuredService = true).use { response ->
+        response.body?.byteStream()?.use { it.readLimited(256 * 1024) } ?: byteArrayOf()
     }
 
 private fun String.jsonString(): String =

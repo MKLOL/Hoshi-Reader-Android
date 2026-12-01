@@ -9,6 +9,13 @@ Semantic Versioning.
 
 ### Fixed
 - Manga text-size preview keeps the current zoom and pan when changing a preset or switching between Original and Adjusted.
+- Importing an EPUB with the same title as a manga preserves both books. Restoring a library waits for active transfers, and storage cleanup preserves files in use.
+- Manga and EPUB readers reopen the current page after Android restarts the web renderer. EPUB chapters, news articles and AI history have tighter limits on scripts and network access.
+- Translation settings keep each provider’s API key when switching models or leaving the screen. Quoted Markdown tables render in replies. Interrupted offline model downloads can resume and are checked before use.
+- Android cloud backup stores portable settings, including Anki templates. Full library backups remain available in Settings, and device-to-device transfers can carry downloaded books and dictionaries.
+- Updates verify the downloaded app and its signing identity before offering installation. Sharing diagnostics uses a text attachment and removes credentials from reports.
+- Audiobook playback, subtitle timing, podcast downloads, dictionary audio and Anki duplicate checks in nested decks are more reliable. Reading statistics handle incomplete history and extreme chart values.
+- Sharing a book or article into Hoshi no longer repeats the action after a rotation. System text lookups stay open during settings sync, and the language picker reflects the current selection.
 
 ## [v1.1.5] - 2026-11-17
 

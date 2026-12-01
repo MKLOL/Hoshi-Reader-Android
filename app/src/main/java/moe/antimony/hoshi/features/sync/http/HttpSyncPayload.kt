@@ -575,7 +575,8 @@ class HttpSyncPayloadCodec(
                     )
                 }
                 currentCoroutineContext().ensureActive()
-                unzipInto(zipFile, targetDir)
+                val job = kotlinx.coroutines.currentCoroutineContext()
+                unzipInto(zipFile, targetDir) { job.ensureActive() }
                 currentCoroutineContext().ensureActive()
                 // The archive sha256 above is the integrity check; the content hash is a change
                 // detector derived from those verified bytes. A manifest that disagrees was written
@@ -736,9 +737,10 @@ class HttpSyncPayloadCodec(
         }
     }
 
-    internal fun unzipInto(zipFile: File, targetDir: File) {
+    internal fun unzipInto(zipFile: File, targetDir: File, checkActive: () -> Unit = {}) {
         targetDir.mkdirs()
         val canonicalTarget = targetDir.canonicalFile
+        val budget = moe.antimony.hoshi.storage.ArchiveBudget.forDirectory(canonicalTarget, checkActive = checkActive)
         try {
             // SSZipArchive on iOS writes ZIP64 data descriptors even for small entries.
             // ZipInputStream can interpret those as 32-bit descriptors and reject valid
@@ -747,6 +749,7 @@ class HttpSyncPayloadCodec(
                 val entries = archive.entries()
                 while (entries.hasMoreElements()) {
                     val entry = entries.nextElement()
+                    budget.begin(entry)
                     val outFile = canonicalTarget.resolve(entry.name).canonicalFile
                     if (!outFile.path.startsWith(canonicalTarget.path + File.separator) &&
                         outFile.path != canonicalTarget.path) {
@@ -758,7 +761,7 @@ class HttpSyncPayloadCodec(
                         outFile.parentFile?.mkdirs()
                         val checksum = CRC32()
                         val copied = CheckedInputStream(archive.getInputStream(entry), checksum).use { input ->
-                            outFile.outputStream().buffered(STREAM_BUFFER_SIZE).use { out -> input.copyTo(out) }
+                            outFile.outputStream().buffered(STREAM_BUFFER_SIZE).use { out -> budget.copy(input, out) }
                         }
                         // ZipFile streams do not validate CRC themselves as ZipInputStream did.
                         if (copied != entry.size || checksum.value != entry.crc) {
@@ -767,6 +770,8 @@ class HttpSyncPayloadCodec(
                     }
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: HttpSyncException) {
             throw e
         } catch (e: Exception) {

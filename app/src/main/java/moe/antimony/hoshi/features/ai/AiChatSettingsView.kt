@@ -87,7 +87,7 @@ private const val CUSTOM_MODEL_TAG = "__custom__"
 
 @OptIn(FlowPreview::class)
 @Composable
-private fun AiChatSettingsContent(
+internal fun AiChatSettingsContent(
     settings: AiChatSettings,
     repository: AiChatSettingsRepository,
     writeScope: CoroutineScope,
@@ -102,24 +102,18 @@ private fun AiChatSettingsContent(
     var customModel by rememberSaveable {
         mutableStateOf(if (ChatModelCatalog.isKnownModel(settings.model)) "" else settings.model)
     }
-    var apiKey by rememberSaveable { mutableStateOf(settings.apiKey) }
     var promptText by rememberSaveable { mutableStateOf(settings.promptText) }
     var imagePromptText by rememberSaveable { mutableStateOf(settings.imagePromptText) }
     var apiKeyVisible by rememberSaveable { mutableStateOf(false) }
-    // The model field is now free-text, so `provider` changes on every KEYSTROKE. Reloading the
-    // stored key on each provider flip would silently discard a key the user is midway through
-    // pasting, so the reload is suppressed once the field has been touched.
-    var apiKeyEdited by rememberSaveable { mutableStateOf(false) }
     var modelMenuExpanded by remember { mutableStateOf(false) }
 
     val effectiveModel = if (selectedModelId == CUSTOM_MODEL_TAG) customModel else selectedModelId
     val provider = ChatModelCatalog.providerForModelId(effectiveModel)
 
-    // Reload the key field whenever the provider changes (model switched to a different provider),
-    // so each provider shows its own stored key. Does NOT run on every keystroke — only when the
-    // provider id changes — so an in-progress key edit isn't clobbered.
-    LaunchedEffect(provider.id) {
-        if (!apiKeyEdited) apiKey = repository.apiKey(provider)
+    val keyDrafts = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
+    LaunchedEffect(provider) {
+        val stored = repository.apiKey(provider)
+        if (provider.id !in keyDrafts) keyDrafts[provider.id] = stored
     }
 
     // Debounce the SYNCED fields (model + prompts). API keys are written separately (below) so a
@@ -169,21 +163,6 @@ private fun AiChatSettingsContent(
                 }
             }
         }
-    }
-
-    // Debounce the per-provider API key. Writes to the provider in effect at emit time; the
-    // reload-on-provider-change above means a model switch never carries the old provider's key
-    // into the new provider's slot.
-    val providerState by rememberUpdatedState(provider)
-    LaunchedEffect(Unit) {
-        snapshotFlow { apiKey }
-            .drop(1)
-            .debounce(400)
-            .distinctUntilChanged()
-            .collect { key ->
-                val p = providerState
-                writeScope.launch { repository.setApiKey(p, key) }
-            }
     }
 
     Column(
@@ -273,10 +252,10 @@ private fun AiChatSettingsContent(
         )
 
         OutlinedTextField(
-            value = apiKey,
+            value = keyDrafts[provider.id].orEmpty(),
             onValueChange = { value ->
-                apiKey = value
-                apiKeyEdited = true
+                keyDrafts[provider.id] = value
+                writeScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { repository.setApiKey(provider, value) }
             },
             label = { Text(stringResource(R.string.ai_settings_provider_api_key_format, provider.displayName)) },
             singleLine = true,

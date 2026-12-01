@@ -1,5 +1,11 @@
 package moe.antimony.hoshi.features.sasayaki
 
+import java.util.UUID
+import java.nio.file.AtomicMoveNotSupportedException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonObject
+import moe.antimony.hoshi.epub.SasayakiPlaybackWrites
 import moe.antimony.hoshi.epub.SasayakiPlaybackData
 
 import android.content.ContentResolver
@@ -29,9 +35,9 @@ class SasayakiAudioRepository(private val bookRoot: File) {
         return audioFile(playback)?.let { SasayakiPlaybackSource.PrivateFile(it) }
     }
 
-    fun clearAudioSource(playback: SasayakiPlaybackData, contentResolver: ContentResolver) {
+    suspend fun clearAudioSource(playback: SasayakiPlaybackData, contentResolver: ContentResolver) {
         deleteAudio(playback)
-        playback.audioUri?.let { uriString ->
+        playback.audioUri?.takeIf { uri -> !hasLinkedAudiobook(bookRoot.parentFile, uri) }?.let { uriString ->
             runCatching {
                 contentResolver.releasePersistableUriPermission(
                     Uri.parse(uriString),
@@ -59,7 +65,7 @@ class SasayakiAudioRepository(private val bookRoot: File) {
     fun deleteAudio(playback: SasayakiPlaybackData): Boolean =
         audioFile(playback)?.delete() == true
 
-    fun importAudio(contentResolver: ContentResolver, uri: Uri): String {
+    fun importAudio(contentResolver: ContentResolver, uri: Uri, checkActive: () -> Unit = {}): String {
         contentResolver.validateImportFile(uri, ImportFileType.SasayakiAudiobook)
         val displayName = contentResolver.displayName(uri)
         val extension = displayName.substringAfterLast('.', missingDelimiterValue = "")
@@ -68,26 +74,35 @@ class SasayakiAudioRepository(private val bookRoot: File) {
             ?: "m4b"
         return contentResolver.openInputStream(uri).use { input ->
             requireNotNull(input) { "Unable to open selected audio file." }
-            copyAudio(input, extension)
+            copyAudio(input, extension, checkActive)
         }
     }
 
-    internal fun copyAudio(input: InputStream, extension: String): String {
+    internal fun copyAudio(input: InputStream, extension: String, checkActive: () -> Unit = {}): String {
         val directory = audioDirectory()
-        val targetName = "sasayaki_audio.$extension"
+        val targetName = "sasayaki_audio_${UUID.randomUUID()}.$extension"
         val target = directory.resolve(targetName)
         val staging = File.createTempFile("sasayaki_audio-", ".tmp", directory)
+        val cleanupLease = moe.antimony.hoshi.features.storage.StorageCleanupWork.hold(staging, target)
         try {
-            staging.outputStream().use { output -> input.copyTo(output) }
-            // Keep the previous audiobook readable until the entire replacement is copied.
-            Files.move(
-                staging.toPath(),
-                target.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING,
-            )
+            staging.outputStream().use { output ->
+                val buffer = ByteArray(256 * 1024)
+                while (true) {
+                    checkActive()
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    output.write(buffer, 0, read)
+                }
+            }
+            checkActive()
+            try {
+                Files.move(staging.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(staging.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
         } finally {
             staging.delete()
+            cleanupLease.close()
         }
         return targetName
     }
@@ -104,3 +119,21 @@ private fun ContentResolver.displayName(uri: Uri): String =
             null
         }
     } ?: uri.lastPathSegment.orEmpty()
+
+/** A persisted SAF grant belongs to the whole app; another book may still be using it. */
+internal suspend fun hasLinkedAudiobook(library: File?, uri: String, excluding: File? = null): Boolean {
+    val roots = library?.listFiles() ?: return true
+    for (root in roots) {
+        if (root == excluding || !root.isDirectory) continue
+        SasayakiPlaybackWrites.await(SasayakiPlaybackWrites.bookKey(root))
+        val sidecar = File(root, "sasayaki_playback.json")
+        if (!sidecar.isFile) continue
+        val references = runCatching {
+            if (sidecar.length() > 64 * 1024) return true
+            val data = Json.parseToJsonElement(sidecar.readText()) as JsonObject
+            (data["audioUri"] as? JsonPrimitive)?.content == uri
+        }
+        if (references.getOrDefault(true)) return true
+    }
+    return false
+}

@@ -1,5 +1,8 @@
 package moe.antimony.hoshi.features.anki
 
+import moe.antimony.hoshi.features.audio.AudioSettings
+import moe.antimony.hoshi.features.audio.readRemoteAudio
+import moe.antimony.hoshi.features.audio.audioSettingsRepository
 import android.content.Context
 import android.util.Log
 import androidx.core.content.FileProvider
@@ -26,6 +29,7 @@ class AnkiRepository(
     private val loadDictionaryMedia: (DictionaryMedia) -> ByteArray? = { media ->
         HoshiDicts.getMediaFile(HoshiDicts.lookupObject, media.dictionary, media.path)
     },
+    private val loadAudioSettings: suspend () -> AudioSettings = { context.audioSettingsRepository().settings.first() },
 ) {
     val settings: Flow<AnkiSettings> = settingsRepository.settings
 
@@ -218,12 +222,13 @@ class AnkiRepository(
         )
     }
 
-    private fun addRemoteAudio(url: String, activeBackend: AnkiBackend, backendKind: AnkiBackendKind): String? =
+    private suspend fun addRemoteAudio(url: String, activeBackend: AnkiBackend, backendKind: AnkiBackendKind): String? =
         runCatching {
+            val audioSettings = loadAudioSettings()
             val data = readAnkiAudioBytes(
                 url = url,
                 readLocalAudio = localAudioRepository::loadAudio,
-                readRemoteAudio = { remoteUrl -> URL(remoteUrl).openStream().use { it.readBytes() } },
+                readRemoteAudio = audioSettings::readRemoteAudio,
             )
                 ?: return null
             val media = ankiAudioMediaFile(url, data)
@@ -233,7 +238,7 @@ class AnkiRepository(
     private fun addDictionaryMedia(media: DictionaryMedia, activeBackend: AnkiBackend, backendKind: AnkiBackendKind): String? =
         runCatching {
             val data = loadDictionaryMedia(media) ?: return null
-            val filename = "hoshi_dict_${sha1Hex(data)}.${media.path.substringAfterLast('.', "bin")}"
+            val filename = "hoshi_dict_${sha1Hex(data)}.${safeMediaExtension(media.path)}"
             addMediaBytes(data, filename, mimeTypeForPath(media.path), activeBackend, backendKind)
                 ?.let(::ankiInlineMediaReference)
         }.onFailure { Log.w(TAG, "Failed to add dictionary media ${media.path}", it) }
@@ -245,9 +250,12 @@ class AnkiRepository(
         activeBackend: AnkiBackend,
         backendKind: AnkiBackendKind,
     ): String? = runCatching {
-        val file = File(path).takeIf { it.isFile } ?: return@runCatching null
+        val file = File(path).canonicalFile
+        if (!file.isFile || listOf(context.filesDir, context.cacheDir).none {
+                file.toPath().startsWith(it.canonicalFile.toPath())
+            }) return@runCatching null
         val bytes = file.readBytes()
-        val filename = "${prefix}_${sha1Hex(bytes)}.${file.extension}"
+        val filename = "${prefix}_${sha1Hex(bytes)}.${safeMediaExtension(file.name)}"
         addMediaBytes(bytes, filename, mimeTypeForPath(path), activeBackend, backendKind)
     }.getOrNull()
 
@@ -262,18 +270,26 @@ class AnkiRepository(
             if (backendKind == AnkiBackendKind.AnkiConnect) {
                 return@runCatching activeBackend.addMediaFromBytes(bytes, preferredName, mimeType)
             }
-            val file = mediaCacheFile(preferredName).also { it.writeBytes(bytes) }
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            context.grantUriPermission("com.ichi2.anki", uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            activeBackend.addMediaFromUri(uri.toString(), preferredName, mimeType)
+            val dir = File(context.cacheDir, "anki-media").apply { mkdirs() }
+            val file = File.createTempFile("media-", ".${safeMediaExtension(preferredName)}", dir)
+            val cleanupLease = moe.antimony.hoshi.features.storage.StorageCleanupWork.hold(file)
+            try {
+                file.writeBytes(bytes)
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                val readGrant = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                context.grantUriPermission("com.ichi2.anki", uri, readGrant)
+                try {
+                    activeBackend.addMediaFromUri(uri.toString(), preferredName, mimeType)
+                } finally {
+                    context.revokeUriPermission("com.ichi2.anki", uri, readGrant)
+                }
+            } finally {
+                file.delete()
+                cleanupLease.close()
+            }
         }
             .onFailure { Log.w(TAG, "Failed to add Anki media $preferredName", it) }
             .getOrNull()
-    }
-
-    private fun mediaCacheFile(name: String): File {
-        val dir = File(context.cacheDir, "anki-media").also { it.mkdirs() }
-        return File(dir, name)
     }
 
     private fun activeBackendOrError(settings: AnkiSettings): Result<AnkiBackend> =
@@ -285,6 +301,9 @@ class AnkiRepository(
             }
         }
 }
+
+internal fun safeMediaExtension(path: String): String =
+    path.substringAfterLast('.').takeIf { it.matches(Regex("[A-Za-z0-9]{1,8}")) } ?: "bin"
 
 internal fun readAnkiAudioBytes(
     url: String,

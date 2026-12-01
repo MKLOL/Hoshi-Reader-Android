@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.bookshelf
 
+import moe.antimony.hoshi.storage.BookCollectionAccess
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -115,7 +116,7 @@ internal class AndroidBookshelfRepository(
         openBookshelfBook(bookRepository, entry, ::writeMokuroSidecars)
     }
 
-    override suspend fun importBook(uri: Uri): String = withContext(ioDispatcher) {
+    override suspend fun importBook(uri: Uri): String = BookCollectionAccess.use(ioDispatcher) {
         val root = bookRepository.importBook(contentResolver, uri)
         when (bookContentType(root)) {
             ContentType.Epub -> {
@@ -130,7 +131,7 @@ internal class AndroidBookshelfRepository(
         readerBookId(root)
     }
 
-    override suspend fun importExtractedEpubDirectory(tempRoot: File, folderName: String): String = withContext(ioDispatcher) {
+    override suspend fun importExtractedEpubDirectory(tempRoot: File, folderName: String): String = BookCollectionAccess.use(ioDispatcher) {
         val parsedBook = runCatching { bookParser.parse(tempRoot) }
             .onFailure { tempRoot.deleteRecursively() }
             .getOrThrow()
@@ -148,7 +149,7 @@ internal class AndroidBookshelfRepository(
         readerBookId(root)
     }
 
-    override suspend fun importMokuroFolder(treeUri: Uri): String = withContext(ioDispatcher) {
+    override suspend fun importMokuroFolder(treeUri: Uri): String = BookCollectionAccess.use(ioDispatcher) {
         val tree = DocumentFile.fromTreeUri(context, treeUri)
             ?: throw MokuroImportException("Unable to open the selected folder.")
         val root = bookRepository.importMokuroFolder(tree, contentResolver::openInputStream)
@@ -158,7 +159,7 @@ internal class AndroidBookshelfRepository(
         readerBookId(root)
     }
 
-    override suspend fun deleteBook(entry: BookEntry) = withContext(ioDispatcher) {
+    override suspend fun deleteBook(entry: BookEntry) = BookCollectionAccess.use(ioDispatcher) {
         val tombstone = recordHttpSyncTombstone(entry)
         bookRepository.deleteBook(entry.root, ::releasePersistedSasayakiAudioUri)
         // Push the tombstone immediately; the staged record above stays as the retry
@@ -166,7 +167,7 @@ internal class AndroidBookshelfRepository(
         notifyBookDeleted(tombstone)
     }
 
-    override suspend fun deleteBooks(entries: Collection<BookEntry>) = withContext(ioDispatcher) {
+    override suspend fun deleteBooks(entries: Collection<BookEntry>) = BookCollectionAccess.use(ioDispatcher) {
         entries.forEach { entry ->
             val tombstone = recordHttpSyncTombstone(entry)
             bookRepository.deleteBook(entry.root, ::releasePersistedSasayakiAudioUri)

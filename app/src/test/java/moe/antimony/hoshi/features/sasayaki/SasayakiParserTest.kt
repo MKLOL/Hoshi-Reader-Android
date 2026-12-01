@@ -30,6 +30,16 @@ class SasayakiParserTest {
     }
 
     @Test
+    fun sortsMultilineCuesAndSkipsInvertedTimes() {
+        val srt = "1\r00:00:05,000 --> 00:00:06,000\rlater\r \r" +
+            "2\r00:00:01,000 --> 00:00:02,000\rfirst\rsecond\r\r" +
+            "3\r00:00:09,000 --> 00:00:02,000\rreversed"
+        val cues = SasayakiParser.parseCues(srt.toByteArray())
+        assertEquals(listOf("first\nsecond", "later"), cues.map { it.text })
+        assertEquals(listOf("1", "0"), cues.map { it.id })
+    }
+
+    @Test
     fun ignoresMalformedBlocksLikeIos() {
         val cues = SasayakiParser.parseCues(
             """

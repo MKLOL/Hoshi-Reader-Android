@@ -1,5 +1,9 @@
 package moe.antimony.hoshi.features.sasayaki
 
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+
 import android.content.Intent
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -79,17 +83,21 @@ fun SasayakiSheet(
         isImporting = true
         importError = null
         scope.launch {
+            var pendingFile: String? = null
+            var newGrant = false
             runCatching {
                 val copyToPrivateStorage = settings.copyAudiobookToPrivateStorage
                 withContext(Dispatchers.IO) {
                     context.contentResolver.validateImportFile(uri, ImportFileType.SasayakiAudiobook)
                     if (copyToPrivateStorage) {
-                        audioRepository.importAudio(context.contentResolver, uri)
+                        audioRepository.importAudio(context.contentResolver, uri) { ensureActive() }.also { pendingFile = it }
                     } else {
+                        val alreadyHeld = context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
                         context.contentResolver.takePersistableUriPermission(
                             uri,
                             Intent.FLAG_GRANT_READ_URI_PERMISSION,
                         )
+                        newGrant = !alreadyHeld
                         null
                     }
                 }
@@ -99,6 +107,15 @@ fun SasayakiSheet(
                     copiedAudioFileName = copiedFileName,
                 )
             }.onFailure { error ->
+                withContext(NonCancellable + Dispatchers.IO) {
+                    audioRepository.clearAudioSource(
+                        SasayakiPlaybackData(
+                            lastPosition = 0.0, audioFileName = pendingFile,
+                            audioUri = uri.toString().takeIf { newGrant },
+                        ), context.contentResolver,
+                    )
+                }
+                if (error is CancellationException) throw error
                 importError = error.localizedImportMessage(context, importFailedMessage)
             }
             isImporting = false

@@ -186,7 +186,7 @@ class V3RemoteStateCacheTest {
 
         override suspend fun list(prefix: String?, since: String?, cursor: String?, limit: Int?) = HttpSyncKvList(
             values.filterKeys { prefix == null || it.startsWith(prefix) }.map { (key, value) ->
-                HttpSyncKvKeyMeta(key, value.stamp, value.etag, value.body.size, "application/json")
+                HttpSyncKvKeyMeta(key, value.stamp, value.etag, value.body.size.toLong(), "application/json")
             },
         )
 

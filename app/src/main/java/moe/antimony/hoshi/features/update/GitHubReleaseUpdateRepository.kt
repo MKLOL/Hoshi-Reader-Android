@@ -73,7 +73,9 @@ internal fun GitHubRelease.availableUpdateOrNull(
     if (releaseVersion <= currentVersion) return null
 
     val normalizedVersion = releaseVersion.toString()
-    val apkAssets = assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
+    val apkAssets = assets.filter {
+        it.name.endsWith(".apk", ignoreCase = true) && isHttpsUpdateUrl(it.browserDownloadUrl)
+    }
     // Manga-era APK name (v1.0.0+) takes priority. We fall back to upstream's split-ABI
     // selector (matches "Hoshi-Reader-v…-<abi>.apk") so the app stays compatible if a
     // release ever ships ABI-split assets, then to the legacy single "Hoshi-Reader-v…"
@@ -91,7 +93,7 @@ internal fun GitHubRelease.availableUpdateOrNull(
         releaseUrl = htmlUrl,
         assetName = selectedAsset.name,
         downloadUrl = selectedAsset.browserDownloadUrl,
-        fallbackDownloadUrls = selectedAsset.fallbackDownloadUrls,
+        fallbackDownloadUrls = selectedAsset.fallbackDownloadUrls.takeIf { selectedAsset.normalizedSha256() != null }.orEmpty(),
         sha256 = selectedAsset.normalizedSha256(),
     )
 }
@@ -136,7 +138,6 @@ internal interface GitHubHttpClient {
 
 internal class GitHubReleaseUpdateRepository(
     private val latestReleaseUrl: String = LatestReleaseUrl,
-    private val apiMirrorPrefixes: List<String> = DefaultApiMirrorPrefixes,
     private val downloadMirrorPrefixes: List<String> = DefaultDownloadMirrorPrefixes,
     private val httpClient: GitHubHttpClient = UrlConnectionGitHubHttpClient,
 ) : ReleaseUpdateRepository {
@@ -145,41 +146,11 @@ internal class GitHubReleaseUpdateRepository(
             "Accept" to "application/vnd.github+json",
             "User-Agent" to "Hoshi-Manga-Android",
         )
-        var lastError: Throwable? = null
-        latestReleaseCandidates().forEachIndexed { index, url ->
-            val preferMirrors = index > 0
-            runCatching {
-                GitHubReleaseJson
-                    .parse(httpClient.get(url, headers))
-                    .withDownloadMirrors(downloadMirrorPrefixes, preferMirrors)
-            }.onSuccess { release ->
-                return release
-            }.onFailure { error ->
-                lastError = error
-            }
-        }
-        throw GitHubReleaseException(lastError?.message ?: "GitHub update check failed.")
+        val release = GitHubReleaseJson.parse(httpClient.get(latestReleaseUrl, headers))
+        return release.copy(assets = release.assets.map { asset ->
+            asset.copy(fallbackDownloadUrls = downloadMirrorPrefixes.map { it + asset.browserDownloadUrl }.distinct())
+        })
     }
-
-    private fun latestReleaseCandidates(): List<String> =
-        (listOf(latestReleaseUrl) + apiMirrorPrefixes.map { prefix -> prefix + latestReleaseUrl }).distinct()
-
-    private fun GitHubRelease.withDownloadMirrors(
-        mirrorPrefixes: List<String>,
-        preferMirrors: Boolean,
-    ): GitHubRelease = copy(
-        assets = assets.map { asset ->
-            val mirroredUrls = mirrorPrefixes.map { prefix -> prefix + asset.browserDownloadUrl }.distinct()
-            if (preferMirrors && mirroredUrls.isNotEmpty()) {
-                asset.copy(
-                    browserDownloadUrl = mirroredUrls.first(),
-                    fallbackDownloadUrls = (mirroredUrls.drop(1) + asset.browserDownloadUrl).distinct(),
-                )
-            } else {
-                asset.copy(fallbackDownloadUrls = mirroredUrls)
-            }
-        },
-    )
 
     companion object {
         // The releases endpoint is driven by [UpdateConfig] so a fork can repoint the
@@ -190,7 +161,9 @@ internal class GitHubReleaseUpdateRepository(
 
 internal object UrlConnectionGitHubHttpClient : GitHubHttpClient {
     override fun get(url: String, headers: Map<String, String>): String {
-        val connection = URL(url).openConnection() as HttpURLConnection
+        require(isHttpsUpdateUrl(url))
+        val connection = URL(url).openConnection() as javax.net.ssl.HttpsURLConnection
+        connection.instanceFollowRedirects = false
         connection.requestMethod = "GET"
         headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
         connection.connectTimeout = 15_000
@@ -201,15 +174,20 @@ internal object UrlConnectionGitHubHttpClient : GitHubHttpClient {
                 val retryAfter = it.getHeaderField("Retry-After")
                 throw GitHubReleaseException("GitHub update check failed with HTTP $code${retryAfter?.let { value -> " (retry after $value)" }.orEmpty()}.")
             }
-            it.inputStream.bufferedReader().use { reader -> reader.readText() }
+            it.inputStream.use { input ->
+                val result = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (result.size() + read > 2 * 1024 * 1024) throw GitHubReleaseException("Release metadata too large")
+                    result.write(buffer, 0, read)
+                }
+                result.toString("UTF-8")
+            }
         }
     }
 }
-
-private val DefaultApiMirrorPrefixes = listOf(
-    "https://ghproxy.vip/",
-    "https://githubproxy.cc/",
-)
 
 private val DefaultDownloadMirrorPrefixes = listOf(
     "https://gh-proxy.com/",

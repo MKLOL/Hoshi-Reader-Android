@@ -70,7 +70,7 @@ class V3RemoteState(cacheDirectory: File? = null) {
             pages += 1
             for (meta in page.keys) {
                 val parsed = parseBookKey(meta.key) ?: continue
-                keys += RemoteKey(parsed.first, parsed.second, meta.key, meta.lastModified, meta.size, meta)
+                keys += RemoteKey(parsed.first, parsed.second, meta.key, meta.lastModified, meta.size.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), meta)
             }
             cursor = page.nextCursor
             if (page.truncated && (cursor == null || !seenCursors.add(cursor))) {

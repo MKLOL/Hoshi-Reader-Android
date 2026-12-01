@@ -27,6 +27,8 @@ internal data class MangaPageRenderConfig(
     val selectionScript: String = ReaderSelectionScripts.source(),
     val showFurigana: Boolean = true,
     val textSizePreview: Boolean = false,
+    val translateLabel: String = "",
+    val copyLabel: String = "",
 )
 
 /**
@@ -96,6 +98,8 @@ internal class MangaPageRenderCache(
             smallTextAmount = config.smallTextAmount,
             smallTextThreshold = config.smallTextThreshold,
             textSizePreview = config.textSizePreview,
+            translateLabel = config.translateLabel,
+            copyLabel = config.copyLabel,
             imageUrl = imageUrl,
             furigana = furigana,
         )

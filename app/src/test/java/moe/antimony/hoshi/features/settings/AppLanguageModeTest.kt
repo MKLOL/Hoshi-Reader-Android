@@ -31,4 +31,11 @@ class AppLanguageModeTest {
     fun unknownLanguageTagsMapToSystemMode() {
         assertEquals(AppLanguageMode.System, AppLanguageMode.fromLanguageTags("de-DE"))
     }
+    @Test
+    fun regionalAndScriptTagsMatchTheSupportedTranslations() {
+        for (tag in listOf("en", "en-GB", "en-AU,zh-CN")) assertEquals(AppLanguageMode.English, AppLanguageMode.fromLanguageTags(tag))
+        for (tag in listOf("zh-Hans", "zh-Hans-CN")) assertEquals(AppLanguageMode.SimplifiedChinese, AppLanguageMode.fromLanguageTags(tag))
+        assertEquals(AppLanguageMode.System, AppLanguageMode.fromLanguageTags("zh-Hant-TW"))
+    }
+
 }

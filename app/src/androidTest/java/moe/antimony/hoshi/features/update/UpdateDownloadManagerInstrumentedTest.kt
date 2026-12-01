@@ -27,6 +27,19 @@ import org.junit.runner.RunWith
 /** Run on a dedicated emulator. Uses isolated update state, files, and a loopback HTTP fixture. */
 @RunWith(AndroidJUnit4::class)
 class UpdateDownloadManagerInstrumentedTest {
+    @Test @Suppress("DEPRECATION")
+    fun verifiesASignedApkFromTheInstalledPackageUsingPlatformMetadata() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val flags = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+        val installed = context.packageManager.getPackageInfo(context.packageName, flags)
+        val apk = requireNotNull(context.packageManager.getPackageArchiveInfo(context.applicationInfo.sourceDir, flags))
+        val version = requireNotNull(apk.versionName)
+        assertFalse(apk.isUpgradeOf(installed, version))
+        installed.longVersionCode = apk.longVersionCode - 1
+        assertTrue(apk.isUpgradeOf(installed, version))
+        assertFalse(apk.isUpgradeOf(installed, "a different release"))
+    }
+
     @Test fun failedHttpDownloadCanRetryAndVerifyCompletedBytes() = runBlocking<Unit> {
         fixture().use { f ->
             val id = f.start("fail")
@@ -81,7 +94,7 @@ class UpdateDownloadManagerInstrumentedTest {
             assertEquals(UpdateDownloadRecordStatus.Available, f.store.load()?.status)
             assertFalse(f.existsInSystem(id))
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            val partialFile = f.manager.updateFile(streaming.fileName)
+            val partialFile = File(f.directory, streaming.fileName)
             while (partialFile.exists() && System.nanoTime() < deadline) delay(50)
             assertFalse(partialFile.exists())
         }
@@ -104,7 +117,7 @@ class UpdateDownloadManagerInstrumentedTest {
         private val scope = CoroutineScope(Dispatchers.IO + Job())
         private val stateFile = File(context.cacheDir, "updater-test-${UUID.randomUUID()}.preferences_pb")
         val store = UpdateDownloadStore(PreferenceDataStoreFactory.create(scope = scope) { stateFile })
-        val manager = AndroidUpdateDownloadManager(context, store, directory)
+        val manager = AndroidUpdateDownloadManager(context, store, directory, { _, _ -> true }, { it.startsWith("http://127.0.0.1:") }, File(directory, "verified"))
         val system = context.getSystemService(DownloadManager::class.java)
         val server = FixtureServer()
         val ids = mutableListOf<Long>()

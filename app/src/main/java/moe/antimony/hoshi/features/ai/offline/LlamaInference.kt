@@ -1,6 +1,8 @@
 package moe.antimony.hoshi.features.ai.offline
 
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -13,6 +15,7 @@ import java.util.Locale
 
 /** Thrown when an on-device model fails to load or run; [message] is safe to show the user. */
 class LlamaModelException(message: String) : Exception(message)
+internal class ModelContextLimitExceeded : Exception()
 
 /**
  * Result of a single on-device translation, plus the perf metrics the native side reported.
@@ -84,15 +87,21 @@ class LlamaInference private constructor(
             val resultBytes = coroutineScope {
                 // Poll native progress on a sibling coroutine so the UI gets a live tok/s counter
                 // while the blocking nativeTranslate occupies another thread.
-                val poller = launch {
-                    while (isActive) {
-                        delay(250)
-                        val p = runCatching { LlamaBridge.nativeProgress(h) }.getOrNull()
-                        if (p != null && p.size >= 2) {
-                            val toks = p[0].toInt()
-                            val ms = p[1]
-                            onProgress(toks, if (ms > 0L) toks / (ms / 1000.0) else 0.0)
+                LlamaBridge.nativeSetCancelled(h, false)
+                val poller = launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        while (isActive) {
+                            delay(250)
+                            val p = runCatching { LlamaBridge.nativeProgress(h) }.getOrNull()
+                            if (p != null && p.size >= 2) {
+                                val toks = p[0].toInt()
+                                val ms = p[1]
+                                onProgress(toks, if (ms > 0L) toks / (ms / 1000.0) else 0.0)
+                            }
                         }
+                    } finally {
+                        // This child completes before the surrounding mutex can release the handle.
+                        LlamaBridge.nativeSetCancelled(h, true)
                     }
                 }
                 val bytes = LlamaBridge.nativeTranslate(
@@ -106,6 +115,7 @@ class LlamaInference private constructor(
             }
             val totalMs = (System.nanoTime() - startNanos) / 1_000_000L
 
+            if (metrics[1] < 0) throw ModelContextLimitExceeded()
             val generatedTokens = metrics[1].toInt()
             // Prefer llama.cpp's own generation timer (metrics[3] = t_eval_ms). On some builds
             // it comes back as 0 (observed on the x86_64 emulator), which would render a
@@ -130,7 +140,7 @@ class LlamaInference private constructor(
     }
 
     /** Frees the native model. Idempotent — a second call is a no-op. */
-    suspend fun close() {
+    suspend fun close() = withContext(NonCancellable + Dispatchers.Default) {
         mutex.withLock {
             if (handle != 0L) {
                 LlamaBridge.nativeFreeModel(handle)
@@ -153,13 +163,21 @@ class LlamaInference private constructor(
             nThreads: Int,
             nCtx: Int = 2048,
             dispatcher: CoroutineDispatcher = Dispatchers.Default,
-        ): LlamaInference = withContext(dispatcher) {
-            LlamaBridge.ensureLibraryLoaded()
-            val handle = LlamaBridge.nativeLoadModel(modelPath, nThreads, nCtx)
-            if (handle == 0L) {
-                throw LlamaModelException("Failed to load on-device model from $modelPath.")
+        ): LlamaInference {
+            var handle = 0L
+            try {
+                withContext(dispatcher) {
+                    LlamaBridge.ensureLibraryLoaded()
+                    handle = LlamaBridge.nativeLoadModel(modelPath, nThreads, nCtx)
+                    if (handle == 0L) throw LlamaModelException("Failed to load on-device model.")
+                }
+                return LlamaInference(handle, modelId)
+            } catch (error: Throwable) {
+                if (handle != 0L) withContext(NonCancellable + dispatcher) {
+                    LlamaBridge.nativeFreeModel(handle)
+                }
+                throw error
             }
-            LlamaInference(handle, modelId)
         }
     }
 }

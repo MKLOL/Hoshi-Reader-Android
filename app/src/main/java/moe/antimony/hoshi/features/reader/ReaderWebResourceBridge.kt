@@ -9,10 +9,21 @@ internal data class ReaderWebResource(
     val mediaType: String,
     val encoding: String?,
     val data: ByteArray,
+    val bookResource: Boolean = false,
 ) {
     fun toWebResourceResponse(): WebResourceResponse =
-        WebResourceResponse(mediaType, encoding, data.inputStream())
+        WebResourceResponse(mediaType, encoding, data.inputStream()).apply {
+            if (bookResource) responseHeaders = mapOf(
+                "Content-Security-Policy" to BOOK_CONTENT_POLICY,
+                "X-Content-Type-Options" to "nosniff",
+            )
+        }
 }
+
+// Native setup installs the reader scripts. Only the packaged popup may be embedded by a chapter.
+internal const val BOOK_CONTENT_POLICY = "default-src 'none'; script-src 'none'; " +
+    "style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; media-src 'self'; " +
+    "frame-src https://hoshi.local/popup/iframe.html; object-src 'none'; base-uri 'none'; form-action 'none'"
 
 internal class ReaderWebResourceBridge(
     private val book: EpubBook,
@@ -46,6 +57,7 @@ internal class ReaderWebResourceBridge(
             mediaType = mediaType,
             encoding = null,
             data = data,
+            bookResource = true,
         )
     }
 
@@ -79,6 +91,7 @@ internal class ReaderWebResourceBridge(
             mediaType = mediaType,
             encoding = encoding,
             data = data,
+            bookResource = true,
         )
     }
 }

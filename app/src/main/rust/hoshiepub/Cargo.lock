@@ -288,6 +288,7 @@ name = "hoshiepub"
 version = "0.1.0"
 dependencies = [
  "hoshi-core",
+ "libc",
  "rbook",
  "thiserror",
  "uniffi",

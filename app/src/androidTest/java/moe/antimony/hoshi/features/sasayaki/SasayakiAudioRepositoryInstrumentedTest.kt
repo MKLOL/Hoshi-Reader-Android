@@ -15,7 +15,36 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class SasayakiAudioRepositoryInstrumentedTest {
     @Test
-    fun failedCopyPreservesExistingAudioAndSuccessfulCopyReplacesIt() {
+    fun exportsADecodableAacCueWithTheDeviceCodec() = kotlinx.coroutines.runBlocking<Unit> {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(context.cacheDir, "cue-export-test-${UUID.randomUUID()}").apply { mkdirs() }
+        try {
+            val sampleRate = 44_100
+            val pcmBytes = sampleRate * 2
+            val wav = java.nio.ByteBuffer.allocate(44 + pcmBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            wav.put("RIFF".toByteArray()).putInt(36 + pcmBytes).put("WAVEfmt ".toByteArray()).putInt(16)
+            wav.putShort(1).putShort(1).putInt(sampleRate).putInt(pcmBytes).putShort(2).putShort(16)
+            wav.put("data".toByteArray()).putInt(pcmBytes)
+            val recording = File(directory, "silent.wav").apply { writeBytes(wav.array()) }
+            val cue = moe.antimony.hoshi.epub.SasayakiMatch("cue", 0.1, 0.4, "word", 0, 0, 4)
+            val clip = requireNotNull(SasayakiCueAudioExporter(context, directory).export(
+                SasayakiPlaybackSource.PrivateFile(recording), cue, SasayakiCueAudioRange(0.1, 0.4),
+            ))
+            val extractor = android.media.MediaExtractor()
+            try {
+                extractor.setDataSource(clip.path)
+                assertEquals(1, extractor.trackCount)
+                val format = extractor.getTrackFormat(0)
+                assertEquals("audio/mp4a-latm", format.getString(android.media.MediaFormat.KEY_MIME))
+                assertEquals(sampleRate, format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE))
+                extractor.selectTrack(0)
+                org.junit.Assert.assertTrue(extractor.readSampleData(java.nio.ByteBuffer.allocate(8192), 0) > 0)
+            } finally { extractor.release() }
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test
+    fun failedAndCompletedCopiesPreserveOldAudioUntilMetadataCommits() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val bookRoot = File(context.cacheDir, "sasayaki-copy-test-${UUID.randomUUID()}")
         try {
@@ -40,9 +69,9 @@ class SasayakiAudioRepositoryInstrumentedTest {
             val copiedName = "replacement audiobook".byteInputStream().use {
                 repository.copyAudio(it, "m4b")
             }
-            assertEquals(audioFile.name, copiedName)
-            assertEquals("replacement audiobook", audioFile.readText())
-            assertEquals(listOf(audioFile.name), audioFile.parentFile!!.list()!!.toList())
+            org.junit.Assert.assertNotEquals(audioFile.name, copiedName)
+            assertEquals("existing audiobook", audioFile.readText())
+            assertEquals("replacement audiobook", File(audioFile.parentFile, copiedName).readText())
         } finally {
             bookRoot.deleteRecursively()
         }

@@ -47,7 +47,7 @@ class AndroidAnkiContentApi(
         val checksum = ankiFirstFieldChecksum(key)
         if (checksum == 0L) return false
         val scopeDeckIds = ankiDuplicateScopeDeckIds(
-            decksById = deckList(),
+            decksById = if (duplicateScope == AnkiDuplicateScope.DeckRoot) deckList() else emptyMap(),
             selectedDeck = deck,
             duplicateScope = duplicateScope,
         )
@@ -214,7 +214,7 @@ internal fun ankiDuplicateScopeDeckIds(
         AnkiDuplicateScope.Collection -> emptySet()
         AnkiDuplicateScope.Deck -> setOf(selectedDeck.id)
         AnkiDuplicateScope.DeckRoot -> {
-            val rootName = selectedDeck.name
+            val rootName = selectedDeck.name.substringBefore("::")
             decksById.mapNotNull { (id, name) ->
                 id.takeIf { name == rootName || name.startsWith("$rootName::") }
             }.toSet()

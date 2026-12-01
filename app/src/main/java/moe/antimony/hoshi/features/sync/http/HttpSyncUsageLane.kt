@@ -8,7 +8,6 @@ import moe.antimony.hoshi.features.usage.usageInstantZone
 import moe.antimony.hoshi.storage.writeSidecarAtomically
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
@@ -88,8 +87,8 @@ class HttpSyncUsageLane(
     )
 
     /** What this device sends under one key: a day of the current month, or a whole month that is over. */
-    private class OwnUpload(val key: String, val files: List<File>, val finished: Boolean) {
-        val stamp: String = files.joinToString("|") { "${it.name}:${it.length()}:${it.lastModified()}" }
+    private class OwnUpload(val key: String, val days: List<UsageLog.OwnDay>, val finished: Boolean) {
+        val stamp: String = days.joinToString("|") { it.stamp }
     }
 
     /** Whether [run] has work: another device's day changed, or one of this device's needs sending. */
@@ -177,9 +176,8 @@ class HttpSyncUsageLane(
             if (skipped(unit.key, null)) continue
             if (index.sentStamps[unit.key] == unit.stamp && (onServer != null || sent[unit.key] != null)) continue
             try {
-                val body = gzip(unit.files.joinToString("") { file ->
-                    file.readText().let { if (it.isEmpty() || it.endsWith("\n")) it else it + "\n" }
-                }.toByteArray(Charsets.UTF_8))
+                val (stamp, bytes) = log.snapshotDays(unit.days)
+                val body = gzip(bytes)
                 val sha = sha256(body)
                 val current = (onServer != null && (onServer.etag == "sha256:$sha" || index.publishedSha[unit.key] == sha)) ||
                     (onServer == null && sent[unit.key] == sha)
@@ -193,7 +191,7 @@ class HttpSyncUsageLane(
                     pushed = true
                 }
                 // Recorded only once the server holds it.
-                index = index.copy(sentStamps = index.sentStamps + (unit.key to unit.stamp))
+                index = index.copy(sentStamps = index.sentStamps + (unit.key to stamp))
                 failures.remove(unit.key)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -235,12 +233,11 @@ class HttpSyncUsageLane(
     /** This device's day files as what it sends: each day of the current month, each month before as one. */
     private suspend fun ownUnits(deviceId: String): List<OwnUpload> {
         val current = YearMonth.from(today())
-        val days = log.dayFiles().mapNotNull { file -> dateOf(file.name)?.let { it to file } }
-        return days.groupBy { (date, _) -> YearMonth.from(date) }.flatMap { (month, files) ->
+        return log.ownDays().groupBy { YearMonth.from(it.date) }.flatMap { (month, days) ->
             if (month < current) {
-                listOf(OwnUpload(usageMonthKey(deviceId, month), files.sortedBy { it.first }.map { it.second }, finished = true))
+                listOf(OwnUpload(usageMonthKey(deviceId, month), days, finished = true))
             } else {
-                files.map { (date, file) -> OwnUpload(usageDayKey(deviceId, date), listOf(file), finished = date < today()) }
+                days.map { day -> OwnUpload(usageDayKey(deviceId, day.date), listOf(day), finished = day.date < today()) }
             }
         }
     }
@@ -266,9 +263,6 @@ class HttpSyncUsageLane(
 
     private fun usageKeys(listing: List<HttpSyncKvKeyMeta>): Map<String, HttpSyncKvKeyMeta> =
         listing.filter { it.key.startsWith(USAGE_PREFIX) && parseUsageKey(it.key) != null }.associateBy { it.key }
-
-    private fun dateOf(name: String): LocalDate? =
-        name.removeSuffix(UsageLog.FILE_SUFFIX).takeIf { USAGE_DAY.matches(it) }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
 
     private fun blocked(key: String, etag: String?): Boolean =
         failures[key]?.let { it.etag == etag && now() < it.retryAtMillis } == true

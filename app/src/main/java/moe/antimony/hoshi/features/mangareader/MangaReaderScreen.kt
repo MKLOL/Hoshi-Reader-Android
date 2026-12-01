@@ -211,6 +211,8 @@ internal fun MangaReaderScreen(
     val backgroundCssColor = remember(backgroundColor) { backgroundColor.toCssHex() }
     val pageCount = book.pages.size
     val context = LocalContext.current
+    val missingTranslationKey = stringResource(R.string.ai_translation_configuration_missing)
+    val missingCloudKey = stringResource(R.string.ai_cloud_translation_key_missing)
     val view = LocalView.current
     val lifecycle = view.findViewTreeLifecycleOwner()?.lifecycle
 
@@ -581,8 +583,8 @@ internal fun MangaReaderScreen(
             detachAiRequest()
             aiChatState = AiChatUiState.Failed(
                 bubbleText,
-                "Set your OpenAI API key first in Settings → ChatGPT, or turn on on-device " +
-                    "translation there to work offline.",
+                missingTranslationKey,
+                missingApiKey = true,
             )
             return
         }
@@ -698,7 +700,8 @@ internal fun MangaReaderScreen(
             detachAiRequest()
             aiChatState = AiChatUiState.Failed(
                 MANGA_SCREENSHOT_TRANSLATION_LABEL,
-                "Set your OpenAI API key first in Settings → ChatGPT.",
+                missingCloudKey,
+                missingApiKey = true,
             )
             return
         }
@@ -721,7 +724,8 @@ internal fun MangaReaderScreen(
         if (!settings.isConfigured) {
             aiChatState = AiChatUiState.Failed(
                 MANGA_SCREENSHOT_TRANSLATION_LABEL,
-                "Set your OpenAI API key first in Settings → ChatGPT.",
+                missingCloudKey,
+                missingApiKey = true,
             )
             return
         }
@@ -1044,7 +1048,10 @@ internal fun MangaReaderScreen(
             // page-turn reload. System bars overlay the artwork without changing its fit.
             val viewportCssWidth = maxWidth.value.roundToInt()
             val viewportCssHeight = maxHeight.value.roundToInt()
+            val translateLabel = stringResource(R.string.manga_translate_bubble)
+            val copyLabel = stringResource(R.string.manga_copy_bubble)
             val renderConfig = remember(
+                translateLabel, copyLabel,
                 backgroundCssColor,
                 dictionarySettings.scanNonJapaneseText,
                 readerSettings.eInkMode,
@@ -1059,6 +1066,7 @@ internal fun MangaReaderScreen(
                 readerSettings.mangaShowFurigana,
             ) {
                 MangaPageRenderConfig(
+                    translateLabel = translateLabel, copyLabel = copyLabel,
                     backgroundCssColor = backgroundCssColor,
                     scanNonJapaneseText = dictionarySettings.scanNonJapaneseText,
                     eInkMode = readerSettings.eInkMode,
@@ -1116,6 +1124,7 @@ internal fun MangaReaderScreen(
                     }
                 },
                 onWebViewReady = { webView = it },
+                onRendererLost = { webView = null },
                 onPageLoadStarted = {
                     lookupSelectionJob?.cancel()
                     lookupSelectionRequest += 1

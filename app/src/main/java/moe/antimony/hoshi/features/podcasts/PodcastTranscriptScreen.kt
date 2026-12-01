@@ -134,11 +134,11 @@ internal fun PodcastTranscriptScreen(
     val load by produceState<TranscriptLoad>(TranscriptLoad.Loading, account, episodeId) {
         value = withContext(Dispatchers.IO) { loadTranscript(repository, appContainer.dictionaryRepository, account, episodeId) }
     }
+    BackHandler(onBack = onClose)
     Surface(modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         when (val state = load) {
             TranscriptLoad.Loading -> Box(Modifier.fillMaxSize()) { CircularProgressIndicator(Modifier.align(Alignment.Center)) }
             TranscriptLoad.Missing -> {
-                BackHandler(onBack = onClose)
                 Column(
                     Modifier.fillMaxSize().padding(24.dp),
                     verticalArrangement = Arrangement.Center,
@@ -185,23 +185,29 @@ private fun TranscriptPlayer(state: TranscriptLoad.Ready, readerSettings: Reader
     }
 
     DisposableEffect(mediaId) {
+        var disposed = false
         val future = MediaController.Builder(context, SessionToken(context, ComponentName(context, PodcastPlaybackService::class.java))).buildAsync()
         future.addListener({
-            if (!future.isCancelled) runCatching { future.get() }.onSuccess { player ->
+            if (!disposed && !future.isCancelled) runCatching { future.get() }.onSuccess { player ->
                 controller = player
-                if (player.currentMediaItem?.mediaId != mediaId) {
-                    val saved = context.getSharedPreferences(PodcastKeys.POSITIONS_PREFS, Context.MODE_PRIVATE).getLong(mediaId, 0)
-                    load(player, podcastResumePosition(saved, state.transcript.duration.takeIf { it > 0 }))
-                }
             }
         }, ContextCompat.getMainExecutor(context))
         onDispose {
+            disposed = true
             controller = null
             MediaController.releaseFuture(future)
         }
     }
-    LaunchedEffect(controller) {
+    LaunchedEffect(controller, mediaId) {
         val player = controller ?: return@LaunchedEffect
+        if (player.currentMediaItem?.mediaId != mediaId) {
+            val saved = withContext(Dispatchers.IO) {
+                context.getSharedPreferences(PodcastKeys.POSITIONS_PREFS, Context.MODE_PRIVATE).getLong(mediaId, 0)
+            }
+            if (player.currentMediaItem?.mediaId != mediaId) {
+                load(player, podcastResumePosition(saved, state.transcript.duration.takeIf { it > 0 }))
+            }
+        }
         while (true) {
             ours = player.currentMediaItem?.mediaId == mediaId
             positionMs = player.currentPosition

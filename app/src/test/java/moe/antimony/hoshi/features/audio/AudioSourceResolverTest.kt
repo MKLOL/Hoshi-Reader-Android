@@ -6,6 +6,11 @@ import org.junit.Test
 
 class AudioSourceResolverTest {
     @Test
+    fun rejectsInvalidLocalAudioEncoding() {
+        org.junit.Assert.assertNull(LocalAudioResolver.parseAudioUrl("hoshi-local-audio://source/%"))
+    }
+
+    @Test
     fun remoteTemplateReplacesTermAndReadingWithUrlEncoding() {
         val url = AudioSourceResolver.expandTemplate(
             "https://example.test/audio/list?term={term}&reading={reading}",

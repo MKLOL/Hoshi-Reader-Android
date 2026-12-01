@@ -70,4 +70,11 @@ class AnkiDuplicateQueryTest {
 
         assertEquals(setOf(2L), deckIds)
     }
+    @Test
+    fun miningFromASubdeckChecksItsParentAndSiblings() {
+        val decks = mapOf(1L to "Japanese", 2L to "Japanese::Mining::Manga", 3L to "Japanese::Core", 4L to "Japanese 2")
+        assertEquals(setOf(1L, 2L, 3L), ankiDuplicateScopeDeckIds(decks,
+            AnkiDeck(2L, "Japanese::Mining::Manga"), AnkiDuplicateScope.DeckRoot))
+    }
+
 }

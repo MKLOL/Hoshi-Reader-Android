@@ -97,9 +97,11 @@ class SasayakiAudioRepositoryTest {
 
         val name = "new audiobook".byteInputStream().use { repository.copyAudio(it, "mp3") }
 
-        assertEquals(audioFile.name, name)
-        assertEquals("new audiobook", audioFile.readText())
-        assertEquals(listOf(audioFile.name), audioFile.parentFile!!.list()!!.toList())
+        org.junit.Assert.assertNotEquals(audioFile.name, name)
+        assertEquals("old audiobook", audioFile.readText())
+        assertEquals("new audiobook", requireNotNull(repository.audioFile(playback(audioFileName = name))).readText())
+        repository.deleteAudio(playback(audioFileName = audioFile.name))
+        assertEquals(listOf(name), audioFile.parentFile!!.list()!!.toList())
     }
 
     private fun playback(

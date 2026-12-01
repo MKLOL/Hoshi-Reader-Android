@@ -334,7 +334,7 @@ internal class NewsViewModel(
         note = note,
     )
 
-    private fun isOnDeviceAvailable(modelId: String): Boolean =
+    private suspend fun isOnDeviceAvailable(modelId: String): Boolean =
         LlmModelCatalog.byId(modelId)?.let { OfflineLlmManager.isDownloaded(appContext, it) } == true
 
     private suspend fun apiKeyMissingFor(engine: PretranslationEngine): String? = when (engine) {

@@ -5,6 +5,16 @@ import org.junit.Test
 
 class AnkiConnectUrlValidatorTest {
     @Test
+    fun rejectsCredentialsAndQueryStringsInEndpointAddresses() {
+        listOf(
+            "https://tester:sample@anki.example.com",
+            "https://anki.example.com/proxy?key=sample",
+            "http://localhost:8765/#sample",
+        ).forEach { assertEquals("Enter a valid http:// or https:// AnkiConnect URL.", ankiConnectUrlError(it)) }
+        assertEquals("https://anki.example.com/proxy", AnkiConnectUrlValidator.requireValidEndpoint("https://anki.example.com/proxy").toString())
+    }
+
+    @Test
     fun acceptsPublicHttpsHosts() {
         assertEquals(
             "https://anki.example.com:8765",

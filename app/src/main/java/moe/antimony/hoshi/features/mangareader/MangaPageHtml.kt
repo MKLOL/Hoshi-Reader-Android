@@ -95,6 +95,8 @@ internal object MangaPageHtml {
         smallTextThreshold: Int = MangaSmallTextRules.defaults.threshold,
         textSizePreview: Boolean = false,
         imageUrl: String = encodeImagePath(page.imagePath),
+        translateLabel: String = "",
+        copyLabel: String = "",
         furigana: Map<Int, List<MangaFuriganaSpan>> = emptyMap(),
     ): String {
         val imageWidth = page.imageWidth.coerceAtLeast(1)
@@ -110,7 +112,7 @@ internal object MangaPageHtml {
         )
         val frameWidthCss = formatNumber(imageWidth * fitScale)
         val frameHeightCss = formatNumber(imageHeight * fitScale)
-        val actionButtons = actionButtonsHtml(showCopyButton)
+        val actionButtons = actionButtonsHtml(showCopyButton, translateLabel, copyLabel)
         val sizes = MangaSmallTextRules.fontSizes(page.textBoxes.map { it.originalFontSize },
             enlargeSmallText, smallTextAmount, smallTextThreshold)
         val boxes = page.textBoxes.zip(sizes).joinToString("\n") { (box, fontSize) ->
@@ -582,24 +584,25 @@ internal object MangaPageHtml {
      *    when [showCopyButton] is on. Without it the row is marked `solo` and the ChatGPT
      *    button is drawn larger.
      */
-    private fun actionButtonsHtml(showCopyButton: Boolean): String =
-        if (showCopyButton) {
-            """<div class="ocr-actions">$AI_BUTTON_HTML$COPY_BUTTON_HTML</div>"""
+    private fun actionButtonsHtml(showCopyButton: Boolean, translateLabel: String, copyLabel: String): String {
+        val buttons = aiButtonHtml(translateLabel)
+        return if (showCopyButton) {
+            """<div class="ocr-actions">$buttons${copyButtonHtml(copyLabel)}</div>"""
         } else {
-            """<div class="ocr-actions solo">$AI_BUTTON_HTML</div>"""
+            """<div class="ocr-actions solo">$buttons</div>"""
         }
+    }
 
-    private const val AI_BUTTON_HTML: String =
-        """<button class="ocr-action-btn ocr-ai-btn" type="button" """ +
-        """aria-label="Ask ChatGPT about this bubble">""" +
+    private fun aiButtonHtml(label: String): String =
+        """<button class="ocr-action-btn ocr-ai-btn" type="button" aria-label="${escapeAttribute(label)}">""" +
         """<svg viewBox="0 0 24 24" fill="currentColor">""" +
         """<path d="M11 2.5l1.8 4.7L17.5 9l-4.7 1.8L11 15.5l-1.8-4.7L4.5 9l4.7-1.8L11 2.5z"></path>""" +
         """<path d="M18 13l.95 2.05L21 16l-2.05.95L18 19l-.95-2.05L15 16l2.05-.95L18 13z"></path>""" +
         """</svg></button>"""
 
-    private const val COPY_BUTTON_HTML: String =
+    private fun copyButtonHtml(label: String): String =
         """<button class="ocr-action-btn ocr-copy-btn" type="button" """ +
-        """aria-label="Copy bubble text">""" +
+        """aria-label="${escapeAttribute(label)}">""" +
         """<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" """ +
         """stroke-linecap="round" stroke-linejoin="round">""" +
         """<rect x="9" y="9" width="11" height="11" rx="2"></rect>""" +

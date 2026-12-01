@@ -29,6 +29,19 @@ class HttpSyncKvClientTest {
     @get:Rule val tempFolder = TemporaryFolder()
 
     @Test
+    fun kvListingAndWriteResponseRetain64BitObjectSize() {
+        val json = kotlinx.serialization.json.Json
+        val bytes = 3L * 1024 * 1024 * 1024
+        val meta = HttpSyncKvKeyMeta("volume", "stamp", "revision", bytes, "application/zip")
+        val listed = HttpSyncKvList(keys = listOf(meta))
+        val written = HttpSyncKvWriteResponse(meta.key, meta.lastModified, meta.etag, bytes, meta.contentType)
+        assertEquals(bytes, json.decodeFromString(HttpSyncKvList.serializer(),
+            json.encodeToString(HttpSyncKvList.serializer(), listed)).keys.single().size)
+        assertEquals(bytes, json.decodeFromString(HttpSyncKvWriteResponse.serializer(),
+            json.encodeToString(HttpSyncKvWriteResponse.serializer(), written)).size)
+    }
+
+    @Test
     fun putFileUsesSinglePutAtMultipartThreshold() = runBlocking {
         TestKvServer().use { server ->
             val client = clientFor(server, trailingSlashBaseUrl = true)

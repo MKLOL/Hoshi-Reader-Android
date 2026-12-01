@@ -182,6 +182,13 @@ class AnkiViewModel(
     }
 
     fun updateAnkiConnectUrl(value: String) {
+        if (value.isNotBlank() && runCatching { AnkiConnectUrlValidator.requireValidEndpoint(value) }.isFailure) {
+            _uiState.value = _uiState.value.copy(
+                ankiConnectMessage = UiText.Resource(R.string.anki_connect_invalid_url),
+                isAnkiConnectReachable = false,
+            )
+            return
+        }
         viewModelScope.launch {
             repository.updateSettings {
                 it.copy(

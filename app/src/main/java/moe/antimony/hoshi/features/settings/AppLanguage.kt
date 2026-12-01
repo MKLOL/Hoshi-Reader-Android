@@ -15,7 +15,13 @@ enum class AppLanguageMode(val languageTags: String) {
     companion object {
         fun fromLanguageTags(languageTags: String): AppLanguageMode {
             val firstTag = languageTags.split(',').firstOrNull()?.trim().orEmpty()
-            return entries.firstOrNull { it.languageTags == firstTag } ?: System
+            val locale = java.util.Locale.forLanguageTag(firstTag)
+            return when {
+                locale.language == "en" -> English
+                locale.language == "zh" && (locale.script == "Hans" ||
+                    (locale.script.isEmpty() && locale.country !in setOf("TW", "HK", "MO"))) -> SimplifiedChinese
+                else -> System
+            }
         }
     }
 }

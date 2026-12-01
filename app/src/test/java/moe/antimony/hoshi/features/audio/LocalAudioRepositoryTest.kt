@@ -40,6 +40,7 @@ class LocalAudioRepositoryTest {
             input = ByteArrayInputStream("new database".toByteArray()),
             expectedSizeBytes = "new database".length.toLong(),
             onProgress = { progress += it },
+            validate = {},
         )
 
         assertEquals("new database".length.toLong(), copied)
@@ -47,6 +48,19 @@ class LocalAudioRepositoryTest {
         assertEquals(copied, repository.databaseSizeBytes())
         assertTrue(progress.any { it.copiedBytes == copied && it.totalBytes == copied })
         assertNull(repository.dbFile.parentFile?.resolve("${repository.dbFile.name}.tmp")?.takeIf { it.exists() })
+    }
+
+    @Test
+    fun invalidSchemaLeavesThePreviousDatabaseReadable() {
+        val root = Files.createTempDirectory("audio-schema").toFile()
+        val repository = LocalAudioRepository(root)
+        repository.dbFile.parentFile!!.mkdirs()
+        repository.dbFile.writeText("previous")
+        val result = runCatching {
+            repository.replacePrivateDatabase("bad".byteInputStream(), 3, validate = { error("missing audio tables") })
+        }
+        assertTrue(result.isFailure)
+        assertEquals("previous", repository.dbFile.readText())
     }
 
     @Test

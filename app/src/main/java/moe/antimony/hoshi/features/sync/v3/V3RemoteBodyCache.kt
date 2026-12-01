@@ -47,7 +47,7 @@ internal class V3RemoteBodyCache(private val directory: File?) {
         val entry = entries[meta.key] ?: return null
         if (entry.etag != meta.etag || entry.lastModified != meta.lastModified) return null
         val bytes = entry.body.toByteArray(Charsets.UTF_8)
-        if (bytes.size != meta.size) return null
+        if (bytes.size.toLong() != meta.size) return null
         return HttpSyncKvFetched(bytes, entry.contentType, entry.lastModified, entry.etag)
     }
 
@@ -56,7 +56,7 @@ internal class V3RemoteBodyCache(private val directory: File?) {
         // the older listing version. The next pass will resolve the new version normally.
         val value = fetched?.takeIf {
             it.etag.isNotEmpty() && it.etag == meta.etag &&
-                it.lastModified == meta.lastModified && it.body.size == meta.size &&
+                it.lastModified == meta.lastModified && it.body.size.toLong() == meta.size &&
                 it.body.size <= MAX_CACHED_BODY_BYTES
         }?.let { Entry(it.etag, it.lastModified, it.contentType, it.body.toString(Charsets.UTF_8)) }
         if (value == null) {

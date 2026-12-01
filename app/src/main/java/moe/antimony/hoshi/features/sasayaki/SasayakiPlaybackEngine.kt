@@ -70,6 +70,8 @@ class Media3SasayakiPlaybackEngine private constructor(
     }
 
     override fun release() {
+        mainHandler.removeCallbacksAndMessages(null)
+        completedSeekToken = ++pendingSeekToken
         player.release()
     }
 
@@ -95,47 +97,56 @@ class Media3SasayakiPlaybackEngine private constructor(
             onSeekComplete: () -> Unit,
             onError: (PlaybackException) -> Unit,
         ): Media3SasayakiPlaybackEngine {
-            val player = ExoPlayer.Builder(context.applicationContext).build()
+            val player = ExoPlayer.Builder(context.applicationContext).setHandleAudioBecomingNoisy(true).build()
             val engine = Media3SasayakiPlaybackEngine(player, onSeekComplete)
-            player.apply {
-                setAudioAttributes(audioAttributes(), true)
-                setMediaItem(mediaItem(source))
-                addListener(
-                    object : Player.Listener {
-                        override fun onPlaybackStateChanged(playbackState: Int) {
-                            when (playbackState) {
-                                Player.STATE_READY -> onPrepared(durationMs(player))
-                                Player.STATE_ENDED -> onCompletion()
-                                // IDLE (pre-prepare) and BUFFERING are intentionally
-                                // no-ops: the caller treats READY as the prepared
-                                // signal and ignores transient buffering. Listed so
-                                // lint's SwitchIntDef stops flagging the when block
-                                // as non-exhaustive — and so a future maintainer
-                                // doesn't reintroduce silent fall-through.
-                                Player.STATE_IDLE, Player.STATE_BUFFERING -> Unit
+            var prepared = false
+            try {
+                player.apply {
+                    setAudioAttributes(audioAttributes(), true)
+                    setMediaItem(mediaItem(source))
+                    addListener(
+                        object : Player.Listener {
+                            override fun onPlaybackStateChanged(playbackState: Int) {
+                                when (playbackState) {
+                                    Player.STATE_READY -> if (!prepared) {
+                                        prepared = true
+                                        onPrepared(durationMs(player))
+                                    }
+                                    Player.STATE_ENDED -> onCompletion()
+                                    // IDLE (pre-prepare) and BUFFERING are intentionally
+                                    // no-ops: the caller treats READY as the prepared
+                                    // signal and ignores transient buffering. Listed so
+                                    // lint's SwitchIntDef stops flagging the when block
+                                    // as non-exhaustive — and so a future maintainer
+                                    // doesn't reintroduce silent fall-through.
+                                    Player.STATE_IDLE, Player.STATE_BUFFERING -> Unit
+                                }
                             }
-                        }
 
-                        override fun onPositionDiscontinuity(
-                            oldPosition: Player.PositionInfo,
-                            newPosition: Player.PositionInfo,
-                            reason: Int,
-                        ) {
-                            if (
-                                reason == Player.DISCONTINUITY_REASON_SEEK ||
-                                reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+                            override fun onPositionDiscontinuity(
+                                oldPosition: Player.PositionInfo,
+                                newPosition: Player.PositionInfo,
+                                reason: Int,
                             ) {
-                                engine.completePendingSeekFromPlayer()
+                                if (
+                                    reason == Player.DISCONTINUITY_REASON_SEEK ||
+                                    reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+                                ) {
+                                    engine.completePendingSeekFromPlayer()
+                                }
                             }
-                        }
 
-                        override fun onPlayerError(error: PlaybackException) {
-                            onError(error)
-                        }
-                    },
-                )
-                prepare()
-                seekTo(startPositionMs.coerceAtLeast(0).toLong())
+                            override fun onPlayerError(error: PlaybackException) {
+                                onError(error)
+                            }
+                        },
+                    )
+                    prepare()
+                    seekTo(startPositionMs.coerceAtLeast(0).toLong())
+                }
+            } catch (error: RuntimeException) {
+                engine.release()
+                throw error
             }
             return engine
         }

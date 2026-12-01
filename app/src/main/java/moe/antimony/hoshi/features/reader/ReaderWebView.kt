@@ -272,7 +272,7 @@ fun ReaderWebView(
         val useOnDevice = offlineSettings.useOnDeviceTranslation
         if (!useOnDevice && !settings.isConfigured) {
             detachSentenceTranslationRequest()
-            sentenceTranslationPopup = AiChatUiState.Failed(sentence, translationConfigurationMissing)
+            sentenceTranslationPopup = AiChatUiState.Failed(sentence, translationConfigurationMissing, missingApiKey = true)
             return
         }
         sentenceTranslationPopup = AiChatUiState.Loading(sentence, onDevice = useOnDevice)
@@ -429,7 +429,7 @@ fun ReaderWebView(
             context = context.applicationContext,
             assets = popupAssets,
             fontManager = fontManager,
-            audioRequestHandler = AudioRequestHandler(LocalAudioRepository.fromContext(context.applicationContext)),
+            audioRequestHandler = AudioRequestHandler(LocalAudioRepository.fromContext(context.applicationContext), settings = { audioSettings }),
             imageRequestHandler = DictionaryImageRequestHandler(),
             iframeDocument = { currentReaderPopupIframeDocument.value },
         )
@@ -1607,6 +1607,10 @@ fun ReaderWebView(
                         webViewViewportSize = stateHolder.webViewViewportSize,
                         onReaderViewportSizeChanged = stateHolder::updateViewportSize,
                         onWebViewReady = { webView = it },
+                        onRendererLost = {
+                            webView = null
+                            stateHolder.prepareReloadAtDisplayedPosition()
+                        },
                         isWebViewRestoring = stateHolder.isWebViewRestoring,
                         webViewRestoreEpoch = stateHolder.webViewRestoreEpoch,
                         onRestoreStarted = stateHolder::markWebViewRestoring,

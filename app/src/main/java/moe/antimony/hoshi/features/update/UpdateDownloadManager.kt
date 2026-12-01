@@ -16,9 +16,14 @@ internal class AndroidUpdateDownloadManager(
     context: Context,
     store: UpdateDownloadStore,
     private val directoryOverride: File? = null,
+    private val verifiesArchive: (File, String) -> Boolean = { file, version -> context.isHoshiUpgrade(file, version) },
+    private val acceptsUrl: (String) -> Boolean = ::isHttpsUpdateUrl,
+    private val verified: File = File(context.filesDir, "verified-updates"),
 ) : UpdateDownloadController {
     private val appContext = context.applicationContext
-    private val coordinator = UpdateDownloadCoordinator(store, AndroidDownloadBackend(appContext), updateDirectory())
+    private val coordinator = UpdateDownloadCoordinator(
+        store, AndroidDownloadBackend(appContext), updateDirectory(), verified, verifiesArchive, acceptsUrl,
+    ) { appContext.getString(R.string.update_storage_unavailable) }
 
     override suspend fun statusFor(update: AvailableUpdate): UpdateDownloadStatus = coordinator.statusFor(update)
     override suspend fun enqueue(update: AvailableUpdate): Long = coordinator.enqueue(update)
@@ -27,15 +32,14 @@ internal class AndroidUpdateDownloadManager(
     suspend fun refresh(downloadId: Long? = null): UpdateDownloadRecord? = coordinator.refresh(downloadId)
     suspend fun discardInstalledUpdate(currentVersionName: String) = coordinator.discardInstalledUpdate(currentVersionName)
 
-    internal fun updateFile(fileName: String): File = File(updateDirectory(), fileName)
+    internal fun updateFile(fileName: String): File = File(verified, fileName)
 
-    internal fun updateApkFiles(): List<File> = updateDirectory()
-        .listFiles { file -> file.isFile && file.extension.equals("apk", ignoreCase = true) }
-        ?.toList().orEmpty()
+    internal fun updateApkFiles(): List<File> = listOfNotNull(verified, updateDirectory()).flatMap { directory ->
+        directory.listFiles { file -> file.isFile && file.extension.equals("apk", ignoreCase = true) }.orEmpty().toList()
+    }
 
-    internal fun updateDirectory(): File =
+    internal fun updateDirectory(): File? =
         directoryOverride ?: appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-            ?: File(appContext.filesDir, "downloads")
 
     companion object {
         const val ApkMimeType = "application/vnd.android.package-archive"
@@ -53,7 +57,7 @@ private class AndroidDownloadBackend(private val context: Context) : UpdateDownl
             .setMimeType(AndroidUpdateDownloadManager.ApkMimeType)
             .setAllowedOverMetered(true)
             .setAllowedOverRoaming(false)
-            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
             .setDestinationUri(Uri.fromFile(target)),
     )
 
@@ -91,7 +95,7 @@ private class AndroidDownloadBackend(private val context: Context) : UpdateDownl
 
 internal class UpdateDownloadCompleteReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
+        if (!UpdateConfig.AUTO_UPDATE_ENABLED || intent.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
         val downloadId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
         if (downloadId < 0) return
         val pendingResult = goAsync()

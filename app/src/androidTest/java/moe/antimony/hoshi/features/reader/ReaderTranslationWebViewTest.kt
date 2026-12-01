@@ -22,6 +22,7 @@ import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.ai.AiChatEntry
 import moe.antimony.hoshi.features.ai.AiChatPopupView
 import moe.antimony.hoshi.features.ai.AiChatUiState
+import moe.antimony.hoshi.features.audio.AudioSettings
 import moe.antimony.hoshi.features.audio.AudioRequestHandler
 import moe.antimony.hoshi.features.audio.LocalAudioRepository
 import moe.antimony.hoshi.features.dictionary.DictionaryImageRequestHandler
@@ -97,7 +98,13 @@ class ReaderTranslationWebViewTest {
     }
 
     @Test
-    fun lateSentencePreloadAppliesToAlreadyOpenChapter() {
+    fun lateSentencePreloadAppliesToAlreadyOpenChapter() = verifySentencePreload(false)
+
+    @Test
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    fun rendererReplacementReloadsTheChapterAndItsActions() = verifySentencePreload(true)
+
+    private fun verifySentencePreload(replaceRenderer: Boolean) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val anchors = mutableStateOf<String?>(null)
@@ -107,7 +114,7 @@ class ReaderTranslationWebViewTest {
             context = context.applicationContext,
             assets = LookupPopupAssets.load(context),
             fontManager = fontManager,
-            audioRequestHandler = AudioRequestHandler(LocalAudioRepository.fromContext(context.applicationContext)),
+            audioRequestHandler = AudioRequestHandler(LocalAudioRepository.fromContext(context.applicationContext), settings = { AudioSettings() }),
             imageRequestHandler = DictionaryImageRequestHandler(),
             iframeDocument = { "" },
         )
@@ -179,6 +186,11 @@ class ReaderTranslationWebViewTest {
             anchors.value = """[{"id":"c0s0#0123456789abcdef","start":0,"len":3,"text":"食べる"}]"""
         }
         composeRule.waitUntil(10_000) { translationButtonCount(webViewRef.get()) == 1 }
+        if (replaceRenderer) {
+            val previous = requireNotNull(webViewRef.get())
+            composeRule.runOnIdle { assertTrue(previous.webViewRenderProcess?.terminate() == true) }
+            composeRule.waitUntil(15_000) { webViewRef.get() !== previous && translationButtonCount(webViewRef.get()) == 1 }
+        }
     }
 
     @Test

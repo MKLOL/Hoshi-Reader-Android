@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.anki
 
+import moe.antimony.hoshi.network.readLimited
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -28,6 +29,7 @@ fun interface AnkiConnectTransport {
 class HttpAnkiConnectTransport : AnkiConnectTransport {
     override fun post(url: String, body: String, timeoutMillis: Int): String {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
             requestMethod = "POST"
             connectTimeout = timeoutMillis
             readTimeout = timeoutMillis
@@ -43,7 +45,7 @@ class HttpAnkiConnectTransport : AnkiConnectTransport {
             } else {
                 connection.errorStream ?: throw IOException("AnkiConnect HTTP ${connection.responseCode}")
             }
-            stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            stream.use { it.readLimited(8 * 1024 * 1024).toString(Charsets.UTF_8) }
         } finally {
             connection.disconnect()
         }

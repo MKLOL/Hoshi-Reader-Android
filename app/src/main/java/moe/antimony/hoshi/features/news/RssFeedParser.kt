@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.news
 
+import moe.antimony.hoshi.network.HttpEndpoints
 import java.time.OffsetDateTime
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -24,6 +25,7 @@ object RssFeedParser {
             ?: ALTERNATE_LINK.find(block)?.groupValues?.get(1)?.let(::decode)?.trim()?.takeIf { it.isNotEmpty() }
             ?: attribute(block, "link", "href")?.trim()?.takeIf { it.isNotEmpty() }
             ?: return null
+        if (!HttpEndpoints.publicHttps(link)) return null
         val title = element(block, "title")?.let(::cleanText)?.trim().orEmpty()
         val published = (element(block, "pubDate") ?: element(block, "published") ?: element(block, "updated") ?: element(block, "dc:date"))
             ?.trim()
@@ -42,7 +44,7 @@ object RssFeedParser {
             title = title.ifEmpty { link },
             publishedAt = published,
             summary = summary,
-            imageUrl = image,
+            imageUrl = image?.takeIf(HttpEndpoints::publicHttps),
         )
     }
 

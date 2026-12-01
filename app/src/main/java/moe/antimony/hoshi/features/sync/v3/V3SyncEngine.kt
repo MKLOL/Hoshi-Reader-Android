@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.sync.v3
 
+import moe.antimony.hoshi.storage.BookCollectionAccess
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -84,7 +85,7 @@ class V3SyncEngine(
         settings: HttpSyncSettings,
         transportOverride: HttpSyncKvTransport? = null,
         onProgress: suspend (V3Progress) -> Unit = {},
-    ): V3SyncResult = withContext(ioDispatcher) {
+    ): V3SyncResult = BookCollectionAccess.use(ioDispatcher) {
         require(settings.isConfigured) { "HTTP sync is not configured." }
         syncMutex.withLock {
             val transport = transportOverride ?: transportFactory(settings)

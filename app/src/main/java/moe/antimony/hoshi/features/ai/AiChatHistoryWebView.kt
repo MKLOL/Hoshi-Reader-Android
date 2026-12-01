@@ -1,5 +1,8 @@
 package moe.antimony.hoshi.features.ai
 
+import moe.antimony.hoshi.features.dictionary.openPopupExternalLink
+import android.webkit.WebResourceRequest
+import android.webkit.WebViewClient
 import moe.antimony.hoshi.ui.theme.currentLargeScreenUiScale
 import android.graphics.Color as AndroidColor
 import android.webkit.WebView
@@ -66,6 +69,15 @@ internal fun AiChatHistoryWebView(
         factory = { context ->
             WebView(context).apply {
                 applyHoshiWebViewSecurityDefaults()
+                settings.blockNetworkLoads = true
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                        if (request.isForMainFrame && request.hasGesture()) {
+                            view.context.openPopupExternalLink(request.url.toString())
+                        }
+                        return true
+                    }
+                }
                 isVerticalScrollBarEnabled = true
                 isHorizontalScrollBarEnabled = false
                 setBackgroundColor(AndroidColor.TRANSPARENT)

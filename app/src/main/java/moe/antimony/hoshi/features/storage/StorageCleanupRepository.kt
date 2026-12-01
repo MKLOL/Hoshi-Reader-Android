@@ -32,7 +32,10 @@ data class StorageCleanupCategory(
     val sizeBytes: Long,
     val itemCount: Int,
     internal val targets: List<File>,
+    internal val entries: List<CleanupEntry>,
 )
+
+data class CleanupEntry internal constructor(val file: File, val modified: Long, val length: Long, val directory: Boolean)
 
 class StorageCleanupRepository(
     private val filesDir: File,
@@ -70,7 +73,9 @@ class StorageCleanupRepository(
                 id = StorageCleanupCategoryId.LocalAudioImportResidue,
                 title = "Interrupted local audio import",
                 description = "Temporary android.db files left by a local audio database import.",
-                targets = listOf(filesDir.resolve("Audio/android.db.tmp")).existing(),
+                targets = filesDir.resolve("Audio").listFiles { file ->
+                    file.name == "android.db.tmp" || (file.name.startsWith("audio-") && file.name.endsWith(".tmp"))
+                }.orEmpty().toList(),
             ),
             category(
                 id = StorageCleanupCategoryId.OrphanSasayakiAudio,
@@ -91,17 +96,17 @@ class StorageCleanupRepository(
     fun clean(report: StorageCleanupReport): StorageCleanupReport {
         // The preview may outlive a playback selection or a restore/import rollback.
         // Only remove items the user saw that are still eligible for cleanup now.
-        val currentTargets = scan().categories.flatMap { it.targets }.toSet()
-        report.categories
-            .flatMap { it.targets }
-            .filter { it in currentTargets }
-            .forEach { target ->
-                if (target.isDirectory) {
-                    target.deleteRecursively()
-                } else {
-                    target.delete()
+        val current = scan().categories.flatMap { it.entries }.toHashSet()
+        for (entry in report.categories.flatMap { it.entries }) {
+            if (entry !in current) continue
+            StorageCleanupWork.ifIdle(entry.file) {
+                // Directory timestamps change when our previous deletes remove children.
+                // delete() only removes an empty directory, including after a new file arrived.
+                if (entry.directory || (entry.file.lastModified() == entry.modified && entry.file.length() == entry.length)) {
+                    entry.file.delete()
                 }
             }
+        }
         return scan()
     }
 
@@ -111,9 +116,12 @@ class StorageCleanupRepository(
         description: String,
         targets: List<File>,
     ): StorageCleanupCategory? {
-        val existing = targets.existing()
+        val existing = targets.existing().filter { StorageCleanupWork.isIdle(it) && now() - it.lastActivityMillis() >= ACTIVE_SYNC_TRANSFER_MILLIS }
         if (existing.isEmpty()) return null
-        val sizeBytes = existing.sumOf { it.sizeBytes() }
+        val entries = existing.flatMap { root -> root.walkBottomUp().map { file ->
+            CleanupEntry(file, file.lastModified(), file.length(), file.isDirectory)
+        }.toList() }
+        val sizeBytes = entries.sumOf { if (it.directory) 0L else it.length }
         val itemCount = existing.sumOf { it.cleanableItemCount() }
         return StorageCleanupCategory(
             id = id,
@@ -122,6 +130,7 @@ class StorageCleanupRepository(
             sizeBytes = sizeBytes,
             itemCount = itemCount,
             targets = existing,
+            entries = entries,
         )
     }
 
@@ -218,13 +227,6 @@ class StorageCleanupRepository(
 
     private fun List<File>.existing(): List<File> =
         filter { it.exists() }
-
-    private fun File.sizeBytes(): Long =
-        if (isFile) {
-            length()
-        } else {
-            walkTopDown().filter(File::isFile).sumOf(File::length)
-        }
 
     private fun File.cleanableItemCount(): Int =
         if (isFile) {

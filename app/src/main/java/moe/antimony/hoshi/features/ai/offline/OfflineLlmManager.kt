@@ -1,5 +1,9 @@
 package moe.antimony.hoshi.features.ai.offline
 
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CoroutineStart
+import java.io.IOException
 import android.content.Context
 import moe.antimony.hoshi.R
 import kotlinx.coroutines.CancellationException
@@ -34,11 +38,8 @@ object OfflineLlmManager {
     /** Subdirectory under `filesDir` that holds the downloaded `.gguf` files. */
     private const val MODELS_DIR = "offline-llm"
 
-    /** Suffix for the in-progress temp file, renamed to the final name on success. */
-    private const val PART_SUFFIX = ".part"
-
-    /** A downloaded file must be at least this fraction of its advertised size to count. */
-    private const val MIN_COMPLETE_FRACTION = 0.90
+    private val downloadMutex = Mutex()
+    private val modelFiles = LlmModelCatalog.ALL.associate { it.id to Mutex() }
 
     /** Progress-emit throttle: emit at most this often, or every [PROGRESS_BYTES] bytes. */
     private const val PROGRESS_INTERVAL_MS = 250L
@@ -84,75 +85,46 @@ object OfflineLlmManager {
         data class Failed(val model: LlmModel, val message: String) : ModelDownloadState
     }
 
-    /** Final on-disk path for [model] (whether or not it exists yet). */
-    fun modelFile(appContext: Context, model: LlmModel): File =
-        File(modelsDir(appContext), model.fileName)
+    /** Active model path, also used by the opt-in device inference fixture. */
+    fun modelFile(context: Context, model: LlmModel): File = File(modelsDir(context), model.fileName)
 
-    /**
-     * Whether [model] is fully downloaded. Requires the file to exist *and* be at least
-     * [MIN_COMPLETE_FRACTION] of its advertised size, so a truncated or partial download
-     * (e.g. an interrupted transfer that left a short final file) is not mistaken for done.
-     */
-    fun isDownloaded(appContext: Context, model: LlmModel): Boolean {
-        val file = modelFile(appContext, model)
-        return file.exists() &&
-            file.length() >= (model.approxSizeBytes * MIN_COMPLETE_FRACTION).toLong()
-    }
+    private fun modelStorage(context: Context, model: LlmModel) = PinnedModelFiles(
+        model, modelFile(context, model), File(File(context.filesDir, MODELS_DIR), model.fileName),
+        File(context.noBackupFilesDir, "model-verification"),
+        identity = { file ->
+            val stat = android.system.Os.stat(file.path)
+            listOf(file.absolutePath, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtim.tv_sec,
+                stat.st_mtim.tv_nsec, stat.st_ctim.tv_sec, stat.st_ctim.tv_nsec).joinToString("|")
+        },
+    )
 
-    /** All catalog models that are currently downloaded on this device. */
-    fun downloadedModels(appContext: Context): List<LlmModel> =
-        LlmModelCatalog.ALL.filter { isDownloaded(appContext, it) }
-
-    /**
-     * One-time reclaim after the models dir moved from internal [Context.getFilesDir] to external
-     * app-specific storage. A model an older build downloaded into `filesDir/offline-llm` is now
-     * dead weight (the new code never looks there). For each legacy file: delete it if the active
-     * (external) dir already has that model — reclaiming the orphaned copy — otherwise migrate it
-     * across so the user doesn't have to re-download. No-op when external storage is unavailable
-     * (active dir == legacy dir) so it never deletes the in-use model. Safe to call on every launch.
-     */
-    fun cleanupLegacyInternalModels(appContext: Context) {
-        val context = appContext.applicationContext
-        val legacyDir = File(context.filesDir, MODELS_DIR)
-        if (!legacyDir.isDirectory) return
-        val activeDir = modelsDir(context)
-        // External unavailable → modelsDir fell back to internal, so legacy IS the active dir.
-        if (legacyDir.canonicalPath == activeDir.canonicalPath) return
-        legacyDir.listFiles()?.forEach { legacyFile ->
-            if (!legacyFile.isFile) {
-                legacyFile.deleteRecursively()
-                return@forEach
-            }
-            activeDir.mkdirs()
-            val target = File(activeDir, legacyFile.name)
-            val activePart = File(activeDir, legacyFile.name + PART_SUFFIX)
-            when {
-                // A download for this model is in progress in the active dir — don't touch it.
-                activePart.exists() -> Unit
-                // Already present in the new location (e.g. re-downloaded) → drop the orphan.
-                target.exists() -> legacyFile.delete()
-                // Same-filesystem move (won't happen internal→external, but cheap to try).
-                legacyFile.renameTo(target) -> Unit
-                // Cross-filesystem: copy to a temp file, then atomically rename into place, so a
-                // crash mid-copy can never leave a truncated file at the real model name (which a
-                // later launch would mistake for complete and delete the good legacy copy behind).
-                else -> {
-                    val tmp = File(activeDir, legacyFile.name + ".migrating")
-                    tmp.delete()
-                    val copied = runCatching {
-                        legacyFile.inputStream().use { input ->
-                            tmp.outputStream().use { output -> input.copyTo(output) }
-                        }
-                    }.isSuccess
-                    if (copied && tmp.renameTo(target)) {
-                        legacyFile.delete()
-                    } else {
-                        tmp.delete() // keep the legacy file; retry on a future launch
-                    }
+    private suspend fun availableFile(context: Context, model: LlmModel): File? =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val storage = modelStorage(context, model)
+            // A missing model being downloaded can take hours. Continue to a usable fallback.
+            if ((_downloadState.value as? ModelDownloadState.Downloading)?.model == model &&
+                !storage.hasInstalledCandidate()) return@withContext null
+            modelFiles.getValue(model.id).withLock {
+                try {
+                    storage.available()
+                } catch (_: IOException) {
+                    null
+                } catch (_: android.system.ErrnoException) {
+                    null
                 }
             }
         }
-        legacyDir.delete() // remove the now-empty legacy dir (no-op if anything remains)
+
+    suspend fun isDownloaded(appContext: Context, model: LlmModel): Boolean =
+        availableFile(appContext, model) != null
+
+    /** Only migrate recognized catalog files. Preserve other user or future-version files. */
+    suspend fun cleanupLegacyInternalModels(context: Context) {
+        val legacy = File(context.filesDir, MODELS_DIR)
+        if (legacy == modelsDir(context) || !legacy.isDirectory) return
+        for (model in LlmModelCatalog.ALL) {
+            if (File(legacy, model.fileName).isFile) availableFile(context, model)
+        }
     }
 
     /**
@@ -162,7 +134,15 @@ object OfflineLlmManager {
      */
     fun startDownload(appContext: Context, model: LlmModel) {
         if (_downloadState.value is ModelDownloadState.Downloading) return
-        ModelDownloadService.start(appContext.applicationContext, model.id)
+        try {
+            ModelDownloadService.start(appContext.applicationContext, model.id)
+        } catch (e: RuntimeException) {
+            downloadFailed(appContext, model)
+        }
+    }
+
+    internal fun downloadFailed(context: Context, model: LlmModel) {
+        _downloadState.value = ModelDownloadState.Failed(model, context.getString(R.string.offline_error_download_failed_generic))
     }
 
     /**
@@ -171,7 +151,6 @@ object OfflineLlmManager {
      */
     fun cancelDownload(appContext: Context) {
         ModelDownloadService.cancel(appContext.applicationContext)
-        _downloadState.value = ModelDownloadState.Idle
     }
 
     /**
@@ -181,20 +160,30 @@ object OfflineLlmManager {
      * renames to the final file on success. On error or cancellation the `.part` file is **kept**
      * so a later attempt resumes; a network/IO error surfaces as [ModelDownloadState.Failed].
      */
-    suspend fun runDownload(appContext: Context, model: LlmModel, onProgress: (Long, Long) -> Unit) {
+    suspend fun runDownload(appContext: Context, model: LlmModel, onProgress: (Long, Long) -> Unit) = downloadMutex.withLock {
+        modelFiles.getValue(model.id).withLock { downloadAndVerify(appContext, model, onProgress) }
+    }
+
+    private suspend fun downloadAndVerify(appContext: Context, model: LlmModel, onProgress: (Long, Long) -> Unit) {
         val context = appContext.applicationContext
-        val dir = modelsDir(context).apply { mkdirs() }
-        val partFile = File(dir, model.fileName + PART_SUFFIX)
-        val finalFile = File(dir, model.fileName)
+        modelsDir(context).mkdirs()
+        val files = modelStorage(context, model)
+        val partFile = files.partial
         try {
+            if (files.available() != null) {
+                _downloadState.value = ModelDownloadState.Completed(model)
+                _downloadedRevision.value++
+                return
+            }
+            // Explicit redownload: reclaim a known invalid final file before checking free space.
+            files.prepareForDownload()
             val resumeFrom = if (partFile.exists()) partFile.length() else 0L
             _downloadState.value =
-                ModelDownloadState.Downloading(model, resumeFrom, model.approxSizeBytes)
+                ModelDownloadState.Downloading(model, resumeFrom, model.sizeBytes)
             downloadTo(context, model, partFile, onProgress)
-            // Only a fully-streamed file is ever given the real name.
-            if (finalFile.exists()) finalFile.delete()
-            if (!partFile.renameTo(finalFile)) {
-                throw IllegalStateException(context.getString(R.string.offline_error_finalize_failed))
+            if (!files.publish(partFile)) {
+                partFile.delete()
+                throw IOException(context.getString(R.string.offline_error_integrity))
             }
             _downloadState.value = ModelDownloadState.Completed(model)
             _downloadedRevision.value++
@@ -214,16 +203,18 @@ object OfflineLlmManager {
      */
     fun deleteDownloadedModel(appContext: Context, model: LlmModel) {
         scope.launch {
-            inferenceMutex.withLock {
-                if (loadedModelId == model.id) {
-                    loaded?.close()
-                    loaded = null
-                    loadedModelId = null
+            modelFiles.getValue(model.id).withLock {
+                inferenceMutex.withLock {
+                    if (loadedModelId == model.id) {
+                        closeLoadedModel()
+                    }
+                    modelStorage(appContext, model).remove()
                 }
+                _downloadedRevision.value++
+                val state = _downloadState.value
+                if ((state is ModelDownloadState.Completed && state.model == model) ||
+                    (state is ModelDownloadState.Failed && state.model == model)) _downloadState.value = ModelDownloadState.Idle
             }
-            modelFile(appContext, model).delete()
-            _downloadedRevision.value++
-            _downloadState.value = ModelDownloadState.Idle
         }
     }
 
@@ -248,7 +239,7 @@ object OfflineLlmManager {
         maxTokens: Int = 1024,
     ): OfflineTranslationResult {
         val context = appContext.applicationContext
-        val model = resolveActiveModel(context)
+        val (model, file) = resolveActiveModel(context)
         val userContent = if (instruction.isBlank()) {
             japaneseText
         } else {
@@ -259,9 +250,9 @@ object OfflineLlmManager {
         return inferenceMutex.withLock {
             if (loadedModelId != model.id || loaded == null) {
                 // Active model changed (or first load): swap the resident model.
-                loaded?.close()
+                closeLoadedModel()
                 loaded = LlamaInference.load(
-                    modelPath = modelFile(context, model).path,
+                    modelPath = file.path,
                     modelId = model.id,
                     // Use the performance cores, not every core: on a big.LITTLE SoC dragging the
                     // slow efficiency cores into the threadpool makes inference *slower* (the pool
@@ -280,6 +271,8 @@ object OfflineLlmManager {
                         _generationProgress.value = GenerationProgress(tokens, tps)
                     },
                 )
+            } catch (_: ModelContextLimitExceeded) {
+                throw LlamaModelException(context.getString(R.string.offline_context_exceeded))
             } finally {
                 _generationProgress.value = null
             }
@@ -292,14 +285,21 @@ object OfflineLlmManager {
      *
      * @throws LlamaModelException if no model is downloaded.
      */
-    private suspend fun resolveActiveModel(context: Context): LlmModel {
+    private suspend fun resolveActiveModel(context: Context): Pair<LlmModel, File> {
         val activeId = context.offlineTranslationSettingsRepository().settings.first().activeModelId
-        val preferred = LlmModelCatalog.byId(activeId)
-        if (preferred != null && isDownloaded(context, preferred)) return preferred
-        return downloadedModels(context).firstOrNull()
-            ?: throw LlamaModelException(
-                context.getString(R.string.offline_error_no_model_downloaded),
-            )
+        val candidates = LlmModelCatalog.ALL.sortedBy { it.id != activeId }
+        for (model in candidates) {
+            availableFile(context, model)?.let { return model to it }
+        }
+        throw LlamaModelException(context.getString(R.string.offline_error_no_model_downloaded))
+    }
+
+    /** Under inferenceMutex, relinquish the cache reference before a cancellable dispatcher return. */
+    private suspend fun closeLoadedModel() {
+        val previous = loaded
+        loaded = null
+        loadedModelId = null
+        previous?.close()
     }
 
     private fun modelsDir(appContext: Context): File {
@@ -323,7 +323,12 @@ object OfflineLlmManager {
         partFile: File,
         onProgress: (Long, Long) -> Unit,
     ) {
-        val existing = if (partFile.exists()) partFile.length() else 0L
+        if (partFile.length() > model.sizeBytes) check(partFile.delete())
+        val existing = partFile.length()
+        if (existing == model.sizeBytes) return
+        if (partFile.parentFile!!.usableSpace < model.sizeBytes - existing) {
+            throw IOException(context.getString(R.string.offline_error_space))
+        }
         val connection = (URL(model.downloadUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             instanceFollowRedirects = true
@@ -331,62 +336,65 @@ object OfflineLlmManager {
             readTimeout = 60_000
             if (existing > 0L) setRequestProperty("Range", "bytes=$existing-")
         }
-        try {
-            val code = connection.responseCode
-            // The partial file is already the whole thing — nothing left to fetch.
-            if (existing > 0L && code == HTTP_RANGE_NOT_SATISFIABLE) {
-                onProgress(existing, existing)
-                return
+        coroutineScope {
+            val cancelConnection = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+                try { awaitCancellation() } finally { connection.disconnect() }
             }
-            val resuming = code == HttpURLConnection.HTTP_PARTIAL
-            if (code != HttpURLConnection.HTTP_OK && !resuming) {
-                throw IllegalStateException(
-                    context.getString(R.string.offline_error_download_failed_http_format, code),
-                )
-            }
-            // Content-Length is the *remaining* bytes on a 206, the full size on a 200, or absent
-            // (-1) on a chunked response; fall back to the catalog's advertised size for a total.
-            val reported = connection.contentLengthLong
-            val totalBytes = when {
-                resuming && reported > 0L -> existing + reported
-                reported > 0L -> reported
-                else -> model.approxSizeBytes
-            }
+            try {
+                val code = connection.responseCode
+                val resuming = code == HttpURLConnection.HTTP_PARTIAL
+                if (code != HttpURLConnection.HTTP_OK && !resuming) {
+                    if (code == HTTP_RANGE_NOT_SATISFIABLE) partFile.delete()
+                    throw IOException(context.getString(R.string.offline_error_download_failed_http_format, code))
+                }
+                val totalBytes = model.sizeBytes
+                val start = if (resuming) existing else 0L
+                if (!matchesModelResponse(totalBytes, start, resuming, connection.contentLengthLong, connection.getHeaderField("Content-Range"))) {
+                    throw IOException(context.getString(R.string.offline_error_integrity))
+                }
+                if (!resuming && partFile.parentFile!!.usableSpace + existing < totalBytes) {
+                    throw IOException(context.getString(R.string.offline_error_space))
+                }
 
-            var downloaded = if (resuming) existing else 0L
-            var lastEmitBytes = downloaded
-            var lastEmitTime = System.currentTimeMillis()
-            _downloadState.value = ModelDownloadState.Downloading(model, downloaded, totalBytes)
-            onProgress(downloaded, totalBytes)
-            connection.inputStream.use { input ->
-                // Append when resuming (206); overwrite when the server ignored the range (200).
-                FileOutputStream(partFile, /* append = */ resuming).use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        coroutineContext.ensureActive() // honor cancellation between chunks
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        output.write(buffer, 0, read)
-                        downloaded += read
+                var downloaded = if (resuming) existing else 0L
+                var lastEmitBytes = downloaded
+                var lastEmitTime = System.currentTimeMillis()
+                _downloadState.value = ModelDownloadState.Downloading(model, downloaded, totalBytes)
+                onProgress(downloaded, totalBytes)
+                connection.inputStream.use { input ->
+                    // Append when resuming (206); overwrite when the server ignored the range (200).
+                    FileOutputStream(partFile, /* append = */ resuming).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            coroutineContext.ensureActive() // honor cancellation between chunks
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            if (read > totalBytes - downloaded) {
+                                throw IOException(context.getString(R.string.offline_error_integrity))
+                            }
+                            output.write(buffer, 0, read)
+                            downloaded += read
 
-                        val now = System.currentTimeMillis()
-                        if (downloaded - lastEmitBytes >= PROGRESS_BYTES ||
-                            now - lastEmitTime >= PROGRESS_INTERVAL_MS
-                        ) {
-                            _downloadState.value =
-                                ModelDownloadState.Downloading(model, downloaded, totalBytes)
-                            onProgress(downloaded, totalBytes)
-                            lastEmitBytes = downloaded
-                            lastEmitTime = now
+                            val now = System.currentTimeMillis()
+                            if (downloaded - lastEmitBytes >= PROGRESS_BYTES ||
+                                now - lastEmitTime >= PROGRESS_INTERVAL_MS
+                            ) {
+                                _downloadState.value =
+                                    ModelDownloadState.Downloading(model, downloaded, totalBytes)
+                                onProgress(downloaded, totalBytes)
+                                lastEmitBytes = downloaded
+                                lastEmitTime = now
+                            }
                         }
                     }
                 }
+                if (downloaded != totalBytes) throw IOException(context.getString(R.string.offline_error_integrity))
+                // Final progress tick so the UI lands on 100% before Completed.
+                _downloadState.value = ModelDownloadState.Downloading(model, downloaded, totalBytes)
+                onProgress(downloaded, totalBytes)
+            } finally {
+                cancelConnection.cancel()
             }
-            // Final progress tick so the UI lands on 100% before Completed.
-            _downloadState.value = ModelDownloadState.Downloading(model, downloaded, totalBytes)
-            onProgress(downloaded, totalBytes)
-        } finally {
-            connection.disconnect()
         }
     }
 
@@ -395,3 +403,7 @@ object OfflineLlmManager {
         e.message?.takeIf { it.isNotBlank() }
             ?: context.getString(R.string.offline_error_download_failed_generic)
 }
+
+internal fun matchesModelResponse(total: Long, start: Long, partial: Boolean, length: Long, range: String?): Boolean =
+    start in 0 until total && (length == -1L || length == total - start) &&
+        (!partial || range == "bytes $start-${total - 1}/$total")

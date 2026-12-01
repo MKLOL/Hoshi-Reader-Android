@@ -412,6 +412,7 @@ private class LookupPopupHostView(
     private val callbacks = PopupWebViewCallbackHolder(PopupWebViewCallbacks())
     private val lookupResultsHolder = PopupLookupResultsHolder(emptyList())
     private val selectionOffsetHolder = PopupSelectionOffsetHolder()
+    @Volatile private var activeAudioSettings = moe.antimony.hoshi.features.audio.AudioSettings()
     private val webView = createWebView(context)
     private val selectionHighlightView = PopupSelectionHighlightView(context)
     private val content = LinearLayout(context).apply {
@@ -491,6 +492,7 @@ private class LookupPopupHostView(
         onPrepareSasayakiAudio: suspend (SasayakiMatch, String) -> String?,
     ) {
         val state = popup.state
+        activeAudioSettings = state.audioSettings
         val overlayView = parent as? View
         uiScale = largeScreenUiScale(
             (overlayView?.width ?: 0) / density.toDouble(),
@@ -852,7 +854,7 @@ private class LookupPopupHostView(
             )
             webViewClient = PopupMessageWebViewClient(
                 callbackHolder = callbacks,
-                audioRequestHandler = AudioRequestHandler(LocalAudioRepository.fromContext(context)),
+                audioRequestHandler = AudioRequestHandler(LocalAudioRepository.fromContext(context), settings = { activeAudioSettings }),
                 assets = assets,
                 fontManager = fontManager,
             )

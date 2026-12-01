@@ -454,7 +454,7 @@ class HttpSyncReaderSettingsTest {
             onPut(key)
             writes += key
             values[key] = body
-            return HttpSyncKvWriteResponse(key, "stamp", body.contentHashCode().toString(), body.size, contentType)
+            return HttpSyncKvWriteResponse(key, "stamp", body.contentHashCode().toString(), body.size.toLong(), contentType)
         }
 
         override suspend fun list(prefix: String?, since: String?, cursor: String?, limit: Int?): HttpSyncKvList {
@@ -467,7 +467,7 @@ class HttpSyncReaderSettingsTest {
             val page = all.drop(start).take(count)
             val end = start + page.size
             return HttpSyncKvList(
-                keys = page.map { HttpSyncKvKeyMeta(it, "stamp", values.getValue(it).contentHashCode().toString(), values.getValue(it).size, "application/json") },
+                keys = page.map { HttpSyncKvKeyMeta(it, "stamp", values.getValue(it).contentHashCode().toString(), values.getValue(it).size.toLong(), "application/json") },
                 truncated = end < all.size,
                 nextCursor = end.toString().takeIf { end < all.size },
             )

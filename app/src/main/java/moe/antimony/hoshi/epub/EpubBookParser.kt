@@ -202,7 +202,7 @@ private fun File.readGuideTocHrefs(): Set<String> =
                 runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
             }
             .newDocumentBuilder()
-        val container = documentBuilder.parse(resolve("META-INF/container.xml"))
+        val container = documentBuilder.parse(resolveContainedResource("META-INF/container.xml") ?: return@runCatching emptySet())
         val rootfiles = container.getElementsByTagNameNS("*", "rootfile")
         val packagePath = (0 until rootfiles.length)
             .asSequence()
@@ -211,7 +211,7 @@ private fun File.readGuideTocHrefs(): Set<String> =
             }
             .firstOrNull()
             ?: return@runCatching emptySet()
-        val packageFile = resolve(packagePath)
+        val packageFile = resolveContainedResource(packagePath) ?: return@runCatching emptySet()
         val packageDir = packageFile.parentFile ?: this
         val packageDocument = documentBuilder.parse(packageFile)
         val references = packageDocument.getElementsByTagNameNS("*", "reference")
@@ -221,8 +221,11 @@ private fun File.readGuideTocHrefs(): Set<String> =
                 val type = attributes.getNamedItem("type")?.nodeValue.orEmpty()
                 if (!type.equals("toc", ignoreCase = true)) continue
                 val href = attributes.getNamedItem("href")?.nodeValue?.normalizeResourceHref() ?: continue
-                add(href)
-                packageDir.resolve(href).relativeHref(this@readGuideTocHrefs)?.let(::add)
+                val target = resolveContainedResource(packageDir.resolve(href).absolutePath) ?: continue
+                target.relativeHref(this@readGuideTocHrefs)?.let {
+                    add(href)
+                    add(it)
+                }
             }
         }
     }.getOrDefault(emptySet())

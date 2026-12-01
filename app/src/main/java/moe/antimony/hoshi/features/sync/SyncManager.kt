@@ -35,13 +35,15 @@ class SyncManager(
          * whether or not the position moved. An open reader then rebuilds on the new totals.
          */
         onStatisticsImported: () -> Unit = {},
-    ): SyncResult = bookSyncLocks.computeIfAbsent(entry.root.canonicalPath) { Mutex() }.withLock {
-        try {
-            syncBookOnce(entry, direction, syncStats, statsSyncMode, syncAudioBook, importOnly, onStatisticsImported)
-        } catch (error: GoogleDriveApiException) {
-            if (!error.isStaleCacheError) throw error
-            drive.clearCache()
-            syncBookOnce(entry, direction, syncStats, statsSyncMode, syncAudioBook, importOnly, onStatisticsImported)
+    ): SyncResult = moe.antimony.hoshi.storage.BookCollectionAccess.use(ioDispatcher) {
+        bookSyncLocks.computeIfAbsent(entry.root.canonicalPath) { Mutex() }.withLock {
+            try {
+                syncBookOnce(entry, direction, syncStats, statsSyncMode, syncAudioBook, importOnly, onStatisticsImported)
+            } catch (error: GoogleDriveApiException) {
+                if (!error.isStaleCacheError) throw error
+                drive.clearCache()
+                syncBookOnce(entry, direction, syncStats, statsSyncMode, syncAudioBook, importOnly, onStatisticsImported)
+            }
         }
     }
 

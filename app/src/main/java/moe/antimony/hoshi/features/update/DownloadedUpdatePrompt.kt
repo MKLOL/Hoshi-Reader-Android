@@ -27,7 +27,7 @@ import moe.antimony.hoshi.R
 @Composable
 internal fun DownloadedUpdatePrompt(
     currentVersionName: String = BuildConfig.VERSION_NAME,
-    initialRecord: UpdateDownloadRecord? = UpdateStartupSnapshot.initialRecord,
+    initialRecord: UpdateDownloadRecord? = UpdateStartupSnapshot.initialRecord.collectAsState().value,
 ) {
     val context = LocalContext.current
     val appContainer = LocalHoshiAppContainer.current
@@ -103,12 +103,14 @@ internal fun DownloadedUpdatePrompt(
                     TextButton(
                         onClick = {
                             val file = appContainer.updateDownloadManager.updateFile(downloadedRecord.fileName)
-                            val message = openDownloadedUpdate(context, file)
-                            if (message == null) {
-                                dismissedDownloadedKey = downloadedRecord.promptKey()
-                                promptMessage = null
-                            } else {
-                                promptMessage = message
+                            scope.launch {
+                                val message = openDownloadedUpdate(context, file, downloadedRecord)
+                                if (message == null) {
+                                    dismissedDownloadedKey = downloadedRecord.promptKey()
+                                    promptMessage = null
+                                } else {
+                                    promptMessage = message
+                                }
                             }
                         },
                     ) {
@@ -188,6 +190,5 @@ internal fun UpdateDownloadRecord.promptKey(): String =
     listOf(versionName, assetName, sha256.orEmpty()).joinToString(separator = "|")
 
 internal object UpdateStartupSnapshot {
-    @Volatile
-    var initialRecord: UpdateDownloadRecord? = null
+    val initialRecord = kotlinx.coroutines.flow.MutableStateFlow<UpdateDownloadRecord?>(null)
 }

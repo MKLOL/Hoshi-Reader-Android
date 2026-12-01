@@ -19,7 +19,14 @@ class SasayakiAudioCommandCoordinator(
         restoreAudio: () -> Unit,
     ) {
         teardownPlayer(false)
-        playbackPersistence.importAudio(audioUri, copiedAudioFileName)
+        val previous = playbackPersistence.playback
+        val stale = previous.copy(
+            audioFileName = previous.audioFileName.takeUnless { it == copiedAudioFileName },
+            audioUri = previous.audioUri.takeUnless { copiedAudioFileName == null && it == audioUri.toString() },
+        )
+        playbackPersistence.importAudio(audioUri, copiedAudioFileName) {
+            audioSourceRepository.clearAudioSource(stale, contentResolver)
+        }
         restoreAudio()
     }
 
@@ -27,9 +34,8 @@ class SasayakiAudioCommandCoordinator(
         playback: SasayakiPlaybackData,
         teardownPlayer: (clearCue: Boolean) -> Unit,
     ) {
-        audioSourceRepository.clearAudioSource(playback, contentResolver)
         teardownPlayer(true)
-        playbackPersistence.clearAudioMetadata()
+        playbackPersistence.clearAudioMetadata { audioSourceRepository.clearAudioSource(playback, contentResolver) }
         playbackState.clearAudioState()
         audioAvailability.markAudioCleared()
     }

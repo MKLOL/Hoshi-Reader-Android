@@ -1,9 +1,10 @@
 package moe.antimony.hoshi.dictionary
 
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.network.HttpEndpoints
+import moe.antimony.hoshi.network.readLimited
+import java.io.IOException
 import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
 
 internal interface DictionaryRemoteDataSource {
     fun fetchIndex(url: String): DictionaryIndex
@@ -14,52 +15,16 @@ internal class UrlDictionaryRemoteDataSource(
     private val json: Json = Json { ignoreUnknownKeys = true },
 ) : DictionaryRemoteDataSource {
     override fun fetchIndex(url: String): DictionaryIndex =
-        openConnection(url).use { connection ->
-            require(connection.responseCode in 200..299) { "Unable to fetch dictionary index." }
-            connection.inputStream.use { input ->
-                json.decodeFromString<DictionaryIndex>(input.readBytes().decodeToString())
-            }
+        HttpEndpoints.get(url).use { response ->
+            val input = response.body?.byteStream() ?: throw IOException("Empty dictionary index")
+            json.decodeFromString<DictionaryIndex>(input.readLimited(4 * 1024 * 1024).decodeToString())
         }
 
-    override fun downloadArchive(url: String): InputStream =
-        openConnection(url).let { connection ->
-            if (connection.responseCode !in 200..299) {
-                connection.disconnect()
-                error("Unable to download dictionary.")
-            }
-            HttpConnectionInputStream(connection)
-        }
-
-    private fun openConnection(url: String): HttpURLConnection =
-        (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 30_000
-            instanceFollowRedirects = true
-        }
-}
-
-private class HttpConnectionInputStream(
-    private val connection: HttpURLConnection,
-) : InputStream() {
-    private val delegate = connection.inputStream
-
-    override fun read(): Int = delegate.read()
-
-    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
-        delegate.read(buffer, offset, length)
-
-    override fun close() {
-        try {
-            delegate.close()
-        } finally {
-            connection.disconnect()
+    override fun downloadArchive(url: String): InputStream {
+        val response = HttpEndpoints.get(url)
+        return response.body?.byteStream() ?: run {
+            response.close()
+            throw IOException("Empty dictionary archive")
         }
     }
 }
-
-private inline fun <T : HttpURLConnection, R> T.use(block: (T) -> R): R =
-    try {
-        block(this)
-    } finally {
-        disconnect()
-    }

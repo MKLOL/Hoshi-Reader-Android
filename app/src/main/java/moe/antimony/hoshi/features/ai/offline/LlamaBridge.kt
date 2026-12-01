@@ -52,6 +52,8 @@ internal object LlamaBridge {
      * `[tokensGeneratedSoFar, generationElapsedMs]`. Safe to call from another thread while
      * `nativeTranslate` runs (the native side uses atomics).
      */
+    external fun nativeSetCancelled(handle: Long, cancelled: Boolean)
+
     external fun nativeProgress(handle: Long): LongArray
 
     /** Frees the model and all native resources behind [handle]. */

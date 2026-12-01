@@ -17,6 +17,32 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class AnkiLocalAudioDeviceTest {
     @Test
+    fun importedAudioDataSurvivesANullEntryAndARejectedReplacement() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = java.io.File(context.cacheDir, "audio-import-${java.util.UUID.randomUUID()}").apply { mkdirs() }
+        try {
+            val fixture = java.io.File(root, "good.db")
+            SQLiteDatabase.openOrCreateDatabase(fixture, null).use { db ->
+                db.execSQL("CREATE TABLE entries(source TEXT, expression TEXT, reading TEXT, file TEXT)")
+                db.execSQL("CREATE TABLE android(source TEXT, file TEXT, data BLOB)")
+                db.execSQL("INSERT INTO entries VALUES(NULL,'test',NULL,NULL),('demo','test',NULL,'clip.mp3')")
+                db.execSQL("INSERT INTO android VALUES('demo','clip.mp3',X'0102')")
+            }
+            val repository = LocalAudioRepository(root)
+            fixture.inputStream().use { repository.replacePrivateDatabase(it, fixture.length()) }
+            val entry = requireNotNull(repository.findAudio("test", ""))
+            assertEquals("clip.mp3", entry.file)
+            val invalid = java.io.File(root, "wrong.db")
+            SQLiteDatabase.openOrCreateDatabase(invalid, null).use { it.execSQL("CREATE TABLE unrelated(id INTEGER)") }
+            assertTrue(runCatching {
+                invalid.inputStream().use { repository.replacePrivateDatabase(it, invalid.length()) }
+            }.isFailure)
+            assertEquals(entry, repository.findAudio("test", ""))
+            assertTrue(repository.canOpenDatabase())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test
     fun miningUsesImportedLocalAudioDatabaseForAudioField() = runBlocking {
         val appContext = InstrumentationRegistry.getInstrumentation().targetContext
         val localAudioRepository = LocalAudioRepository(appContext.filesDir)

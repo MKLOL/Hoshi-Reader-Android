@@ -13,19 +13,21 @@ internal class DictionaryRepository(
     private val lookupQueryService: DictionaryLookupQueryService = DictionaryLookupQueryService(),
     private val remoteDataSource: DictionaryRemoteDataSource = UrlDictionaryRemoteDataSource(),
 ) {
-    private val lookupQueryLock = Any()
+    companion object {
+        internal val lookupQueryLock = Any()
+    }
     private val defaultDictionariesLock = Any()
 
     @Volatile
     private var lookupQueryReady = false
 
     fun loadDictionaries(type: DictionaryType): List<DictionaryInfo> =
-        storage.loadDictionaries(type)
+        synchronized(lookupQueryLock) { storage.loadDictionaries(type) }
 
     fun updatableDictionaries(): List<DictionaryUpdateCandidate> =
-        storage.updatableDictionaries()
+        synchronized(lookupQueryLock) { storage.updatableDictionaries() }
 
-    fun importDictionary(contentResolver: ContentResolver, uri: Uri, lowRamImport: Boolean = false) {
+    fun importDictionary(contentResolver: ContentResolver, uri: Uri, lowRamImport: Boolean = false): Unit = synchronized(lookupQueryLock) {
         val imported = importDataSource.importDictionaryByDetectedTypes(
             contentResolver = contentResolver,
             uri = uri,
@@ -40,7 +42,7 @@ internal class DictionaryRepository(
         }
     }
 
-    fun importDictionary(input: InputStream, lowRamImport: Boolean = false) {
+    fun importDictionary(input: InputStream, lowRamImport: Boolean = false): Unit = synchronized(lookupQueryLock) {
         val imported = importDataSource.importDictionaryByDetectedTypes(
             input = input,
             importRootDirectory = storage.importRootDirectory(),
@@ -54,19 +56,22 @@ internal class DictionaryRepository(
         }
     }
 
-    fun setDictionaryEnabled(type: DictionaryType, fileName: String, enabled: Boolean) {
+    fun setDictionaryEnabled(type: DictionaryType, fileName: String, enabled: Boolean): Unit = synchronized(lookupQueryLock) {
         val config = storage.configWithDictionaryEnabled(type, fileName, enabled)
         storage.saveConfig(config)
         rebuildLookupQuery()
     }
 
-    fun deleteDictionary(type: DictionaryType, fileName: String) {
+    fun deleteDictionary(type: DictionaryType, fileName: String): Unit = synchronized(lookupQueryLock) {
+        // Drop native references to the files before unlinking them. JNI media reads and
+        // rebuildQuery already use the same native-session monitor.
+        storage.saveConfig(storage.configWithDictionaryEnabled(type, fileName, false))
+        rebuildLookupQueryLocked()
         storage.deleteDictionary(type, fileName)
-        storage.saveConfig(storage.currentConfig())
-        rebuildLookupQuery()
+        storage.saveConfigFromStorage()
     }
 
-    fun moveDictionary(type: DictionaryType, fromIndex: Int, toIndex: Int) {
+    fun moveDictionary(type: DictionaryType, fromIndex: Int, toIndex: Int): Unit = synchronized(lookupQueryLock) {
         val config = storage.configWithDictionaryMoved(type, fromIndex, toIndex)
         storage.saveConfig(config)
         rebuildLookupQuery()
@@ -87,26 +92,23 @@ internal class DictionaryRepository(
             if (remoteIndex.revision == installedIndex.revision) return@forEach
 
             onProgress(DictionaryUpdateProgress(DictionaryUpdateStage.Downloading, remoteIndex.title))
-            val imported = remoteDataSource.downloadArchive(remoteIndex.downloadUrl).use { input ->
+            val replacement = remoteDataSource.downloadArchive(remoteIndex.downloadUrl).use { input ->
                 onProgress(DictionaryUpdateProgress(DictionaryUpdateStage.Importing, remoteIndex.title))
-                importDataSource.importDictionaryWithResult(
-                    input = input,
-                    typeDirectory = storage.typeDirectory(candidate.type),
-                    lowRamImport = lowRamImport,
-                )
+                synchronized(lookupQueryLock) {
+                    // A deletion, update or reorder may have happened while the network was busy.
+                    val current = storage.loadDictionaries(candidate.type).firstOrNull {
+                        it.path == installed.path && it.index.revision == installedIndex.revision
+                    } ?: return@forEach
+                    val replacement = importDataSource.importDictionaryWithResult(
+                        input, storage.typeDirectory(candidate.type), lowRamImport = lowRamImport,
+                    ).firstOrNull() ?: return@forEach
+                    if (replacement.fileName != current.path.name) storage.deleteDictionary(candidate.type, current.path.name)
+                    storage.saveConfig(storage.configWithImportedDictionaryReplacing(candidate.type, replacement.fileName,
+                        enabled = current.isEnabled, order = current.order))
+                    rebuildLookupQueryLocked()
+                    replacement
+                }
             }
-            val replacement = imported.firstOrNull() ?: return@forEach
-            if (replacement.fileName != installed.path.name) {
-                storage.deleteDictionary(candidate.type, installed.path.name)
-            }
-            storage.saveConfig(
-                storage.configWithImportedDictionaryReplacing(
-                    type = candidate.type,
-                    replacementFileName = replacement.fileName,
-                    enabled = installed.isEnabled,
-                    order = installed.order,
-                ),
-            )
             if (replacement.index.title != installedIndex.title) {
                 renames += DictionaryRename(
                     oldTitle = installedIndex.title,
@@ -114,9 +116,6 @@ internal class DictionaryRepository(
                 )
             }
             updatedCount += 1
-        }
-        if (updatedCount > 0) {
-            rebuildLookupQuery()
         }
         return DictionaryUpdateSummary(
             checkedCount = candidates.size,
@@ -146,27 +145,25 @@ internal class DictionaryRepository(
         lowRamImport: Boolean = false,
         onProgress: (DictionaryUpdateProgress) -> Unit = {},
     ) {
-        var importedCount = 0
         dictionaries.forEach { dictionary ->
             onProgress(DictionaryUpdateProgress(DictionaryUpdateStage.Fetching, dictionary.name))
             val remoteIndex = remoteDataSource.fetchIndex(dictionary.indexUrl)
             onProgress(DictionaryUpdateProgress(DictionaryUpdateStage.Downloading, remoteIndex.title))
-            val imported = remoteDataSource.downloadArchive(remoteIndex.downloadUrl).use { input ->
+            remoteDataSource.downloadArchive(remoteIndex.downloadUrl).use { input ->
                 onProgress(DictionaryUpdateProgress(DictionaryUpdateStage.Importing, remoteIndex.title))
-                importDataSource.importDictionaryWithResult(
-                    input = input,
-                    typeDirectory = storage.typeDirectory(dictionary.type),
-                    lowRamImport = lowRamImport,
-                    shouldSkip = { index -> storage.hasDictionaryWithIndex(dictionary.type, index) },
-                )
+                synchronized(lookupQueryLock) {
+                    val imported = importDataSource.importDictionaryWithResult(
+                        input = input,
+                        typeDirectory = storage.typeDirectory(dictionary.type),
+                        lowRamImport = lowRamImport,
+                        shouldSkip = { index -> storage.hasDictionaryWithIndex(dictionary.type, index) },
+                    )
+                    if (imported.isNotEmpty()) {
+                        storage.saveConfigFromStorage()
+                        rebuildLookupQueryLocked()
+                    }
+                }
             }
-            importedCount += imported.size
-            if (imported.isNotEmpty()) {
-                storage.saveConfigFromStorage()
-            }
-        }
-        if (importedCount > 0) {
-            rebuildLookupQuery()
         }
     }
 

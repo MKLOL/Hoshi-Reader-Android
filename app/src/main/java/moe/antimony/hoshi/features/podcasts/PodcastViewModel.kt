@@ -135,7 +135,7 @@ internal class PodcastViewModel(val repository: PodcastRepository) : ViewModel()
                         val transcripts = withContext(Dispatchers.IO) { transcriptsOnDisk(account, cached.episodes.map { it.id }) }
                         _state.update { it.withCatalogue(cached, downloaded).copy(transcripts = transcripts) }
                     }
-                    launch { observeDownloads() }
+                    launch { observeDownloads(account) }
                     launch {
                         while (true) {
                             delay(1_000)
@@ -224,8 +224,7 @@ internal class PodcastViewModel(val repository: PodcastRepository) : ViewModel()
         _state.update { it.copy(loading = false, errorRes = message, errorDetail = detail) }
     }
 
-    private suspend fun observeDownloads() {
-        val account = podcastAccount(repository.credentials)
+    private suspend fun observeDownloads(account: String) {
         repository.workManager.getWorkInfosByTagFlow(PodcastKeys.accountTag(account)).collect { infos ->
             val active = mutableMapOf<String, Int>()
             val waiting = mutableSetOf<String>()

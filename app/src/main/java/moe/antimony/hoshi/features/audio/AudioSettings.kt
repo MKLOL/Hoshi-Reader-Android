@@ -1,5 +1,7 @@
 package moe.antimony.hoshi.features.audio
 
+import moe.antimony.hoshi.network.readLimited
+import moe.antimony.hoshi.network.HttpEndpoints
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
@@ -52,7 +54,7 @@ data class AudioSettings(
     }
 
     fun addSource(source: AudioSource): AudioSettings {
-        if (source.url.isBlank() || source.name.isBlank()) return this
+        if (!isAudioSourceTemplate(source.url) || source.name.isBlank()) return this
         if (audioSources.any { it.url == source.url }) return this
         return copy(audioSources = audioSources + source)
     }
@@ -75,6 +77,38 @@ data class AudioSettings(
             isEnabled = true,
             isDefault = true,
         )
+    }
+}
+
+private val audioPlaceholder = Regex("""\{(?:term|reading)\}""")
+
+internal fun isAudioSourceTemplate(template: String): Boolean {
+    val authority = template.substringAfter("://").substringBefore('/').substringBefore('?')
+    return '{' !in authority && HttpEndpoints.configured(template.replace(audioPlaceholder, "word")) != null
+}
+
+internal fun AudioSettings.isConfiguredAudioOrigin(url: String): Boolean =
+    audioSources.any { source ->
+        source.isEnabled && source != AudioSettings.LocalAudioSource && isAudioSourceTemplate(source.url) &&
+            HttpEndpoints.sameOrigin(url, source.url.replace(audioPlaceholder, "word"))
+    }
+
+/** A provider can return a public CDN track; only explicitly configured origins may address a LAN server. */
+internal fun AudioSettings.readRemoteAudio(url: String): ByteArray =
+    HttpEndpoints.get(url, configuredService = isConfiguredAudioOrigin(url)).use { response ->
+        response.body?.byteStream()?.use { it.readLimited(15 * 1024 * 1024) }
+            ?: throw java.io.IOException("Empty audio response")
+    }
+
+internal fun AudioSettings.allowsAudioList(target: String): Boolean {
+    if (!isConfiguredAudioOrigin(target)) return false
+    val path = HttpEndpoints.configured(target)?.path ?: return false
+    if (path.split('/').any { it == "." || it == ".." }) return false
+    return audioSources.any { source ->
+        if (!source.isEnabled || source == AudioSettings.LocalAudioSource || !isAudioSourceTemplate(source.url)) return@any false
+        // A popup substitutes encodeURIComponent(term/reading). The placeholders cannot change URL structure.
+        val pattern = source.url.split(audioPlaceholder).joinToString("[A-Za-z0-9_.!~*'()%+-]*") { Regex.escape(it) }
+        Regex(pattern).matches(target)
     }
 }
 

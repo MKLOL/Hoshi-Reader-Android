@@ -1130,7 +1130,7 @@ private class FailingPayloadUploadTransport : HttpSyncKvTransport {
             key = key,
             lastModified = "2027-02-01T00:00:00Z",
             etag = "sha256:fake",
-            size = body.size,
+            size = body.size.toLong(),
             contentType = contentType,
         )
     }
@@ -1252,7 +1252,7 @@ private class PayloadStreamingOnlyTransport : HttpSyncKvTransport {
                     key = key,
                     lastModified = stored.lastModified,
                     etag = "sha256:fake",
-                    size = stored.body.size,
+                    size = stored.body.size.toLong(),
                     contentType = stored.contentType,
                 )
             }
@@ -1275,7 +1275,7 @@ private class PayloadStreamingOnlyTransport : HttpSyncKvTransport {
             key = key,
             lastModified = timestamp,
             etag = "sha256:fake",
-            size = body.size,
+            size = body.size.toLong(),
             contentType = contentType,
         )
     }

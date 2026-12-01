@@ -73,6 +73,7 @@ internal class DictionaryImportDataSource(
         val importId = UUID.randomUUID()
         val tempZip = importRootDirectory.resolve(".dictionary-import-$importId.zip")
         val stagingRoot = importRootDirectory.resolve(".dictionary-import-$importId")
+        val cleanupLease = moe.antimony.hoshi.features.storage.StorageCleanupWork.hold(importRootDirectory)
         try {
             input.use { source ->
                 tempZip.outputStream().use { output -> source.copyTo(output) }
@@ -86,6 +87,7 @@ internal class DictionaryImportDataSource(
         } finally {
             tempZip.delete()
             stagingRoot.deleteRecursively()
+            cleanupLease.close()
         }
     }
 
@@ -99,6 +101,7 @@ internal class DictionaryImportDataSource(
         val importId = UUID.randomUUID()
         val tempZip = typeDirectory.resolve(".dictionary-import-$importId.zip")
         val stagingRoot = typeDirectory.resolve(".dictionary-import-$importId")
+        val cleanupLease = moe.antimony.hoshi.features.storage.StorageCleanupWork.hold(typeDirectory)
         try {
             input.use { source ->
                 tempZip.outputStream().use { output -> source.copyTo(output) }
@@ -112,6 +115,7 @@ internal class DictionaryImportDataSource(
         } finally {
             tempZip.delete()
             stagingRoot.deleteRecursively()
+            cleanupLease.close()
         }
     }
 

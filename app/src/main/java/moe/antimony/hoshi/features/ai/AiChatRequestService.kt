@@ -55,10 +55,12 @@ class AiChatRequestService : Service() {
     }
 
     private fun watchRequests() {
-        if (watcher?.isActive == true) return
+        watcher?.cancel()
         val requests = (application as HoshiApplication).appContainer.aiChatRequests
         watcher = scope.launch {
-            requests.requests.first { list -> list.none { it.status == AiChatRequest.Status.Running } }
+            do {
+                requests.requests.first { list -> list.none { it.status == AiChatRequest.Status.Running } }
+            } while (requests.requests.value.any { it.status == AiChatRequest.Status.Running })
             releaseWakeLock()
             stopForeground(STOP_FOREGROUND_REMOVE)
             // Refused when a newer start is still on its way; its onStartCommand watches again.

@@ -28,7 +28,11 @@ internal interface UpdateDownloadBackend {
 internal class UpdateDownloadCoordinator(
     private val store: UpdateDownloadStore,
     private val backend: UpdateDownloadBackend,
-    private val directory: File,
+    private val directory: File?,
+    private val verified: File,
+    private val acceptsArchive: (File, String) -> Boolean,
+    private val acceptsUrl: (String) -> Boolean = ::isHttpsUpdateUrl,
+    private val storageUnavailable: () -> String,
 ) : UpdateDownloadController {
     override suspend fun statusFor(update: AvailableUpdate): UpdateDownloadStatus = withContext(Dispatchers.IO) {
         transferMutex.withLock {
@@ -51,16 +55,17 @@ internal class UpdateDownloadCoordinator(
 
     private suspend fun refreshLocked(): UpdateDownloadRecord? {
         val record = store.load() ?: return null
-        val target = file(record)
+        val target = File(verified, record.fileName)
+        val staging = directory?.let { File(it, record.fileName) }
         if (record.status == UpdateDownloadRecordStatus.Downloaded) {
-            if (!target.isFile || target.length() == 0L) {
+            if (!target.isFile && !promote(record, staging, target)) {
                 store.updateTransfer(record, UpdateTransferSnapshot(UpdateDownloadRecordStatus.Failed))
             }
         } else if (record.status.isInFlight) {
             var snapshot = record.downloadId?.let(backend::query)
                 ?: UpdateTransferSnapshot(UpdateDownloadRecordStatus.Failed)
-            if (snapshot.status == UpdateDownloadRecordStatus.Downloaded && !record.downloadIsInstallable(target)) {
-                target.delete()
+            if (snapshot.status == UpdateDownloadRecordStatus.Downloaded && !promote(record, staging, target)) {
+                staging?.delete()
                 // Drop the system row too, or its "download complete" notification would keep
                 // pointing at a file that no longer exists.
                 record.downloadId?.let(backend::remove)
@@ -88,6 +93,8 @@ internal class UpdateDownloadCoordinator(
             val failedUrl = previous?.takeIf { it.matches(update) && (retry || it.status == UpdateDownloadRecordStatus.Failed) }
                 ?.downloadUrl
             val url = update.downloadUrlAfterFailed(failedUrl)
+            require(acceptsUrl(url))
+            val directory = directory ?: throw IOException(storageUnavailable())
             // Removal requests asynchronous writer shutdown. Its final cleanup may still
             // delete the old destination, so every transfer needs a different file name.
             previous?.downloadId?.let(backend::remove)
@@ -95,6 +102,7 @@ internal class UpdateDownloadCoordinator(
             directory.mkdirs()
             directory.listFiles { item -> item.isFile && item.extension.equals("apk", ignoreCase = true) }
                 ?.forEach { it.delete() }
+            verified.listFiles()?.filter { it.extension == "apk" }?.forEach { it.delete() }
             val id = backend.enqueue(update, url, target)
             // Navigating away immediately after enqueue must not leave an untracked system download.
             withContext(NonCancellable) {
@@ -135,7 +143,34 @@ internal class UpdateDownloadCoordinator(
         }
     }
 
-    private fun file(record: UpdateDownloadRecord): File = File(directory, record.fileName)
+    private fun file(record: UpdateDownloadRecord): File = File(verified, record.fileName)
+
+    private fun promote(record: UpdateDownloadRecord, source: File?, destination: File): Boolean {
+        if (source == null || !source.isFile || record.downloadUrl?.let(acceptsUrl) != true) return false
+        verified.mkdirs()
+        val temp = try { File.createTempFile("apk-", ".apk", verified) } catch (_: IOException) { return false }
+        return try {
+            source.inputStream().use { input ->
+                temp.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var size = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        size += read
+                        if (size > 1024L * 1024 * 1024) return false
+                        output.write(buffer, 0, read)
+                    }
+                }
+            }
+            record.downloadIsInstallable(temp) && acceptsArchive(temp, record.versionName) &&
+                temp.renameTo(destination)
+        } catch (_: IOException) {
+            false
+        } finally {
+            temp.delete()
+        }
+    }
 
     private companion object {
         // UI, startup reconciliation, workers and the completion receiver create separate adapters.
@@ -143,7 +178,12 @@ internal class UpdateDownloadCoordinator(
     }
 }
 
-private fun UpdateDownloadRecord.downloadIsInstallable(file: File): Boolean {
+internal fun isHttpsUpdateUrl(raw: String): Boolean = runCatching {
+    val uri = URI(raw)
+    uri.scheme.equals("https", true) && !uri.host.isNullOrEmpty() && uri.userInfo == null
+}.getOrDefault(false)
+
+internal fun UpdateDownloadRecord.downloadIsInstallable(file: File): Boolean {
     if (!file.isFile || file.length() == 0L) return false
     return try {
         val expected = sha256

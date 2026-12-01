@@ -8,6 +8,26 @@ pub fn call_hoshi_core(request: String) -> String {
     hoshi_core::call(&request)
 }
 
+/// Atomically publish a restored collection while leaving the old tree at the staging path.
+#[uniffi::export]
+pub fn exchange_directories(staged: String, live: String) -> Result<(), EpubError> {
+    #[cfg(any(target_os = "android", target_os = "linux", target_os = "macos"))]
+    {
+        let path = |name: String| std::ffi::CString::new(name).map_err(|e| EpubError::Io { msg: e.to_string() });
+        let (staged, live) = (path(staged)?, path(live)?);
+        // Both paths are private siblings on the same filesystem. Never fall back to a
+        // two-step rename: a crash between those operations would hide the user's library.
+        #[cfg(any(target_os = "android", target_os = "linux"))]
+        let result = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, staged.as_ptr(),
+            libc::AT_FDCWD, live.as_ptr(), libc::RENAME_EXCHANGE) };
+        #[cfg(target_os = "macos")]
+        let result = unsafe { libc::renamex_np(staged.as_ptr(), live.as_ptr(), libc::RENAME_SWAP) };
+        if result == 0 { Ok(()) } else { Err(EpubError::Io { msg: std::io::Error::last_os_error().to_string() }) }
+    }
+    #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "macos")))]
+    Err(EpubError::Io { msg: "Atomic directory exchange is unavailable".into() })
+}
+
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum EpubError {
     #[error("IO error: {msg}")]

@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.news.pretranslate
 
 import android.content.Context
+import moe.antimony.hoshi.storage.BookCollectionAccess
 import java.io.File
 import java.util.ArrayDeque
 import kotlinx.coroutines.CancellationException
@@ -80,7 +81,6 @@ object NewsPretranslationManager {
     private val drainMutex = Mutex()
     private val queue = ArrayDeque<PretranslationRequest>()
     private var current: Pair<PretranslationRequest, Job>? = null
-    private var draining = false
 
     /** Replaceable for tests. */
     internal var dependenciesFactory: (Context) -> PretranslationDependencies = PretranslationDependencies::from
@@ -89,23 +89,41 @@ object NewsPretranslationManager {
         val added = synchronized(queue) {
             if (queue.any { it.bookId == request.bookId } || current?.first?.bookId == request.bookId) return@synchronized false
             queue.addLast(request)
+            _jobs.update { it + (request.bookId to PretranslationJobState.Queued(request.bookId)) }
             true
         }
         if (!added) return
-        _jobs.update { it + (request.bookId to PretranslationJobState.Queued(request.bookId)) }
-        NewsPretranslationService.start(context)
+        if (!NewsPretranslationService.start(context)) {
+            synchronized(queue) {
+                if (queue.remove(request)) markUnavailable(request)
+            }
+        }
     }
 
-    fun cancel(bookId: String) {
-        val removed = synchronized(queue) { queue.removeIf { it.bookId == bookId } }
-        if (removed) _jobs.update { it + (bookId to PretranslationJobState.Cancelled(bookId)) }
-        val running = synchronized(queue) { current?.takeIf { it.first.bookId == bookId } } ?: return
-        // The in-flight request cannot be interrupted; tell the UI the stop is on its way.
-        _jobs.update { jobs ->
-            val state = jobs[bookId] as? PretranslationJobState.Running ?: return@update jobs
-            jobs + (bookId to state.copy(cancelling = true))
+    fun cancel(bookId: String) = synchronized(queue) {
+        if (queue.removeIf { it.bookId == bookId }) {
+            _jobs.update { it + (bookId to PretranslationJobState.Cancelled(bookId)) }
         }
-        running.second.cancel()
+        current?.takeIf { it.first.bookId == bookId }?.second?.let { job ->
+            _jobs.update { jobs ->
+                val state = jobs[bookId] as? PretranslationJobState.Running
+                jobs + (bookId to (state?.copy(cancelling = true) ?: PretranslationJobState.Cancelled(bookId)))
+            }
+            job.cancel()
+        }
+        Unit
+    }
+
+    private fun markUnavailable(request: PretranslationRequest) {
+        val state = PretranslationJobState.Failed(request.bookId, UiText.Resource(R.string.news_pretranslate_service_unavailable))
+        _jobs.update { it + (request.bookId to state) }
+    }
+
+    fun stopForServiceLimit() = synchronized(queue) {
+        queue.forEach(::markUnavailable)
+        queue.clear()
+        current?.first?.bookId?.let(::cancel)
+        Unit
     }
 
     /** Forgets a terminal state so the tab stops showing it. */
@@ -118,29 +136,27 @@ object NewsPretranslationManager {
 
     /**
      * Runs queued jobs until the queue is empty. Only one caller drains at a time; a second call
-     * returns immediately. [onState] is invoked for every state change of the running job.
+     * waits until the active drain finishes. [onState] is invoked for every state change of the running job.
      */
     suspend fun drain(context: Context, onState: (PretranslationJobState) -> Unit) {
         drainMutex.withLock {
-            if (draining) return
-            draining = true
-        }
-        try {
-            while (true) {
-                val request = synchronized(queue) { queue.pollFirst() } ?: break
-                coroutineScope {
-                    val job = launch(Dispatchers.IO) {
-                        execute(context, request) { state ->
-                            _jobs.update { jobs ->
-                                // A cancel request already marked the running state; keep that flag.
-                                val cancelling = (jobs[request.bookId] as? PretranslationJobState.Running)?.cancelling == true
-                                val next = if (state is PretranslationJobState.Running && cancelling) state.copy(cancelling = true) else state
-                                jobs + (request.bookId to next)
+            coroutineScope {
+                while (true) {
+                    val job = synchronized(queue) {
+                        val request = queue.pollFirst() ?: return@coroutineScope
+                        launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                            BookCollectionAccess.use {
+                                execute(context, request) { state ->
+                                    _jobs.update { jobs ->
+                                        val cancelling = (jobs[request.bookId] as? PretranslationJobState.Running)?.cancelling == true
+                                        val next = if (state is PretranslationJobState.Running && cancelling) state.copy(cancelling = true) else state
+                                        jobs + (request.bookId to next)
+                                    }
+                                    onState(state)
+                                }
                             }
-                            onState(state)
-                        }
+                        }.also { current = request to it }
                     }
-                    synchronized(queue) { current = request to job }
                     try {
                         job.join()
                     } finally {
@@ -148,8 +164,6 @@ object NewsPretranslationManager {
                     }
                 }
             }
-        } finally {
-            drainMutex.withLock { draining = false }
         }
     }
 

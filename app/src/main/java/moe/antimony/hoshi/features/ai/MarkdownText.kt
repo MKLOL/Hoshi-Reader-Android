@@ -4,10 +4,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -183,22 +182,14 @@ private fun RenderBlock(node: Node, color: Color, codeBackground: Color, borderC
         is FencedCodeBlock -> CodeBlock(node.literal, color, codeBackground)
         is IndentedCodeBlock -> CodeBlock(node.literal, color, codeBackground)
 
-        is BlockQuote -> Row(
-            modifier = Modifier
-                .padding(vertical = 3.dp)
-                // The intrinsic height must be measured on the ROW (against its content); putting
-                // it on the empty Box below resolved to 0 and the rule never drew.
-                .height(IntrinsicSize.Min),
+        is BlockQuote -> Column(
+            Modifier.padding(vertical = 3.dp).drawBehind {
+                val width = 3.dp.toPx()
+                val x = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) 0f else size.width - width
+                drawRect(borderColor, androidx.compose.ui.geometry.Offset(x, 0f), androidx.compose.ui.geometry.Size(width, size.height))
+            }.padding(start = 11.dp),
         ) {
-            Box(
-                Modifier
-                    .width(3.dp)
-                    .fillMaxHeight()
-                    .background(borderColor),
-            )
-            Column(Modifier.padding(start = 8.dp)) {
-                RenderBlocks(node, color, codeBackground, borderColor)
-            }
+            RenderBlocks(node, color, codeBackground, borderColor)
         }
 
         is ThematicBreak -> Box(

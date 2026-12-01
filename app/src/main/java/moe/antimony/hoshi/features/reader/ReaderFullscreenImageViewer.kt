@@ -39,6 +39,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,6 +87,7 @@ internal fun ReaderFullscreenImageOverlay(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val panAllowance = with(density) {
         ReaderFullscreenImagePanAllowance(
@@ -122,7 +127,7 @@ internal fun ReaderFullscreenImageOverlay(
             ReaderFullscreenImageButton(
                 icon = Icons.Rounded.ContentCopy,
                 contentDescription = stringResource(R.string.action_copy),
-                onClick = { copyReaderImage(context, image) },
+                onClick = { scope.launch { copyReaderImage(context, image) } },
             )
             ReaderFullscreenImageButton(
                 icon = Icons.Rounded.Download,
@@ -132,7 +137,7 @@ internal fun ReaderFullscreenImageOverlay(
             ReaderFullscreenImageButton(
                 icon = Icons.Rounded.Share,
                 contentDescription = stringResource(R.string.action_share),
-                onClick = { shareReaderImage(context, image) },
+                onClick = { scope.launch { shareReaderImage(context, image) } },
             )
             ReaderFullscreenImageButton(
                 icon = Icons.Rounded.Close,
@@ -221,40 +226,53 @@ private fun ReaderFullscreenSvgImage(
     resourceBridge: ReaderWebResourceBridge,
     modifier: Modifier = Modifier,
 ) {
-    AndroidView(
-        modifier = modifier,
-        factory = { context ->
-            WebView(context).apply {
-                applyHoshiWebViewSecurityDefaults()
-                settings.builtInZoomControls = true
-                settings.displayZoomControls = false
-                settings.setSupportZoom(true)
-                setBackgroundColor(AndroidColor.TRANSPARENT)
-                webViewClient = object : WebViewClient() {
-                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-                        request.url?.toString()?.let(resourceBridge::resourceForUrl)?.toWebResourceResponse()
+    var generation by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    androidx.compose.runtime.key(image, resourceBridge, generation) {
+        AndroidView(
+            modifier = modifier,
+            onRelease = WebView::destroy,
+            factory = { context ->
+                WebView(context).apply {
+                    applyHoshiWebViewSecurityDefaults()
+                    settings.javaScriptEnabled = false
+                    settings.builtInZoomControls = true
+                    settings.displayZoomControls = false
+                    settings.setSupportZoom(true)
+                    setBackgroundColor(AndroidColor.TRANSPARENT)
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                            request.url?.toString()?.let(resourceBridge::imageResourceForUrl)?.toWebResourceResponse()
+                                ?: WebResourceResponse("text/plain", "utf-8", null)
+                        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+                        override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                            generation++
+                            return true
+                        }
+                    }
                 }
-            }
-        },
-        update = { webView ->
-            val escapedSource = image.sourceUrl.htmlAttributeEscaped()
-            val html = """
-                <!doctype html>
-                <html>
-                <head>
-                  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-                  <style>
-                    html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
-                    body { display: flex; align-items: center; justify-content: center; }
-                    img { max-width: 100vw; max-height: 100vh; width: auto; height: auto; object-fit: contain; }
-                  </style>
-                </head>
-                <body><img src="$escapedSource" /></body>
-                </html>
-            """.trimIndent()
-            webView.loadDataWithBaseURL("https://hoshi.local/", html, "text/html", "UTF-8", null)
-        },
-    )
+            },
+            update = { webView ->
+                if (webView.tag == image.sourceUrl) return@AndroidView
+                webView.tag = image.sourceUrl
+                val escapedSource = image.sourceUrl.htmlAttributeEscaped()
+                val html = """
+                    <!doctype html>
+                    <html>
+                    <head>
+                      <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+                      <style>
+                        html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+                        body { display: flex; align-items: center; justify-content: center; }
+                        img { max-width: 100vw; max-height: 100vh; width: auto; height: auto; object-fit: contain; }
+                      </style>
+                    </head>
+                    <body><img src="$escapedSource" /></body>
+                    </html>
+                """.trimIndent()
+                webView.loadDataWithBaseURL("https://hoshi.local/", html, "text/html", "UTF-8", null)
+            },
+        )
+    }
 }
 
 @Composable
@@ -274,9 +292,13 @@ private fun ReaderFullscreenImageButton(
     }
 }
 
-private fun shareReaderImage(context: Context, image: ReaderFullscreenImage) {
-    val file = readerImageShareFile(context, image)
-    file.writeBytes(image.resource.data)
+private suspend fun shareReaderImage(context: Context, image: ReaderFullscreenImage) {
+    val file = try {
+        withContext(Dispatchers.IO) { readerImageShareFile(context, image).also { it.writeBytes(image.resource.data) } }
+    } catch (_: java.io.IOException) {
+        Toast.makeText(context, R.string.reader_image_save_failed, Toast.LENGTH_SHORT).show()
+        return
+    }
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
     val intent = Intent(Intent.ACTION_SEND)
         .setType(image.resource.mediaType)
@@ -290,9 +312,13 @@ private fun shareReaderImage(context: Context, image: ReaderFullscreenImage) {
     }
 }
 
-private fun copyReaderImage(context: Context, image: ReaderFullscreenImage) {
-    val file = readerImageShareFile(context, image)
-    file.writeBytes(image.resource.data)
+private suspend fun copyReaderImage(context: Context, image: ReaderFullscreenImage) {
+    val file = try {
+        withContext(Dispatchers.IO) { readerImageShareFile(context, image).also { it.writeBytes(image.resource.data) } }
+    } catch (_: java.io.IOException) {
+        Toast.makeText(context, R.string.reader_image_save_failed, Toast.LENGTH_SHORT).show()
+        return
+    }
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
     val clipboard = context.getSystemService(ClipboardManager::class.java)
     val clip = ClipData.newUri(

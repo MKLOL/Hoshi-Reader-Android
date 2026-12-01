@@ -237,7 +237,7 @@ class HttpSyncMetadataIndexTest {
                 Instant.parse(it.lastModified).epochSecond - Instant.parse(stamp(0)).epochSecond
             } ?: 0) + 1
             record(key, next)
-            return HttpSyncKvWriteResponse(key, stamp(next), "etag-$next", body.size, contentType)
+            return HttpSyncKvWriteResponse(key, stamp(next), "etag-$next", body.size.toLong(), contentType)
         }
         override suspend fun delete(key: String): Unit = error("metadata-only test")
     }

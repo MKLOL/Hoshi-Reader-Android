@@ -12,8 +12,10 @@ internal object HttpSyncActiveBooks {
 
     suspend fun open(syncId: String?) {
         if (syncId == null) return
-        gate(syncId).withLock {
-            counts.computeIfAbsent(syncId) { AtomicInteger() }.incrementAndGet()
+        moe.antimony.hoshi.storage.BookCollectionAccess.use {
+            gate(syncId).withLock {
+                counts.computeIfAbsent(syncId) { AtomicInteger() }.incrementAndGet()
+            }
         }
     }
 

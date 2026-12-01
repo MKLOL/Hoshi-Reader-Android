@@ -1,5 +1,10 @@
 package moe.antimony.hoshi.features.sasayaki
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CompletableDeferred
 import moe.antimony.hoshi.epub.SasayakiMatch
 
 import android.content.Context
@@ -17,10 +22,6 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.FrameworkMuxer
 import androidx.media3.transformer.Transformer
 import java.io.File
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import java.util.UUID
 
 @OptIn(UnstableApi::class)
@@ -31,7 +32,7 @@ internal class SasayakiCueAudioExporter(
 ) {
     private val appContext = context.applicationContext
 
-    fun export(
+    suspend fun export(
         source: SasayakiPlaybackSource,
         cue: SasayakiMatch,
         range: SasayakiCueAudioRange,
@@ -42,25 +43,22 @@ internal class SasayakiCueAudioExporter(
         val transformerOutput = outputRoot.resolve("${output.name}.tmp.m4a")
         if (output.exists()) output.delete()
         if (transformerOutput.exists()) transformerOutput.delete()
-        val completed = AtomicBoolean(false)
-        val failure = AtomicReference<Throwable?>(null)
-        val transformerRef = AtomicReference<Transformer?>(null)
-        val done = CountDownLatch(1)
+        val done = CompletableDeferred<Boolean>()
+        var transformer: Transformer? = null // accessed only on exportThread
         val exportThread = HandlerThread("HoshiSasayakiCueExport").also { it.start() }
         val handler = Handler(exportThread.looper)
 
         try {
             handler.post {
                 runCatching {
-                    val transformer = Transformer.Builder(appContext)
+                    val next = Transformer.Builder(appContext)
                         .setLooper(exportThread.looper)
                         .setAudioMimeType(MimeTypes.AUDIO_AAC)
                         .setMuxerFactory(FrameworkMuxer.Factory())
                         .addListener(
                             object : Transformer.Listener {
                                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                                    completed.set(true)
-                                    done.countDown()
+                                    done.complete(true)
                                 }
 
                                 override fun onError(
@@ -68,44 +66,37 @@ internal class SasayakiCueAudioExporter(
                                     exportResult: ExportResult,
                                     exportException: ExportException,
                                 ) {
-                                    failure.set(exportException)
-                                    done.countDown()
+                                    done.complete(false)
                                 }
                             },
                         )
                         .build()
-                    transformerRef.set(transformer)
-                    transformer.start(editedMediaItem(source = source, range = range), transformerOutput.absolutePath)
+                    transformer = next
+                    next.start(editedMediaItem(source = source, range = range), transformerOutput.absolutePath)
                 }.onFailure {
-                    failure.set(it)
-                    done.countDown()
+                    done.complete(false)
                 }
             }
 
-            val finished = done.await(timeoutMs, TimeUnit.MILLISECONDS)
-            if (!finished) {
-                handler.post { transformerRef.get()?.cancel() }
-                output.delete()
-                transformerOutput.delete()
-                return@runCatching null
-            }
-            if (!completed.get() || failure.get() != null) {
-                output.delete()
-                transformerOutput.delete()
-                return@runCatching null
-            }
+            if (withTimeoutOrNull(timeoutMs) { done.await() } != true) return@runCatching null
             if (!AacAdtsCueAudioRewriter.rewrite(input = transformerOutput, output = output)) {
                 output.delete()
                 transformerOutput.delete()
                 return@runCatching null
             }
-            transformerOutput.delete()
             output.takeIf { it.isFile && it.length() > 0L }
         } finally {
-            exportThread.quitSafely()
-            transformerOutput.delete()
+            withContext(NonCancellable) {
+                val stopped = CompletableDeferred<Unit>()
+                handler.post {
+                    try { transformer?.cancel() } finally { stopped.complete(Unit) }
+                }
+                stopped.await()
+                exportThread.quitSafely()
+                transformerOutput.delete()
+            }
         }
-    }.getOrNull()
+    }.getOrElse { if (it is CancellationException) throw it else null }
 
     private fun editedMediaItem(
         source: SasayakiPlaybackSource,

@@ -133,7 +133,7 @@ internal class HoshiAppContainer(context: Context) {
     val updateDownloadStore: UpdateDownloadStore = appContext.updateDownloadStore()
     val readerFontManager: ReaderFontManager = ReaderFontManager(appContext.filesDir)
     val localAudioRepository: LocalAudioRepository = LocalAudioRepository(appContext.filesDir)
-    val backupRepository: HoshiBackupRepository = HoshiBackupRepository(appContext.filesDir)
+    val backupRepository: HoshiBackupRepository = HoshiBackupRepository(appContext.filesDir, dictionariesRestored = dictionaryRepository::rebuildLookupQuery)
     val storageCleanupRepository: StorageCleanupRepository = StorageCleanupRepository(appContext.filesDir, appContext.cacheDir)
     val deviceCodeDriveAuthorizer: DeviceCodeDriveAuthorizer = DeviceCodeDriveAuthorizer(appContext)
     val driveAuthorizer: DriveAuthorizer = deviceCodeDriveAuthorizer
