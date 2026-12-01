@@ -9,10 +9,10 @@ import moe.antimony.hoshi.storage.isSidecarTemporaryFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import moe.antimony.hoshi.features.storage.StorageCleanupWork
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.core.shared.HoshiCore
@@ -148,6 +148,7 @@ private const val LEGACY_PAYLOAD_SHA_CACHE_FILENAME: String = ".payload.sha256.c
 private const val PAYLOAD_LOCAL_DIRTY_FILENAME: String = ".payload.content.local_dirty"
 private const val PAYLOAD_REPLACEMENT_TARGET_FILENAME = ".payload.replacement.target"
 private const val PAYLOAD_REPLACEMENT_BACKUP_PREFIX = ".hoshi-sync-backup-"
+private val replacementRecoveryLock = Any()
 
 internal fun payloadZipKey(syncId: String): String = "books/$syncId/payload.zip"
 internal fun payloadManifestKey(syncId: String): String = "books/$syncId/payload.manifest"
@@ -293,7 +294,15 @@ class HttpSyncPayloadCodec(
         require(stagingRoot.isDirectory) { "Downloaded payload staging directory is missing." }
         val parent = bookRoot.parentFile ?: throw HttpSyncException("Book directory has no parent.")
         recoverInterruptedReplacements(parent)
-        val backup = File(parent, "$PAYLOAD_REPLACEMENT_BACKUP_PREFIX${UUID.randomUUID()}")
+        val backup = File(parent.canonicalFile, "$PAYLOAD_REPLACEMENT_BACKUP_PREFIX${UUID.randomUUID()}")
+        // The journal becomes visible at the first rename. Claim its unique path before then so
+        // recovery on another book cannot mistake a live publication for an interrupted one.
+        StorageCleanupWork.hold(backup).use {
+            replacePayloadDirectories(bookRoot, stagingRoot, sha, backup)
+        }
+    }
+
+    private fun replacePayloadDirectories(bookRoot: File, stagingRoot: File, sha: String, backup: File) {
         writeSidecarAtomically(bookRoot.resolve(PAYLOAD_REPLACEMENT_TARGET_FILENAME), bookRoot.name)
         try {
             moveDirectory(bookRoot, backup)
@@ -333,9 +342,9 @@ class HttpSyncPayloadCodec(
     }
 
     /** Repairs a process death at any point in the directory swap before books are listed. */
-    internal fun recoverInterruptedReplacements(booksDirectory: File) {
+    internal fun recoverInterruptedReplacements(booksDirectory: File): Unit = synchronized(replacementRecoveryLock) {
         for (backup in booksDirectory.listFiles().orEmpty().filter {
-            it.isDirectory && it.name.startsWith(PAYLOAD_REPLACEMENT_BACKUP_PREFIX)
+            it.isDirectory && it.name.startsWith(PAYLOAD_REPLACEMENT_BACKUP_PREFIX) && StorageCleanupWork.isIdle(it.canonicalFile)
         }) {
             val targetName = runCatching {
                 backup.resolve(PAYLOAD_REPLACEMENT_TARGET_FILENAME).readText().trim()
@@ -535,8 +544,7 @@ class HttpSyncPayloadCodec(
         val identity = MessageDigest.getInstance("SHA-256")
             .digest("${transport.cacheIdentity}\n${keys.zip}".toByteArray())
             .joinToString("") { "%02x".format(it) }
-        HttpSyncDownloadSpool.lockFor(identity).withLock {
-            val downloadDir = spoolDir.resolve(HttpSyncDownloadSpool.DIRECTORY).resolve(identity).apply { mkdirs() }
+        HttpSyncDownloadSpool.withDownloadDirectory(spoolDir, identity) { downloadDir ->
             // Abandonment counts from the latest attempt, not from when the first byte arrived.
             downloadDir.setLastModified(System.currentTimeMillis())
             val name = "${manifest.sha256.removePrefix("sha256:")}-${manifest.sizeBytes}.zip"

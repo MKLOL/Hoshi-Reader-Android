@@ -3,7 +3,12 @@ package moe.antimony.hoshi.features.ai.offline
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -55,6 +60,28 @@ class PinnedModelFilesTest {
         assertTrue(files.publish(files.partial))
         assertEquals(f.live, f.make().available())
         assertArrayEquals(good, f.live.readBytes())
+    }
+
+    @Test fun corruptLegacyDoesNotBlockFallbackLookupDuringDownloadAndRemovalWaitsForIt() = runBlocking {
+        val f = fixture()
+        f.legacy.writeBytes(corrupt)
+        val files = f.make()
+        val access = PinnedModelAccess()
+        val finish = CompletableDeferred<Unit>()
+        val downloading = async(start = CoroutineStart.UNDISPATCHED) {
+            access.download(files) { partial ->
+                partial.writeBytes(good)
+                finish.await()
+            }
+        }
+        withTimeout(2_000) { assertNull(access.available(files)) }
+        val removal = launch(start = CoroutineStart.UNDISPATCHED) { access.remove { files.remove() } }
+        assertFalse(removal.isCompleted)
+        assertTrue(files.partial.exists())
+        finish.complete(Unit)
+        assertTrue(downloading.await())
+        removal.join()
+        assertNull(access.available(files))
     }
 
     @Test fun legacyPartialCanResumeWithoutOverwritingANewerPartial() = runBlocking {

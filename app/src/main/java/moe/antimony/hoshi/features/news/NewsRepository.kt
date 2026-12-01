@@ -143,12 +143,12 @@ internal class NewsRepository(
             val japanese = source.language.startsWith("ja")
             val body = withContext(ioDispatcher) {
                 val images = mutableMapOf<String, String?>()
-                var remaining = 6 * 1024 * 1024
+                var remaining = MAX_ARTICLE_IMAGES_BYTES
                 NewsArticleXhtml.sanitize(extracted.xhtml, fullWidthDigits = japanese) { url ->
                     ensureActive()
-                    if (url !in images && images.size < 8 && remaining > 0) {
+                    if (url !in images && images.size < MAX_ARTICLE_IMAGES && remaining > 0) {
                         val bytes = try {
-                            http.getBytesBlocking(url, minOf(remaining, 2 * 1024 * 1024))
+                            http.getBytesBlocking(url, minOf(remaining, MAX_ARTICLE_IMAGE_BYTES))
                         } catch (_: java.io.IOException) {
                             null
                         }

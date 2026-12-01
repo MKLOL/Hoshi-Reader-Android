@@ -34,7 +34,7 @@ import moe.antimony.hoshi.epub.bookContentType
 import moe.antimony.hoshi.features.sync.http.HttpSyncRevisionStore
 import moe.antimony.hoshi.features.sync.http.HttpSyncShelfPlacementRecord
 import moe.antimony.hoshi.features.sync.http.resolveSyncImportedCoverPath
-import moe.antimony.hoshi.features.sync.http.createSyncImportStagingDirectory
+import moe.antimony.hoshi.features.sync.http.withSyncImportStagingDirectory
 import moe.antimony.hoshi.features.sync.http.publishSyncImportDirectory
 import moe.antimony.hoshi.features.sync.http.HttpSyncShelfStateStore
 import moe.antimony.hoshi.features.sync.http.SyncComparison
@@ -570,11 +570,10 @@ class V3Executor(
         onProgress: suspend (V3Progress) -> Unit = {},
         /** Set for a tapped cloud manga, whose cover shows the download's progress. */
         cloudDownload: HttpSyncCloudBooks? = null,
-    ): File? {
+    ): File? = withSyncImportStagingDirectory(bookRepository.booksDirectory) { stagingRoot ->
         cloudDownload?.reportProgress(syncId, null)
-        val stagingRoot = createSyncImportStagingDirectory(bookRepository.booksDirectory)
         var publishedRoot: File? = null
-        return try {
+        try {
             val manifest = withHttpSyncTransferProgress(
                 onProgress = onProgress,
                 makeProgress = { transfer ->
@@ -632,7 +631,7 @@ class V3Executor(
             )
             targetRoot
         } catch (e: Exception) {
-            (publishedRoot ?: stagingRoot).deleteRecursively()
+            publishedRoot?.deleteRecursively()
             throw e
         }
     }
@@ -679,8 +678,7 @@ class V3Executor(
                 payloadCodec, bookRepository, action.root, remoteSha,
             )
         ) return false
-        val stagingRoot = createSyncImportStagingDirectory(bookRepository.booksDirectory)
-        try {
+        return withSyncImportStagingDirectory(bookRepository.booksDirectory) { stagingRoot ->
             val manifest = withHttpSyncTransferProgress(
                 onProgress = onProgress,
                 makeProgress = { transfer ->
@@ -712,9 +710,9 @@ class V3Executor(
                 // Staging is discarded below; the real book root holds this exact archive, so
                 // remember it there or the next foreign hash costs this download again.
                 payloadCodec.rememberZipSha(action.root, manifest.sha256)
-                return false
+                return@withSyncImportStagingDirectory false
             }
-            return bookLocks.withBookLock(action.root) {
+            bookLocks.withBookLock(action.root) {
                 // Re-check after download and under the shared import/sync lock. A local import
                 // that won this race marks the generation dirty before releasing this lock.
                 if (payloadCodec.hasPayloadContentDirty(action.root)) return@withBookLock false
@@ -727,8 +725,6 @@ class V3Executor(
                     parsedEpub?.let { bookRepository.saveBookInfo(action.root, it.bookInfo) }
                 }
             }
-        } finally {
-            if (stagingRoot.exists()) stagingRoot.deleteRecursively()
         }
     }
 

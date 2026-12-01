@@ -46,6 +46,7 @@ class SasayakiAudioRestoreController(
             onCompletion = callbacks.onCompletion,
             onSeekComplete = callbacks.onSeekComplete,
             onError = callbacks.onError,
+            onExternalPause = callbacks.onPause,
         )
         try {
             releaseExistingMediaSession()

@@ -1,10 +1,22 @@
 package moe.antimony.hoshi.features.anki
 
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AnkiHandlebarOptionsTest {
+    @Test
+    fun loadsDictionaryNamesOffTheCallingThread() = runBlocking {
+        val caller = Thread.currentThread()
+        val options = AnkiHandlebarOptions.load {
+            assertNotSame(caller, Thread.currentThread())
+            listOf("JMdict")
+        }
+        assertEquals("{single-glossary-JMdict}", options.last())
+    }
+
     @Test
     fun includesTermDictionarySpecificGlossaryHandlebarsAfterCoreOptions() {
         val options = AnkiHandlebarOptions.forTermDictionaries(

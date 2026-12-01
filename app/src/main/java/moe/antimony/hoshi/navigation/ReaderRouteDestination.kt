@@ -269,6 +269,7 @@ internal fun ReaderRouteDestination(
             ReaderWebView(
                 book = state.book,
                 bookRoot = state.bookRoot,
+                savedNewsUrl = state.savedNewsUrl,
                 initialChapterIndex = state.bookmark?.chapterIndex ?: 0,
                 initialProgress = state.bookmark?.progress ?: 0.0,
                 readerSettings = readerSettings,

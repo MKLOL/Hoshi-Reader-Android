@@ -371,6 +371,7 @@ internal class HoshiAppContainer(context: Context) {
     fun readerRouteStateHolder(): ReaderRouteStateHolder =
         ReaderRouteStateHolder(
             repository = bookRepository,
+            newsFeed = newsFeedStore,
             onBookmarkPersisted = { root, title, syncId ->
                 httpSyncBookmarkScheduler.onBookmarkChanged(root, title, syncId)
             },

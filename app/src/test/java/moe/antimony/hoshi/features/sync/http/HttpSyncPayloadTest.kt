@@ -17,6 +17,9 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.file.Path
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.security.MessageDigest
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
@@ -87,6 +90,38 @@ class HttpSyncPayloadTest {
         assertEquals("device audio", root.resolve("Sasayaki/audio.m4b").readText())
         assertEquals(sha, codec.cachedPayloadSha(root))
         assertFalse(parent.listFiles().orEmpty().any { it.name.startsWith(".hoshi-sync-backup-") })
+    }
+
+    @Test
+    fun anotherBooksReplacementCannotRecoverTheFirstBooksLiveRollbackDirectory() {
+        val library = tempFolder.newFolder("parallel-library")
+        val first = library.resolve("first").apply { mkdir() }
+        val second = library.resolve("second").apply { mkdir() }
+        first.resolve("bookmark.json").writeText("first position")
+        second.resolve("bookmark.json").writeText("second position")
+        val secondStaging = tempFolder.newFolder("second-staged").apply { resolve("page.txt").writeText("second update") }
+        val executor = Executors.newSingleThreadExecutor()
+        val sha = "sha256:" + "c".repeat(64)
+        // The source path for the second rename is requested after the original has moved aside.
+        val firstStaging = object : File(tempFolder.newFolder("first-staged").path) {
+            override fun toPath(): Path {
+                assertFalse(first.exists())
+                executor.submit {
+                    HttpSyncPayloadCodec().installReplacement(second, secondStaging, sha)
+                }.get(5, TimeUnit.SECONDS)
+                return super.toPath()
+            }
+        }
+        firstStaging.resolve("page.txt").writeText("first update")
+        try {
+            codec.installReplacement(first, firstStaging, sha)
+        } finally {
+            executor.shutdownNow()
+        }
+        assertEquals("first update", first.resolve("page.txt").readText())
+        assertEquals("first position", first.resolve("bookmark.json").readText())
+        assertEquals("second update", second.resolve("page.txt").readText())
+        assertEquals("second position", second.resolve("bookmark.json").readText())
     }
 
     @Test

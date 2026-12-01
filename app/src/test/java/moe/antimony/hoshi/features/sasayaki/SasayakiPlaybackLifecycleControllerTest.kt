@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.sasayaki
 
+import androidx.media3.common.Player
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -7,6 +8,33 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SasayakiPlaybackLifecycleControllerTest {
+    @Test
+    fun headphoneDisconnectAndFocusLossStopTheTickerAndAllowOneTapResume() {
+        for (reason in listOf(Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY,
+            Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)) {
+            val harness = lifecycleHarness()
+            harness.controller.attachEngine(harness.engine)
+            val commands = SasayakiPlaybackCommandCoordinator(
+                harness.playbackState, harness.controller, SasayakiCueNavigationController(null),
+            )
+            val start = { commands.start(1f, {}, {}) }
+            val pause = { commands.pause(true, {}, {}) }
+            start()
+            harness.events.clear()
+            val listener = SasayakiExternalPauseListener(pause)
+            listener.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            assertTrue(harness.playbackState.isPlaying)
+            assertTrue(harness.events.isEmpty())
+
+            listener.onPlayWhenReadyChanged(false, reason)
+            assertFalse(harness.playbackState.isPlaying)
+            assertEquals(listOf("engine-pause", "scheduler-stop"), harness.events)
+            commands.toggle(harness.playbackState.isPlaying, start, pause)
+            assertTrue(harness.playbackState.isPlaying)
+            assertEquals("scheduler-post", harness.events.last())
+        }
+    }
+
     @Test
     fun startAttachesEngineMarksPlaybackAndStartsTickingInOrder() {
         val harness = lifecycleHarness()

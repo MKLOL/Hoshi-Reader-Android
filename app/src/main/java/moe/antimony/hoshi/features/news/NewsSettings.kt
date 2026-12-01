@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.news
 
 import android.content.Context
+import moe.antimony.hoshi.network.HttpEndpoints
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
@@ -35,6 +36,8 @@ data class NewsSettings(
     }
 }
 
+internal fun isPublicFeedUrl(url: String): Boolean = HttpEndpoints.publicHttps(url.trim())
+
 private val Context.newsSettingsDataStore by preferencesDataStore(name = "news-settings")
 
 fun Context.newsSettingsRepository(): NewsSettingsRepository = NewsSettingsRepository(newsSettingsDataStore)
@@ -66,7 +69,8 @@ class NewsSettingsRepository(
         }
     }
 
-    suspend fun addCustomRss(name: String, url: String): NewsSource {
+    suspend fun addCustomRss(name: String, url: String): NewsSource? {
+        if (!isPublicFeedUrl(url)) return null
         val source = NewsSourceCatalog.customRss(name, url)
         dataStore.edit { preferences ->
             val existing = preferences.toSettings().customSources.filterNot { it.id == source.id }

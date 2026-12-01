@@ -1650,10 +1650,9 @@ class HttpSyncReconciler(
         keys: HttpSyncPayloadKeys = HttpSyncPayloadKeys.legacy(syncId),
         expectedFormat: HttpSyncContentType? = null,
         onProgress: suspend (HttpSyncProgress) -> Unit = {},
-    ): File? {
-        val stagingRoot = createSyncImportStagingDirectory(bookRepository.booksDirectory)
+    ): File? = withSyncImportStagingDirectory(bookRepository.booksDirectory) { stagingRoot ->
         var publishedRoot: File? = null
-        return try {
+        try {
             val manifest = withHttpSyncTransferProgress(
                 onProgress = onProgress,
                 makeProgress = { transfer ->
@@ -1700,7 +1699,7 @@ class HttpSyncReconciler(
         } catch (e: Exception) {
             // Download, type detection, parse/cover generation, and metadata registration form one
             // transaction. A malformed remote EPUB must not leave a ghost shelf directory.
-            (publishedRoot ?: stagingRoot).deleteRecursively()
+            publishedRoot?.deleteRecursively()
             throw e
         }
     }
@@ -1743,8 +1742,7 @@ class HttpSyncReconciler(
             migrateLegacyGeneratedCoverAndRepoint(payloadCodec, bookRepository, bookRoot, remoteSha)
         ) return false
 
-        val stagingRoot = createSyncImportStagingDirectory(bookRepository.booksDirectory)
-        try {
+        return withSyncImportStagingDirectory(bookRepository.booksDirectory) { stagingRoot ->
             val manifest = withHttpSyncTransferProgress(
                 onProgress = onProgress,
                 makeProgress = { transfer ->
@@ -1774,9 +1772,9 @@ class HttpSyncReconciler(
                 // Staging is discarded below; the real book root holds this exact archive, so
                 // remember it there or the next foreign hash costs this download again.
                 payloadCodec.rememberZipSha(bookRoot, manifest.sha256)
-                return false
+                return@withSyncImportStagingDirectory false
             }
-            return bookLocks.withBookLock(bookRoot) {
+            bookLocks.withBookLock(bookRoot) {
                 // A local same-title import may have completed while this payload downloaded.
                 // Its dirty generation is authoritative and must not be overwritten.
                 if (payloadCodec.hasPayloadContentDirty(bookRoot)) return@withBookLock false
@@ -1789,8 +1787,6 @@ class HttpSyncReconciler(
                     parsedEpub?.let { bookRepository.saveBookInfo(bookRoot, it.bookInfo) }
                 }
             }
-        } finally {
-            if (stagingRoot.exists()) stagingRoot.deleteRecursively()
         }
     }
 }

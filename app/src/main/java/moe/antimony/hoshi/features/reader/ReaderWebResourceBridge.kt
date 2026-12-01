@@ -4,6 +4,8 @@ import android.webkit.WebResourceResponse
 import java.io.File
 import java.net.URI
 import moe.antimony.hoshi.epub.EpubBook
+import moe.antimony.hoshi.features.news.LegacyNewsIllustrations
+import moe.antimony.hoshi.features.news.NewsArticleEpubWriter
 
 internal data class ReaderWebResource(
     val mediaType: String,
@@ -28,6 +30,7 @@ internal const val BOOK_CONTENT_POLICY = "default-src 'none'; script-src 'none';
 internal class ReaderWebResourceBridge(
     private val book: EpubBook,
     private val fontFileForRequest: (String) -> File?,
+    private val illustrations: LegacyNewsIllustrations? = null,
 ) {
     constructor(
         book: EpubBook,
@@ -41,13 +44,14 @@ internal class ReaderWebResourceBridge(
         return when {
             path.startsWith("/fonts/") -> fontResource(path.removePrefix("/fonts/"))
             path.startsWith("/epub/") -> epubResource(uri.rawPath.orEmpty().removePrefix("/epub/"))
-            else -> null
+            else -> illustrations?.load(path)?.asReaderResource()
         }
     }
 
     fun imageResourceForUrl(url: String): ReaderWebResource? {
         val uri = runCatching { URI(url) }.getOrNull() ?: return null
         if (uri.host != "hoshi.local") return null
+        illustrations?.cached(uri.path.orEmpty())?.let { return it.asReaderResource() }
         val path = uri.rawPath.orEmpty().removePrefix("/epub/")
         if (path.isBlank() || path == uri.rawPath.orEmpty()) return null
         val mediaType = book.mediaType(path).substringBefore(';').trim()
@@ -75,7 +79,9 @@ internal class ReaderWebResourceBridge(
         val rawData = book.readResource(path) ?: return null
         val normalizedMediaType = mediaType.substringBefore(';').trim()
         val data = if (normalizedMediaType.isReaderHtmlMediaType()) {
-            readerHtmlWithEarlyViewport(rawData.toString(Charsets.UTF_8)).toByteArray(Charsets.UTF_8)
+            val html = rawData.toString(Charsets.UTF_8)
+            val localized = if (path == NewsArticleEpubWriter.ARTICLE_HREF) illustrations?.localizeChapter(html) else null
+            readerHtmlWithEarlyViewport(localized ?: html).toByteArray(Charsets.UTF_8)
         } else {
             sanitizeReaderResource(mediaType, rawData)
         }
@@ -100,3 +106,5 @@ private fun String.isReaderHtmlMediaType(): Boolean =
     equals("application/xhtml+xml", ignoreCase = true) ||
         equals("text/html", ignoreCase = true) ||
         endsWith("+html", ignoreCase = true)
+
+private fun LegacyNewsIllustrations.Image.asReaderResource() = ReaderWebResource(mediaType, null, bytes, bookResource = true)

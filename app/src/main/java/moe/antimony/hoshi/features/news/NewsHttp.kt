@@ -7,7 +7,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal data class NewsPage(val url: String, val html: String)
+internal data class NewsPage(val url: String, val bytes: ByteArray, val charset: String? = null)
 
 /** Bounded public HTTPS downloads for feeds and illustrations. */
 class NewsHttp(
@@ -34,9 +34,13 @@ class NewsHttp(
             if (type != null && type.type != "text" && type.subtype != "xhtml+xml") {
                 throw IOException("News URL did not return a document")
             }
-            NewsPage(response.request.url.toString(), body.byteStream().use {
-                it.readLimited(4 * 1024 * 1024).toString(type?.charset() ?: Charsets.UTF_8)
-            })
+            // Preserve the original bytes so Chromium can honor the BOM or HTML meta charset
+            // when the response does not declare an encoding.
+            NewsPage(
+                url = response.request.url.toString(),
+                bytes = body.byteStream().use { it.readLimited(4 * 1024 * 1024) },
+                charset = type?.charset()?.name(),
+            )
         }
     }
 

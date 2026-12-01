@@ -35,6 +35,7 @@ import moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookRecord
 import moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookStateStore
 import moe.antimony.hoshi.features.sync.http.deriveSyncId
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
+import moe.antimony.hoshi.importing.importDisplayName
 import moe.antimony.hoshi.mokuro.MokuroBook
 import moe.antimony.hoshi.mokuro.MokuroBookParser
 import moe.antimony.hoshi.mokuro.MokuroImportException
@@ -120,7 +121,8 @@ internal class AndroidBookshelfRepository(
         val root = bookRepository.importBook(contentResolver, uri)
         when (bookContentType(root)) {
             ContentType.Epub -> {
-                val parsedBook = bookParser.parse(root)
+                val fallbackTitle = contentResolver.importDisplayName(uri).substringBeforeLast('.')
+                val parsedBook = bookParser.parse(root, fallbackTitle = fallbackTitle)
                 saveMetadata(root, parsedBook, bookRepository.loadMetadata(root))
                 saveBookInfo(root, parsedBook)
             }

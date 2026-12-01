@@ -51,6 +51,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.dictionary.DictionaryType
@@ -81,11 +83,11 @@ fun AnkiView(
         initialValue = AnkiHandlebarOptions.forTermDictionaries(emptyList()),
         key1 = appContainer.dictionaryRepository,
     ) {
-        value = AnkiHandlebarOptions.forTermDictionaries(
+        value = AnkiHandlebarOptions.load {
             appContainer.dictionaryRepository
                 .loadDictionaries(DictionaryType.Term)
-                .map { it.index.title },
-        )
+                .map { it.index.title }
+        }
     }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -529,6 +531,10 @@ internal object AnkiHandlebarOptions {
         "{book-cover}",
         "{sasayaki-audio}",
     )
+
+    suspend fun load(dictionaryNames: () -> List<String>): List<String> = withContext(Dispatchers.IO) {
+        forTermDictionaries(dictionaryNames())
+    }
 
     fun forTermDictionaries(dictionaryNames: List<String>): List<String> =
         CoreOptions + dictionaryNames

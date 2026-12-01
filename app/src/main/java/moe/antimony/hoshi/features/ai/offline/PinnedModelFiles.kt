@@ -5,7 +5,33 @@ import java.io.IOException
 import java.security.MessageDigest
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import moe.antimony.hoshi.storage.writeSidecarAtomically
+
+/** A transfer owns its partial file. Readers only need to serialize inspection and publication. */
+internal class PinnedModelAccess {
+    private val transfer = Mutex()
+    private val installed = Mutex()
+
+    suspend fun available(files: PinnedModelFiles): File? = installed.withLock { files.available() }
+
+    suspend fun download(files: PinnedModelFiles, fetch: suspend (File) -> Unit): Boolean =
+        transfer.withLock transaction@{
+            installed.withLock {
+                if (files.available() != null) return@transaction true
+                files.prepareForDownload()
+            }
+            fetch(files.partial)
+            installed.withLock {
+                val valid = files.publish(files.partial)
+                if (!valid) files.partial.delete()
+                valid
+            }
+        }
+
+    suspend fun remove(action: suspend () -> Unit) = transfer.withLock { installed.withLock { action() } }
+}
 
 /** Called under the catalog model's file lock, including at startup and before native loading. */
 internal class PinnedModelFiles(
@@ -17,8 +43,6 @@ internal class PinnedModelFiles(
     private val digest: suspend (File) -> String = ::modelDigest,
 ) {
     val partial = File(live.path + ".part")
-
-    fun hasInstalledCandidate(): Boolean = live.isFile || legacy.isFile
 
     suspend fun available(): File? {
         if (verified(live, "live")) {

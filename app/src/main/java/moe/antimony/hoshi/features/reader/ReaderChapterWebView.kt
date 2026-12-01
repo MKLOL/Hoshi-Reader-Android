@@ -93,6 +93,9 @@ internal fun ChapterWebView(
     systemDark: Boolean,
     modifier: Modifier = Modifier,
     onRendererLost: () -> Unit = {},
+    readerRootHighlight: ReaderLookupPopupRootHighlightPayload? = null,
+    readerIframeUrl: String? = null,
+    resourceBridge: ReaderWebResourceBridge = remember(book, fontManager) { ReaderWebResourceBridge(book, fontManager) },
 ) {
     val currentOnTextSelected = rememberUpdatedState(onTextSelected)
     val currentOnSaveBookmark = rememberUpdatedState(onSaveBookmark)
@@ -118,7 +121,7 @@ internal fun ChapterWebView(
     var continuousScrollSaveRequestId by remember { mutableStateOf(0L) }
     val chapter = book.chapters[chapterPosition.index]
     var readerWebView by remember { mutableStateOf<WebView?>(null) }
-    var readerPageReadyKey by remember { mutableStateOf<String?>(null) }
+    var readyChapter by remember { mutableStateOf<ReadyReaderChapter?>(null) }
     val fontFaceUrl = remember(readerSettings.selectedFont) {
         fontManager.webViewFontUrl(readerSettings.selectedFont)
     }
@@ -188,6 +191,15 @@ internal fun ChapterWebView(
             restoreToken = loadKey,
         )
     }
+    fun installChapter(view: WebView) {
+        if (view !== readerWebView || view.tag != loadKey) return
+        view.evaluateJavascript(readerSetupScript) {
+            if (view === readerWebView && view.tag == loadKey) readyChapter = ReadyReaderChapter(view, loadKey)
+        }
+    }
+    readyChapter?.takeIf { readerIframePopupSupported && it.webView === readerWebView && it.loadKey == loadKey }?.let {
+        ReaderLookupPopupIframeSync(it, readerPopupFrames, readerRootHighlight, readerIframeUrl)
+    }
     val currentOnFragmentRestored = rememberUpdatedState<(WebView, String) -> Boolean> { restoredWebView, restoreToken ->
         if (restoreToken != loadKey) return@rememberUpdatedState false
         if (chapterFragment != null) {
@@ -210,14 +222,14 @@ internal fun ChapterWebView(
     LaunchedEffect(
         readerWebView,
         loadKey,
-        readerPageReadyKey,
+        readyChapter,
         chapterSentenceAnchorsJson,
         isWebViewRestoring,
     ) {
         val webView = readerWebView ?: return@LaunchedEffect
         if (isWebViewRestoring) return@LaunchedEffect
         if (webView.tag != loadKey) return@LaunchedEffect
-        if (readerPageReadyKey != loadKey) return@LaunchedEffect
+        if (readyChapter?.loadKey != loadKey) return@LaunchedEffect
         // Anchors that arrive after the chapter was laid out add buttons to its lines; the
         // refresh places the sentence page breaks again only when the buttons changed, and
         // returns to the character shown before the buttons moved the text.
@@ -232,7 +244,7 @@ internal fun ChapterWebView(
     // actually changes. It used to be re-evaluated from the AndroidView update block, which
     // continuous scrolling re-runs on every reported position — up to 20 times a second during a
     // drag — for a script that had nothing new to say.
-    LaunchedEffect(readerWebView, readerAppearanceScript, readerPageReadyKey) {
+    LaunchedEffect(readerWebView, readerAppearanceScript, readyChapter) {
         val webView = readerWebView ?: return@LaunchedEffect
         webView.evaluateJavascript(readerAppearanceScript, null)
     }
@@ -369,7 +381,7 @@ internal fun ChapterWebView(
         if (readerWebView === view) {
             view.cancelPendingProgressSave()
             readerWebView = null
-            readerPageReadyKey = null
+            readyChapter = null
             onRendererLost()
             rendererGeneration++
         }
@@ -425,15 +437,12 @@ internal fun ChapterWebView(
                     }
                     webViewClient = EpubWebViewClient(
                         book = book,
-                        fontManager = fontManager,
+                        resourceBridge = resourceBridge,
                         onInternalLink = onInternalLink,
                         popupResourceHandler = { currentReaderPopupResourceHandler.value },
                         onRendererLost = rendererLost,
-                    ) { view ->
-                        view.evaluateJavascript(readerSetupScript) {
-                            readerPageReadyKey = loadKey
-                        }
-                    }
+                        onReaderPageFinished = ::installChapter,
+                    )
                     readerWebView = this
                     onWebViewReady(this)
                 }
@@ -456,15 +465,12 @@ internal fun ChapterWebView(
                     currentOnRestoreStarted.value()
                     webView.webViewClient = EpubWebViewClient(
                         book = book,
-                        fontManager = fontManager,
+                        resourceBridge = resourceBridge,
                         onInternalLink = onInternalLink,
                         popupResourceHandler = { currentReaderPopupResourceHandler.value },
                         onRendererLost = rendererLost,
-                    ) { view ->
-                        view.evaluateJavascript(readerSetupScript) {
-                            readerPageReadyKey = loadKey
-                        }
-                    }
+                        onReaderPageFinished = ::installChapter,
+                    )
                     webView.loadUrl(baseUrl)
                 }
             },
@@ -749,13 +755,12 @@ private class ReaderHighlightActionModeCallback(
 
 private class EpubWebViewClient(
     private val book: EpubBook,
-    private val fontManager: ReaderFontManager,
+    private val resourceBridge: ReaderWebResourceBridge,
     private val onInternalLink: (ReaderInternalLinkTarget) -> Unit,
     private val popupResourceHandler: () -> ReaderLookupPopupResourceHandler?,
     private val onRendererLost: (WebView) -> Unit,
     private val onReaderPageFinished: (WebView) -> Unit,
 ) : WebViewClient() {
-    private val resourceBridge = ReaderWebResourceBridge(book, fontManager)
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         return book.handleReaderLinkNavigation(

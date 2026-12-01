@@ -29,6 +29,16 @@ interface SasayakiPlaybackEngine {
     fun release()
 }
 
+/** Media3 has already paused its player. Update the reader controls and stop their ticker as well. */
+internal class SasayakiExternalPauseListener(private val onPause: () -> Unit) : Player.Listener {
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        if (!playWhenReady && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ||
+                reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)) {
+            onPause()
+        }
+    }
+}
+
 class Media3SasayakiPlaybackEngine private constructor(
     private val player: ExoPlayer,
     private val onSeekComplete: () -> Unit,
@@ -96,6 +106,7 @@ class Media3SasayakiPlaybackEngine private constructor(
             onCompletion: () -> Unit,
             onSeekComplete: () -> Unit,
             onError: (PlaybackException) -> Unit,
+            onExternalPause: () -> Unit,
         ): Media3SasayakiPlaybackEngine {
             val player = ExoPlayer.Builder(context.applicationContext).setHandleAudioBecomingNoisy(true).build()
             val engine = Media3SasayakiPlaybackEngine(player, onSeekComplete)
@@ -104,6 +115,7 @@ class Media3SasayakiPlaybackEngine private constructor(
                 player.apply {
                     setAudioAttributes(audioAttributes(), true)
                     setMediaItem(mediaItem(source))
+                    addListener(SasayakiExternalPauseListener(onExternalPause))
                     addListener(
                         object : Player.Listener {
                             override fun onPlaybackStateChanged(playbackState: Int) {

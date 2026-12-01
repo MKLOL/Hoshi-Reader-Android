@@ -763,7 +763,7 @@
     <string name="news_saved_to_shelf_format">Saved “%1$s” to the News shelf.</string>
     <string name="news_add_rss">Add RSS feed</string>
     <string name="news_rss_name">Name</string>
-    <string name="news_rss_url">Feed URL</string>
+    <string name="news_rss_url">Public HTTPS feed URL</string>
     <string name="news_builtin_sources">Built-in sources</string>
     <string name="news_custom_sources">Your feeds</string>
     <string name="news_pretranslate_title">Pre-translate article</string>

@@ -426,7 +426,7 @@ private fun NewsSourcesDialog(
                 OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text(stringResource(R.string.news_rss_url)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 TextButton(
                     onClick = { onAddRss(name, url); name = ""; url = "" },
-                    enabled = url.trim().startsWith("http", ignoreCase = true),
+                    enabled = isPublicFeedUrl(url),
                 ) { Text(stringResource(R.string.news_add_rss)) }
             }
         },

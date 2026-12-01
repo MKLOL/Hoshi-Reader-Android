@@ -404,7 +404,7 @@ internal class BookshelfViewModel(
     }
 
     fun rebuildLookupQuery() {
-        workScope.launch {
+        workScope.launch(ioDispatcher) {
             runCatching { repository.rebuildLookupQuery() }
         }
     }

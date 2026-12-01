@@ -7,6 +7,7 @@ import moe.antimony.hoshi.epub.EpubBookParser
 import moe.antimony.hoshi.epub.GENERATED_COVER_FILENAME
 import moe.antimony.hoshi.epub.bookContentType
 import moe.antimony.hoshi.mokuro.MokuroBookParser
+import moe.antimony.hoshi.features.storage.StorageCleanupWork
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -90,11 +91,19 @@ internal fun validateSyncImportedBook(
     null
 }
 
-internal fun createSyncImportStagingDirectory(booksDirectory: File): File {
+/** Own the staging path from before creation until validation and publication finish. */
+internal inline fun <T> withSyncImportStagingDirectory(booksDirectory: File, block: (File) -> T): T {
     Files.createDirectories(booksDirectory.toPath())
-    val stagingParent = booksDirectory.parentFile ?: booksDirectory
-    Files.createDirectories(stagingParent.toPath())
-    return Files.createTempDirectory(stagingParent.toPath(), HttpSyncDownloadSpool.IMPORT_STAGING_PREFIX).toFile()
+    val parent = booksDirectory.parentFile ?: booksDirectory
+    val staging = parent.resolve(HttpSyncDownloadSpool.IMPORT_STAGING_PREFIX + UUID.randomUUID())
+    StorageCleanupWork.hold(staging).use {
+        Files.createDirectory(staging.toPath())
+        try {
+            return block(staging)
+        } finally {
+            staging.deleteRecursively()
+        }
+    }
 }
 
 /** Atomically publishes a validated staging directory to a new, collision-free book folder. */

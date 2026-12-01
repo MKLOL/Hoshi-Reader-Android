@@ -9,12 +9,12 @@ Semantic Versioning.
 
 ### Fixed
 - Manga text-size preview keeps the current zoom and pan when changing a preset or switching between Original and Adjusted.
-- Importing an EPUB with the same title as a manga preserves both books. Restoring a library waits for active transfers, and storage cleanup preserves files in use.
-- Manga and EPUB readers reopen the current page after Android restarts the web renderer. EPUB chapters, news articles and AI history have tighter limits on scripts and network access.
-- Translation settings keep each provider’s API key when switching models or leaving the screen. Quoted Markdown tables render in replies. Interrupted offline model downloads can resume and are checked before use.
+- Importing an EPUB preserves other books whose titles map to the same folder name. Reimporting the matching EPUB keeps its bookmark. Library restore, concurrent book updates and storage cleanup preserve books and transfers in progress.
+- Manga and EPUB readers reopen the current page after Android restarts the web renderer. An open EPUB dictionary card and its word highlight return after a chapter reload. EPUB chapters, news articles and AI history have tighter limits on scripts and network access. Japanese articles retain their declared text encoding, and news articles saved on this device can cache their illustrations for offline reading.
+- Translation settings keep each provider’s API key when switching models or leaving the screen. Quoted Markdown tables render in replies. Offline model downloads can be canceled or resumed. Translation can use another installed model while a damaged download is replaced.
 - Android cloud backup stores portable settings, including Anki templates. Full library backups remain available in Settings, and device-to-device transfers can carry downloaded books and dictionaries.
 - Updates verify the downloaded app and its signing identity before offering installation. Sharing diagnostics uses a text attachment and removes credentials from reports.
-- Audiobook playback, subtitle timing, podcast downloads, dictionary audio and Anki duplicate checks in nested decks are more reliable. Reading statistics handle incomplete history and extreme chart values.
+- Unplugging headphones pauses audiobook playback and updates the player controls. Anki settings and the bookshelf stay responsive during dictionary imports. Subtitle timing, podcast downloads, dictionary audio and Anki duplicate checks in nested decks are more reliable. Reading statistics handle incomplete history and extreme chart values.
 - Sharing a book or article into Hoshi no longer repeats the action after a rotation. System text lookups stay open during settings sync, and the language picker reflects the current selection.
 
 ## [v1.1.5] - 2026-11-17

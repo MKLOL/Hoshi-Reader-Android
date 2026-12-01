@@ -3,6 +3,9 @@ package moe.antimony.hoshi.features.bookshelf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertNotSame
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.BookMetadata
@@ -24,6 +27,19 @@ import java.io.File
 import java.nio.file.Files
 
 class BookshelfViewModelTest {
+    @Test
+    fun rebuildingTheDictionaryFromTheShelfRunsOffTheUiThread() = runBlocking {
+        val caller = Thread.currentThread()
+        val worker = CompletableDeferred<Thread>()
+        val repository = object : BookshelfRepository by FakeBookshelfRepository() {
+            override suspend fun rebuildLookupQuery() {
+                worker.complete(Thread.currentThread())
+            }
+        }
+        BookshelfViewModel(repository, this).rebuildLookupQuery()
+        assertNotSame(caller, withTimeout(5_000) { worker.await() })
+    }
+
     @Test
     fun refreshedTranslationAvailabilityReplacesBadgesInUiState() {
         val repository = FakeBookshelfRepository(entries = listOf(bookEntry("book-a"), bookEntry("book-b")))

@@ -111,10 +111,14 @@ class ReaderPopupCardsWebViewTest {
                         onReaderInteraction = {}, onImageTapped = {}, onHighlightCreated = { _, _, _ -> },
                         onSentenceTranslation = {}, readerPopupBridgeHolder = remember { ReaderLookupPopupBridgeCallbackHolder() },
                         readerPopupResourceHandler = resources, readerIframePopupSupported = true,
-                        readerPopupFrames = frames, fontManager = fontManager, systemDark = false,
+                        readerPopupFrames = frames,
+                        readerRootHighlight = ReaderLookupPopupRootHighlightPayload.fromReaderRects(
+                            popup.id, listOf(word), darkMode = false, eInkMode = boox, verticalWriting = vertical,
+                        ),
+                        readerIframeUrl = frames.single().iframeUrl,
+                        fontManager = fontManager, systemDark = false,
                         modifier = Modifier.fillMaxSize(),
                     )
-                    ReaderLookupPopupIframeSync(webView, frames, null)
                 }
             }
         }
@@ -123,8 +127,13 @@ class ReaderPopupCardsWebViewTest {
         val textMultiplier = if (boox) 1.6 else 1.0
         awaitCard({ webView }, expectedWidth(320 * frameMultiplier), 250 * frameMultiplier * uiScale.get(), textMultiplier * uiScale.get(), 26.0)
         assertEquals("\"Sample\"", evaluate(webView!!, "document.title"))
-        val originalWebView = webView
-        evaluate(webView!!, "window.chapterSentinel = 91; 91")
+        val originalWebView = requireNotNull(webView)
+        assertEquals("91", evaluate(originalWebView, "window.chapterSentinel = 91; 91"))
+        // No Compose payload changes here. A new JS document still needs the complete current stack.
+        compose.runOnIdle { originalWebView.reload() }
+        compose.waitUntil(10_000) { evaluate(originalWebView, "typeof window.chapterSentinel") == "\"undefined\"" }
+        awaitCard({ webView }, expectedWidth(320 * frameMultiplier), 250 * frameMultiplier * uiScale.get(), textMultiplier * uiScale.get(), 26.0)
+        assertEquals("91", evaluate(originalWebView, "window.chapterSentinel = 91; 91"))
         compose.runOnIdle { settings = settings.copy(dictionaryCard = PopupCardStyle(380.0, 300.0, 1.3, 1.45)) }
         awaitCard({ webView }, expectedWidth(380.0), 300 * uiScale.get(), 1.3 * uiScale.get(), 26 * 1.45)
         assertSame(originalWebView, webView)
@@ -153,12 +162,15 @@ class ReaderPopupCardsWebViewTest {
                           return {width:bounds.width, height:bounds.height,
                             visible:shellStyle.visibility === 'visible' && shellStyle.opacity === '1',
                             glossary:doc.body.innerText.includes('book; volume'),
+                            highlights:document.querySelectorAll('.hoshi-reader-selection-highlight-rect').length,
+                            cards:document.querySelectorAll('.hoshi-reader-popup-iframe').length,
                             zoom:parseFloat(getComputedStyle(doc.documentElement).zoom),
                             font:parseFloat(getComputedStyle(term).fontSize)};
                         })()
                     """.trimIndent())) }.getOrDefault(JSONObject())
                 }
                 last.optBoolean("visible") && last.optBoolean("glossary") &&
+                    last.optInt("highlights") == 1 && last.optInt("cards") == 1 &&
                     kotlin.math.abs(last.optDouble("width") - width) < 0.6 &&
                     kotlin.math.abs(last.optDouble("height") - height) < 0.6 &&
                     kotlin.math.abs(last.optDouble("zoom") - zoom) < 0.01 &&

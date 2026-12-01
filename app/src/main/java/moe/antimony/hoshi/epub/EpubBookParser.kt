@@ -71,6 +71,9 @@ data class EpubResource(
 }
 
 class EpubBookParser {
+    internal fun declaredTitle(root: File): String? =
+        parseExtractedEpub(root.absolutePath).use { it.title()?.takeIf(String::isNotBlank) }
+
     fun parse(root: File, fallbackTitle: String? = null, cachedBookInfo: BookInfo? = null): EpubBook {
         require(root.isDirectory) { "Extracted EPUB directory does not exist: ${root.absolutePath}" }
 

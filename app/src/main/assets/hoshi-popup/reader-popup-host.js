@@ -186,7 +186,6 @@
     }
 
     function preloadIdleRootFrame(iframeUrl) {
-        window.__hoshiReaderPopupIframeUrl = iframeUrl;
         if (!iframeUrl || frames.size > 0) return;
         const layer = ensureLayer();
         if (!idleRootRecord) {
@@ -769,11 +768,4 @@
         clearSasayakiHighlight,
         preloadIdleRootFrame
     };
-    if (window.__hoshiReaderPopupIframeUrl) {
-        preloadIdleRootFrame(window.__hoshiReaderPopupIframeUrl);
-    }
-    if (window.__hoshiPendingReaderPopupStack) {
-        renderStack(window.__hoshiPendingReaderPopupStack);
-        window.__hoshiPendingReaderPopupStack = null;
-    }
 })();

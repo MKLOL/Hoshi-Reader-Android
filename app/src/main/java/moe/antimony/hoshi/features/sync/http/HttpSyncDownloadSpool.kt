@@ -2,6 +2,8 @@ package moe.antimony.hoshi.features.sync.http
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import moe.antimony.hoshi.features.storage.StorageCleanupWork
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -26,6 +28,15 @@ internal object HttpSyncDownloadSpool {
     /** Held while a download reads or writes the directory named [identity]. */
     fun lockFor(identity: String): Mutex = locks[(identity.hashCode() and Int.MAX_VALUE) % locks.size]
 
+    suspend fun <T> withDownloadDirectory(parent: File, identity: String, block: suspend (File) -> T): T =
+        lockFor(identity).withLock {
+            val directory = parent.resolve(DIRECTORY).resolve(identity)
+            StorageCleanupWork.hold(directory).use {
+                check(directory.isDirectory || directory.mkdirs())
+                block(directory)
+            }
+        }
+
     /**
      * Runs after a sync pass that finished without errors. Every archive the pass still needed was
      * just retried, which restarts its clock, so a returning user resumes rather than re-downloads.
@@ -47,7 +58,10 @@ internal object HttpSyncDownloadSpool {
             }
         }
         spoolDir.listFiles { file -> file.name.startsWith(IMPORT_STAGING_PREFIX) }?.forEach { directory ->
-            if (now - directory.lastActivityMillis() >= ABANDONED_STAGING_MILLIS) directory.deleteRecursively()
+            // Staging paths are unique and claimed before creation. No new job can reuse this path.
+            if (StorageCleanupWork.isIdle(directory) && now - directory.lastActivityMillis() >= ABANDONED_STAGING_MILLIS) {
+                directory.deleteRecursively()
+            }
         }
     }
 }

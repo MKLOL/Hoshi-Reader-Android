@@ -53,11 +53,15 @@ private fun shouldSendInitialEntryJson(
         rootSelectionHighlight?.popupId != popup.id ||
         rootSelectionHighlight.rects == null
 
+/** Identity changes on every completed chapter navigation, even a reload of the same URL. */
+internal class ReadyReaderChapter(val webView: WebView, val loadKey: String)
+
 @Composable
 internal fun ReaderLookupPopupIframeSync(
-    webView: WebView?,
+    document: ReadyReaderChapter,
     payloads: List<ReaderLookupPopupFramePayload>,
     rootHighlight: ReaderLookupPopupRootHighlightPayload?,
+    iframeUrl: String?,
 ) {
     val payloadJson = remember(payloads, rootHighlight) {
         ReaderLookupPopupStackPayload(
@@ -65,19 +69,12 @@ internal fun ReaderLookupPopupIframeSync(
             rootHighlight = rootHighlight,
         ).toJson()
     }
-    LaunchedEffect(webView, payloadJson) {
-        webView?.evaluateJavascript(
-            """
-                (function() {
-                  var payload = $payloadJson;
-                  if (window.hoshiReaderPopupHost) {
-                    window.hoshiReaderPopupHost.renderStack(payload);
-                  } else {
-                    window.__hoshiPendingReaderPopupStack = payload;
-                  }
-                })();
-            """.trimIndent(),
-            null,
+    LaunchedEffect(document, iframeUrl) {
+        if (iframeUrl != null) document.webView.evaluateJavascript(
+            "window.hoshiReaderPopupHost?.preloadIdleRootFrame(${readerJavaScriptStringLiteral(iframeUrl)});", null,
         )
+    }
+    LaunchedEffect(document, payloadJson) {
+        document.webView.evaluateJavascript("window.hoshiReaderPopupHost?.renderStack($payloadJson);", null)
     }
 }

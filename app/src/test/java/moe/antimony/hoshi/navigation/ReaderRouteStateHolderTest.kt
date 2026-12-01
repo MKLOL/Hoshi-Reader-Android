@@ -10,12 +10,38 @@ import moe.antimony.hoshi.epub.EpubBook
 import moe.antimony.hoshi.epub.EpubChapter
 import moe.antimony.hoshi.epub.ReadingStatistics
 import moe.antimony.hoshi.epub.ReaderRouteBookRepository
+import moe.antimony.hoshi.features.news.NewsArticleEpubWriter
+import moe.antimony.hoshi.features.news.NewsFeedStore
+import moe.antimony.hoshi.features.news.SavedNewsArticle
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
 class ReaderRouteStateHolderTest {
+    @get:Rule val files = TemporaryFolder()
+
+    @Test
+    fun newsIllustrationsAreEnabledOnlyForTheSavedArticleBookAndSpine() = runBlocking {
+        val store = NewsFeedStore(files.root)
+        val url = "https://news.example.org/story"
+        store.upsertSaved(SavedNewsArticle("article-a", "book-a", "shared-link", url, "News", 42))
+        suspend fun open(id: String, href: String): ReaderRouteLoadState.Ready {
+            val repo = FakeReaderRouteBookRepository(
+                BookEntry(files.root, BookMetadata(id, "News", null, id, 0.0)),
+            )
+            val book = EpubBook("News", listOf(EpubChapter("chapter", href, "application/xhtml+xml", "<p>猫</p>")))
+            return ReaderRouteStateHolder(repo, FakeReaderRouteEpubParser(book), newsFeed = store)
+                .load(id) as ReaderRouteLoadState.Ready
+        }
+        val href = NewsArticleEpubWriter.ARTICLE_HREF
+        assertEquals(url, open("book-a", href).savedNewsUrl)
+        assertEquals(null, open("other-book", href).savedNewsUrl)
+        assertEquals(null, open("book-a", "OPS/chapter.xhtml").savedNewsUrl)
+    }
+
     @Test
     fun cancelledPreOpenRefreshPropagatesWithoutWritingReaderSidecars() = runBlocking {
         val root = File("book-a")

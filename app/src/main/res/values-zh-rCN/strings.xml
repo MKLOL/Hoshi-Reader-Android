@@ -761,7 +761,7 @@
     <string name="news_saved_to_shelf_format">已将“%1$s”保存到“News”书架。</string>
     <string name="news_add_rss">添加 RSS 源</string>
     <string name="news_rss_name">名称</string>
-    <string name="news_rss_url">源地址</string>
+    <string name="news_rss_url">公共 HTTPS 订阅源地址</string>
     <string name="news_builtin_sources">内置来源</string>
     <string name="news_custom_sources">我的订阅</string>
     <string name="news_pretranslate_title">预翻译文章</string>

@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.sync.http
 
+import moe.antimony.hoshi.features.storage.StorageCleanupRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -17,6 +18,40 @@ class HttpSyncDownloadSpoolTest {
 
     private val codec = HttpSyncPayloadCodec(ioDispatcher = Dispatchers.Unconfined)
     private val day = TimeUnit.DAYS.toMillis(1)
+
+    @Test
+    fun manualAndAutomaticCleanupKeepAnOldActiveArchiveAndItsStagingThroughPublication() = runBlocking {
+        val files = temporary.newFolder("files")
+        val books = files.resolve("Books")
+        val future = System.currentTimeMillis() + 30 * day
+        val cleanup = StorageCleanupRepository(files, temporary.newFolder("cache"), now = { future })
+        val source = FakeKvTransport()
+        codec.uploadIfChanged(source, "paused", book("source"), "Paused", HttpSyncContentType.Mokuro)
+        var inspectedDownload = false
+        val transport = object : HttpSyncKvTransport by source {
+            override suspend fun downloadToFile(
+                key: String, targetFile: File, onByteProgress: ((Long, Long) -> Unit)?,
+            ): HttpSyncKvFileFetched? {
+                val result = source.downloadToFile(key, targetFile, onByteProgress)
+                val preview = cleanup.scan()
+                assertFalse(preview.hasCleanableItems)
+                cleanup.clean(preview)
+                HttpSyncDownloadSpool.pruneAbandoned(files, future)
+                assertTrue(targetFile.isFile)
+                inspectedDownload = true
+                return result
+            }
+        }
+        val published = withSyncImportStagingDirectory(books) { staging ->
+            codec.downloadAndUnpack(transport, "paused", staging)
+            // The download has released its archive. Parsing and publishing still own staging.
+            assertFalse(cleanup.scan().hasCleanableItems)
+            HttpSyncDownloadSpool.pruneAbandoned(files, future)
+            publishSyncImportDirectory(staging, books)
+        }
+        assertTrue(inspectedDownload)
+        assertTrue(published.resolve("mokuro.json").isFile)
+    }
 
     @Test
     fun aCleanSyncRemovesArchivesNobodyRetriedForAWeek() = runBlocking {

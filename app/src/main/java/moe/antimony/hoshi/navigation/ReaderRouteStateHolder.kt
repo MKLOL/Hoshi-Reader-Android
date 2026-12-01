@@ -10,6 +10,8 @@ import moe.antimony.hoshi.epub.EpubBook
 import moe.antimony.hoshi.epub.EpubBookParser
 import moe.antimony.hoshi.epub.ReadingStatistics
 import moe.antimony.hoshi.epub.ReaderRouteBookRepository
+import moe.antimony.hoshi.features.news.NewsArticleEpubWriter
+import moe.antimony.hoshi.features.news.NewsFeedStore
 import java.io.File
 
 internal class ReaderRouteStateHolder(
@@ -19,6 +21,7 @@ internal class ReaderRouteStateHolder(
     private val onBookmarkPersisted: suspend (File, String?, String?) -> Unit = { _, _, _ -> },
     /** `flush` is true when the reader is being left or backgrounded, so the push should not wait. */
     private val onStatisticsPersisted: suspend (File, String?, String?, Boolean) -> Unit = { _, _, _, _ -> },
+    private val newsFeed: NewsFeedStore? = null,
 ) {
     /**
      * @param beforeBookmarkLoad runs once the entry is known, before the EPUB is parsed (sync
@@ -64,6 +67,8 @@ internal class ReaderRouteStateHolder(
                 book = displayBook,
                 bookmark = bookmark,
                 positionSession = positionSession,
+                savedNewsUrl = if (displayBook.chapters.singleOrNull()?.href == NewsArticleEpubWriter.ARTICLE_HREF)
+                    newsFeed?.loadSaved()?.firstOrNull { it.bookId == bookId }?.url else null,
             )
         }.getOrElse { error ->
             if (error is CancellationException) throw error
@@ -139,6 +144,7 @@ internal sealed interface ReaderRouteLoadState {
         val book: EpubBook,
         val bookmark: Bookmark?,
         val positionSession: moe.antimony.hoshi.epub.ReadingPositionSession? = null,
+        val savedNewsUrl: String? = null,
     ) : ReaderRouteLoadState
 
     data class Error(

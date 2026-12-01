@@ -138,6 +138,7 @@ fun ReaderWebView(
     /** Opens sentence mode for this book; `null` hides the menu entry. */
     onOpenSentenceMode: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    savedNewsUrl: String? = null,
 ) = PlatformReaderUi {
     var webView by remember { mutableStateOf<WebView?>(null) }
     val context = LocalContext.current
@@ -148,8 +149,11 @@ fun ReaderWebView(
     val selectionLookups = remember(scope) { ReaderLookupRunner(scope) }
     val redirectLookups = remember(scope) { ReaderLookupRunner(scope) }
     val fontManager = appContainer.readerFontManager
-    val readerImageResourceBridge = remember(book, fontManager) {
-        ReaderWebResourceBridge(book, fontManager)
+    val readerImageResourceBridge = remember(book, fontManager, savedNewsUrl, context) {
+        val illustrations = savedNewsUrl?.let {
+            moe.antimony.hoshi.features.news.LegacyNewsIllustrations(context.cacheDir, it)
+        }
+        ReaderWebResourceBridge(book, fontManager::fontFileForRequest, illustrations)
     }
     val dictionaryRepository = appContainer.dictionaryRepository
     val dictionarySettingsRepository = appContainer.dictionarySettingsRepository
@@ -352,7 +356,9 @@ fun ReaderWebView(
     val lookupTouchDensity = LocalDensity.current.density
     var readerPopupHistories by remember { mutableStateOf<Map<String, ReaderPopupHistoryCounts>>(emptyMap()) }
     var rootSelectionHighlight by remember { mutableStateOf<ReaderRootSelectionHighlight?>(null) }
-    var fullscreenImage by remember { mutableStateOf<ReaderFullscreenImage?>(null) }
+    val imageChapter = readerPosition.loadPosition.index
+    var requestedImage by remember(book, imageChapter) { mutableStateOf<String?>(null) }
+    var fullscreenImage by remember(book, imageChapter) { mutableStateOf<ReaderFullscreenImage?>(null) }
     val ankiViewModel: AnkiViewModel = viewModel(
         factory = remember(appContainer) {
             object : ViewModelProvider.Factory {
@@ -408,21 +414,6 @@ fun ReaderWebView(
     val currentReaderPopupIframeDocument = rememberUpdatedState(readerPopupIframeDocument)
     val readerPopupIframeUrl = remember(readerPopupIframeDocument) {
         readerLookupPopupIframeUrl(readerPopupIframeDocument.hashCode())
-    }
-    LaunchedEffect(webView, readerPopupIframeUrl, readerIframePopupSupported) {
-        if (!readerIframePopupSupported) return@LaunchedEffect
-        webView?.evaluateJavascript(
-            """
-                (function() {
-                  var iframeUrl = ${readerJavaScriptStringLiteral(readerPopupIframeUrl)};
-                  window.__hoshiReaderPopupIframeUrl = iframeUrl;
-                  if (window.hoshiReaderPopupHost) {
-                    window.hoshiReaderPopupHost.preloadIdleRootFrame(iframeUrl);
-                  }
-                })();
-            """.trimIndent(),
-            null,
-        )
     }
     val readerPopupResourceHandler = remember(context, popupAssets, fontManager) {
         ReaderLookupPopupResourceHandler(
@@ -782,10 +773,21 @@ fun ReaderWebView(
         }
         setLookupPopups(emptyList())
     }
-    fun openFullscreenImage(sourceUrl: String) {
-        val resource = readerImageResourceBridge.imageResourceForUrl(sourceUrl) ?: return
-        closeLookupPopupsAndSelection()
-        fullscreenImage = ReaderFullscreenImage(sourceUrl, resource)
+    LaunchedEffect(readerImageResourceBridge, imageChapter, requestedImage) {
+        val url = requestedImage ?: return@LaunchedEffect
+        val resource = withContext(Dispatchers.IO) {
+            try {
+                readerImageResourceBridge.imageResourceForUrl(url)
+            } catch (_: java.io.IOException) {
+                null
+            }
+        }
+        if (requestedImage != url || stateHolder.readerPosition.loadPosition.index != imageChapter || sessionRetired) return@LaunchedEffect
+        if (resource != null) {
+            closeLookupPopupsAndSelection()
+            fullscreenImage = ReaderFullscreenImage(url, resource)
+        }
+        requestedImage = null
     }
     val renderedSasayakiSettings = sasayakiSettings
     fun updateSasayakiSettings(settings: SasayakiSettings) {
@@ -1601,6 +1603,7 @@ fun ReaderWebView(
                         }
                     }
                     ChapterWebView(
+                        resourceBridge = readerImageResourceBridge,
                         book = book,
                         chapterPosition = readerPosition.loadPosition,
                         chapterFragment = readerPosition.loadFragment,
@@ -1655,7 +1658,7 @@ fun ReaderWebView(
                         onClearLookupPopup = ::closeLookupPopupsAndSelection,
                         onReaderTapOutside = ::handleReaderTapOutside,
                         onReaderInteraction = stateHolder::enterFocusModeForReaderInteraction,
-                        onImageTapped = ::openFullscreenImage,
+                        onImageTapped = { requestedImage = it },
                         onHighlightCreated = ::addHighlight,
                         onSentenceTranslation = { renderedId ->
                             val root = bookRoot
@@ -1687,6 +1690,8 @@ fun ReaderWebView(
                         readerPopupResourceHandler = readerPopupResourceHandler,
                         readerIframePopupSupported = readerIframePopupSupported,
                         readerPopupFrames = readerLookupPopupPayloads,
+                        readerRootHighlight = readerRootSelectionHighlightPayload,
+                        readerIframeUrl = readerPopupIframeUrl,
                         fontManager = fontManager,
                         systemDark = systemDarkTheme,
                         modifier = Modifier
@@ -1700,13 +1705,7 @@ fun ReaderWebView(
                             },
                     )
                 }
-                if (readerIframePopupSupported) {
-                    ReaderLookupPopupIframeSync(
-                        webView = webView,
-                        payloads = readerLookupPopupPayloads,
-                        rootHighlight = readerRootSelectionHighlightPayload,
-                    )
-                } else {
+                if (!readerIframePopupSupported) {
                     LookupPopupAndroidStack(
                         popups = themedLookupPopups,
                         onPopupsChange = ::setLookupPopups,

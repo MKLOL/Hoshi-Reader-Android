@@ -195,12 +195,32 @@ object NewsArticleXhtml {
     private fun newDocument(): Document =
         DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder().newDocument()
 
-    private fun serializeChildren(root: Element): String {
-        val transformer = TransformerFactory.newInstance().newTransformer().apply {
-            setOutputProperty(OutputKeys.OMIT_XML_DECLARATION, "yes")
-            setOutputProperty(OutputKeys.METHOD, "xml")
-            setOutputProperty(OutputKeys.ENCODING, "UTF-8")
+    /** Generated legacy article documents already contain sanitized markup. Change only image sources. */
+    internal fun localizeIllustrations(xhtml: String, localPath: (String) -> String?): String {
+        if (!xhtml.contains("<img") || !xhtml.contains("https://")) return xhtml
+        val document = parse(xhtml) ?: return xhtml
+        val images = document.getElementsByTagNameNS(XHTML_NS, "img")
+        var changed = false
+        for (index in 0 until images.length) {
+            val image = images.item(index) as Element
+            val path = localPath(image.getAttribute("src")) ?: continue
+            image.setAttribute("src", path)
+            changed = true
         }
+        if (!changed) return xhtml
+        val writer = StringWriter()
+        xmlTransformer().transform(DOMSource(document), StreamResult(writer))
+        return writer.toString()
+    }
+
+    private fun xmlTransformer() = TransformerFactory.newInstance().newTransformer().apply {
+        setOutputProperty(OutputKeys.OMIT_XML_DECLARATION, "yes")
+        setOutputProperty(OutputKeys.METHOD, "xml")
+        setOutputProperty(OutputKeys.ENCODING, "UTF-8")
+    }
+
+    private fun serializeChildren(root: Element): String {
+        val transformer = xmlTransformer()
         val out = StringBuilder()
         var child = root.firstChild
         while (child != null) {

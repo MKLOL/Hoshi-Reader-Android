@@ -1,6 +1,10 @@
 package moe.antimony.hoshi.features.reader
 
 import java.io.File
+import java.io.IOException
+import javax.xml.parsers.DocumentBuilderFactory
+import moe.antimony.hoshi.features.news.LegacyNewsIllustrations
+import moe.antimony.hoshi.features.news.NewsArticleEpubWriter
 import moe.antimony.hoshi.epub.EpubBook
 import moe.antimony.hoshi.epub.EpubResource
 import org.junit.Assert.assertEquals
@@ -123,6 +127,72 @@ class ReaderWebResourceBridgeTest {
         assertNull(bridge.imageResourceForUrl("https://hoshi.local/epub/OPS/chapter.xhtml"))
         assertNull(bridge.imageResourceForUrl("https://example.com/epub/OPS/images/cover.jpg"))
         assertNull(bridge.imageResourceForUrl("not a url"))
+    }
+
+    @Test
+    fun savedNewsIllustrationsLoadOnDemandAndReopenOfflineWithoutChangingTheBook() {
+        val article = "https://daily.example.org/story"
+        val photo = "https://cdn.example.org/cat.jpg?edition=1&lang=ja"
+        val root = temporaryFolder.newFolder()
+        val cache = temporaryFolder.newFolder()
+        NewsArticleEpubWriter.write(root, NewsArticleEpubWriter.Input(
+            title = "図書館", sourceName = "Daily", sourceUrl = article,
+            bodyXhtml = """<p>猫</p><img alt="猫" src="https://cdn.example.org/cat.jpg?edition=1&amp;lang=ja"/>""",
+        ))
+        val href = NewsArticleEpubWriter.ARTICLE_HREF
+        val original = File(root, href).readBytes()
+        val book = bookWithResource(href, "application/xhtml+xml", original)
+        val jpeg = byteArrayOf(0xff.toByte(), 0xd8.toByte()) + ByteArray(30)
+        var attempts = 0
+        for (online in listOf(false, true, false)) {
+            val images = LegacyNewsIllustrations(cache, article) { url, _ ->
+                attempts++
+                assertEquals(photo, url)
+                if (!online) throw IOException("Offline")
+                jpeg
+            }
+            val bridge = ReaderWebResourceBridge(book, { null }, images)
+            val chapter = bridge.resourceForUrl("https://hoshi.local/epub/$href")!!
+            val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(chapter.data.inputStream())
+            val image = document.getElementsByTagName("img").item(0) as org.w3c.dom.Element
+            assertEquals("猫", image.getAttribute("alt"))
+            val url = "https://hoshi.local" + image.getAttribute("src")
+            val before = attempts
+            val response = bridge.resourceForUrl(url)
+            if (before == 0) {
+                assertNull(response)
+            } else {
+                assertEquals("image/jpeg", response?.mediaType)
+                assertTrue(jpeg.contentEquals(bridge.imageResourceForUrl(url)?.data))
+            }
+            assertNull(bridge.resourceForUrl(photo))
+        }
+        assertEquals(2, attempts)
+        assertTrue(original.contentEquals(File(root, href).readBytes()))
+        val ordinary = ReaderWebResourceBridge(book, { null })
+        val chapter = ordinary.resourceForUrl("https://hoshi.local/epub/$href")!!.data.decodeToString()
+        assertTrue(chapter.contains("https://cdn.example.org/cat.jpg"))
+        assertNull(ordinary.resourceForUrl(photo))
+    }
+
+    @Test
+    fun legacyNewsResolvesOnlyBoundedRasterIllustrationsReferencedByTheSavedChapter() {
+        val urls = (1..10).map { "https://cdn.example.org/picture-$it" }
+        val illustrations = LegacyNewsIllustrations(temporaryFolder.root, "https://news.example.org/article") { _, _ ->
+            "Ordinary text response".toByteArray()
+        }
+        val markup = """<html xmlns="http://www.w3.org/1999/xhtml"><body>""" +
+            urls.joinToString("") { """<img src="$it"/>""" } + """<img src="book-cover.jpg"/></body></html>"""
+        val localized = illustrations.localizeChapter(markup)
+        val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(localized.byteInputStream())
+        val images = document.getElementsByTagName("img")
+        fun src(index: Int) = (images.item(index) as org.w3c.dom.Element).getAttribute("src")
+        assertTrue(src(7).startsWith("/news-illustrations/"))
+        assertEquals(urls[8], src(8))
+        assertEquals("book-cover.jpg", src(10))
+        assertNull(illustrations.load("/news-illustrations/missing"))
+        assertNull(illustrations.load(src(0)))
+        assertNull(illustrations.cached(src(0)))
     }
 
     private fun bookWithResource(

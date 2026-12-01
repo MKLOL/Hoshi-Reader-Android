@@ -1125,11 +1125,11 @@ class BookImportDataSource(
      */
     private suspend fun createMokuroBookDirectory(title: String): File {
         val safeTitle = title.sanitizeImportedBookTitle().ifBlank { "Manga" }
-        return reserveBookDirectory(safeTitle, replaceEpub = false)
+        return reserveBookDirectory(safeTitle)
     }
 
     /** mkdir is the reservation: concurrent same-title imports can never claim the same empty folder. */
-    internal fun reserveBookDirectory(safeTitle: String, replaceEpub: Boolean): File {
+    private fun reserveBookDirectory(safeTitle: String): File {
         require(safeTitle.isNotBlank() && safeTitle !in setOf(".", ".."))
         val books = fileDataSource.booksDirectory.canonicalFile
         check(books.isDirectory || books.mkdirs() || books.isDirectory)
@@ -1139,10 +1139,6 @@ class BookImportDataSource(
             require(candidate.parentFile == books)
             if (candidate.mkdir()) return candidate
             check(candidate.exists()) { "Unable to reserve a book directory" }
-            // A manga import writes its OCR sidecar last. An incomplete/unknown directory
-            // must remain untouched too. Only a recognized EPUB can take the replacement path.
-            if (replaceEpub && candidate.resolve("META-INF/container.xml").isFile &&
-                !candidate.resolve(MOKURO_SIDECAR_FILE).exists()) return candidate
             suffix++
         }
     }
@@ -1185,41 +1181,69 @@ class BookImportDataSource(
         }
     }
 
-    internal suspend fun installImportedEpub(tempRoot: File, title: String): File {
-        val targetRoot = reserveBookDirectory(title.sanitizeImportedBookTitle(), replaceEpub = true)
-        return if (targetRoot.resolve("META-INF/container.xml").isFile) {
-            // Re-importing the same title means replacing its immutable EPUB bytes while
-            // retaining bookmark/metadata/statistics sidecars. Returning the old directory
-            // here used to mark stale bytes as a new local payload and could upload them over
-            // the server's newer copy.
-            val codec = HttpSyncPayloadCodec(ioDispatcher)
-            val contentSha = codec.computePayloadContentSha(tempRoot)
-            val existingMetadata = sidecarDataSource.loadMetadata(targetRoot)
-            val syncId = existingMetadata?.let(::syncIdForMetadata)
-                ?: deriveSyncId(title, targetRoot.name)
-                ?: error("Unable to derive a sync identity for $title")
-            val replaced = bookLocks.withBookLock(targetRoot) {
-                HttpSyncActiveBooks.runIfInactive(syncId) {
-                    codec.installReplacement(targetRoot, tempRoot, contentSha)
-                    // Publish the local generation before releasing the same lock used by remote
-                    // installers. A download already waiting here must observe this and abort.
-                    codec.markPayloadContentDirty(targetRoot)
-                }
+    private suspend fun existingEpub(safeTitle: String, title: String): File? {
+        val books = fileDataSource.booksDirectory.canonicalFile
+        val names = Regex("${Regex.escape(safeTitle)}(?:-[1-9][0-9]*)?")
+        val candidates = books.listFiles { _, name -> names.matches(name) }.orEmpty()
+            .sortedWith(compareBy<File> { it.name.length }.thenBy { it.name })
+        for (root in candidates) {
+            if (root.canonicalFile != root || !root.resolve("META-INF/container.xml").isFile ||
+                root.resolve(MOKURO_SIDECAR_FILE).exists()) continue
+            // Old imports may have no sidecars. The package identifies them even after a
+            // colliding book is removed and leaves a gap in the directory names.
+            val packageTitle = try {
+                parser.declaredTitle(root)
+            } catch (_: uniffi.hoshiepub.EpubException) {
+                continue
             }
-            if (!replaced) {
-                tempRoot.deleteRecursively()
-                error("Cannot replace an EPUB while it is open in the reader.")
-            }
-            targetRoot
-        } else {
-            try {
-                java.nio.file.Files.move(tempRoot.toPath(), targetRoot.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
-            } catch (error: Exception) {
-                targetRoot.delete() // Remove our empty reservation only.
-                throw error
-            }
-            targetRoot
+            if ((packageTitle ?: sidecarDataSource.loadMetadata(root)?.title) == title) return root
         }
+        return null
+    }
+
+    internal suspend fun installImportedEpub(tempRoot: File, title: String): File {
+        val safeTitle = title.sanitizeImportedBookTitle()
+        require(safeTitle.isNotBlank() && safeTitle !in setOf(".", ".."))
+        return bookLocks.withKeyLock("epub-import:$safeTitle") {
+            val existing = existingEpub(safeTitle, title)
+            if (existing != null) replaceImportedEpub(tempRoot, existing, title)
+            else {
+                val target = reserveBookDirectory(safeTitle)
+                try {
+                    Files.move(tempRoot.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+                } catch (error: Exception) {
+                    target.delete() // Remove our empty reservation only.
+                    throw error
+                }
+                target
+            }
+        }
+    }
+
+    private suspend fun replaceImportedEpub(tempRoot: File, targetRoot: File, title: String): File {
+        // Re-importing the same title means replacing its immutable EPUB bytes while
+        // retaining bookmark/metadata/statistics sidecars. Returning the old directory
+        // here used to mark stale bytes as a new local payload and could upload them over
+        // the server's newer copy.
+        val codec = HttpSyncPayloadCodec(ioDispatcher)
+        val contentSha = codec.computePayloadContentSha(tempRoot)
+        val existingMetadata = sidecarDataSource.loadMetadata(targetRoot)
+        val syncId = existingMetadata?.let(::syncIdForMetadata)
+            ?: deriveSyncId(title, targetRoot.name)
+            ?: error("Unable to derive a sync identity for $title")
+        val replaced = bookLocks.withBookLock(targetRoot) {
+            HttpSyncActiveBooks.runIfInactive(syncId) {
+                codec.installReplacement(targetRoot, tempRoot, contentSha)
+                // Publish the local generation before releasing the same lock used by remote
+                // installers. A download already waiting here must observe this and abort.
+                codec.markPayloadContentDirty(targetRoot)
+            }
+        }
+        if (!replaced) {
+            tempRoot.deleteRecursively()
+            error("Cannot replace an EPUB while it is open in the reader.")
+        }
+        return targetRoot
     }
 }
 

@@ -185,7 +185,7 @@ internal class NewsViewModel(
 
     fun addRss(name: String, url: String) {
         viewModelScope.launch {
-            val source = settingsRepository.addCustomRss(name, url)
+            val source = settingsRepository.addCustomRss(name, url) ?: return@launch
             repository.refreshSource(source)
         }
     }

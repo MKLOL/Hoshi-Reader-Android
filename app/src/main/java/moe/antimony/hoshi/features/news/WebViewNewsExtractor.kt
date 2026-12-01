@@ -182,7 +182,10 @@ class WebViewNewsExtractor internal constructor(
         // Cache-only keeps unhandled browser HTTP loads offline while still allowing our
         // shouldInterceptRequest transport to supply GET assets. blockNetworkLoads would also
         // suppress that interception callback on Android WebView.
-        if (publisher == null) view.settings.cacheMode = android.webkit.WebSettings.LOAD_CACHE_ONLY
+        if (publisher == null) {
+            view.settings.cacheMode = android.webkit.WebSettings.LOAD_CACHE_ONLY
+            view.settings.defaultTextEncodingName = "UTF-8"
+        }
         view.settings.domStorageEnabled = publisher != null
         // NHK ONE acknowledges the overseas notice through an accountless sign-in on a sibling
         // auth host; WebView blocks that host's cookies as third-party by default, unlike Chrome.
@@ -227,10 +230,10 @@ class WebViewNewsExtractor internal constructor(
                 }
                 if (document != null && request.isForMainFrame) {
                     return if (url.toString().substringBefore('#') == document.url.substringBefore('#')) {
-                        WebResourceResponse("text/html", "UTF-8", 200, "OK", mapOf(
+                        WebResourceResponse("text/html", document.charset, 200, "OK", mapOf(
                             "Content-Security-Policy" to OFFLINE_PAGE_POLICY,
                             "X-DNS-Prefetch-Control" to "off",
-                        ), document.html.byteInputStream())
+                        ), document.bytes.inputStream())
                     } else blocked()
                 }
                 if (publisher?.ownsWebNavigation(url.host) == true) {
