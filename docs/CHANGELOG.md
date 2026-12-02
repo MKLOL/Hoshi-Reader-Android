@@ -7,6 +7,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [v1.1.6] - 2026-12-02
+
 ### Fixed
 - The Recent sort follows the last book opened or read across synced Android devices, including books inside folders and on the Reading shelf.
 - Tapping another manga word replaces the definition in the same tap. If a custom font is still loading, only the page is visible until the new word is ready. The headword, reading, first definition, and action icons appear together. More results load as you scroll. Play Audio and Add to Anki stay in place and act on the displayed word even when you tap several words quickly. A busy dictionary finishes the lookup in the background. The tablet reader uses the free space at the top for its controls and clears the camera where needed.
