@@ -1,19 +1,11 @@
 package moe.antimony.hoshi.features.mangareader
 
 import android.app.Dialog
-import android.graphics.Bitmap
-import android.graphics.Color
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.TextView
-import androidx.activity.ComponentActivity
-import androidx.activity.enableEdgeToEdge
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -22,33 +14,20 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import moe.antimony.hoshi.HoshiApplication
-import moe.antimony.hoshi.LocalHoshiAppContainer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import moe.antimony.hoshi.R
-import moe.antimony.hoshi.epub.BookRepository
-import moe.antimony.hoshi.features.dictionary.DictionarySettings
-import moe.antimony.hoshi.features.reader.ReaderSettings
-import moe.antimony.hoshi.mokuro.MokuroBook
-import moe.antimony.hoshi.mokuro.MokuroPage
-import moe.antimony.hoshi.ui.theme.HoshiReaderTheme
 import org.json.JSONArray
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import kotlin.math.abs
 
 @RunWith(AndroidJUnit4::class)
-class MangaReaderFullscreenInstrumentedTest {
-    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
-    @get:Rule val temporary = TemporaryFolder()
-
+class MangaReaderFullscreenInstrumentedTest : MangaReaderTestHost() {
     @Test
     fun firstPageFillsWindowWhileSystemBarsStayVisible() {
         val opened = mountReader(immersive = false)
@@ -72,6 +51,25 @@ class MangaReaderFullscreenInstrumentedTest {
         waitForHiddenBars(decor)
         compose.waitForIdle()
         assertEquals("hiding system bars must keep the same page document", first.getLong(9), assertFullWindowPage(reader).getLong(9))
+    }
+
+    @Test
+    fun topButtonsUseTheFreeCornersAndLeaveTheArtworkFullSize() {
+        val opened = mountReader()
+        compose.runOnIdle { opened.value = true }
+        val decor = compose.activity.window.decorView
+        waitForHiddenBars(decor)
+        val reader = compose.runOnUiThread { requireNotNull(findWebView(decor)) }
+        assertFullWindowPage(reader)
+        val cutouts = compose.runOnUiThread { ViewCompat.getRootWindowInsets(decor)?.displayCutout?.boundingRects.orEmpty() }
+        val origin = IntArray(2).also { reader.getLocationInWindow(it) }
+        for (label in listOf(R.string.manga_reader_close, R.string.manga_reader_more_options)) {
+            val bounds = compose.onNodeWithContentDescription(compose.activity.getString(label)).fetchSemanticsNode().boundsInWindow
+            val blocking = cutouts.filter { it.left < bounds.right && it.right > bounds.left && it.top < origin[1] + reader.height / 2 }
+            val top = maxOf(origin[1], blocking.maxOfOrNull { it.bottom } ?: 0)
+            assertTrue("button covers the cutout: $bounds vs $blocking", bounds.top >= top - 1)
+            assertTrue("clear corner left unused: $bounds vs top=$top", bounds.top <= top + 12 * reader.resources.displayMetrics.density)
+        }
     }
 
     @Test
@@ -174,48 +172,6 @@ class MangaReaderFullscreenInstrumentedTest {
         }
     }
 
-    private fun mountReader(immersive: Boolean = true): MutableState<Boolean> {
-        val activity = compose.activity
-        val container = (activity.application as HoshiApplication).appContainer
-        val root = temporary.newFolder("fullscreen")
-        val image = Bitmap.createBitmap(80, 240, Bitmap.Config.ARGB_8888)
-        try {
-            image.eraseColor(Color.WHITE)
-            root.resolve("page.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        } finally {
-            image.recycle()
-        }
-        val book = MokuroBook("Fullscreen fixture", (0..1).map { index ->
-            MokuroPage(index, "page.png", 80, 240, emptyList())
-        }, null)
-        val repository = BookRepository(temporary.newFolder("library"))
-        val opened = mutableStateOf(false)
-        compose.runOnUiThread { activity.enableEdgeToEdge() }
-        compose.setContent {
-            CompositionLocalProvider(LocalHoshiAppContainer provides container) {
-                HoshiReaderTheme(darkTheme = false, dynamicColor = false) {
-                    if (opened.value) {
-                        if (immersive) MangaReaderSystemBarsEffect()
-                        MangaReaderScreen(
-                            book = book,
-                            bookRoot = root,
-                            initialPageIndex = 1,
-                            repository = repository,
-                            readerSettings = ReaderSettings(),
-                            onReaderSettingsChange = {},
-                            dictionarySettings = DictionarySettings(),
-                            onReaderKeyEventHandlerChange = {},
-                            onBookmarkSaved = {},
-                            onClose = { opened.value = false },
-                        )
-                    }
-                }
-            }
-        }
-
-        return opened
-    }
-
     private fun waitForHiddenBars(decor: View) {
         compose.waitUntil(10_000) {
             compose.runOnUiThread {
@@ -282,9 +238,4 @@ class MangaReaderFullscreenInstrumentedTest {
         return result.takeUnless { it == "null" }?.let(::JSONArray)
     }
 
-    private fun findWebView(view: View): WebView? = when (view) {
-        is WebView -> view
-        is ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { findWebView(view.getChildAt(it)) }
-        else -> null
-    }
 }

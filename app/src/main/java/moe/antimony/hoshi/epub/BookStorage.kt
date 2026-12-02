@@ -47,6 +47,8 @@ data class BookMetadata(
      */
     val importedAt: String? = null,
     val renamedTitle: String? = null,
+    /** Explicit local open. A payload import can also set lastAccess. */
+    val lastOpenedAt: Double? = null,
 ) {
     val displayTitle: String
         get() = renamedTitle?.takeIf { it.isNotBlank() } ?: title.orEmpty()
@@ -61,9 +63,16 @@ data class BookShelf(
 data class BookEntry(
     val root: File,
     val metadata: BookMetadata,
+    val bookmarkTime: Double? = null,
 ) {
     val displayTitle: String
         get() = metadata.displayTitle.ifBlank { root.name }
+}
+
+/** Older imports recorded lastAccess and importedAt together, then changed only lastAccess on open. */
+internal fun BookMetadata.recordedOpen(): Double? = lastOpenedAt?.takeIf { it.isFinite() && it > 0 } ?: importedAt?.let {
+    val imported = moe.antimony.hoshi.features.sync.http.rfc3339ToAppleSeconds(it)
+    lastAccess.takeIf { time -> imported > 0 && time.isFinite() && time > imported + 1.0 }
 }
 
 enum class BookSortOption {

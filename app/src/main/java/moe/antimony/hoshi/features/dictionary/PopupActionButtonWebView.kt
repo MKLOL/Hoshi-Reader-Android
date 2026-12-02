@@ -21,6 +21,8 @@ internal class PopupActionButtonWebView @JvmOverloads constructor(
     attrs: AttributeSet? = null,
 ) : WebView(context, attrs) {
     private val buttons = mutableMapOf<String, ImageButton>()
+    private var buttonFrames = emptyMap<String, PopupButtonFrame>()
+    private var frameDensity = 0f
     private var actionButtonTint = ColorStateList.valueOf(DefaultActionButtonTint)
     private var popupInputEnabled = true
     private var popupBridge: PopupWebViewBridge? = null
@@ -44,7 +46,7 @@ internal class PopupActionButtonWebView @JvmOverloads constructor(
             post { setActionButtonTint(color) }
             return
         }
-        if (released) return
+        if (released || actionButtonTint.defaultColor == color) return
         actionButtonTint = ColorStateList.valueOf(color)
         buttons.values.forEach { it.imageTintList = actionButtonTint }
     }
@@ -56,14 +58,16 @@ internal class PopupActionButtonWebView @JvmOverloads constructor(
         }
         if (released) return
 
-        val activeKeys = frames.mapTo(mutableSetOf()) { it.key }
-        frames.forEach(::updateActionButton)
-
-        buttons.keys
-            .filterNot(activeKeys::contains)
-            .forEach { key ->
-                removeView(buttons.remove(key))
-            }
+        val next = frames.associateBy { it.key }
+        val density = resources.displayMetrics.density
+        if (next == buttonFrames && density == frameDensity) return
+        for ((key, frame) in next) {
+            if (frame != buttonFrames[key] || density != frameDensity) updateActionButton(frame)
+        }
+        for (key in buttonFrames.keys - next.keys) removeView(buttons.remove(key))
+        buttonFrames = next
+        frameDensity = density
+        refreshActionButtonClipping()
     }
 
     fun clearActionButtons() {
@@ -73,6 +77,7 @@ internal class PopupActionButtonWebView @JvmOverloads constructor(
         }
         buttons.values.forEach(::removeView)
         buttons.clear()
+        buttonFrames = emptyMap()
     }
 
     /**
@@ -134,9 +139,6 @@ internal class PopupActionButtonWebView @JvmOverloads constructor(
         button.alpha = if (frame.enabled) EnabledAlpha else DisabledAlpha
         button.imageTintList = actionButtonTint
         button.setImageResource(frame.iconResId)
-        button.setOnClickListener {
-            evaluateJavascript(frame.kind.actionScript(frame.entryIndex), null)
-        }
 
         val width = frame.width.cssPxToAndroidPx()
         val height = frame.height.cssPxToAndroidPx()
@@ -152,13 +154,12 @@ internal class PopupActionButtonWebView @JvmOverloads constructor(
         button.setPadding(iconPadding, iconPadding, iconPadding, iconPadding)
         button.x = frame.x.cssPxToAndroidPx().toFloat()
         button.y = frame.y.cssPxToAndroidPx().toFloat()
-        refreshActionButtonClipping()
-        button.bringToFront()
     }
 
     private fun createActionButton(frame: PopupButtonFrame): ImageButton =
         ImageButton(context).apply {
             tag = frame.key
+            setOnClickListener { evaluateJavascript(frame.kind.actionScript(frame.entryIndex), null) }
             setBackgroundColor(Color.TRANSPARENT)
             scaleType = ImageView.ScaleType.FIT_CENTER
             isFocusable = false

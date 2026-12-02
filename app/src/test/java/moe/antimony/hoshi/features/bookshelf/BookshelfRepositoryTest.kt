@@ -37,7 +37,8 @@ class BookshelfRepositoryTest {
 
         assertEquals(metadata.id, id)
         val updated = repository.loadMetadata(root)!!
-        assertEquals(metadata, updated.copy(lastAccess = metadata.lastAccess))
+        assertEquals(metadata, updated.copy(lastAccess = metadata.lastAccess, lastOpenedAt = null))
+        assertEquals(updated.lastAccess, updated.lastOpenedAt)
         assertTrue(updated.lastAccess > metadata.lastAccess)
         assertEquals(bookInfo, repository.loadBookInfo(root))
         assertEquals(1_000L, infoFile.lastModified())

@@ -127,11 +127,11 @@ import moe.antimony.hoshi.LocalHoshiAppContainer
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import moe.antimony.hoshi.features.sync.http.httpSyncCacheIdentity
 import moe.antimony.hoshi.features.sync.http.HttpSyncStatusDialog
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.BookEntry
-import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.BookShelf
 import moe.antimony.hoshi.epub.BookSortOption
 import moe.antimony.hoshi.epub.ContentType
@@ -203,19 +203,28 @@ fun BookshelfView(
     val uiState by booksViewModel.uiState.collectAsState()
     val cloudStore = appContainer.httpSyncCloudBooks
     val httpSyncSettings by appContainer.httpSyncSettingsRepository.settings.collectAsStateWithLifecycle(initialValue = null)
+    val recentsAccount = remember(httpSyncSettings?.baseUrl, httpSyncSettings?.bearerToken) {
+        httpSyncSettings?.takeIf { it.isConfigured }?.let {
+            httpSyncCacheIdentity(it.baseUrl, it.bearerToken)
+        }
+    }
+    LaunchedEffect(recentsAccount) {
+        booksViewModel.setRemoteActivity(emptyMap())
+        recentsAccount?.let { appContainer.httpSyncBatchState.shelfRecents.observe(it).collect(booksViewModel::setRemoteActivity) }
+    }
     val cloudRecords by cloudStore.books.collectAsStateWithLifecycle()
     val cloudDownloads by cloudStore.downloads.collectAsStateWithLifecycle()
     val installedSyncIds = remember(uiState.bookEntries) {
         uiState.bookEntries.mapNotNullTo(mutableSetOf()) { syncIdForMetadata(it.metadata) }
     }
     val syncRunning = httpSyncStatus is SyncStatus.Running
-    val cloudBooks = remember(cloudRecords, cloudDownloads, installedSyncIds, syncRunning, uiState.sortOption, httpSyncSettings) {
+    val cloudBooks = remember(cloudRecords, cloudDownloads, installedSyncIds, syncRunning, uiState.sortOption, uiState.remoteActivity, httpSyncSettings) {
         // Without a server there is nothing to download them from; the v2 rollback engine
         // downloads every book itself and keeps no catalogue.
         if (httpSyncSettings?.isConfigured != true || httpSyncSettings?.useV3Sync != true) {
             emptyList()
         } else {
-            cloudBookItems(cloudRecords, cloudDownloads, installedSyncIds, syncRunning, uiState.sortOption, cloudStore::coverFile)
+            cloudBookItems(cloudRecords, cloudDownloads, installedSyncIds, syncRunning, uiState.sortOption, uiState.remoteActivity, cloudStore::coverFile)
         }
     }
     val cloudScope = rememberCoroutineScope()
@@ -1375,14 +1384,6 @@ private fun BookGridCell(
         )
     }
 }
-
-internal suspend fun loadBookProgressById(
-    entries: List<BookEntry>,
-    bookRepository: BookRepository,
-): Map<String, Double> =
-    entries.associate { entry ->
-        entry.metadata.id to bookRepository.loadReadingProgress(entry.root)
-    }
 
 @Composable
 internal fun BookCoverCard(

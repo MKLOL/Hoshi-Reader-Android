@@ -781,17 +781,18 @@ internal fun MangaReaderScreen(
         }
     }
 
+    val dictionaryRepository = LocalHoshiAppContainer.current.dictionaryRepository
     val lookupOptions = mangaLookupPopupOptions(readerSettings, dictionarySettings, systemDark, book.title)
 
     fun lookupPopupFor(selection: ReaderSelectionData): Pair<LookupPopupItem, Int>? =
-        createLookupPopupItem(selection = selection, options = lookupOptions)
+        createLookupPopupItem(selection = selection, options = lookupOptions, lookup = dictionaryRepository::lookup)
 
     val handleTextSelected: (ReaderSelectionData, WebView) -> Unit = { selection, sourceWebView ->
         lookupSelectionJob?.cancel()
         lookupSelectionRequest += 1
         val request = lookupSelectionRequest
         lookupPopups = emptyList()
-        lookupSelectionJob = scope.launch {
+        lookupSelectionJob = scope.launch(Dispatchers.Main.immediate) {
             val lookup = withContext(Dispatchers.IO) {
                 lookupPopupFor(selection)
             }
@@ -1190,15 +1191,14 @@ internal fun MangaReaderScreen(
 
         AdaptiveUi {
             if (!screenshotCropMode) {
-                val topInsets = chromeInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
                 val bottomInsets = chromeInsets.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
                 MangaReaderCloseButton(
                     darkInterface = readerSettings.usesDarkInterface(systemDark),
                     onClose = onClose,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .windowInsetsPadding(topInsets)
-                        .padding(start = 4.dp, top = 4.dp)
+                        .mangaTopControlInsets()
+                        .padding(start = 4.dp)
                         .zIndex(1f),
                 )
                 // Screenshot translation is the most-used ChatGPT action, so once a key is
@@ -1215,8 +1215,8 @@ internal fun MangaReaderScreen(
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .windowInsetsPadding(topInsets)
-                        .padding(end = 4.dp, top = 4.dp)
+                        .mangaTopControlInsets()
+                        .padding(end = 4.dp)
                         .zIndex(1f),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,

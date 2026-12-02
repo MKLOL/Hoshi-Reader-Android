@@ -210,6 +210,7 @@ class HttpSyncBatchState(
             ReaderSettingsSyncResult(errors = listOf(ReaderSettingsSyncError.Exchange))
         }
     }
+    internal val shelfRecents = HttpSyncShelfRecents(bookRepository.booksDirectory)
     private val positionSync = ReadingPositionSync(bookRepository)
     /** One history pass at a time; never held together with [syncMutex] (see [syncMaps]). */
     private val positionMutex = Mutex()
@@ -309,7 +310,7 @@ class HttpSyncBatchState(
             uploadedBookmarks = uploaded.size,
             uploadedBookmarkKeys = uploaded,
             downloadedBookmarks = (mapMoved + positions.moved).size,
-            positionErrors = positions.errors,
+            positionErrors = maps.positionErrors + positions.errors,
         )
     }
 
@@ -339,6 +340,15 @@ class HttpSyncBatchState(
         onEntries: (List<BookEntry>) -> Unit,
         onMoved: (Set<String>) -> Unit,
     ): HttpSyncMapChanges {
+        suspend fun syncShelfRecents(listing: List<HttpSyncKvKeyMeta>, entries: List<BookEntry>,
+            bookmarks: Map<String, HttpSyncBookmarkMapEntry>): List<String> = try {
+            shelfRecents.exchange(transport, listing, loadDeviceIdLocked(), entries, bookmarks)
+            emptyList()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            listOf("bookshelf activity: ${error.message}")
+        }
         val before = synchronized(stateLock) { loadStateLocked() }
         // The cached metadata index fetches only changed keys on routine checks. It also
         // notices writes from per-book clients and changes to chats/settings/translations
@@ -366,10 +376,12 @@ class HttpSyncBatchState(
         // Old accounts have per-book keys but no maps. Never publish local state over them:
         // do the legacy bidirectional reconciliation once and then publishMaps().
         if (booksMeta == null || bookmarkMetas.isEmpty()) {
+            val localEntries = bookRepository.loadBookEntries().also(onEntries)
             return HttpSyncMapChanges(
                 needsBootstrap = true,
+                positionErrors = syncShelfRecents(listing.keys, localEntries, emptyMap()),
                 observedLegacyEtags = legacyKeyEtags,
-                statisticsNeeded = statisticsNeeded(entries = null),
+                statisticsNeeded = statisticsNeeded(localEntries),
                 listing = listing.keys,
             )
         }
@@ -481,6 +493,7 @@ class HttpSyncBatchState(
                 !HttpSyncActiveBooks.contains(id) && remoteBooks[id] != sha
             }
         return HttpSyncMapChanges(
+            positionErrors = syncShelfRecents(listing.keys, localEntries, remoteBookmarks),
             needsBootstrap = !before.initialized,
             booksChanged = localBookMismatch,
             otherChanged = legacyChangedBeforeWrites,

@@ -1311,6 +1311,7 @@ function getButtonRectScale() {
 }
 
 function collectButtonFrames() {
+    if (!window.nativePopupButtons) { return []; }
     const scale = getButtonRectScale();
     return [...document.querySelectorAll('.button-slot')].map(slot => {
         const rect = slot.getBoundingClientRect();
@@ -1678,7 +1679,6 @@ window.replacePopupResults = function(count, initialEntries) {
         container.innerHTML = '';
     }
     syncButtonFrames();
-    window.hoshiPopupObserveContentReady?.();
     window.renderPopup();
     requestAnimationFrame(() => {
         document.scrollingElement.scrollTop = 0;
@@ -1725,6 +1725,7 @@ function navigate(origin, destination) {
     if (!origin.length) {
         return;
     }
+    renderGeneration++;
     destination.push(snapshot());
     restore(origin.pop());
 }
@@ -1749,14 +1750,37 @@ function applyHoshiPopupThemeOverrides(root = document) {
     });
 }
 
+function reportFirstEntryReady(entry, generation) {
+    const notify = () => {
+        if (generation === renderGeneration) {
+            webkit.messageHandlers.contentReady?.postMessage(collectButtonFrames());
+        }
+    };
+    // Font subsets and ruby can use different faces. Wait only for fonts used by the
+    // visible headword so its small reading cannot appear on its own.
+    const pending = [];
+    if (document.fonts) {
+        for (const element of entry.querySelectorAll('.expression, .expression ruby, .expression rt')) {
+            const {fontStyle, fontWeight, fontSize, fontFamily} = getComputedStyle(element);
+            const font = [fontStyle, fontWeight, fontSize, fontFamily].join(' ');
+            const text = element.textContent;
+            if (!document.fonts.check(font, text)) pending.push(document.fonts.load(font, text));
+        }
+    }
+    if (pending.length) Promise.allSettled(pending).then(notify);
+    else notify();
+}
+
 window.renderPopup = function() {
     const container = document.getElementById('entries-container');
+    const generation = ++renderGeneration;
     if (!window.entryCount) {
+        webkit.messageHandlers.contentReady?.postMessage([]);
         return;
     }
-    const generation = ++renderGeneration;
 
     (async () => {
+        let firstRendered = false;
         for (let idx = 0; idx < window.entryCount; idx++) {
             const entry = window.lookupEntries?.[idx] ?? await webkit.messageHandlers.getEntry.postMessage(idx);
             if (generation !== renderGeneration) return;
@@ -1765,7 +1789,7 @@ window.renderPopup = function() {
             window.lookupEntries ??= [];
             window.lookupEntries[idx] = entry;
 
-            if (idx > 0) {
+            if (firstRendered) {
                 container.appendChild(document.createElement('hr'));
             }
 
@@ -1781,11 +1805,7 @@ window.renderPopup = function() {
                 entryDiv.appendChild(tags);
             }
 
-            container.appendChild(entryDiv);
-            await new Promise(r => requestAnimationFrame(r));
-            if (generation !== renderGeneration) return;
-
-            const grouped = {};
+            const grouped = Object.create(null);
             entry.glossaries.forEach(g => {
                 (grouped[g.dictionary] ??= []).push({
                     content: g.content,
@@ -1794,10 +1814,25 @@ window.renderPopup = function() {
                 });
             });
 
+            // Commit the headword, ruby and first definition together. Keep the remaining
+            // dictionaries incremental so a long entry cannot hold up the first card.
             const dictNames = Object.keys(grouped);
-            for (let dictIdx = 0; dictIdx < dictNames.length; dictIdx++) {
-                entryDiv.appendChild(createGlossarySection(dictNames[dictIdx], grouped[dictNames[dictIdx]], dictIdx === 0, idx));
-                applyHoshiPopupThemeOverrides(entryDiv);
+            if (dictNames.length) {
+                entryDiv.appendChild(createGlossarySection(dictNames[0], grouped[dictNames[0]], true, idx));
+            }
+            container.appendChild(entryDiv);
+            applyHoshiPopupThemeOverrides(entryDiv);
+            if (!firstRendered) {
+                firstRendered = true;
+                reportFirstEntryReady(entryDiv, generation);
+            }
+            await new Promise(r => requestAnimationFrame(r));
+            if (generation !== renderGeneration) return;
+
+            for (const dictName of dictNames.slice(1)) {
+                const section = createGlossarySection(dictName, grouped[dictName], false, idx);
+                entryDiv.appendChild(section);
+                applyHoshiPopupThemeOverrides(section);
                 await new Promise(r => requestAnimationFrame(r));
                 if (generation !== renderGeneration) return;
             }

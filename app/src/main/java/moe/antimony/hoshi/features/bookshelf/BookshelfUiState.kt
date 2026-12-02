@@ -13,6 +13,7 @@ data class OpenReaderRequest(
 
 data class BookshelfUiState(
     val bookEntries: List<BookEntry> = emptyList(),
+    val remoteActivity: Map<String, Double> = emptyMap(),
     val bookProgressById: Map<String, Double> = emptyMap(),
     val coverSourcesById: Map<String, BookCoverSource> = emptyMap(),
     val pretranslatedBookIds: Set<String> = emptySet(),

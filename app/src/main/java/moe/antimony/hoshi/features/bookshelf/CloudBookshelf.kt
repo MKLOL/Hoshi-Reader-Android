@@ -72,12 +72,14 @@ internal fun cloudBookItems(
     installedSyncIds: Set<String>,
     syncRunning: Boolean,
     sortOption: BookSortOption,
+    remoteActivity: Map<String, Double> = emptyMap(),
     coverFile: (HttpSyncCloudBookRecord) -> File?,
 ): List<CloudBookItem> {
     val visible = records.filter { it.syncId !in installedSyncIds }
     val sorted = when (sortOption) {
-        BookSortOption.Recent -> visible.sortedByDescending { it.discoveredAt }
-        BookSortOption.Title -> visible.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+        BookSortOption.Recent -> visible.sortedWith(compareByDescending<HttpSyncCloudBookRecord> { remoteActivity[it.syncId] ?: 0.0 }
+            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }.thenBy { it.syncId })
+        BookSortOption.Title -> visible.sortedWith(compareBy<HttpSyncCloudBookRecord, String>(String.CASE_INSENSITIVE_ORDER) { it.title }.thenBy { it.syncId })
     }
     return sorted.map { record ->
         val state = when {

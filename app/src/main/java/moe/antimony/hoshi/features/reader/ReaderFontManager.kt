@@ -58,7 +58,7 @@ class ReaderFontManager(private val filesDir: File) {
         normalizeDefaultFont(name) in defaultFonts
 
     fun webViewFontUrl(name: String): String? =
-        storedFont(name)?.let { "https://hoshi.local/fonts/${it.fileName.pathSegmentEncoded()}" }
+        storedFont(name)?.webViewUrl()
 
     fun allFontNames(): List<String> =
         (defaultFonts + storedFonts().map { it.name }).distinct()
@@ -69,7 +69,7 @@ class ReaderFontManager(private val filesDir: File) {
     fun popupFontFaceCss(): String =
         storedFonts().joinToString(separator = "\n") { font ->
             val family = cssFontName(font.name).cssString()
-            val source = requireNotNull(webViewFontUrl(font.name)).cssString()
+            val source = font.webViewUrl().cssString()
             """
                 @font-face {
                     font-family: $family;
@@ -99,6 +99,8 @@ class ReaderFontManager(private val filesDir: File) {
         }
     }
 }
+
+private fun ReaderFontInfo.webViewUrl(): String = "https://hoshi.local/fonts/${fileName.pathSegmentEncoded()}"
 
 private fun File.toFontInfo(): ReaderFontInfo =
     ReaderFontInfo(

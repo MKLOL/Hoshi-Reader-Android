@@ -5,6 +5,8 @@ import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.BookShelf
 import moe.antimony.hoshi.epub.BookSortOption
+import moe.antimony.hoshi.epub.recordedOpen
+import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 
 enum class MainTab(@param:StringRes val labelRes: Int) {
     Books(R.string.main_tab_books),
@@ -208,16 +210,30 @@ fun bookshelfSections(
     progressById: Map<String, Double> = emptyMap(),
     showReading: Boolean = false,
     sortOption: BookSortOption = BookSortOption.Recent,
+    remoteActivity: Map<String, Double> = emptyMap(),
 ): List<BookshelfSectionModel> {
     if (entries.isEmpty()) return emptyList()
 
     val entriesById = entries.associateBy { it.metadata.id }
     val sections = mutableListOf<BookshelfSectionModel>()
-    fun List<BookEntry>.sortedForShelf(): List<BookEntry> =
-        when (sortOption) {
-            BookSortOption.Recent -> sortedByDescending { it.metadata.lastAccess }
-            BookSortOption.Title -> sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.displayTitle })
+    val byTitle = compareBy<BookEntry, String>(String.CASE_INSENSITIVE_ORDER) { it.displayTitle }
+        .thenBy { syncIdForMetadata(it.metadata) }
+    val shelfOrder = when (sortOption) {
+        BookSortOption.Title -> byTitle
+        BookSortOption.Recent -> {
+            val activity = entries.associate { entry ->
+                val metadata = entry.metadata
+                metadata.id to maxOf(
+                    metadata.recordedOpen() ?: 0.0,
+                    entry.bookmarkTime ?: 0.0,
+                    remoteActivity[syncIdForMetadata(metadata)] ?: 0.0,
+                )
+            }
+            compareByDescending<BookEntry> { activity.getValue(it.metadata.id) }
+                .thenByDescending { if (it.metadata.importedAt == null) it.metadata.lastAccess else 0.0 }
+                .then(byTitle)
         }
+    }
 
     if (showReading) {
         val reading = entries
@@ -225,7 +241,7 @@ fun bookshelfSections(
                 val progress = progressById[entry.metadata.id] ?: 0.0
                 progress > 0.0 && progress < 0.999
             }
-            .sortedForShelf()
+            .sortedWith(shelfOrder)
         if (reading.isNotEmpty()) {
             sections += BookshelfSectionModel(
                 title = "Reading",
@@ -240,7 +256,7 @@ fun bookshelfSections(
     shelves.forEach { shelf ->
         sections += BookshelfSectionModel(
             title = shelf.name,
-            books = shelf.bookIds.mapNotNull(entriesById::get).sortedForShelf(),
+            books = shelf.bookIds.mapNotNull(entriesById::get).sortedWith(shelfOrder),
             shelfName = shelf.name,
             isCollapsible = true,
         )
@@ -249,7 +265,7 @@ fun bookshelfSections(
     val shelvedIds = shelves.flatMapTo(mutableSetOf()) { it.bookIds }
     val unshelved = entries
         .filterNot { it.metadata.id in shelvedIds }
-        .sortedForShelf()
+        .sortedWith(shelfOrder)
     if (unshelved.isNotEmpty()) {
         sections += BookshelfSectionModel("Unshelved", unshelved, titleRes = R.string.bookshelf_section_unshelved)
     }

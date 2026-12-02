@@ -33,7 +33,8 @@ class CloudBookshelfTest {
         installed: Set<String> = emptySet(),
         syncRunning: Boolean = false,
         sort: BookSortOption = BookSortOption.Recent,
-    ) = cloudBookItems(records, downloads, installed, syncRunning, sort) { it.coverFile?.let { name -> File("/covers/$name") } }
+        remoteActivity: Map<String, Double> = emptyMap(),
+    ) = cloudBookItems(records, downloads, installed, syncRunning, sort, remoteActivity) { it.coverFile?.let { name -> File("/covers/$name") } }
 
     @Test
     fun eachCoverShowsWhereItsDownloadIs() {
@@ -77,7 +78,9 @@ class CloudBookshelfTest {
         )
 
         assertEquals(listOf("a", "c"), items(records, installed = setOf("b")).map { it.syncId })
-        assertEquals(listOf("a", "b", "c"), items(records, sort = BookSortOption.Title).map { it.syncId })
+        val remote = mapOf("b" to 300.0, "c" to 200.0)
+        assertEquals(listOf("b", "c", "a"), items(records, remoteActivity = remote).map { it.syncId })
+        assertEquals(listOf("a", "b", "c"), items(records, sort = BookSortOption.Title, remoteActivity = remote).map { it.syncId })
         val withCover = items(records).single { it.syncId == "b" }
         assertEquals("/covers/b.jpg", withCover.coverSource!!.path)
         assertNull(items(records).single { it.syncId == "a" }.coverSource)

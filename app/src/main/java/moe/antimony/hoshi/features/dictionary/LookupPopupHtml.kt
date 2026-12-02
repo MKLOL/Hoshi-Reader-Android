@@ -64,12 +64,14 @@ internal object LookupPopupHtml {
         popupScale: Double = 1.0,
         uiScale: Double = 1.0,
         fontScale: Double = 1.0,
+        documentGeneration: Long = 0L,
     ): String {
         val entryCount = results.size
-        val entries = if (assets == null) {
-            "[]"
-        } else {
-            results.joinToString(prefix = "[", postfix = "]") { it.toEntryJson().toString() }
+        // The selected word is ready when native lookup completes. Deliver it with the document
+        // and leave subsequent entries on the lazy bridge. Escape '<' inside inline script data.
+        val initialEntries = if (assets == null) results.take(1) else results
+        val entries = initialEntries.joinToString(prefix = "[", postfix = "]") {
+            entryJsonString(it).replace("<", "\\u003c")
         }
         val styles = dictionaryStylesJson(dictionaryStyles)
         val normalizedSettings = settings.normalized()
@@ -125,7 +127,8 @@ internal object LookupPopupHtml {
                         function postMessage(name, body, id) {
                             try {
                                 if (window.HoshiPopup && window.HoshiPopup.postMessage) {
-                                    window.HoshiPopup.postMessage(JSON.stringify({ name: name, id: id || null, body: body || null }));
+                                    window.HoshiPopup.postMessage(JSON.stringify({ name: name, id: id || null, body: body || null, documentGeneration: $documentGeneration,
+                                        viewportWidth: name === 'contentReady' ? (window.visualViewport?.width ?? window.innerWidth) : undefined }));
                                 }
                             } catch (e) {
                                 console.warn('HoshiPopup bridge failed', e);
@@ -161,7 +164,10 @@ internal object LookupPopupHtml {
                             buttonFrames: { postMessage: function(frames) { window.HoshiAndroidPopup.postMessage('buttonFrames', frames); } },
                             visualStateButtonFrames: { postMessage: function(frames) { window.HoshiAndroidPopup.postMessage('visualStateButtonFrames', frames); } },
                             shellReady: { postMessage: function() { window.HoshiAndroidPopup.postMessage('shellReady'); } },
-                            contentReady: { postMessage: function(frames) { window.HoshiAndroidPopup.postMessage('contentReady', frames); } },
+                            contentReady: { postMessage: function(frames) {
+                                window.hoshiNativeContentReady = true;
+                                window.HoshiAndroidPopup.postMessage('contentReady', frames);
+                            } },
                             popupScrolled: { postMessage: function() { window.HoshiAndroidPopup.postMessage('popupScrolled'); } },
                             mineEntry: { postMessage: function(content) { return window.HoshiAndroidPopup.requestMessage('mineEntry', content); } },
                             duplicateCheck: { postMessage: function(expression) { return window.HoshiAndroidPopup.requestMessage('duplicateCheck', expression); } },
@@ -219,46 +225,16 @@ internal object LookupPopupHtml {
                 </div>
                 <script>
                     (function() {
-                        var container = document.getElementById('entries-container');
-                        var posted = false;
-                        var observer = null;
-                        function postReady() {
-                            if (posted) return;
-                            posted = true;
-                            requestAnimationFrame(function() {
+                        // Chromium may finish a layout at its previous width before consuming
+                        // the native View resize. Report the new layout when it arrives.
+                        function resized() {
+                            if (window.hoshiNativeContentReady) {
                                 webkit.messageHandlers.contentReady.postMessage(collectButtonFrames());
-                            });
+                            }
                         }
-                        function hasRenderableContent() {
-                            if (!container || !window.entryCount) {
-                                return true;
-                            }
-                            return !!container.querySelector('.entry .glossary-content');
-                        }
-                        window.hoshiPopupObserveContentReady = function() {
-                            posted = false;
-                            if (observer) {
-                                observer.disconnect();
-                                observer = null;
-                            }
-                            if (hasRenderableContent()) {
-                                postReady();
-                                return;
-                            }
-                            observer = new MutationObserver(function() {
-                                if (hasRenderableContent()) {
-                                    postReady();
-                                    observer.disconnect();
-                                    observer = null;
-                                }
-                            });
-                            observer.observe(container, { childList: true, subtree: true });
-                            if (hasRenderableContent()) {
-                                postReady();
-                            }
-                        };
+                        window.addEventListener('resize', resized);
+                        window.visualViewport?.addEventListener('resize', resized);
                         webkit.messageHandlers.shellReady.postMessage(null);
-                        window.hoshiPopupObserveContentReady();
                         window.renderPopup();
                     })();
                 </script>
@@ -420,42 +396,6 @@ internal object LookupPopupHtml {
                 </div>
                 <script>
                     (function() {
-                        var container = document.getElementById('entries-container');
-                        var posted = false;
-                        var observer = null;
-                        function postReady() {
-                            if (posted) return;
-                            posted = true;
-                            webkit.messageHandlers.contentReady.postMessage(collectButtonFrames());
-                        }
-                        function hasRenderableContent() {
-                            if (!container || !window.entryCount) {
-                                return true;
-                            }
-                            return !!container.querySelector('.entry .glossary-content');
-                        }
-                        window.hoshiPopupObserveContentReady = function() {
-                            posted = false;
-                            if (observer) {
-                                observer.disconnect();
-                                observer = null;
-                            }
-                            if (hasRenderableContent()) {
-                                postReady();
-                                return;
-                            }
-                            observer = new MutationObserver(function() {
-                                if (hasRenderableContent()) {
-                                    postReady();
-                                    observer.disconnect();
-                                    observer = null;
-                                }
-                            });
-                            observer.observe(container, { childList: true, subtree: true });
-                            if (hasRenderableContent()) {
-                                postReady();
-                            }
-                        };
                         window.addEventListener('message', function(event) {
                             if (event.origin !== 'https://hoshi.local') return;
                             var message = event.data || {};
@@ -494,7 +434,6 @@ internal object LookupPopupHtml {
                                     window.replacePopupResults(window.entryCount, initialEntries);
                                 } else {
                                     window.lookupEntries = initialEntries;
-                                    window.hoshiPopupObserveContentReady?.();
                                     window.renderPopup();
                                 }
                                 return;

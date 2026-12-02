@@ -269,18 +269,10 @@ class MainShellUiTest {
                     characterCount = 50,
                 ),
             )
-            val entry = BookEntry(
-                root = root,
-                metadata = BookMetadata(
-                    id = "a",
-                    title = "Book A",
-                    cover = null,
-                    folder = "book-a",
-                    lastAccess = 1.0,
-                ),
-            )
-
-            assertEquals(0.25, loadBookProgressById(listOf(entry), repository).getValue("a"), 0.0001)
+            val id = java.util.UUID.randomUUID().toString()
+            repository.saveMetadata(root, BookMetadata(id, "Book A", cover = null, folder = root.name, lastAccess = 1.0))
+            val shelf = loadBookshelfResult(repository, BookSortOption.Recent, BookshelfSettings())
+            assertEquals(0.25, shelf.progressById.getValue(id), 0.0001)
         } finally {
             filesDir.deleteRecursively()
         }

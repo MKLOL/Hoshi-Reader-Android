@@ -66,6 +66,16 @@ internal data class LookupPopupState(
     val ankiContext: AnkiMiningContext = AnkiMiningContext(sentence = selection.sentence),
 )
 
+// Only these inputs change the document. The native host applies position and scale in place.
+internal fun LookupPopupState.hasSameDocumentAs(other: LookupPopupState): Boolean =
+    results === other.results && dictionaryStyles == other.dictionaryStyles &&
+        dictionarySettings == other.dictionarySettings && darkMode == other.darkMode &&
+        eInkMode == other.eInkMode && audioSettings == other.audioSettings &&
+        swipeToDismiss == other.swipeToDismiss && swipeThreshold == other.swipeThreshold &&
+        reducedMotionScrolling == other.reducedMotionScrolling &&
+        reducedMotionScrollPercent == other.reducedMotionScrollPercent &&
+        reducedMotionSwipeThreshold == other.reducedMotionSwipeThreshold
+
 internal fun clearPopupSelectionHighlights(popups: List<LookupPopupItem>): List<LookupPopupItem> =
     popups.map { popup -> popup.copy(clearSelectionSignal = popup.clearSelectionSignal + 1) }
 
@@ -76,7 +86,6 @@ internal fun createLookupPopupItem(
     lookup: (String, Int, Int) -> List<de.manhhao.hoshi.LookupResult> = LookupEngine::lookup,
 ): Pair<LookupPopupItem, Int>? {
     val settings = options.dictionarySettings.normalized()
-    val styles = dictionaryStyles ?: currentDictionaryStyles()
     val results = runCatching {
         lookup(selection.text, settings.maxResults, settings.scanLength)
     }.getOrDefault(emptyList())
@@ -85,7 +94,7 @@ internal fun createLookupPopupItem(
         state = LookupPopupState(
             selection = selection,
             results = results,
-            dictionaryStyles = styles,
+            dictionaryStyles = dictionaryStyles ?: currentDictionaryStyles(),
             dictionarySettings = settings,
             isVertical = options.isVertical,
             isFullWidth = options.isFullWidth,

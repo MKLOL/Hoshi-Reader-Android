@@ -1,7 +1,6 @@
 package moe.antimony.hoshi.features.dictionary
 
 import moe.antimony.hoshi.ui.theme.largeScreenUiScale
-import moe.antimony.hoshi.features.reader.PopupCardStyle
 import moe.antimony.hoshi.features.reader.resolveDictionary
 import moe.antimony.hoshi.ui.theme.PopupReadability
 import moe.antimony.hoshi.ui.theme.popupReadabilityForWindow
@@ -17,6 +16,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -32,7 +32,6 @@ import androidx.core.graphics.Insets
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
-import de.manhhao.hoshi.LookupResult
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.dictionary.LookupEngine
@@ -420,9 +419,10 @@ private class LookupPopupHostView(
     }
     private val actionBar = PopupControlBar(context)
     private val sasayakiBar = PopupControlBar(context)
-    private var loadedHtml: String? = null
-    private var loadedPopupId: String? = null
+    private var loadedState: LookupPopupState? = null
+    private var loadedAnkiSettings: AnkiPopupSettings? = null
     private var contentReady = false
+    private var pendingDocumentLoad: (() -> Unit)? = null
     private var clearSelectionSignal = 0
     private var popupScale = 1.0
     private var fontScale = 1.0
@@ -493,43 +493,39 @@ private class LookupPopupHostView(
     ) {
         val state = popup.state
         activeAudioSettings = state.audioSettings
-        val overlayView = parent as? View
+        val overlayView = parent as? View ?: return
+        // A previously GONE overlay has no real viewport until its first layout.
+        if (overlayView.width <= 0 || overlayView.height <= 0) return
         uiScale = largeScreenUiScale(
-            (overlayView?.width ?: 0) / density.toDouble(),
-            (overlayView?.height ?: 0) / density.toDouble(),
+            overlayView.width / density.toDouble(),
+            overlayView.height / density.toDouble(),
         )
         state.previewUiScale?.let { uiScale = it }
-        readability = popupReadabilityForWindow(context, overlayView?.width ?: 0, overlayView?.height ?: 0)
+        readability = popupReadabilityForWindow(context, overlayView.width, overlayView.height)
         actionBar.setUiScale(uiScale)
         sasayakiBar.setUiScale(uiScale)
         val style = state.cardStyle.resolveDictionary(readability, state.width, state.height, state.popupScale)
         // Sizing changes update the existing document so dragging a slider preserves scroll
         // position and never replaces the WebView or flashes an empty dictionary.
-        val html = renderHtml(state.copy(cardStyle = PopupCardStyle(scale = 1.0, fontScale = 1.0)), state.results, ankiSettings, contentUiScale = 1.0)
-        if (loadedHtml != html) {
-            loadedHtml = html
-            loadedPopupId = null
+        if (loadedState?.hasSameDocumentAs(state) != true || loadedAnkiSettings != ankiSettings) {
+            loadedState = state
+            loadedAnkiSettings = ankiSettings
+            callbacks.documentGeneration++
             contentReady = false
             backCount = 0
             forwardCount = 0
             webView.clearActionButtons()
             lookupResultsHolder.results = state.results
-            documentScale = style.scale * uiScale
-            documentFontScale = style.fontScale
-            webView.loadDataWithBaseURL("https://hoshi.local/popup/", renderHtml(state, state.results, ankiSettings), "text/html", "UTF-8", null)
+            pendingDocumentLoad = {
+                documentScale = popupScale
+                documentFontScale = fontScale
+                webView.loadDataWithBaseURL("https://hoshi.local/popup/", renderHtml(state, ankiSettings), "text/html", "UTF-8", null)
+            }
         }
-        if (loadedPopupId != popup.id) {
-            loadedPopupId = popup.id
-            contentReady = false
-            backCount = 0
-            forwardCount = 0
-            webView.clearActionButtons()
-        }
-        lookupResultsHolder.results = state.results
         if (popupScale != style.scale * uiScale || fontScale != style.fontScale) {
             popupScale = style.scale * uiScale
             fontScale = style.fontScale
-            applyCardTypography()
+            if (pendingDocumentLoad == null) applyCardTypography()
         }
         if (clearSelectionSignal != popup.clearSelectionSignal) {
             childLookupJob?.cancel()
@@ -539,8 +535,8 @@ private class LookupPopupHostView(
         }
 
         val frame = state.popupFrame(
-            overlayView?.width ?: 0,
-            overlayView?.height ?: 0,
+            overlayView.width,
+            overlayView.height,
             (overlayView as? LookupPopupOverlayLayout)?.viewportInsets ?: Insets.NONE,
         )
         currentFrame = frame
@@ -584,6 +580,23 @@ private class LookupPopupHostView(
         visibility = if (isPopupActive) VISIBLE else INVISIBLE
         alpha = if (interactive) 1f else 0f
         if (!isPopupActive) selectionHighlightView.update(emptyList(), state.darkMode, state.eInkMode)
+        loadDocumentIfMeasured()
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        loadDocumentIfMeasured()
+    }
+
+    private fun hasMeasuredCard(): Boolean = width > 0 && height > 0 &&
+        width == layoutParams.width && height == layoutParams.height &&
+        webView.width == width - paddingLeft - paddingRight && webView.height > 0
+
+    private fun loadDocumentIfMeasured() {
+        val load = pendingDocumentLoad ?: return
+        if (!hasMeasuredCard()) return
+        pendingDocumentLoad = null
+        load()
     }
 
     private fun callbacksFor(
@@ -670,16 +683,26 @@ private class LookupPopupHostView(
             onDuplicateCheck = { expression, reply ->
                 if (state.previewUiScale != null) reply(false) else ankiViewModel.duplicateCheckAsync(expression, reply)
             },
-            onContentReady = {
+            onContentReady = ready@{ viewportWidth ->
+                val expectedWidth = webView.width / density.toDouble()
+                if (!hasMeasuredCard() || abs(viewportWidth - expectedWidth) > 1.0) return@ready
                 if (documentScale != popupScale || documentFontScale != fontScale) applyCardTypography()
                 if (state.results.isNotEmpty()) {
-                    contentReady = true
-                    val interactive = isPopupActive && isContentVisible
-                    webView.setPopupInputEnabled(interactive)
-                    webView.isEnabled = interactive
-                    webView.isClickable = interactive
-                    alpha = if (interactive) 1f else 0f
-                    onContentReady(popup.id)
+                    // A DOM-ready message can arrive before Chromium has painted the word.
+                    // Reveal only the completed frame for the current, still-attached document.
+                    webView.postVisualStateCallback(callbacks.documentGeneration, object : WebView.VisualStateCallback() {
+                        override fun onComplete(requestId: Long) {
+                            if (requestId != callbacks.documentGeneration || !isAttachedToWindow ||
+                                !hasMeasuredCard() || abs(viewportWidth - webView.width / density) > 1.0) return
+                            contentReady = true
+                            val interactive = isPopupActive && isContentVisible
+                            webView.setPopupInputEnabled(interactive)
+                            webView.isEnabled = interactive
+                            webView.isClickable = interactive
+                            alpha = if (interactive) 1f else 0f
+                            onContentReady(popup.id)
+                        }
+                    })
                 }
             },
             onScroll = {
@@ -815,11 +838,10 @@ private class LookupPopupHostView(
 
     private fun renderHtml(
         state: LookupPopupState,
-        results: List<LookupResult>,
         ankiSettings: AnkiPopupSettings,
-        contentUiScale: Double = uiScale,
     ): String = LookupPopupHtml.render(
-        results = results,
+        results = state.results,
+        documentGeneration = callbacks.documentGeneration,
         dictionaryStyles = state.dictionaryStyles,
         settings = state.dictionarySettings,
         swipeToDismiss = state.swipeToDismiss,
@@ -832,9 +854,9 @@ private class LookupPopupHostView(
         audioSettings = state.audioSettings,
         ankiSettings = ankiSettings,
         fontFaceCss = fontManager.popupFontFaceCss(),
-        popupScale = state.cardStyle.resolveDictionary(readability, state.width, state.height, state.popupScale).scale,
-        fontScale = state.cardStyle.resolveDictionary(readability, state.width, state.height, state.popupScale).fontScale,
-        uiScale = contentUiScale,
+        popupScale = popupScale / uiScale,
+        fontScale = fontScale,
+        uiScale = uiScale,
     )
 
     private fun createWebView(context: Context): PopupActionButtonWebView =

@@ -21,6 +21,8 @@
 - Add repeatable benchmark or baseline-profile entry points for cold start, EPUB import/open reader, reader page turn, dictionary search, and lookup popup open.
 ### Bookshelf, Import, And Backup
 
+- Keep cross-device Recent ordering covered in `HttpSyncBatchExchangeTest`. Exercise both a page turn and a same-page reopen on a second library.
+
 - EPUB is again a first-class format alongside mokuro manga: SAF file/folder import and content-URI Open-with are available; bookshelf open events carry the selected on-disk format directly into its matching reader, unsupported import errors remain localized, single-file folder imports retain blocking progress through parsing, selected EPUB tree grants are persisted, historical content/file Open-with coverage is restored, and Appearance, Sasayaki, and ッツ sync expose the iOS-aligned EPUB workflows.
 - Bookshelf covers cache 768px thumbnails and show pretranslation badges for usable EPUB/manga sidecars, including collapsed shelves (`BookTranslationAvailabilityTest`, `BookPretranslationBadgeTest`).
 - Device-validate bookshelf multi-select markers in E-ink mode, confirming unselected books show an empty circle and selected books show a check mark.
@@ -43,6 +45,7 @@
 - Reader Appearance now supports iOS-style Custom theme colors with a separate Interface setting; real-device smoke covered immediate Background, Text, and Info color updates from the reader sheet, with the full theme regression matrix still tracked below.
 - Device-validate the reader lookup iframe popup path across paged and continuous mode, vertical and horizontal writing, recursive child lookup, parent-scroll child dismissal, duplicate state, audio error/autoplay, popup scale levels, redirect history, Sasayaki popup controls, dark-mode action button contrast, E-ink selection marks, swipe dismiss, outside tap/stylus dismiss, dictionary media images, and absence of invisible touch blockers after dismissal.
 - Reader lookup iframe now preloads/reuses the root iframe, gates visibility on first renderable content plus root selection highlight readiness, restores E-ink underline-style root marks, keeps action/Sasayaki controls aligned with the native popup layout, and lazy-loads popup dictionary media; it has real-device smoke coverage for vertical lookup, Sasayaki control-bar layout, popup bottom overscroll isolation, and swipe dismiss, while the full validation matrix above remains open.
+- Keep manga first-frame headword, ruby, glossary and action positions covered by `AdaptiveLookupPopupInstrumentedTest` and `PopupActionButtonWebViewTest`. Check clear and camera-obstructed corners in `MangaReaderFullscreenInstrumentedTest`.
 - Smoke-test Dictionary tab and Process Text lookup popups after reader iframe work, confirming their cold native overlay path still supports recursive lookup, audio/Anki buttons, redirects, selection marks, and touch passthrough.
 - Device-validate vertical lookup selection on ruby text, confirming E-ink underlines, regular highlights, and popup placement share one furigana-aware selection area.
 - Device-validate continuous-mode lookup popup placement with nonzero reader padding in both vertical and horizontal writing.

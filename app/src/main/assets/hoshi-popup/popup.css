@@ -47,7 +47,7 @@ body {
 
 .entry-header {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     padding-top: 4px;
 }
 
@@ -63,6 +63,11 @@ body {
 
 .expression {
     font-size: calc(26px * var(--hoshi-popup-font-scale, 1));
+}
+
+.entry-header > .expression {
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 .expression-scroll .expression {

@@ -300,13 +300,14 @@ internal class AndroidBookshelfRepository(
             title = parsedBook.title,
             cover = bookRepository.metadataCoverPath(root, parsedBook.coverHref),
             folder = root.name,
-            lastAccess = bookRepository.currentAppleReferenceDateSeconds(),
+            lastAccess = previous?.lastAccess ?: bookRepository.currentAppleReferenceDateSeconds(),
             syncId = previous?.syncId ?: deriveSyncId(parsedBook.title, root.name),
             // Preserve an existing import stamp on re-save (cover-parse fill-in, migrations, etc.).
             // First-time imports get a fresh RFC 3339 stamp so a server-side tombstone with an
             // older `deletedAt` can no longer wipe the fresh local copy on the next sync.
             importedAt = previous?.importedAt ?: Instant.now().toString(),
             renamedTitle = previous?.renamedTitle,
+            lastOpenedAt = previous?.lastOpenedAt,
         )
         bookRepository.saveMetadata(root, metadata)
     }
@@ -337,13 +338,14 @@ internal class AndroidBookshelfRepository(
             title = book.title,
             cover = bookRepository.metadataCoverPath(root, book.coverImagePath),
             folder = root.name,
-            lastAccess = bookRepository.currentAppleReferenceDateSeconds(),
+            lastAccess = previous?.lastAccess ?: bookRepository.currentAppleReferenceDateSeconds(),
             syncId = previous?.syncId ?: deriveSyncId(book.title, root.name),
             // Same rule as the EPUB import path: preserve a prior stamp on re-save, otherwise
             // record a fresh RFC 3339 import stamp so a stale remote tombstone cannot wipe
             // this freshly-imported book on the next sync.
             importedAt = previous?.importedAt ?: Instant.now().toString(),
             renamedTitle = previous?.renamedTitle,
+            lastOpenedAt = previous?.lastOpenedAt,
         )
         bookRepository.saveMetadata(root, metadata)
     }
@@ -447,9 +449,10 @@ internal suspend fun openBookshelfBook(
     // EPUB parsing and cache repair belong to ReaderRouteStateHolder, after its sync hook.
     // Touch lastAccess for recents while retaining import/sync identity and renamed titles.
     val metadata = bookRepository.loadMetadata(root) ?: entry.metadata
+    val opened = bookRepository.currentAppleReferenceDateSeconds()
     bookRepository.saveMetadata(
         root,
-        metadata.copy(lastAccess = bookRepository.currentAppleReferenceDateSeconds()),
+        metadata.copy(lastAccess = opened, lastOpenedAt = maxOf(opened, metadata.lastOpenedAt ?: opened)),
     )
     return metadata.id
 }
@@ -459,10 +462,15 @@ internal suspend fun loadBookshelfResult(
     sortOption: BookSortOption,
     settings: BookshelfSettings,
 ): BookshelfLoadResult {
-    val entries = bookRepository.loadBookEntries(sortOption)
+    val progress = mutableMapOf<String, Double>()
+    val entries = bookRepository.loadBookEntries(sortOption).map { entry ->
+        val bookmark = bookRepository.loadBookmark(entry.root)
+        progress[entry.metadata.id] = bookRepository.loadReadingProgress(entry.root, bookmark)
+        entry.copy(bookmarkTime = bookmark?.lastModified)
+    }
     return BookshelfLoadResult(
         entries = entries,
-        progressById = loadBookProgressById(entries, bookRepository),
+        progressById = progress,
         coverSourcesById = loadBookCoverSourcesById(entries, bookRepository),
         shelves = bookRepository.loadShelves(),
         settings = settings,

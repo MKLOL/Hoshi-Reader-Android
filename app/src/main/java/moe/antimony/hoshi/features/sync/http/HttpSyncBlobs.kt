@@ -274,8 +274,7 @@ internal fun appleSecondsToRfc3339(appleSeconds: Double): String {
 }
 
 internal fun rfc3339ToAppleSeconds(rfc3339: String): Double {
-    val instant = runCatching { Instant.parse(rfc3339) }.getOrNull() ?: return 0.0
-    val unixMillis = instant.toEpochMilli()
+    val unixMillis = runCatching { Instant.parse(rfc3339).toEpochMilli() }.getOrNull() ?: return 0.0
     return unixMillis / 1000.0 - APPLE_REFERENCE_EPOCH
 }
 

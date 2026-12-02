@@ -254,6 +254,11 @@ interface HttpSyncKvTransport {
 
 // ----- HttpURLConnection client ----------------------------------------------------------
 
+internal fun httpSyncCacheIdentity(baseUrl: String, bearerToken: String): String =
+    java.security.MessageDigest.getInstance("SHA-256")
+        .digest((baseUrl.trimEnd('/') + "\n" + bearerToken).toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+
 /**
  * Concrete transport for [HttpSyncKvTransport] over the v2 KV REST API. Uses
  * `HttpURLConnection` to match the rest of the app's networking style (no extra dependency,
@@ -267,11 +272,7 @@ class HttpSyncKvClient(
     private val multipartPartSizeBytes: Long = DEFAULT_MULTIPART_PART_SIZE_BYTES,
     private val multipartThresholdBytes: Long = DEFAULT_MULTIPART_UPLOAD_THRESHOLD_BYTES,
 ) : HttpSyncKvTransport {
-    override val cacheIdentity: String by lazy {
-        java.security.MessageDigest.getInstance("SHA-256")
-            .digest((baseUrl.trimEnd('/') + "\n" + bearerToken).toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-    }
+    override val cacheIdentity: String by lazy { httpSyncCacheIdentity(baseUrl, bearerToken) }
 
     private val json = Json {
         ignoreUnknownKeys = true

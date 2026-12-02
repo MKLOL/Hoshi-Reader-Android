@@ -13,6 +13,14 @@ import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.Bookmark
 import moe.antimony.hoshi.epub.ReadingStatistics
+import moe.antimony.hoshi.epub.BookClock
+import moe.antimony.hoshi.epub.BookInfo
+import moe.antimony.hoshi.epub.BookSortOption
+import moe.antimony.hoshi.features.bookshelf.BookshelfSettings
+import moe.antimony.hoshi.epub.BookShelf
+import moe.antimony.hoshi.features.bookshelf.loadBookshelfResult
+import moe.antimony.hoshi.features.bookshelf.openBookshelfBook
+import moe.antimony.hoshi.features.bookshelf.bookshelfSections
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -548,6 +556,82 @@ class HttpSyncBatchExchangeTest {
             .getValue("example").value!!.progress, 0.0)
     }
 
+    @Test
+    fun newTabletShowsTheLastBookReadThenAnOpenWithoutMovingEitherBookmark() = runBlocking {
+        val clock = object : BookClock { override fun currentAppleReferenceDateSeconds() = 820_000_000.0 }
+        val phone = BookRepository(temporaryFolder.newFolder(), clock = clock)
+        val tablet = BookRepository(temporaryFolder.newFolder())
+        val transport = CountingMapTransport("tablet-sync-fixture")
+        val writer = HttpSyncBatchState(phone)
+        val receiver = HttpSyncBatchState(tablet)
+        val titles = listOf("Alpha", "Current manga", "Unopened")
+        val ids = listOf("alpha", "current", "unopened")
+        val source = titles.indices.map { createBook(phone, titles[it], ids[it]) }
+        val fresh = titles.indices.reversed().associateWith { i ->
+            createBook(tablet, titles[i], ids[i]).also {
+                tablet.saveBookInfo(it, BookInfo(100, emptyMap()))
+            }
+        }
+        phone.saveBookmark(source[0], Bookmark(0, 0.8, 80, 700_000_000.0))
+        phone.saveBookmark(source[1], Bookmark(0, 0.5, 50, 800_000_000.0))
+        writer.publishMaps(transport)
+        receiver.syncMaps(transport)
+
+        suspend fun checkOrder(first: String) {
+            val result = loadBookshelfResult(tablet,
+                BookSortOption.Recent, BookshelfSettings())
+            val activity = receiver.shelfRecents.observe(transport.cacheIdentity).first()
+            val folder = BookShelf("Novels", result.entries.map { it.metadata.id }.reversed())
+            for (shelves in listOf(emptyList(), listOf(folder))) {
+                val sections = bookshelfSections(
+                    result.entries, shelves, result.progressById, showReading = true, remoteActivity = activity)
+                assertEquals("Shelf activity $activity", first, sections.first { it.isReading }.books.first().displayTitle)
+                assertEquals(first, sections.last().books.first().displayTitle)
+                assertEquals("Unopened", sections.last().books.last().displayTitle)
+            }
+            assertEquals(0.5, result.progressById.getValue(tablet.loadMetadata(fresh.getValue(1))!!.id), 0.0)
+        }
+        checkOrder("Current manga")
+        val oldBookmark = phone.loadBookmark(source[0])
+        val alpha = phone.loadBookEntries().single { it.metadata.syncId == "alpha" }
+        openBookshelfBook(phone, alpha) { error("Unexpected repair") }
+        // Reopen on the very same page; the original position and timestamps are preserved.
+        assertEquals(oldBookmark, phone.loadBookmark(source[0]))
+        assertTrue(requireNotNull(phone.loadMetadata(source[0])?.lastOpenedAt) > 800_000_000.0)
+        val published = writer.syncMaps(transport)
+        assertEquals(emptyList<String>(), published.positionErrors)
+        val received = receiver.syncMaps(transport)
+        assertEquals(emptyList<String>(), received.positionErrors)
+        checkOrder("Alpha")
+        assertEquals(oldBookmark, tablet.loadBookmark(fresh.getValue(0)))
+        assertTrue(receiver.shelfRecents.observe("another account").first().isEmpty())
+        transport.resetCounts()
+        receiver.syncMaps(transport)
+        assertEquals(0, transport.putCalls)
+        assertTrue("unchanged activity downloaded: ${transport.readKeys}", transport.readKeys.none { it.startsWith("sync/maps/opens/") })
+    }
+
+    @Test
+    fun damagedActivityMapKeepsLastGoodTimesAndDoesNotBlockOtherDevices() = runBlocking {
+        val history = HttpSyncShelfRecents(temporaryFolder.newFolder())
+        val remote = CountingMapTransport("account")
+        val first = "sync/maps/opens/phone.json"
+        val second = "sync/maps/opens/tablet.json"
+        suspend fun sync() = history.exchange(remote, remote.list().keys, "reader", emptyList(), emptyMap())
+        remote.put(first, "application/json", """{"one":100}""".encodeToByteArray())
+        sync()
+        remote.put(first, "application/json", "{oops".encodeToByteArray())
+        remote.put(second, "application/json", """{"two":200}""".encodeToByteArray())
+        sync()
+        assertEquals(mapOf("one" to 100.0, "two" to 200.0), history.observe("account").first())
+        remote.resetCounts()
+        sync()
+        assertTrue(remote.readKeys.isEmpty())
+        remote.put(first, "application/json", """{"one":300}""".encodeToByteArray())
+        sync()
+        assertEquals(300.0, history.observe("account").first().getValue("one"), 0.0)
+    }
+
     private suspend fun createBook(repository: BookRepository, title: String, syncId: String): File =
         repository.createBookDirectoryForImportedTitle(title).also { root ->
             repository.saveMetadata(
@@ -576,7 +660,7 @@ class HttpSyncBatchExchangeTest {
         )
 }
 
-private class CountingMapTransport : HttpSyncKvTransport {
+private class CountingMapTransport(override val cacheIdentity: String? = null) : HttpSyncKvTransport {
     private data class Stored(
         val body: ByteArray,
         val contentType: String,
@@ -587,6 +671,7 @@ private class CountingMapTransport : HttpSyncKvTransport {
     private val values = linkedMapOf<String, Stored>()
     var listCalls = 0
     var getCalls = 0
+    val readKeys = mutableListOf<String>()
     var putCalls = 0
     private var clock = 0
 
@@ -601,6 +686,7 @@ private class CountingMapTransport : HttpSyncKvTransport {
 
     override suspend fun get(key: String): HttpSyncKvFetched? {
         getCalls += 1
+        readKeys += key
         val stored = values[key] ?: return null
         return HttpSyncKvFetched(
             stored.body.copyOf(),
@@ -682,6 +768,7 @@ private class CountingMapTransport : HttpSyncKvTransport {
     fun resetCounts() {
         listCalls = 0
         getCalls = 0
+        readKeys.clear()
         putCalls = 0
     }
 

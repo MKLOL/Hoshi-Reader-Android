@@ -39,7 +39,7 @@ internal class PopupWebViewCallbacks(
     val onLookupRedirect: (String) -> List<LookupResult> = { query -> LookupEngine.lookup(query) },
     val onLookupRedirected: (Int) -> Unit = {},
     val onPlayWordAudio: (String, AudioPlaybackMode) -> Unit = { _, _ -> },
-    val onContentReady: () -> Unit = {},
+    val onContentReady: (Double) -> Unit = {},
     val onScroll: () -> Unit = {},
     val onMineEntry: (String, (Boolean) -> Unit) -> Unit = { _, reply -> reply(false) },
     val onDuplicateCheck: (String, (Boolean) -> Unit) -> Unit = { _, reply -> reply(false) },
@@ -47,6 +47,7 @@ internal class PopupWebViewCallbacks(
 
 internal class PopupWebViewCallbackHolder(
     var callbacks: PopupWebViewCallbacks,
+    var documentGeneration: Long = 0L,
 )
 
 internal enum class PopupButtonKind(val rawValue: String) {
@@ -280,15 +281,17 @@ internal class PopupWebViewBridge(
             "swipeDismiss" -> callbackDispatcher.post(callbacks.onSwipeDismiss)
             "shellReady" -> callbackDispatcher.post(onShellReady)
             "contentReady" -> callbackDispatcher.post {
+                if (payload.optLong("documentGeneration") != callbackHolder.documentGeneration) return@post
                 val frames = popupButtonFramesFromMessageJson(message)
                 buttonFrameVisualStateRequestId += 1
                 updateActionButtonFrames(frames)
-                callbackHolder.callbacks.onContentReady()
+                callbackHolder.callbacks.onContentReady(payload.optDouble("viewportWidth", 0.0))
             }
             "popupScrolled" -> callbackDispatcher.post(callbacks.onScroll)
             "buttonFrames" -> {
                 val frames = popupButtonFramesFromMessageJson(message)
                 callbackDispatcher.post {
+                    if (payload.optLong("documentGeneration") != callbackHolder.documentGeneration) return@post
                     // A delayed visual-state callback must not restore older bounds or a
                     // disabled Anki button after typography/duplicate state has advanced.
                     buttonFrameVisualStateRequestId += 1
@@ -298,13 +301,16 @@ internal class PopupWebViewBridge(
             "visualStateButtonFrames" -> {
                 val frames = popupButtonFramesFromMessageJson(message)
                 callbackDispatcher.post {
+                    val generation = payload.optLong("documentGeneration")
+                    if (generation != callbackHolder.documentGeneration) return@post
                     val requestId = buttonFrameVisualStateRequestId + 1
                     buttonFrameVisualStateRequestId = requestId
                     webView.postVisualStateCallback(
                         requestId,
                         object : WebView.VisualStateCallback() {
                             override fun onComplete(requestId: Long) {
-                                if (!callbackDispatcher.isReleased && buttonFrameVisualStateRequestId == requestId) {
+                                if (!callbackDispatcher.isReleased && generation == callbackHolder.documentGeneration &&
+                                    buttonFrameVisualStateRequestId == requestId) {
                                     updateActionButtonFrames(frames)
                                 }
                             }

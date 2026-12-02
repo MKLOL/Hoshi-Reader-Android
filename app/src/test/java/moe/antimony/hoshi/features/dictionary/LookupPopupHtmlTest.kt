@@ -11,6 +11,11 @@ import moe.antimony.hoshi.features.audio.AudioPlaybackMode
 import moe.antimony.hoshi.features.audio.AudioSettings
 import moe.antimony.hoshi.features.audio.AudioSource
 import moe.antimony.hoshi.features.anki.AnkiPopupSettings
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -46,7 +51,10 @@ class LookupPopupHtmlTest {
     @Test
     fun lazyPopupAssetsUseAbsoluteBridgeUrlsSoDictionarySearchCanRender() {
         val html = LookupPopupHtml.render(
-            listOf(lookupResult(expression = "test", reading = "test", glossary = "definition")),
+            listOf(
+                lookupResult(expression = "来る", reading = "くる", glossary = "</ScRiPt> to come"),
+                lookupResult(expression = "次", reading = "つぎ", glossary = "next"),
+            ),
             assets = null,
         )
 
@@ -56,8 +64,13 @@ class LookupPopupHtmlTest {
         assertFalse(html.contains("""href="popup.css""""))
         assertFalse(html.contains("""src="selection.js""""))
         assertFalse(html.contains("""src="popup.js""""))
-        assertTrue(html.contains("window.lookupEntries = [];"))
-        assertTrue(html.contains("window.entryCount = 1;"))
+        val preloaded = html.substringAfter("window.lookupEntries = ").substringBefore(";\n").trim()
+        val entry = Json.parseToJsonElement(preloaded).jsonArray.single().jsonObject
+        assertEquals("来る", entry.getValue("expression").jsonPrimitive.content)
+        assertEquals("くる", entry.getValue("reading").jsonPrimitive.content)
+        assertTrue(entry.getValue("glossaries").toString().contains("</ScRiPt> to come"))
+        assertFalse(html.contains("</ScRiPt>"))
+        assertTrue(html.contains("window.entryCount = 2;"))
     }
 
     @Test

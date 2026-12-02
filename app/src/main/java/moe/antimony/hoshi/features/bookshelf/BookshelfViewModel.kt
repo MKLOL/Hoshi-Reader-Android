@@ -355,6 +355,14 @@ internal class BookshelfViewModel(
         }
     }
 
+    fun setRemoteActivity(activity: Map<String, Double>) {
+        _uiState.update {
+            if (it.remoteActivity == activity) it else it.copy(remoteActivity = activity, sections = bookshelfSections(
+                it.bookEntries, it.shelves, it.bookProgressById, it.showReading, it.sortOption, activity,
+            ))
+        }
+    }
+
     fun changeShowReading(showReading: Boolean) {
         workScope.launch {
             repository.changeShowReading(showReading)
@@ -367,6 +375,7 @@ internal class BookshelfViewModel(
                         progressById = it.bookProgressById,
                         showReading = showReading,
                         sortOption = it.sortOption,
+                        remoteActivity = it.remoteActivity,
                     ),
                 )
             }
@@ -474,6 +483,7 @@ internal class BookshelfViewModel(
                     progressById = result.progressById,
                     showReading = result.settings.showReading,
                     sortOption = result.settings.sortOption,
+                    remoteActivity = it.remoteActivity,
                 ),
                 sortOption = result.settings.sortOption,
                 showReading = result.settings.showReading,

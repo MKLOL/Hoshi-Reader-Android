@@ -843,10 +843,12 @@ class BookRepository(
         sidecarDataSource.saveSasayakiPlayback(bookRoot, playback)
     }
 
-    suspend fun loadReadingProgress(bookRoot: File): Double {
+    suspend fun loadReadingProgress(bookRoot: File): Double = loadReadingProgress(bookRoot, loadBookmark(bookRoot))
+
+    internal suspend fun loadReadingProgress(bookRoot: File, bookmark: Bookmark?): Double {
         val total = loadBookInfo(bookRoot)?.characterCount ?: return 0.0
         if (total <= 0) return 0.0
-        val current = loadBookmark(bookRoot)?.characterCount ?: return 0.0
+        val current = bookmark?.characterCount ?: return 0.0
         return current.toDouble().div(total.toDouble()).coerceIn(0.0, 1.0)
     }
 
