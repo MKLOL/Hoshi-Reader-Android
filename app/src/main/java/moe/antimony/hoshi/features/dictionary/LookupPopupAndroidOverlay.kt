@@ -569,6 +569,7 @@ private class LookupPopupHostView(
             page.bridge.bind(delegate, popupResources())
             inPageBridge = delegate
         }
+        page.bridge.clearTapLookup()
         warmOptions = options
         loadedAnkiSettings = anki
         park()
@@ -593,7 +594,9 @@ private class LookupPopupHostView(
     /** Stop pending work and drop the previous selection while retaining the parsed shell. */
     fun park() {
         if (currentPopupId == null) return
+        val closingGeneration = callbacks.documentGeneration
         currentPopupId = null
+        mangaPage?.bridge?.clearTapLookup(closingGeneration)
         childLookupJob?.cancel()
         callbacks.replaceDocument()
         callbacks.callbacks = PopupWebViewCallbacks()
@@ -606,7 +609,7 @@ private class LookupPopupHostView(
         sasayakiBar.clearActions()
         selectionHighlightView.update(emptyList(), false, false)
         displayedWebFrame = null
-        mangaPage?.command("window.hoshiMangaDictionary?.swap(${callbacks.documentGeneration},0,null,null,1,1,0)")
+        mangaPage?.command("window.hoshiMangaDictionary?.close($closingGeneration,${callbacks.documentGeneration})")
     }
 
     fun release() {
@@ -670,7 +673,10 @@ private class LookupPopupHostView(
             selectionHighlightView.update(emptyList(), state.darkMode, state.eInkMode)
             loadedState = state
             loadedAnkiSettings = ankiSettings
-            callbacks.replaceDocument(state.results)
+            val tap = mangaPage?.bridge?.resolved(state.selection)?.takeIf {
+                it.popup?.id == popup.id && it.generation > callbacks.documentGeneration
+            }
+            callbacks.replaceDocument(state.results, tap?.generation ?: callbacks.reserveGeneration())
             contentReady = false
             backCount = 0
             forwardCount = 0
@@ -681,14 +687,15 @@ private class LookupPopupHostView(
                 if (warmOptions == null) {
                     webView.loadDataWithBaseURL("https://hoshi.local/popup/", renderHtml(state, ankiSettings), "text/html", "UTF-8", null)
                 } else {
-                    val first = state.results.firstOrNull()?.let(LookupPopupHtml::entryJsonString)
-                    val styles = if (sentStyles == state.dictionaryStyles) null else
-                        LookupPopupHtml.dictionaryStylesJson(state.dictionaryStyles)
-                    sentStyles = state.dictionaryStyles
                     val webFrame = requireNotNull(currentWebFrame())
                     displayedWebFrame = webFrame
-                    val highlightCount = state.results.firstOrNull()?.matchedCharacterCount ?: 0
-                    mangaPage?.command("window.hoshiMangaDictionary?.swap(${callbacks.documentGeneration},${state.results.size},$first,$styles,$popupScale,$fontScale,${webFrame.jsArguments},${state.selection.mangaSelectionSequence},$highlightCount)")
+                    if (tap != null) {
+                        mangaPage?.command("window.hoshiMangaDictionary?.adopt(${tap.generation},${webFrame.jsArguments})")
+                    } else {
+                        val args = state.swapArguments(callbacks.documentGeneration, sentStyles, webFrame, popupScale, fontScale)
+                        mangaPage?.command("window.hoshiMangaDictionary?.swap(...$args)")
+                    }
+                    sentStyles = state.dictionaryStyles
                 }
             }
         }
@@ -746,6 +753,7 @@ private class LookupPopupHostView(
         val interactive = isPopupActive && isContentVisible && contentReady
         setNativeInput(interactive)
         layoutAt(frame)
+        if (mangaPage != null) installTapLookup(overlayView, requireNotNull(warmOptions))
         updateWebFrame()
         visibility = if (isPopupActive) VISIBLE else INVISIBLE
         alpha = if (interactive) 1f else 0f
@@ -773,12 +781,45 @@ private class LookupPopupHostView(
     fun handlesNativeTouch(y: Float): Boolean =
         mangaPage == null || y / density < (currentWebFrame()?.topDp ?: 0.0)
 
+    private fun installTapLookup(view: View, options: LookupPopupOptions) {
+        val page = mangaPage ?: return
+        val viewportWidth = view.width
+        val viewportHeight = view.height
+        val insets = (view as? LookupPopupOverlayLayout)?.viewportInsets ?: Insets.NONE
+        val scale = uiScale
+        val windowReadability = readability
+        val style = options.cardStyle.resolveDictionary(windowReadability, options.width, options.height, options.popupScale)
+        // A fresh root has no redirect history or Sasayaki controls.
+        val controlOffset = if (options.popupActionBar) PopupControlTotalHeightDp * scale else 0.0
+        val styles = loadedState?.dictionaryStyles
+        val shell = shellGeneration
+        page.bridge.lookupAtTap = lookup@{ selection ->
+            if (selection.mangaLoadSequence != page.sequence || selection.mangaSelectionSequence == null) return@lookup null
+            val popup = createLookupPopupItem(selection, options)?.first
+                ?: return@lookup MangaTapLookup(selection, null, shell, "[]")
+            val state = popup.state
+            val frame = state.popupFrame(viewportWidth, viewportHeight, insets, scale, windowReadability)
+                .belowControls(controlOffset)
+            val generation = callbacks.reserveGeneration()
+            MangaTapLookup(selection, popup, generation,
+                state.swapArguments(generation, styles, frame, style.scale * scale, style.fontScale))
+        }
+    }
+
+    private fun LookupPopupState.swapArguments(generation: Long, previousStyles: Map<String, String>?,
+        frame: PopupFrameDp, scale: Double, font: Double): String {
+        val first = results.first()
+        val entry = LookupPopupHtml.entryJsonString(first)
+        val styles = if (previousStyles == dictionaryStyles) null else LookupPopupHtml.dictionaryStylesJson(dictionaryStyles)
+        return "[$generation,${results.size},$entry,$styles,$scale,$font,${frame.jsArguments},${selection.mangaSelectionSequence},${first.matchedCharacterCount}]"
+    }
+
     private fun currentWebFrame(): PopupFrameDp? {
         val frame = currentFrame ?: return null
         val controlsHeight = (if (actionBar.visibility == VISIBLE) PopupControlTotalHeightDp else 0.0) +
             (if (sasayakiBar.visibility == VISIBLE) PopupControlTotalHeightDp else 0.0)
         val offset = controlsHeight * uiScale
-        return frame.copy(topDp = frame.topDp + offset, heightDp = (frame.heightDp - offset).coerceAtLeast(1.0))
+        return frame.belowControls(offset)
     }
 
     private fun updateWebFrame() {
@@ -1107,19 +1148,20 @@ private class LookupPopupHostView(
         }
     }
 
-    private fun LookupPopupState.popupFrame(parentWidthPx: Int, parentHeightPx: Int, viewportInsets: Insets): PopupFrameDp {
+    private fun LookupPopupState.popupFrame(parentWidthPx: Int, parentHeightPx: Int, viewportInsets: Insets,
+        viewportScale: Double = uiScale, viewportReadability: PopupReadability = readability): PopupFrameDp {
         val leftInset = viewportInsets.left / density.toDouble()
         val rightInset = viewportInsets.right / density.toDouble()
         val screenWidthDp = (parentWidthPx.takeIf { it > 0 } ?: width.dpToPx()) / density.toDouble()
         val screenHeightDp = (parentHeightPx.takeIf { it > 0 } ?: height.dpToPx()) / density
-        val style = cardStyle.resolveDictionary(readability, width, height, popupScale)
+        val style = cardStyle.resolveDictionary(viewportReadability, width, height, popupScale)
         val frame = LookupPopupLayout(
             selectionRect = selection.rect.copy(x = selection.rect.x - leftInset),
             screenWidth = (screenWidthDp - leftInset - rightInset).coerceAtLeast(1.0),
             screenHeight = screenHeightDp.toDouble(),
             maxWidth = style.width,
             maxHeight = style.height,
-            uiScale = uiScale,
+            uiScale = viewportScale,
             isVertical = isVertical,
             isFullWidth = isFullWidth,
             topInset = maxOf(topInset, viewportInsets.top / density.toDouble()),
@@ -1552,6 +1594,7 @@ private data class PopupFrameDp(
     val widthDp: Double,
     val heightDp: Double,
 ) {
+    fun belowControls(offset: Double) = copy(topDp = topDp + offset, heightDp = (heightDp - offset).coerceAtLeast(1.0))
     val jsArguments: String get() = "$widthDp,$leftDp,$topDp,$heightDp"
 }
 

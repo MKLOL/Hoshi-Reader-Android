@@ -211,7 +211,7 @@ internal object LookupPopupHtml {
                             duplicateCheck: { postMessage: function(expression) { return window.HoshiAndroidPopup.requestMessage('duplicateCheck', expression); } },
                             getEntry: { postMessage: async function(index) {
                                 if (nativePopup && nativePopup.getEntry) {
-                                    var entryJson = nativePopup.getEntry(index, window.hoshiPopupGeneration);
+                                    var entryJson = await nativePopup.getEntry(index, window.hoshiPopupGeneration);
                                     return entryJson ? JSON.parse(entryJson) : null;
                                 }
                                 return window.lookupEntries[index];
@@ -324,42 +324,67 @@ internal object LookupPopupHtml {
             };
             let latestGeneration = $shellGeneration;
             let sourceSelection = null;
+            let binding = null;
+            function discardSelection() {
+                if (!sourceSelection && !binding) return;
+                if (binding) binding.finish(false);
+                binding = null;
+                sourceSelection = null;
+                card.inert = true;
+                card.style.visibility = 'hidden';
+                card.style.pointerEvents = 'none';
+                card.setAttribute('aria-hidden','true');
+                window.hoshiManga?.clearDictionaryFrame?.(card);
+            }
+            // The local lookup supplies the complete first entry in the tap event. Native action
+            // handlers attach just afterwards. Forward early requests only for that same word.
+            function afterBinding(action) {
+                const pending = binding;
+                return pending ? pending.ready.then(bound => bound && latestGeneration === pending.generation ? action() : null) : action();
+            }
             window.hoshiMangaDictionary = {
                 shell: $shellGeneration,
+                discardSelection,
                 // A synchronously written about:blank child can run before Android injects
                 // JavaScript interfaces into its global. Call the reader's registered interface.
                 native: {
-                    postMessage: message => window.HoshiPopup.postMessage(message),
-                    getEntry: (index,generation) => window.HoshiPopup.getEntry(index,generation),
-                    lookupRedirect: (query,generation) => window.HoshiPopup.lookupRedirect(query,generation)
+                    postMessage: message => afterBinding(() => window.HoshiPopup.postMessage(message)),
+                    getEntry: (index,generation) => afterBinding(() => window.HoshiPopup.getEntry(index,generation)),
+                    lookupRedirect: (query,generation) => afterBinding(() => window.HoshiPopup.lookupRedirect(query,generation))
                 },
-                swap(generation,count,first,styles,zoom,fontScale,width,left,top,height,selectionSequence,highlightCount) {
+                close(previous,generation) {
+                    if (latestGeneration <= previous) this.swap(generation,0,null,null,1,1,0);
+                },
+                presentTap(args) {
+                    if (args.length) this.swap(...args, true);
+                },
+                adopt(generation,width,left,top,height) {
+                    if (binding?.generation !== generation) return;
+                    const rect = sourceSelection?.rect;
+                    if (rect && (rect[0] !== width || rect[1] !== left || rect[2] !== top || rect[3] !== height)) {
+                        this.frame(generation,width,left,top,height);
+                    }
+                    binding.finish(true);
+                    binding = null;
+                },
+                swap(generation,count,first,styles,zoom,fontScale,width,left,top,height,selectionSequence,highlightCount,awaitBinding) {
                     if (generation <= latestGeneration) return;
                     if (count && selectionSequence != null && window.hoshiSelection?.selection?.mangaSelectionSequence !== selectionSequence) return;
                     latestGeneration = generation;
-                    card.inert = true;
-                    card.style.pointerEvents = 'none';
-                    card.setAttribute('aria-hidden','true');
+                    discardSelection();
                     const w = card.contentWindow;
                     if (!count) {
-                        sourceSelection = null;
-                        card.style.visibility = 'hidden';
-                        window.hoshiManga?.clearDictionaryFrame?.(card);
                         w.hoshiNativeSwap(generation,0,null,null,zoom,fontScale,0);
                         return;
                     }
+                    if (awaitBinding) {
+                        let finish;
+                        const ready = new Promise(resolve => { finish = resolve; });
+                        binding = {generation, ready, finish};
+                    }
                     sourceSelection = { generation, selectionSequence, highlightCount, rect:[width,left,top,height] };
-                    const show = () => {
-                        if (latestGeneration !== generation || !card.isConnected) return;
-                        if (selectionSequence != null && window.hoshiSelection?.selection?.mangaSelectionSequence !== selectionSequence) return;
-                        place(...sourceSelection.rect);
-                        w.hoshiNativeSwap(generation,count,first,styles,zoom,fontScale,sourceSelection.rect[0]);
-                    };
-                    // Preserve the actual old card at its old position while a newly used
-                    // custom face loads. A normal ready headword swaps in this same turn.
-                    const fonts = card.style.visibility === 'visible' && w.preparePopupHeadwordFonts?.(first);
-                    if (fonts) fonts.then(show);
-                    else show();
+                    place(...sourceSelection.rect);
+                    w.hoshiNativeSwap(generation,count,first,styles,zoom,fontScale,width);
                 },
                 reveal(generation) {
                     if (sourceSelection?.generation !== generation) return false;
@@ -379,7 +404,7 @@ internal object LookupPopupHtml {
                     card.contentWindow.hoshiNativeViewport(generation,width);
                 },
                 dispose() {
-                    window.hoshiManga?.clearDictionaryFrame?.(card);
+                    discardSelection();
                     card.remove();
                     delete window.hoshiMangaDictionary;
                 }

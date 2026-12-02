@@ -224,7 +224,9 @@ internal object MangaPageHtml {
                         json = JSON.stringify(data);
                       }
                     } catch (e) {}
-                    native.postMessage(json);
+                    window.hoshiMangaDictionary?.discardSelection();
+                    var presentation = native.postMessage(json);
+                    if (presentation) window.hoshiMangaDictionary?.presentTap(JSON.parse(presentation));
                   }
                 };
               }
@@ -622,8 +624,8 @@ internal object MangaPageHtml {
      *  - copy button -> copy the whole bubble's OCR text via `HoshiMangaClipboard`, and
      *    return `'__copied__'` so the caller leaves the lookup popup untouched;
      *  - a not-yet-revealed text box -> add `.revealed` to paint that bubble's text and show
-     *    its action buttons, returning `'__revealed__'` so the caller leaves the popup
-     *    untouched; the next tap looks up the word;
+     *    its action buttons, returning `'__revealed__'` so the caller dismisses any prior
+     *    lookup; the next tap looks up the word;
      *  - an already-revealed text box -> run the shared `selectText` so the tapped word is
      *    looked up (its return value flows back out);
      *  - empty artwork -> strip `.revealed` from every box and clear the active selection,
@@ -1036,8 +1038,9 @@ internal object MangaPageHtml {
               document.addEventListener('click', function(event) {
                 if (!window.hoshiManga) return;
                 event.preventDefault();
+                var hadSelection = !!window.hoshiSelection?.selection;
                 var result = window.hoshiManga.handleTap(event.clientX, event.clientY, maxLength);
-                if ((result === null || typeof result === 'undefined') && window.HoshiMangaTap) {
+                if ((result == null || (hadSelection && result === '__revealed__')) && window.HoshiMangaTap) {
                   window.HoshiMangaTap.selectedNothing(window.hoshiMangaLoadSequence || 0);
                 }
               }, true);
@@ -1063,6 +1066,7 @@ internal object MangaPageHtml {
                 }
                 return '__copied__';
               }
+              window.hoshiMangaDictionary?.discardSelection();
               var box = el && el.closest && el.closest('.ocr-box');
               if (box) {
                 var alreadyRevealed = box.classList.contains('revealed');
@@ -1092,6 +1096,7 @@ internal object MangaPageHtml {
                   }
                   return window.hoshiManga.selectBubbleText(box, x, y, maxLength);
                 }
+                window.hoshiSelection?.clearSelection();
                 return '__revealed__';
               }
               window.hoshiManga.clearRevealed();

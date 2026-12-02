@@ -794,12 +794,13 @@ internal fun MangaReaderScreen(
     val handleTextSelected: (ReaderSelectionData, WebView) -> Unit = { selection, sourceWebView ->
         lookupScope.coroutineContext.cancelChildren()
         lookupScope.launch(Dispatchers.Main.immediate) {
-            val lookup = withContext(Dispatchers.IO) {
-                lookupPopupFor(selection)
+            val resolved = popupPage?.bridge?.resolved(selection)
+            val popup = if (resolved != null) resolved.popup else withContext(Dispatchers.IO) {
+                lookupPopupFor(selection)?.first
             }
             if (!isActive || sourceWebView !== webView) return@launch
-            if (lookup != null) {
-                lookupPopups.value = listOf(lookup.first)
+            if (popup != null) {
+                lookupPopups.value = listOf(popup)
                 lastDictionaryPage = pageIndex
             } else {
                 lookupPopups.value = emptyList()
@@ -811,7 +812,7 @@ internal fun MangaReaderScreen(
                     null,
                 )
             }
-            usageSession?.logLookup(selection, lookup?.first, UsageLookupSource.Page, page = pageIndex + 1)
+            usageSession?.logLookup(selection, popup, UsageLookupSource.Page, page = pageIndex + 1)
         }
     }
 

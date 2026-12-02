@@ -1843,19 +1843,6 @@ function loadHeadwordFonts(entry) {
     return pending.length ? Promise.allSettled(pending) : null;
 }
 
-window.preparePopupHeadwordFonts = function(entry) {
-    if (!entry || !hasPendingHeadwordFaces()) return null;
-    const probe = el('div', { className: 'entry', inert: true, 'aria-hidden': 'true' });
-    probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none';
-    probe.appendChild(createHeadwordHeader(entry));
-    document.getElementById('entries-container').prepend(probe);
-    try {
-        return loadHeadwordFonts(probe);
-    } finally {
-        probe.remove();
-    }
-};
-
 function reportFirstEntryReady(entry, generation) {
     const notify = () => {
         if (generation === renderGeneration) {

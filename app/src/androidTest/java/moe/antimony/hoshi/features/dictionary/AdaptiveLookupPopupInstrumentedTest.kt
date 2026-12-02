@@ -507,18 +507,17 @@ class AdaptiveLookupPopupInstrumentedTest {
         }
     }
 
-    @Test fun pendingFontKeepsThePreviousCardVisibleAndInertAtItsOriginalPosition() {
+    private fun switchItem(word: String, x: Double, left: Boolean): LookupPopupItem {
+        val selection = ReaderSelectionData(word, word, ReaderSelectionRect(x, 90.0, 20.0, 40.0), null, mangaPopupOnLeft = left)
+        val term = TermResult(word, word, "", arrayOf(GlossaryEntry("Test", word, "", "")), emptyArray(), emptyArray())
+        return requireNotNull(createLookupPopupItem(selection, LookupPopupOptions(isVertical = false), dictionaryStyles = emptyMap()) { _, _, _ ->
+            listOf(LookupResult(word, word, emptyArray(), term, 0))
+        }).first
+    }
+
+    private fun openSwitchFixture(): Pair<MutableStateFlow<List<LookupPopupItem>>, WebView> {
         val options = LookupPopupOptions(isVertical = false)
-        fun item(word: String, x: Double, left: Boolean): LookupPopupItem {
-            val selection = ReaderSelectionData(word, word, ReaderSelectionRect(x, 90.0, 20.0, 40.0), null, mangaPopupOnLeft = left)
-            val term = TermResult(word, word, "", arrayOf(GlossaryEntry("Test", word, "", "")), emptyArray(), emptyArray())
-            return requireNotNull(createLookupPopupItem(selection, options, dictionaryStyles = emptyMap()) { _, _, _ ->
-                listOf(LookupResult(word, word, emptyArray(), term, 0))
-            }).first
-        }
-        val old = item("先", 50.0, false)
-        val latest = item("本", 290.0, true)
-        val stack = MutableStateFlow(listOf(old))
+        val stack = MutableStateFlow(listOf(switchItem("先", 50.0, false)))
         val pageWeb = AtomicReference<WebView>()
         val app = HoshiAppContainer(compose.activity)
         compose.setContent {
@@ -532,27 +531,73 @@ class AdaptiveLookupPopupInstrumentedTest {
         compose.waitUntil(10_000) {
             pageWeb.get()?.let { evaluate(it, "document.querySelector('.expression')?.textContent") == "\"先\"" } ?: false
         }
-        val web = requireNotNull(pageWeb.get())
+        return stack to requireNotNull(pageWeb.get())
+    }
+
+    @Test fun completeTapSurvivesALateDismissAndAMissCannotResurrectThePreviousWord() {
+        val (_, web) = openSwitchFixture()
+        val snapshots = evaluate(web, """
+            (() => {
+                const surface = parent.hoshiMangaDictionary;
+                const old = window.hoshiPopupGeneration;
+                const term = {...window.lookupEntries[0],expression:'見る',reading:'みる',
+                    glossaries: [{dictionary:'Test',content:'to see',termTags:'',definitionTags:''}]};
+                const width = frameElement.getBoundingClientRect().width;
+                parent.hoshiSelection = {selection:{mangaSelectionSequence:2},highlightSelection() {}};
+                surface.discardSelection();
+                surface.presentTap([old+1,1,term,null,1,1,width,20,20,240,2,2]);
+                function snapshot() {
+                    if (frameElement.inert || frameElement.style.visibility !== 'visible') return 'hidden';
+                    const word = document.querySelector('.expression').cloneNode(true);
+                    word.querySelectorAll('rt').forEach(rt => rt.remove());
+                    return word.textContent + ' ' + document.querySelector('.glossary-content').textContent;
+                }
+                const atTap = snapshot();
+                surface.close(old,old+5);
+                surface.adopt(old+1,width,20,20,240);
+                const afterClose = snapshot();
+                parent.hoshiSelection.selection.mangaSelectionSequence = 3;
+                surface.discardSelection();
+                surface.presentTap([]);
+                webkit.messageHandlers.contentReady.postMessage([]);
+                surface.presentTap([old+6,1,term,null,1,1,width,20,20,240,2,2]);
+                return [atTap,afterClose,snapshot()];
+            })()
+        """.trimIndent())
+        assertEquals("""["見る to see","見る to see","hidden"]""", snapshots)
+    }
+
+    @Test fun onlyTheSelectedWordCanAppearWhileItsFontIsLoading() {
+        val (stack, web) = openSwitchFixture()
+        val latest = switchItem("本", 290.0, true)
         evaluate(web, """
             window.oldRect = JSON.stringify(frameElement.getBoundingClientRect());
             window.oldGeneration = window.hoshiPopupGeneration;
-            window.preparePopupHeadwordFonts = () => new Promise(resolve => { window.finishFont = resolve; });
+            window.fontDone = new Promise(resolve => { window.finishFont = resolve; });
+            const fonts = new Set([{status:'loading'}]);
+            fonts.check = (_, text) => !text.includes('本');
+            fonts.load = () => { window.waitingForFont = true; return fontDone; };
+            Object.defineProperty(document, 'fonts', {value:fonts, configurable:true});
         """.trimIndent())
         compose.runOnIdle { stack.value = listOf(latest) }
-        compose.waitUntil(5_000) { evaluate(web, "typeof finishFont === 'function'") == "true" }
-        assertEquals("An old close must not move or hide the already pending replacement", "true", evaluate(web, """
+        compose.waitUntil(5_000) { evaluate(web, "window.waitingForFont === true") == "true" }
+        assertEquals("The old word and the unfinished card must both be absent", "true", evaluate(web, """
             (() => {
-                parent.hoshiMangaDictionary.swap(oldGeneration,0,null,null,1,1,0);
+                parent.hoshiMangaDictionary.close(oldGeneration,window.hoshiPopupGeneration + 5);
                 return frameElement.inert && frameElement.getAttribute('aria-hidden') === 'true' &&
-                    frameElement.style.pointerEvents === 'none' && frameElement.style.visibility === 'visible' &&
-                    document.querySelector('.expression').textContent === '先' &&
-                    JSON.stringify(frameElement.getBoundingClientRect()) === oldRect;
+                    frameElement.style.pointerEvents === 'none' && frameElement.style.visibility === 'hidden' &&
+                    document.querySelector('.expression').textContent === '本' &&
+                    !document.body.textContent.includes('先');
             })()
         """.trimIndent()))
-        evaluate(web, "finishFont()")
+        // A later tap wins even if the original font completes several frames afterwards.
+        val newest = switchItem("猫", 250.0, true)
+        compose.runOnIdle { stack.value = listOf(newest) }
+        compose.waitUntil(5_000) { evaluate(web, "frameElement.style.visibility === 'visible' && window.lookupEntries[0]?.expression === '猫'") == "true" }
+        evaluate(web, "finishFont(); window.fontDone.then(() => window.fontSettled = true)")
         compose.waitUntil(5_000) { evaluate(web, """
-            !frameElement.inert && frameElement.style.pointerEvents === 'auto' &&
-            !frameElement.hasAttribute('aria-hidden') && document.querySelector('.expression').textContent === '本' &&
+            window.fontSettled && !frameElement.inert && frameElement.style.pointerEvents === 'auto' &&
+            !frameElement.hasAttribute('aria-hidden') && document.querySelector('.expression').textContent === '猫' &&
             JSON.stringify(frameElement.getBoundingClientRect()) !== oldRect
         """.trimIndent()) == "true" }
     }

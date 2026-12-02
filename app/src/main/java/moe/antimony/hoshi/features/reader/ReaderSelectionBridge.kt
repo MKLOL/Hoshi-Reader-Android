@@ -8,11 +8,13 @@ import org.json.JSONArray
 
 internal class ReaderSelectionBridge(
     private val webView: WebView,
+    private val resolveAtTap: ((ReaderSelectionData) -> String?)? = null,
     private val onTextSelected: (ReaderSelectionData, selectionRects: (Int, (List<ReaderSelectionRect>) -> Unit) -> Unit) -> Unit,
 ) {
     @JavascriptInterface
-    fun postMessage(message: String) {
-        val data = ReaderSelectionBridgePayload.fromJson(message) ?: return
+    fun postMessage(message: String): String? {
+        val data = ReaderSelectionBridgePayload.fromJson(message) ?: return null
+        val presentation = resolveAtTap?.invoke(data)
         webView.post {
             onTextSelected(data) { highlightCount, onRectsLoaded ->
                 webView.evaluateJavascript(ReaderSelectionCommand.SelectionRects(highlightCount).source) { result ->
@@ -20,6 +22,7 @@ internal class ReaderSelectionBridge(
                 }
             }
         }
+        return presentation
     }
 }
 

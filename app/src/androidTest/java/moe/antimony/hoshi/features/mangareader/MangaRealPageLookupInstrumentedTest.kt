@@ -174,11 +174,25 @@ class MangaRealPageLookupInstrumentedTest : MangaReaderTestHost() {
         // The tappable OCR remains in the manga document alongside the first open card.
         // A second physical tap on that same bubble must present the next entry in-place.
         val documentOrigin = evaluate(reader, "$iframe.contentWindow.performance.timeOrigin")
+        evaluate(reader, """
+            window.switchFrames = [];
+            document.addEventListener('click', () => {
+                const surface = $iframe;
+                const doc = surface.contentDocument;
+                const headword = doc.querySelector('.expression')?.cloneNode(true);
+                headword?.querySelectorAll('rt').forEach(node => node.remove());
+                window.switchFrames.push([surface.style.visibility, headword?.textContent,
+                    !!doc.querySelector('.glossary-content')?.textContent,
+                    !!doc.querySelector('[data-kind="audio"]'), !!doc.querySelector('[data-kind="mine"]')]);
+            });
+        """.trimIndent())
         tapRange("兄")
         compose.waitUntil(5_000) { shownWord() == "\"兄ちゃん\"" }
         assertEquals(documentOrigin, evaluate(reader, "$iframe.contentWindow.performance.timeOrigin"))
         tapRange("来")
         compose.waitUntil(5_000) { shownWord() == "\"来る\"" }
+        assertEquals("Each accepted tap must already contain the complete new definition before the next paint",
+            """[["visible","兄ちゃん",true,true,true],["visible","来る",true,true,true]]""", evaluate(reader, "window.switchFrames"))
         assertEquals(documentOrigin, evaluate(reader, "$iframe.contentWindow.performance.timeOrigin"))
 
     }

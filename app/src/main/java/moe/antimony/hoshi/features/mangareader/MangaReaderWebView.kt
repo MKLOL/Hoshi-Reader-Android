@@ -149,7 +149,7 @@ internal fun MangaReaderWebView(
                         // not use that — it highlights the matched word with the in-page CSS
                         // Custom Highlight (see MangaPageHtml's `::highlight(hoshi-selection)`),
                         // so it ignores `selectionRects` and applies the highlight here.
-                        ReaderSelectionBridge(this) { selection, _ ->
+                        ReaderSelectionBridge(this, popupBridge?.let { it::resolveWord }) { selection, _ ->
                             val current = tag as? MangaPageLoadToken
                             if (current != null && selection.mangaLoadSequence == current.sequence) {
                                 currentOnTextSelected.value(selection, this)

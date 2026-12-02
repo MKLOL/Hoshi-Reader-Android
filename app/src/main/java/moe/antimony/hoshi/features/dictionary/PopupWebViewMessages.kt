@@ -11,6 +11,7 @@ import android.webkit.WebViewClient
 import org.json.JSONObject.quote
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import de.manhhao.hoshi.HoshiDicts
 import de.manhhao.hoshi.LookupResult
@@ -54,8 +55,12 @@ internal class PopupWebViewCallbackHolder(
     private val document = AtomicReference(Document(generation, emptyList()))
     val documentGeneration: Long get() = document.get().generation
 
+    private val generations = AtomicLong(generation)
+    fun reserveGeneration(): Long = generations.incrementAndGet()
+
     // The UI thread installs documents. WebView bridge calls read them on a different thread.
-    fun replaceDocument(results: List<LookupResult> = emptyList(), generation: Long = documentGeneration + 1): Long {
+    fun replaceDocument(results: List<LookupResult> = emptyList(), generation: Long = reserveGeneration()): Long {
+        generations.updateAndGet { maxOf(it, generation) }
         document.set(Document(generation, results))
         return generation
     }

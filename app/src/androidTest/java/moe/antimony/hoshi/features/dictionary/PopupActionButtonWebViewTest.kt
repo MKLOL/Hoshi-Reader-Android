@@ -122,7 +122,7 @@ class PopupActionButtonWebViewTest {
     }
 
     @Test
-    fun customFontPreflightChecksOnlyTheGlyphsUsedByHeadwordAndRuby() {
+    fun firstEntryWaitsForItsHeadwordAndRubyFonts() {
         val assets = LookupPopupAssets.load(InstrumentationRegistry.getInstrumentation().targetContext)
         verifyPopupFixture("""
             <!doctype html><style>${assets.popupCss}</style>
@@ -546,16 +546,15 @@ private val headwordFontsTest = """
     (async () => {
         const check = (ok, why) => { if (!ok) throw Error(why); };
         const container = document.getElementById('entries-container');
-        const current = document.createElement('div');
-        current.textContent = 'Current definition';
-        container.replaceChildren(current);
-        const next = {expression:'来る', reading:'くる'};
-        const changes = new MutationObserver(() => {});
-        changes.observe(container, {childList:true});
+        const entry = document.createElement('div');
+        entry.className = 'entry';
+        entry.appendChild(createHeadwordHeader({expression:'来る', reading:'くる'}));
+        container.appendChild(entry);
+        const ready = [];
+        window.webkit = {messageHandlers:{contentReady:{postMessage: () => ready.push(true)}}};
         document.fonts.check = () => { throw Error('probed a system font'); };
-        check(preparePopupHeadwordFonts(next) === null && !changes.takeRecords().length,
-            'default fonts should need no probe');
-        changes.disconnect();
+        reportFirstEntryReady(entry, renderGeneration);
+        check(ready.length === 1, 'system fonts must be ready in the current turn');
 
         for (const name of ['FixtureBase','FixtureRuby']) {
             document.fonts.add(new FontFace(name, 'local(DeferredFixture)'));
@@ -568,18 +567,16 @@ private val headwordFontsTest = """
         document.fonts.load = (font, glyphs) => new Promise((resolve, reject) => {
             requests.push({font, glyphs, resolve, reject});
         });
-        const pending = preparePopupHeadwordFonts(next);
-        check(container.childElementCount === 1 && container.firstElementChild === current, 'old definition changed');
+        reportFirstEntryReady(entry, renderGeneration);
+        check(ready.length === 1, 'announced an unfinished entry');
         check(requests.length === 2 && requests[0].font.includes('FixtureBase') && requests[0].glyphs === '来る'
             && requests[1].font.includes('FixtureRuby') && requests[1].glyphs === 'く', 'incorrect font or subset');
-        let done = false;
-        pending.then(() => { done = true; });
         requests[0].resolve([]);
         await Promise.resolve();
-        check(!done, 'base font alone revealed the headword');
+        check(ready.length === 1, 'base font alone revealed the headword');
         requests[1].reject(Error('font unavailable'));
-        await pending;
-        check(done && container.firstElementChild === current, 'failed font left lookup stuck');
+        await new Promise(resolve => setTimeout(resolve, 0));
+        check(ready.length === 2, 'failed font left lookup stuck');
         Fixture.finish('ok');
     })().catch(error => Fixture.finish(String(error.stack || error)));
 """.trimIndent()
