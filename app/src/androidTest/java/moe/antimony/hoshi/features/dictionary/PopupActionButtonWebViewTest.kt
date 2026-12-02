@@ -122,12 +122,12 @@ class PopupActionButtonWebViewTest {
     }
 
     @Test
-    fun firstEntryWaitsForItsHeadwordAndRubyFonts() {
+    fun firstEntryWaitsForItsVisibleHeadwordRubyAndDefinitionFonts() {
         val assets = LookupPopupAssets.load(InstrumentationRegistry.getInstrumentation().targetContext)
         verifyPopupFixture("""
             <!doctype html><style>${assets.popupCss}</style>
             <body><div id="entries-container"></div><script>${assets.popupJs}</script>
-            <script>$headwordFontsTest</script>
+            <script>$firstEntryFontsTest</script>
         """.trimIndent())
     }
 
@@ -542,13 +542,22 @@ private val structuredDictionaryTest = """
     })();
 """.trimIndent()
 
-private val headwordFontsTest = """
+private val firstEntryFontsTest = """
     (async () => {
         const check = (ok, why) => { if (!ok) throw Error(why); };
         const container = document.getElementById('entries-container');
         const entry = document.createElement('div');
         entry.className = 'entry';
         entry.appendChild(createHeadwordHeader({expression:'来る', reading:'くる'}));
+        const definition = el('div', {className:'glossary-content', textContent:'to come'});
+        entry.appendChild(definition);
+        const collapsed = document.createElement('details');
+        collapsed.appendChild(document.createElement('summary'));
+        collapsed.appendChild(el('span', {textContent:'collapsed definition'}));
+        entry.appendChild(collapsed);
+        const offscreen = el('div', {textContent:'outside the card'});
+        offscreen.style.marginTop = '200vh';
+        entry.appendChild(offscreen);
         container.appendChild(entry);
         const ready = [];
         window.webkit = {messageHandlers:{contentReady:{postMessage: () => ready.push(true)}}};
@@ -556,11 +565,10 @@ private val headwordFontsTest = """
         reportFirstEntryReady(entry, renderGeneration);
         check(ready.length === 1, 'system fonts must be ready in the current turn');
 
-        for (const name of ['FixtureBase','FixtureRuby']) {
-            document.fonts.add(new FontFace(name, 'local(DeferredFixture)'));
-        }
+        const faces = new Set([{status:'loading'}]);
+        Object.defineProperty(document, 'fonts', {value:faces, configurable:true});
         const css = document.createElement('style');
-        css.textContent = '.entry .expression {font-family:FixtureBase} .entry .expression rt {font-family:FixtureRuby}';
+        css.textContent = '.expression {font-family:FixtureBase} .expression rt {font-family:FixtureRuby} .glossary-content {font-family:FixtureGloss}';
         document.head.append(css);
         const requests = [];
         document.fonts.check = () => false;
@@ -569,14 +577,18 @@ private val headwordFontsTest = """
         });
         reportFirstEntryReady(entry, renderGeneration);
         check(ready.length === 1, 'announced an unfinished entry');
-        check(requests.length === 2 && requests[0].font.includes('FixtureBase') && requests[0].glyphs === '来る'
-            && requests[1].font.includes('FixtureRuby') && requests[1].glyphs === 'く', 'incorrect font or subset');
+        check(requests.length === 3 && requests[0].font.includes('FixtureBase') && requests[0].glyphs === '来る'
+            && requests[1].font.includes('FixtureRuby') && requests[1].glyphs === 'く'
+            && requests[2].font.includes('FixtureGloss') && requests[2].glyphs === 'to come', 'incorrect visible font runs: '+JSON.stringify(requests));
         requests[0].resolve([]);
         await Promise.resolve();
         check(ready.length === 1, 'base font alone revealed the headword');
         requests[1].reject(Error('font unavailable'));
         await new Promise(resolve => setTimeout(resolve, 0));
-        check(ready.length === 2, 'failed font left lookup stuck');
+        check(ready.length === 1, 'revealed the card before the definition font settled');
+        requests[2].resolve([]);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        check(ready.length === 2, 'failed ruby font left lookup stuck');
         Fixture.finish('ok');
     })().catch(error => Fixture.finish(String(error.stack || error)));
 """.trimIndent()

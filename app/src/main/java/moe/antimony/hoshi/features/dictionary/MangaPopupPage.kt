@@ -5,6 +5,13 @@ import android.webkit.ValueCallback
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.future.await
 import kotlinx.serialization.json.JsonPrimitive
 import moe.antimony.hoshi.features.reader.ReaderSelectionData
 
@@ -15,6 +22,10 @@ internal data class MangaTapLookup(
     val arguments: String,
 )
 
+// A blocked native query can finish in the background. Queue at most one active word query
+// for this lane, and skip work already cancelled by another tap.
+private val tapLookupExecutor = Dispatchers.IO.limitedParallelism(1).asExecutor()
+
 /** Installed before the reader navigates. Each actual page binds its own dictionary callbacks. */
 internal class MangaPopupBridge {
     // Generation numbers stay unique for the lifetime of this WebView, across pages and settings.
@@ -23,18 +34,55 @@ internal class MangaPopupBridge {
     @Volatile private var resources: PopupMessageWebViewClient? = null
 
     @Volatile var lookupAtTap: ((ReaderSelectionData) -> MangaTapLookup?)? = null
-    @Volatile private var lastLookup: MangaTapLookup? = null
+    private class Tap(val result: CompletableFuture<MangaTapLookup?>) {
+        var presented: MangaTapLookup? = null
+    }
+    private var latestSelection: ReaderSelectionData? = null
+    private var currentTap: Tap? = null
 
-    fun resolved(selection: ReaderSelectionData): MangaTapLookup? = lastLookup?.takeIf { it.selection == selection }
+    suspend fun resolved(selection: ReaderSelectionData): MangaTapLookup? {
+        val tap = synchronized(this) {
+            // A newer WebView tap can already be queued while Android handles the older message.
+            // Returning a cache miss here would make the reader repeat a superseded query.
+            if (latestSelection != null && latestSelection != selection) throw CancellationException("Selection changed")
+            currentTap ?: return null
+        }
+        val result = tap.result.await()
+        synchronized(this) {
+            if (currentTap !== tap) throw CancellationException("Selection changed")
+            if (tap.presented?.popup == null) currentTap = null
+        }
+        return result
+    }
 
-    // Android invokes this on the WebView bridge thread. It uses the already-open local dictionary
-    // and an immutable viewport snapshot. The reader receives the same result for actions and logging.
+    // Only the matching native popup may bind actions to what the tap already drew.
+    @Synchronized fun claimTap(popup: LookupPopupItem): MangaTapLookup? {
+        val tap = currentTap?.presented?.takeIf { it.popup?.id == popup.id && it.selection == popup.state.selection }
+            ?: return null
+        currentTap = null
+        return tap
+    }
+
+    // Give a warm result part of one frame to arrive. A dictionary rebuild or a media read
+    // can hold the native lock much longer. The reader then awaits the same lookup off the tap path.
     fun resolveWord(selection: ReaderSelectionData): String? {
-        val lookup = lookupAtTap ?: return null
-        val result = lookup(selection) ?: return null
+        val tap = synchronized(this) {
+            latestSelection = selection
+            currentTap?.result?.cancel(false)
+            currentTap = null
+            val lookup = lookupAtTap ?: return null
+            Tap(CompletableFuture.supplyAsync({ lookup(selection) }, tapLookupExecutor)).also { currentTap = it }
+        }
+        val result = try {
+            tap.result.get(8, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            return null
+        } catch (_: CancellationException) {
+            return null
+        } ?: return null
         return synchronized(this) {
-            if (lookupAtTap !== lookup) return@synchronized null
-            lastLookup = result
+            if (currentTap !== tap) return@synchronized null
+            tap.presented = result
             result.arguments
         }
     }
@@ -45,10 +93,11 @@ internal class MangaPopupBridge {
         active = bridge
     }
 
-    @Synchronized fun clearTapLookup(throughGeneration: Long = Long.MAX_VALUE) {
-        if ((lastLookup?.generation ?: 0) > throughGeneration) return
+    @Synchronized fun clearTapLookup() {
         lookupAtTap = null
-        lastLookup = null
+        latestSelection = null
+        currentTap?.result?.cancel(false)
+        currentTap = null
     }
 
     fun reset() {

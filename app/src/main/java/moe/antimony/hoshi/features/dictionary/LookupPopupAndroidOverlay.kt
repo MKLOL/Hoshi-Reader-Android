@@ -35,6 +35,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.dictionary.DictionaryRepository
 import moe.antimony.hoshi.dictionary.LookupEngine
 import moe.antimony.hoshi.epub.SasayakiMatch
 import moe.antimony.hoshi.features.anki.AnkiPopupSettings
@@ -100,11 +101,12 @@ internal fun LookupPopupAndroidStack(
     )
     val ankiUiState by ankiViewModel.uiState.collectAsState()
     val assets = remember(context) { LookupPopupAssets.load(context) }
-    val controller = remember(context) {
+    val controller = remember(context, appContainer) {
         LookupPopupOverlayController(
             context = context,
             assets = assets,
             fontManager = appContainer.readerFontManager,
+            dictionary = appContainer.dictionaryRepository,
         )
     }
     if (livePopups != null) {
@@ -152,6 +154,7 @@ private class LookupPopupOverlayController(
     context: Context,
     private val assets: LookupPopupAssets,
     private val fontManager: ReaderFontManager,
+    private val dictionary: DictionaryRepository,
 ) {
     val view = LookupPopupOverlayLayout(context)
     var warmRootOptions: LookupPopupOptions? = null
@@ -278,7 +281,10 @@ private class LookupPopupOverlayController(
             (warmRoot ?: LookupPopupHostView(view.context, assets, fontManager, page).also {
                 view.addView(it)
                 warmRoot = it
-            }).also { it.prepareRoot(options, update.ankiSettings) }
+            }).also {
+                it.prepareRoot(options, update.ankiSettings)
+                it.installTapLookup(view, options, dictionary)
+            }
         } else null
         view.readerTouchTarget = page?.webView
         if (reusable == null) view.visibility = lookupPopupOverlayVisibility(hasPopups = update.popups.isNotEmpty())
@@ -517,7 +523,7 @@ private class LookupPopupHostView(
     private var shellGeneration = 0L
     private var displayedWebFrame: PopupFrameDp? = null
     private var currentPopupId: String? = null
-    private var sentStyles: Map<String, String>? = null
+    @Volatile private var sentStyles: Map<String, String>? = null
     private var loadedState: LookupPopupState? = null
     private var loadedAnkiSettings: AnkiPopupSettings? = null
     private var contentReady = false
@@ -596,7 +602,6 @@ private class LookupPopupHostView(
         if (currentPopupId == null) return
         val closingGeneration = callbacks.documentGeneration
         currentPopupId = null
-        mangaPage?.bridge?.clearTapLookup(closingGeneration)
         childLookupJob?.cancel()
         callbacks.replaceDocument()
         callbacks.callbacks = PopupWebViewCallbacks()
@@ -673,9 +678,7 @@ private class LookupPopupHostView(
             selectionHighlightView.update(emptyList(), state.darkMode, state.eInkMode)
             loadedState = state
             loadedAnkiSettings = ankiSettings
-            val tap = mangaPage?.bridge?.resolved(state.selection)?.takeIf {
-                it.popup?.id == popup.id && it.generation > callbacks.documentGeneration
-            }
+            val tap = mangaPage?.bridge?.claimTap(popup)
             callbacks.replaceDocument(state.results, tap?.generation ?: callbacks.reserveGeneration())
             contentReady = false
             backCount = 0
@@ -753,7 +756,6 @@ private class LookupPopupHostView(
         val interactive = isPopupActive && isContentVisible && contentReady
         setNativeInput(interactive)
         layoutAt(frame)
-        if (mangaPage != null) installTapLookup(overlayView, requireNotNull(warmOptions))
         updateWebFrame()
         visibility = if (isPopupActive) VISIBLE else INVISIBLE
         alpha = if (interactive) 1f else 0f
@@ -781,21 +783,22 @@ private class LookupPopupHostView(
     fun handlesNativeTouch(y: Float): Boolean =
         mangaPage == null || y / density < (currentWebFrame()?.topDp ?: 0.0)
 
-    private fun installTapLookup(view: View, options: LookupPopupOptions) {
+    fun installTapLookup(view: View, options: LookupPopupOptions, dictionary: DictionaryRepository) {
         val page = mangaPage ?: return
         val viewportWidth = view.width
         val viewportHeight = view.height
         val insets = (view as? LookupPopupOverlayLayout)?.viewportInsets ?: Insets.NONE
-        val scale = uiScale
-        val windowReadability = readability
+        if (viewportWidth <= 0 || viewportHeight <= 0) return
+        val scale = largeScreenUiScale(viewportWidth / density.toDouble(), viewportHeight / density.toDouble())
+        val windowReadability = popupReadabilityForWindow(context, viewportWidth, viewportHeight)
         val style = options.cardStyle.resolveDictionary(windowReadability, options.width, options.height, options.popupScale)
         // A fresh root has no redirect history or Sasayaki controls.
         val controlOffset = if (options.popupActionBar) PopupControlTotalHeightDp * scale else 0.0
-        val styles = loadedState?.dictionaryStyles
         val shell = shellGeneration
         page.bridge.lookupAtTap = lookup@{ selection ->
             if (selection.mangaLoadSequence != page.sequence || selection.mangaSelectionSequence == null) return@lookup null
-            val popup = createLookupPopupItem(selection, options)?.first
+            val styles = sentStyles
+            val popup = createLookupPopupItem(selection, options, lookup = dictionary::lookup)?.first
                 ?: return@lookup MangaTapLookup(selection, null, shell, "[]")
             val state = popup.state
             val frame = state.popupFrame(viewportWidth, viewportHeight, insets, scale, windowReadability)

@@ -1817,7 +1817,7 @@ function applyHoshiPopupThemeOverrides(root = document) {
     });
 }
 
-function hasPendingHeadwordFaces() {
+function hasPendingFontFaces() {
     const fonts = document.fonts;
     if (!fonts?.size) return false;
     for (const face of fonts) {
@@ -1826,13 +1826,20 @@ function hasPendingHeadwordFaces() {
     return false;
 }
 
-// Match each run to the face that paints it. A ruby annotation can use a separate
-// family or Unicode subset from the kanji immediately before it.
-function loadHeadwordFonts(entry) {
+// Ruby, labels and structured definitions can each use their own family or Unicode subset.
+// Only wait for text that takes up space in the first card viewport.
+function loadVisibleEntryFonts(entry) {
     const runs = new Map();
-    const text = document.createTreeWalker(entry.querySelector('.expression'), NodeFilter.SHOW_TEXT);
+    const text = document.createTreeWalker(entry, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
     for (let node; (node = text.nextNode());) {
-        const style = getComputedStyle(node.parentElement);
+        const parent = node.parentElement;
+        if (!node.data.trim() || parent.closest('style, script, svg, [hidden], details:not([open]) > :not(summary)')) continue;
+        range.selectNodeContents(node);
+        const rect = range.getBoundingClientRect();
+        if (!rect.width || !rect.height || rect.bottom <= 0 || rect.top >= window.innerHeight ||
+            rect.right <= 0 || rect.left >= window.innerWidth) continue;
+        const style = getComputedStyle(parent);
         const font = [style.fontStyle, style.fontWeight, style.fontSize, style.fontFamily].join(' ');
         runs.set(font, (runs.get(font) || '') + node.data);
     }
@@ -1849,7 +1856,7 @@ function reportFirstEntryReady(entry, generation) {
             webkit.messageHandlers.contentReady?.postMessage(collectButtonFrames());
         }
     };
-    const pending = hasPendingHeadwordFaces() && loadHeadwordFonts(entry);
+    const pending = hasPendingFontFaces() && loadVisibleEntryFonts(entry);
     if (pending) pending.then(notify);
     else notify();
 }

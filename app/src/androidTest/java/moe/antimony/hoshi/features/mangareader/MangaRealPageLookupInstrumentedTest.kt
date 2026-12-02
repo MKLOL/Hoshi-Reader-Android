@@ -195,5 +195,27 @@ class MangaRealPageLookupInstrumentedTest : MangaReaderTestHost() {
             """[["visible","兄ちゃん",true,true,true],["visible","来る",true,true,true]]""", evaluate(reader, "window.switchFrames"))
         assertEquals(documentOrigin, evaluate(reader, "$iframe.contentWindow.performance.timeOrigin"))
 
+        // A media read or dictionary rebuild can hold this exact JNI monitor. Even then, the
+        // next tap must finish handling input and retire the old card before the lock is released.
+        synchronized(de.manhhao.hoshi.HoshiDicts) {
+            tapRange("兄")
+            compose.waitUntil(3_000) { evaluate(reader, "window.switchFrames.length") == "3" }
+            assertEquals("A busy lookup must immediately hide the retired word",
+                "true", evaluate(reader, "$iframe.inert && $iframe.style.visibility === 'hidden'"))
+        }
+        compose.waitUntil(5_000) { shownWord() == "\"兄ちゃん\"" }
+        assertEquals(documentOrigin, evaluate(reader, "$iframe.contentWindow.performance.timeOrigin"))
+
+        // Dismiss, reveal the bubble again and look up a word using the same prepared reader.
+        tapWindowAt(reader, 0.48, 0.20)
+        compose.waitUntil(3_000) { evaluate(reader, "$iframe.inert") == "true" }
+        tapRange()
+        compose.waitUntil(3_000) { evaluate(reader, """!!document.querySelector('[data-hoshi-block="p204b7"].revealed')""") == "true" }
+        tapRange("来")
+        compose.waitUntil(5_000) { shownWord() == "\"来る\"" }
+        assertEquals(documentOrigin, evaluate(reader, "$iframe.contentWindow.performance.timeOrigin"))
+        assertEquals("""["visible","来る",true,true,true]""", evaluate(reader, "window.switchFrames.at(-1)"))
+
+
     }
 }

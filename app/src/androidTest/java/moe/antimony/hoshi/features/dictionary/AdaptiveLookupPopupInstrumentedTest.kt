@@ -515,7 +515,7 @@ class AdaptiveLookupPopupInstrumentedTest {
         }).first
     }
 
-    private fun openSwitchFixture(): Pair<MutableStateFlow<List<LookupPopupItem>>, WebView> {
+    private fun openSwitchFixture(onPage: (MangaPopupPage) -> Unit = {}): Pair<MutableStateFlow<List<LookupPopupItem>>, WebView> {
         val options = LookupPopupOptions(isVertical = false)
         val stack = MutableStateFlow(listOf(switchItem("先", 50.0, false)))
         val pageWeb = AtomicReference<WebView>()
@@ -523,6 +523,7 @@ class AdaptiveLookupPopupInstrumentedTest {
         compose.setContent {
             CompositionLocalProvider(LocalHoshiAppContainer provides app) {
                 TestPage(true, Modifier.fillMaxSize(), pageWeb) { page ->
+                    page?.let(onPage)
                     LookupPopupAndroidStack(livePopups = stack, mangaPage = page, warmRootOptions = options,
                         onPopupsChange = { stack.value = it }, lookupChildPopup = { null }, modifier = Modifier.fillMaxSize())
                 }
@@ -532,6 +533,74 @@ class AdaptiveLookupPopupInstrumentedTest {
             pageWeb.get()?.let { evaluate(it, "document.querySelector('.expression')?.textContent") == "\"先\"" } ?: false
         }
         return stack to requireNotNull(pageWeb.get())
+    }
+
+    @Test fun parkBetweenPreparedTapAndNativeBindingKeepsItsFirstAction() {
+        val page = AtomicReference<MangaPopupPage>()
+        val (stack, web) = openSwitchFixture(page::set)
+        val bridge = page.get().bridge
+        fun word(text: String, sequence: Long): LookupPopupItem {
+            val item = switchItem(text, 75.0, false)
+            return item.copy(state = item.state.copy(selection = item.state.selection.copy(
+                mangaLoadSequence = 1L, mangaSelectionSequence = sequence,
+            )))
+        }
+        val olderEvent = word("古", 1)
+        val selected = word("見る", 2)
+        val generation = bridge.callbacks.reserveGeneration()
+        val entry = LookupPopupHtml.entryJsonString(selected.state.results.first())
+        val args = "[$generation,1,$entry,null,1,1,260,45,40,240,2,0]"
+        // Inject just the local dictionary result. Publication, parking, binding and requests
+        // below go through the real bridge, stack and WebView.
+        val arguments = compose.runOnIdle {
+            bridge.lookupAtTap = { MangaTapLookup(it, selected, generation, args) }
+            bridge.resolveWord(selected.state.selection)
+        }
+        requireNotNull(arguments)
+        evaluate(web, """
+            parent.hoshiSelection = {selection:{mangaSelectionSequence:2},highlightSelection() {}};
+            parent.hoshiMangaDictionary.presentTap($arguments);
+            window.tappedRow = document.querySelector('.expression');
+            window.earlyEntry = 'pending';
+            parent.hoshiMangaDictionary.native.getEntry(0, $generation).then(entry => {
+                window.earlyEntry = entry ? JSON.parse(entry).expression : 'dropped';
+                window.keptTapRow = window.tappedRow === document.querySelector('.expression');
+            });
+            webkit.messageHandlers.swipeDismiss.postMessage();
+        """.trimIndent())
+
+        // An old update reaches the native stack after the tap. Its JS swap is rejected
+        // because the active selection has moved on. The following close belongs to that update.
+        compose.runOnIdle { stack.value = listOf(olderEvent) }
+        compose.waitUntil(5_000) { bridge.callbacks.documentGeneration > generation }
+        val closing = bridge.callbacks.documentGeneration
+        compose.runOnIdle { stack.value = emptyList() }
+        compose.waitUntil(5_000) { bridge.callbacks.documentGeneration != closing }
+        assertEquals("A late close hid the new word", "true",
+            evaluate(web, "!frameElement.inert && window.hoshiPopupGeneration === $generation"))
+
+        compose.runOnIdle { stack.value = listOf(selected) }
+        compose.waitUntil(5_000) { evaluate(web, "window.earlyEntry !== 'pending'") == "true" }
+        assertEquals("The first request must reach the selected word", "\"見る\"", evaluate(web, "window.earlyEntry"))
+        assertEquals("Adoption must preserve the already visible row", "true",
+            evaluate(web, "window.keptTapRow"))
+        compose.waitUntil(5_000) { stack.value.isEmpty() }
+    }
+
+    @Test fun retiredSelectionCannotSendRequestsWhileNativeStillOwnsTheOldWord() {
+        val (_, web) = openSwitchFixture()
+        val result = evaluate(web, """
+            (() => {
+                const surface = parent.hoshiMangaDictionary;
+                const generation = window.hoshiPopupGeneration;
+                const visibleEntry = surface.native.getEntry(0, generation);
+                surface.discardSelection();
+                surface.presentTap([]);
+                const lateEntry = surface.native.getEntry(0, generation);
+                return [JSON.parse(visibleEntry).expression, lateEntry];
+            })()
+        """.trimIndent())
+        assertEquals("""["先",null]""", result)
     }
 
     @Test fun completeTapSurvivesALateDismissAndAMissCannotResurrectThePreviousWord() {
@@ -567,7 +636,7 @@ class AdaptiveLookupPopupInstrumentedTest {
         assertEquals("""["見る to see","見る to see","hidden"]""", snapshots)
     }
 
-    @Test fun onlyTheSelectedWordCanAppearWhileItsFontIsLoading() {
+    @Test fun aPendingDefinitionFontCannotExposeAnIncompleteOrSupersededCard() {
         val (stack, web) = openSwitchFixture()
         val latest = switchItem("本", 290.0, true)
         evaluate(web, """
@@ -575,7 +644,10 @@ class AdaptiveLookupPopupInstrumentedTest {
             window.oldGeneration = window.hoshiPopupGeneration;
             window.fontDone = new Promise(resolve => { window.finishFont = resolve; });
             const fonts = new Set([{status:'loading'}]);
-            fonts.check = (_, text) => !text.includes('本');
+            const css = document.createElement('style');
+            css.textContent = '.glossary-content { font-family: DelayedGlossary }';
+            document.head.appendChild(css);
+            fonts.check = (font, text) => !(font.includes('DelayedGlossary') && text.includes('本'));
             fonts.load = () => { window.waitingForFont = true; return fontDone; };
             Object.defineProperty(document, 'fonts', {value:fonts, configurable:true});
         """.trimIndent())

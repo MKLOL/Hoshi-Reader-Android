@@ -339,8 +339,10 @@ internal object LookupPopupHtml {
             // The local lookup supplies the complete first entry in the tap event. Native action
             // handlers attach just afterwards. Forward early requests only for that same word.
             function afterBinding(action) {
+                const selection = sourceSelection;
+                if (!selection) return null;
                 const pending = binding;
-                return pending ? pending.ready.then(bound => bound && latestGeneration === pending.generation ? action() : null) : action();
+                return pending ? pending.ready.then(bound => bound && sourceSelection === selection ? action() : null) : action();
             }
             window.hoshiMangaDictionary = {
                 shell: $shellGeneration,
@@ -353,7 +355,7 @@ internal object LookupPopupHtml {
                     lookupRedirect: (query,generation) => afterBinding(() => window.HoshiPopup.lookupRedirect(query,generation))
                 },
                 close(previous,generation) {
-                    if (latestGeneration <= previous) this.swap(generation,0,null,null,1,1,0);
+                    if (latestGeneration === previous) this.swap(generation,0,null,null,1,1,0);
                 },
                 presentTap(args) {
                     if (args.length) this.swap(...args, true);
