@@ -69,7 +69,7 @@ class StubKvServerTest {
         val write = client.put("books/x/bookmark", "application/json", body)
 
         assertEquals("books/x/bookmark", write.key)
-        assertEquals(body.size, write.size)
+        assertEquals(body.size.toLong(), write.size)
         assertEquals("application/json", write.contentType)
         assertEquals("sha256:" + sha256Hex(body), write.etag)
         assertTrue(write.lastModified.isNotBlank())
@@ -172,7 +172,7 @@ class StubKvServerTest {
         try {
             tempFile.writeBytes(payload)
             val response = client.putFile("books/big/payload.zip", "application/zip", tempFile)
-            assertEquals(payload.size, response.size)
+            assertEquals(payload.size.toLong(), response.size)
             assertEquals("sha256:" + sha256Hex(payload), response.etag)
         } finally {
             tempFile.delete()
