@@ -202,11 +202,14 @@ class MangaActionPlacementInstrumentedTest {
                         clearSelection: function() { this.selection = null; }
                       };
                       var node = box.querySelector('p').firstChild;
-                      window.hoshiMangaTestLookup = function(offset) {
+                      window.hoshiMangaTestGlyph = function(offset) {
                         var glyphRange = document.createRange();
                         glyphRange.setStart(node, offset);
                         glyphRange.setEnd(node, offset + 1);
-                        var glyph = glyphRange.getBoundingClientRect();
+                        return glyphRange.getBoundingClientRect();
+                      };
+                      window.hoshiMangaTestLookup = function(offset) {
+                        var glyph = window.hoshiMangaTestGlyph(offset);
                         window.hoshiSelection.selection = {startNode: node, startOffset: offset};
                         window.HoshiTextSelection.postMessage(JSON.stringify({
                           text:node.textContent.slice(offset), sentence:node.textContent,
@@ -238,6 +241,7 @@ class MangaActionPlacementInstrumentedTest {
                 val selection = checkNotNull(ReaderSelectionBridgePayload.fromJson(selectionJson))
                 for (glyphIndex in 1..2) {
                     val current = repeatLookupAndTapActions(scenario, webView, glyphIndex)
+                    assertEquals("selecting a word must not restyle a stationary action row", 0, current.getInt("actionChanges"))
                     for (key in listOf("actionLeft", "actionTop", "actionRight", "actionBottom")) {
                         assertEquals("lookup moved the action row ($key)", initial.getDouble(key), current.getDouble(key), 0.05)
                     }
@@ -272,14 +276,21 @@ class MangaActionPlacementInstrumentedTest {
                 (function() {
                   var manga = window.hoshiManga;
                   var box = document.querySelector('.ocr-box');
-                  window.hoshiMangaTestLookup($glyphIndex);
-                  manga.updateActionPlacement(box);
+                  var actions = box.querySelector('.ocr-actions');
+                  var observer = new MutationObserver(() => {});
+                  observer.observe(actions, {attributes:true, attributeFilter:['style']});
+                  var glyph = window.hoshiMangaTestGlyph($glyphIndex);
+                  window.hoshiSelection.selectText = () => window.hoshiMangaTestLookup($glyphIndex);
+                  manga.handleTap(glyph.left + glyph.width / 2, glyph.top + glyph.height / 2, 16);
+                  var actionChanges = observer.takeRecords().length;
+                  observer.disconnect();
                   function tap(selector) {
                     var r = box.querySelector(selector).getBoundingClientRect();
                     return manga.handleTap(r.left + r.width / 2, r.top + r.height / 2, 16);
                   }
                   var row = box.querySelector('.ocr-actions').getBoundingClientRect();
                   return JSON.stringify({
+                    actionChanges: actionChanges,
                     actionLeft: row.left, actionTop: row.top, actionRight: row.right, actionBottom: row.bottom,
                     translate: tap('.ocr-ai-btn'), copy: tap('.ocr-copy-btn')
                   });

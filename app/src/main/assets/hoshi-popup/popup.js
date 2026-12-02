@@ -17,8 +17,8 @@ const SMALL_KANA_SET = new Set('ぁぃぅぇぉゃゅょゎァィゥェォャュ
 const NUMERIC_TAG = /^\d+$/;
 // this might not cover every tag
 const POS_TAGS = new Set(['n', 'adj-i', 'adj-na', 'adj-no', 'v1', 'vk', 'vs', 'vs-i', 'vs-s', 'vz', 'vi', 'vt']);
-let audioUrls = {};
-let lastSelection = '';
+let audioUrls = new Map();
+let audioRequests = null;
 let currentDictionaryMedia = null;
 let selectedDictionaries = {};
 let dictionaryMediaObserver = null;
@@ -890,11 +890,12 @@ async function mineEntry(expression, reading, frequencies, pitches, rules, match
     const pitchPositions = constructPitchPositionHtml(pitches);
     const pitchCategories = constructPitchCategories(pitches, reading, rules);
 
-    if (!audioUrls[idx] && window.audioSources?.length && window.needsAudio) {
-        audioUrls[idx] = await fetchAudioUrl(expression, reading || expression);
+    const generation = renderGeneration;
+    let audio = audioUrls.get(idx);
+    if (window.needsAudio && window.audioSources?.length) {
+        audio = await entryAudioUrl(idx, expression, reading);
     }
-
-    const audio = audioUrls[idx] || '';
+    if (generation !== renderGeneration) return;
 
     return await webkit.messageHandlers.mineEntry.postMessage({
         expression,
@@ -909,11 +910,18 @@ async function mineEntry(expression, reading, frequencies, pitches, rules, match
         pitchPositions,
         pitchCategories,
         popupSelectionText,
-        audio,
+        audio: typeof audio === 'string' ? audio : '',
         selectedDictionary: selectedDictionaries[idx]?.name || '',
         dictionaryMedia: JSON.stringify([...dictionaryMedia.values()])
     });
 }
+
+// Presentation elements in Yomitan's dictionary-term-bank-v3 schema. Images use
+// the dictionary media loader below. Unrecognized wrappers preserve their plain content.
+const glossaryTags = new Set([
+    'a', 'br', 'details', 'div', 'li', 'ol', 'rp', 'rt', 'ruby', 'span', 'summary',
+    'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul'
+]);
 
 function renderStructuredContent(parent, node, language = null, dictName = null, exporting = false) {
     if (typeof node === 'string') {
@@ -986,24 +994,26 @@ function renderStructuredContent(parent, node, language = null, dictName = null,
         return;
     }
 
-    const tagName = node.tag || 'span';
+    const tagName = glossaryTags.has(node.tag) ? node.tag : 'span';
     const element = document.createElement(tagName);
     element.classList.add(`gloss-sc-${tagName}`);
     let nextLanguage = language;
 
-    if (node.href) {
-        element.setAttribute('href', node.href);
-        const isExternal = /^https?:\/\//i.test(node.href);
+    const href = tagName === 'a' && typeof node.href === 'string' ? node.href : '';
+    const isExternal = /^https?:\/\//i.test(href);
+    const query = href.startsWith('?') ? new URLSearchParams(href.slice(1)).get('query') : null;
+    if (isExternal || query) {
+        element.setAttribute('href', href);
         element.onclick = async (e) => {
             e.preventDefault();
             e.stopPropagation();
             if (isExternal) {
-                openExternalLink(node.href);
+                openExternalLink(href);
             } else {
-                const i = node.href.indexOf('?');
-                const query = i < 0 ? null : new URLSearchParams(node.href.slice(i + 1)).get('query');
-                const count = query ? await webkit.messageHandlers.lookupRedirect.postMessage(query) : 0;
-                if (count > 0) {
+                const generation = renderGeneration;
+                if (!await retainResultsForRedirect(generation) || generation !== renderGeneration) return;
+                const count = await webkit.messageHandlers.lookupRedirect.postMessage(query);
+                if (generation === renderGeneration && count > 0) {
                     redirect(count);
                 }
             }
@@ -1255,11 +1265,32 @@ function createTags(entry) {
     return container;
 }
 
-async function fetchAudioUrl(expression, reading) {
+function clearEntryAudio() {
+    audioRequests?.abort();
+    audioRequests = null;
+    audioUrls = new Map();
+}
+
+function entryAudioUrl(index, expression, reading) {
+    const urls = audioUrls;
+    if (!urls.has(index)) {
+        audioRequests ??= new AbortController();
+        const request = fetchAudioUrl(expression, reading || expression, audioRequests.signal).then(url => {
+            if (url) urls.set(index, url);
+            else urls.delete(index); // Allow an explicit retry after an unavailable source.
+            return url;
+        });
+        urls.set(index, request);
+    }
+    return urls.get(index);
+}
+
+async function fetchAudioUrl(expression, reading, signal) {
     const templates = window.audioSources;
     if (!templates?.length) return null;
 
     for (const template of templates) {
+        if (signal.aborted) return null;
         const url = template
         .replace('{term}', encodeURIComponent(expression))
         .replace('{reading}', encodeURIComponent(reading));
@@ -1267,7 +1298,7 @@ async function fetchAudioUrl(expression, reading) {
             const audioRequestUrl = window.audioRequestEndpoint
                 ? `${window.audioRequestEndpoint}?url=${encodeURIComponent(url)}`
                 : `audio://?url=${encodeURIComponent(url)}`;
-            const response = await fetch(audioRequestUrl);
+            const response = await fetch(audioRequestUrl, { signal });
             const data = await response.json();
             if (data.type === 'audioSourceList' && data.audioSources?.[0]?.url) {
                 return data.audioSources[0].url;
@@ -1337,15 +1368,15 @@ function postButtonFrames(frames, visualState = false) {
 }
 
 function syncButtonFrames() {
-    postButtonFrames(collectButtonFrames());
+    if (window.nativePopupButtons) postButtonFrames(collectButtonFrames());
 }
 
 function syncButtonFramesAtVisualState() {
-    postButtonFrames(collectButtonFrames(), true);
+    if (window.nativePopupButtons) postButtonFrames(collectButtonFrames(), true);
 }
 
 function scheduleButtonFrameSync() {
-    if (buttonFrameSyncScheduled) { return; }
+    if (!window.nativePopupButtons || buttonFrameSyncScheduled) { return; }
     buttonFrameSyncScheduled = true;
     requestAnimationFrame(() => {
         buttonFrameSyncScheduled = false;
@@ -1354,7 +1385,7 @@ function scheduleButtonFrameSync() {
 }
 
 function scheduleButtonFrameSyncAtVisualState() {
-    if (visualStateButtonFrameSyncScheduled) { return; }
+    if (!window.nativePopupButtons || visualStateButtonFrameSyncScheduled) { return; }
     visualStateButtonFrameSyncScheduled = true;
     requestAnimationFrame(() => {
         visualStateButtonFrameSyncScheduled = false;
@@ -1364,6 +1395,14 @@ function scheduleButtonFrameSyncAtVisualState() {
 
 window.addEventListener('resize', scheduleButtonFrameSync);
 document.addEventListener('toggle', scheduleButtonFrameSyncAtVisualState, true);
+
+// Use the Material Rounded paths directly so the actions paint with the word, including offline.
+const buttonIconPaths = {
+    volume_up: 'M3,9v6c0,0.55 0.45,1 1,1h3l3.29,3.29c0.63,0.63 1.71,0.18 1.71,-0.71V5.41c0,-0.89 -1.08,-1.34 -1.71,-0.71L7,8H4c-0.55,0 -1,0.45 -1,1zM16.5,12c0,-1.77 -1,-3.29 -2.5,-4.03v8.05c1.5,-0.73 2.5,-2.25 2.5,-4.02zM14,3.23v2.06c2.89,0.86 5,3.54 5,6.71s-2.11,5.85 -5,6.71v2.06c4.01,-0.91 7,-4.49 7,-8.77s-2.99,-7.86 -7,-8.77z',
+    volume_off: 'M16.5,12c0,-1.77 -1,-3.29 -2.5,-4.03v2.21l2.45,2.45c0.03,-0.2 0.05,-0.41 0.05,-0.63zM19,12c0,0.94 -0.2,1.82 -0.54,2.64l1.51,1.51C20.62,14.91 21,13.5 21,12c0,-4.28 -2.99,-7.86 -7,-8.77v2.06c2.89,0.86 5,3.54 5,6.71zM4.27,3L3,4.27 7.73,9H4c-0.55,0 -1,0.45 -1,1v4c0,0.55 0.45,1 1,1h3l3.29,3.29c0.63,0.63 1.71,0.18 1.71,-0.71v-4.73l4.25,4.25c-0.67,0.52 -1.42,0.93 -2.25,1.18v2.06c1.38,-0.31 2.63,-0.95 3.69,-1.81L19.73,21 21,19.73 4.27,3zM12,5.41c0,-0.89 -1.08,-1.34 -1.71,-0.71l-0.41,0.41L12,7.23V5.41z',
+    add_box: 'M19,3H5c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h14c1.1,0 2,-0.9 2,-2V5c0,-1.1 -0.9,-2 -2,-2zM16,13h-3v3c0,0.55 -0.45,1 -1,1s-1,-0.45 -1,-1v-3H8c-0.55,0 -1,-0.45 -1,-1s0.45,-1 1,-1h3V8c0,-0.55 0.45,-1 1,-1s1,0.45 1,1v3h3c0.55,0 1,0.45 1,1s-0.45,1 -1,1z',
+    check_box: 'M19,3H5c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h14c1.1,0 2,-0.9 2,-2V5c0,-1.1 -0.9,-2 -2,-2zM10.71,16.29c-0.39,0.39 -1.03,0.39 -1.42,0l-3.58,-3.58c-0.39,-0.39 -0.39,-1.03 0,-1.42s1.03,-0.39 1.42,0L10,14.17l6.88,-6.88c0.39,-0.39 1.03,-0.39 1.42,0s0.39,1.03 0,1.42l-7.59,7.58z',
+};
 
 function createButtonSlot(kind, entryIndex, enabled = true) {
     const slot = el(window.nativePopupButtons ? 'span' : 'button', {
@@ -1387,7 +1426,12 @@ function createButtonSlot(kind, entryIndex, enabled = true) {
             mineEntryAtIndex(entryIndex);
         }
     });
-    slot.appendChild(el('span', { className: 'button-slot-icon' }));
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('class', 'button-slot-icon');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.appendChild(document.createElementNS(svg.namespaceURI, 'path'));
+    slot.appendChild(svg);
     applyButtonSlotVisualState(slot);
     return slot;
 }
@@ -1413,7 +1457,7 @@ function applyButtonSlotVisualState(slot) {
         ? (state === 'error' ? 'volume_off' : 'volume_up')
         : (state === 'duplicate' ? 'check_box' : 'add_box');
     slot.disabled = !enabled;
-    slot.style.setProperty('--button-icon-url', `url("https://hoshi.local/popup/icons/${iconName}.svg")`);
+    slot.querySelector('path').setAttribute('d', buttonIconPaths[iconName]);
 }
 
 async function playEntryAudio(entryIndex) {
@@ -1421,10 +1465,10 @@ async function playEntryAudio(entryIndex) {
     if (!entry) { return; }
     const audioSlot = getButtonSlot('audio', entryIndex);
 
-    if (!audioUrls[entryIndex]) {
-        audioUrls[entryIndex] = await fetchAudioUrl(entry.expression, entry.reading);
-    }
-    if (!audioUrls[entryIndex] || !playWordAudio(audioUrls[entryIndex])) {
+    const generation = renderGeneration;
+    const audio = await entryAudioUrl(entryIndex, entry.expression, entry.reading);
+    if (generation !== renderGeneration) return;
+    if (!audio || !playWordAudio(audio)) {
         updateButtonSlot(audioSlot, { state: 'error' });
         setTimeout(() => updateButtonSlot(audioSlot, { state: 'default' }), 1500);
     }
@@ -1436,26 +1480,30 @@ async function mineEntryAtIndex(entryIndex) {
     const { expression, reading, frequencies, pitches, rules, matched } = entry;
     const mineSlot = getButtonSlot('mine', entryIndex);
 
-    lastSelection = getPopupSelectionText();
+    const generation = renderGeneration;
+    const selection = getPopupSelectionText();
     updateButtonSlot(mineSlot, { enabled: false });
 
-    const isAnkiConnect = await mineEntry(expression, reading, frequencies, pitches, rules, matched, entryIndex, lastSelection);
-    const checkDuplicate = async () => {
-        const wasAdded = await webkit.messageHandlers.duplicateCheck.postMessage(expression);
-        updateButtonSlot(mineSlot, {
-            state: wasAdded ? 'duplicate' : 'default',
-            enabled: !(wasAdded && !window.allowDupes)
-        });
-    };
-
+    const isAnkiConnect = await mineEntry(expression, reading, frequencies, pitches, rules, matched, entryIndex, selection);
+    if (generation !== renderGeneration) return;
     if (isAnkiConnect) {
-        await checkDuplicate();
+        await refreshMineButton(mineSlot, expression, generation);
     } else {
-        setTimeout(checkDuplicate, 1000);
+        setTimeout(() => refreshMineButton(mineSlot, expression, generation), 1000);
     }
 }
 
-function createEntryHeader(entry, idx) {
+async function refreshMineButton(slot, expression, generation) {
+    if (generation !== renderGeneration) return;
+    const duplicate = await webkit.messageHandlers.duplicateCheck.postMessage(expression);
+    if (generation !== renderGeneration) return;
+    updateButtonSlot(slot, {
+        state: duplicate ? 'duplicate' : 'default',
+        enabled: !(duplicate && !window.allowDupes)
+    });
+}
+
+function createHeadwordHeader(entry) {
     const { expression, reading } = entry;
     const header = el('div', { className: 'entry-header' });
 
@@ -1474,6 +1522,11 @@ function createEntryHeader(entry, idx) {
         header.appendChild(expressionSpan);
     }
 
+    return header;
+}
+
+function createEntryHeader(entry, idx) {
+    const header = createHeadwordHeader(entry);
     const buttonsContainer = el('div', { className: 'header-buttons' });
 
     if (window.audioSources?.length) {
@@ -1482,12 +1535,7 @@ function createEntryHeader(entry, idx) {
 
     const mineSlot = createButtonSlot('mine', idx, false);
     buttonsContainer.appendChild(mineSlot);
-    webkit.messageHandlers.duplicateCheck.postMessage(expression).then(isDuplicate => {
-        updateButtonSlot(mineSlot, {
-            state: isDuplicate ? 'duplicate' : 'default',
-            enabled: !(isDuplicate && !window.allowDupes)
-        });
-    });
+    refreshMineButton(mineSlot, entry.expression, renderGeneration);
 
     header.appendChild(buttonsContainer);
     scheduleButtonFrameSync();
@@ -1505,6 +1553,7 @@ function createGlossarySection(dictName, contents, isFirst, entryIdx) {
     summary.appendChild(el('span', { className: 'dict-name', textContent: dictName }));
     let timer = null, longPressed = false;
     const toggleSelection = () => {
+        if (!summary.isConnected) return;
         longPressed = true;
         const selected = selectedDictionaries[entryIdx];
         selected?.label.classList.remove('selected');
@@ -1595,83 +1644,106 @@ function createGlossarySection(dictName, contents, isFirst, entryIdx) {
         });
     }
 
+    dictWrapper.querySelectorAll('.glossary-content ruby').forEach(ruby => {
+        for (const node of [...ruby.childNodes]) {
+            if (node.nodeType === Node.TEXT_NODE && node.textContent.trim()) {
+                const span = document.createElement('span');
+                span.textContent = node.textContent;
+                node.replaceWith(span);
+            }
+        }
+    });
     details.appendChild(dictWrapper);
     return details;
 }
 
 const backStack = [];
 const forwardStack = [];
-let pendingHistoryRestore = null;
+let nextEntryIndex = 0;
+let cancelTailWait = null;
+let finishCurrentEntry = null;
+
+// Only entering history needs the entire result set. The native bridge will point at
+// the new word once the redirect runs, so retain the old raw entries before switching.
+async function retainResultsForRedirect(generation) {
+    window.lookupEntries ??= [];
+    for (let i = 0; i < window.entryCount; i++) {
+        if (i in window.lookupEntries) continue;
+        const entry = await webkit.messageHandlers.getEntry.postMessage(i);
+        if (generation !== renderGeneration) return false;
+        window.lookupEntries[i] = entry;
+    }
+    return true;
+}
+
+function cancelPendingEntries() {
+    cancelTailWait?.();
+    finishCurrentEntry = null;
+}
+
+// Fill the current viewport in the same paint. Only an offscreen tail needs an
+// observer; its marker stays reachable by scrolling even when content fits exactly.
+function waitForViewport(container) {
+    const nearViewport = 64;
+    const previous = container.lastElementChild;
+    if (!previous || previous.getBoundingClientRect().bottom <= window.innerHeight + nearViewport ||
+        typeof IntersectionObserver !== 'function') return;
+    return new Promise(resolve => {
+        const marker = document.createElement('div');
+        marker.style.height = '1px';
+        marker.setAttribute('aria-hidden', 'true');
+        container.appendChild(marker);
+        const finish = () => {
+            observer.disconnect();
+            marker.remove();
+            if (cancelTailWait === finish) cancelTailWait = null;
+            resolve();
+        };
+        const observer = new IntersectionObserver(entries => {
+            if (entries.some(entry => entry.isIntersecting)) finish();
+        }, { rootMargin: `0px 0px ${nearViewport}px 0px` });
+        cancelTailWait = finish;
+        observer.observe(marker);
+    });
+}
 
 window.resetPopupResults = function() {
     renderGeneration++;
-    flushPendingHistoryRestore();
+    cancelPendingEntries();
     backStack.length = 0;
     forwardStack.length = 0;
-    pendingHistoryRestore = null;
     window.lookupEntries = undefined;
     window.entryCount = 0;
-    audioUrls = {};
+    clearEntryAudio();
     selectedDictionaries = {};
     resetDictionaryMediaObserver();
     document.getElementById('entries-container')?.replaceChildren();
     document.scrollingElement.scrollTop = 0;
 };
 
-function appendPendingHistoryRestore(flush = false) {
-    const pending = pendingHistoryRestore;
-    if (!pending) {
-        return;
-    }
-    const count = flush ? pending.nodes.length : Math.min(2, pending.nodes.length);
-    const chunk = pending.nodes.splice(0, count);
-    if (chunk.length) {
-        pending.container.append(...chunk);
-        observePendingDictionaryMedia(pending.container);
-        scheduleButtonFrameSync();
-    }
-    if (!pending.nodes.length) {
-        pendingHistoryRestore = null;
-        return;
-    }
-    if (!flush) {
-        setTimeout(() => appendPendingHistoryRestore(), 16);
-    }
-}
-
-function flushPendingHistoryRestore() {
-    appendPendingHistoryRestore(true);
-}
-
 function redirect(count) {
-    flushPendingHistoryRestore();
     resetDictionaryMediaObserver();
     backStack.push(snapshot());
     forwardStack.length = 0;
     window.lookupEntries = undefined;
     window.entryCount = count;
-    audioUrls = {};
+    clearEntryAudio();
     selectedDictionaries = {};
     document.getElementById('entries-container').innerHTML = '';
+    document.scrollingElement.scrollTop = 0;
     syncButtonFrames();
     window.renderPopup();
-    requestAnimationFrame(() => {
-        document.scrollingElement.scrollTop = 0;
-        requestAnimationFrame(() => {
-            document.scrollingElement.scrollTop = 0;
-        });
-    });
 }
 
 window.replacePopupResults = function(count, initialEntries) {
     closeOverlay();
-    flushPendingHistoryRestore();
+    cancelPendingEntries();
     renderGeneration++;
     backStack.length = 0;
     forwardStack.length = 0;
     window.lookupEntries = Array.isArray(initialEntries) && initialEntries.length ? initialEntries : undefined;
     window.entryCount = count;
-    audioUrls = {};
+    clearEntryAudio();
     selectedDictionaries = {};
     resetDictionaryMediaObserver();
     const container = document.getElementById('entries-container');
@@ -1679,17 +1751,18 @@ window.replacePopupResults = function(count, initialEntries) {
         container.innerHTML = '';
     }
     syncButtonFrames();
+    document.scrollingElement.scrollTop = 0;
     window.renderPopup();
-    requestAnimationFrame(() => {
-        document.scrollingElement.scrollTop = 0;
-    });
 };
 
 function snapshot() {
-    flushPendingHistoryRestore();
+    finishCurrentEntry?.();
+    cancelPendingEntries();
     const container = document.getElementById('entries-container');
     return {
         nodes: [...container.childNodes],
+        nextEntryIndex,
+        selectedDictionaries,
         scrollTop: document.scrollingElement.scrollTop,
         lookupEntries: window.lookupEntries,
         entryCount: window.entryCount,
@@ -1697,28 +1770,22 @@ function snapshot() {
 }
 
 function restore(snapshot) {
-    flushPendingHistoryRestore();
     const container = document.getElementById('entries-container');
-    const nodes = [...snapshot.nodes];
-    const shouldDeferOffscreenNodes = snapshot.scrollTop === 0 && nodes.length > 6;
-    if (shouldDeferOffscreenNodes) {
-        container.replaceChildren(...nodes.splice(0, 4));
-        observePendingDictionaryMedia(container);
-        pendingHistoryRestore = { container, nodes };
-        setTimeout(() => appendPendingHistoryRestore(), 50);
-    } else {
-        container.replaceChildren(...nodes);
-        observePendingDictionaryMedia(container);
-    }
+    resetDictionaryMediaObserver();
+    container.replaceChildren(...snapshot.nodes);
+    observePendingDictionaryMedia(container);
     window.lookupEntries = snapshot.lookupEntries;
     window.entryCount = snapshot.entryCount;
-    audioUrls = {};
-    selectedDictionaries = {};
-    applyHoshiPopupThemeOverrides(container);
+    clearEntryAudio();
+    selectedDictionaries = snapshot.selectedDictionaries;
+    document.scrollingElement.scrollTop = snapshot.scrollTop;
     scheduleButtonFrameSync();
-    requestAnimationFrame(() => {
-        document.scrollingElement.scrollTop = snapshot.scrollTop;
-    });
+    window.renderPopup(snapshot.nextEntryIndex);
+    // A pending duplicate check or mining reply may have completed while this page was away.
+    for (const slot of container.querySelectorAll('[data-kind="mine"][data-enabled="false"]')) {
+        const entry = window.lookupEntries?.[Number(slot.dataset.entryIndex)];
+        if (entry) refreshMineButton(slot, entry.expression, renderGeneration);
+    }
 }
 
 function navigate(origin, destination) {
@@ -1750,28 +1817,58 @@ function applyHoshiPopupThemeOverrides(root = document) {
     });
 }
 
+function hasPendingHeadwordFaces() {
+    const fonts = document.fonts;
+    if (!fonts?.size) return false;
+    for (const face of fonts) {
+        if (face.status === 'unloaded' || face.status === 'loading') return true;
+    }
+    return false;
+}
+
+// Match each run to the face that paints it. A ruby annotation can use a separate
+// family or Unicode subset from the kanji immediately before it.
+function loadHeadwordFonts(entry) {
+    const runs = new Map();
+    const text = document.createTreeWalker(entry.querySelector('.expression'), NodeFilter.SHOW_TEXT);
+    for (let node; (node = text.nextNode());) {
+        const style = getComputedStyle(node.parentElement);
+        const font = [style.fontStyle, style.fontWeight, style.fontSize, style.fontFamily].join(' ');
+        runs.set(font, (runs.get(font) || '') + node.data);
+    }
+    const pending = [];
+    for (const [font, glyphs] of runs) {
+        if (!document.fonts.check(font, glyphs)) pending.push(document.fonts.load(font, glyphs));
+    }
+    return pending.length ? Promise.allSettled(pending) : null;
+}
+
+window.preparePopupHeadwordFonts = function(entry) {
+    if (!entry || !hasPendingHeadwordFaces()) return null;
+    const probe = el('div', { className: 'entry', inert: true, 'aria-hidden': 'true' });
+    probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none';
+    probe.appendChild(createHeadwordHeader(entry));
+    document.getElementById('entries-container').prepend(probe);
+    try {
+        return loadHeadwordFonts(probe);
+    } finally {
+        probe.remove();
+    }
+};
+
 function reportFirstEntryReady(entry, generation) {
     const notify = () => {
         if (generation === renderGeneration) {
             webkit.messageHandlers.contentReady?.postMessage(collectButtonFrames());
         }
     };
-    // Font subsets and ruby can use different faces. Wait only for fonts used by the
-    // visible headword so its small reading cannot appear on its own.
-    const pending = [];
-    if (document.fonts) {
-        for (const element of entry.querySelectorAll('.expression, .expression ruby, .expression rt')) {
-            const {fontStyle, fontWeight, fontSize, fontFamily} = getComputedStyle(element);
-            const font = [fontStyle, fontWeight, fontSize, fontFamily].join(' ');
-            const text = element.textContent;
-            if (!document.fonts.check(font, text)) pending.push(document.fonts.load(font, text));
-        }
-    }
-    if (pending.length) Promise.allSettled(pending).then(notify);
+    const pending = hasPendingHeadwordFaces() && loadHeadwordFonts(entry);
+    if (pending) pending.then(notify);
     else notify();
 }
 
-window.renderPopup = function() {
+window.renderPopup = function(startIndex = 0) {
+    nextEntryIndex = startIndex;
     const container = document.getElementById('entries-container');
     const generation = ++renderGeneration;
     if (!window.entryCount) {
@@ -1780,10 +1877,16 @@ window.renderPopup = function() {
     }
 
     (async () => {
-        let firstRendered = false;
-        for (let idx = 0; idx < window.entryCount; idx++) {
-            const entry = window.lookupEntries?.[idx] ?? await webkit.messageHandlers.getEntry.postMessage(idx);
+        let firstRendered = container.querySelector('.entry') !== null;
+        for (let idx = startIndex; idx < window.entryCount; idx++) {
+            if (firstRendered) {
+                await waitForViewport(container);
+                if (generation !== renderGeneration) return;
+            }
+            const entry = window.lookupEntries && idx in window.lookupEntries
+                ? window.lookupEntries[idx] : await webkit.messageHandlers.getEntry.postMessage(idx);
             if (generation !== renderGeneration) return;
+            nextEntryIndex = idx + 1;
             if (!entry) continue;
 
             window.lookupEntries ??= [];
@@ -1826,29 +1929,26 @@ window.renderPopup = function() {
                 firstRendered = true;
                 reportFirstEntryReady(entryDiv, generation);
             }
-            await new Promise(r => requestAnimationFrame(r));
-            if (generation !== renderGeneration) return;
-
-            for (const dictName of dictNames.slice(1)) {
-                const section = createGlossarySection(dictName, grouped[dictName], false, idx);
-                entryDiv.appendChild(section);
-                applyHoshiPopupThemeOverrides(section);
-                await new Promise(r => requestAnimationFrame(r));
-                if (generation !== renderGeneration) return;
+            if (dictNames.length > 1) {
+                let nextDictionary = 1;
+                const appendDictionary = () => {
+                    const name = dictNames[nextDictionary++];
+                    const section = createGlossarySection(name, grouped[name], false, idx);
+                    entryDiv.appendChild(section);
+                    applyHoshiPopupThemeOverrides(section);
+                };
+                // A history snapshot retains this entry as a complete DOM node.
+                finishCurrentEntry = () => {
+                    while (nextDictionary < dictNames.length) appendDictionary();
+                };
+                while (nextDictionary < dictNames.length) {
+                    await waitForViewport(entryDiv);
+                    if (generation !== renderGeneration) return;
+                    appendDictionary();
+                }
+                finishCurrentEntry = null;
             }
         }
-        if (generation !== renderGeneration) return;
-
-        container.querySelectorAll('.glossary-content ruby').forEach(ruby => {
-            ruby.childNodes.forEach(node => {
-                if (node.nodeType === Node.TEXT_NODE && node.textContent.trim()) {
-                    const span = document.createElement('span');
-                    span.textContent = node.textContent;
-                    node.replaceWith(span);
-                }
-            });
-        });
-        applyHoshiPopupThemeOverrides(container);
     })();
 
     if (window.compactGlossaries && !document.getElementById('popup-compact-glossaries')) {

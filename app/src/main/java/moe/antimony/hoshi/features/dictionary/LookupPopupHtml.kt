@@ -65,6 +65,7 @@ internal object LookupPopupHtml {
         uiScale: Double = 1.0,
         fontScale: Double = 1.0,
         documentGeneration: Long = 0L,
+        reusableRoot: Boolean = false,
     ): String {
         val entryCount = results.size
         // The selected word is ready when native lookup completes. Deliver it with the document
@@ -89,7 +90,7 @@ internal object LookupPopupHtml {
             </style>
         """.trimIndent()
         val customCss = customCssStyle(normalizedSettings.customCSS)
-        val fontPrewarmScript = """<script>${popupFontPrewarmScript()}</script>"""
+        val fontPrewarmScript = if (entryCount == 0) "" else """<script>${popupFontPrewarmScript()}</script>"""
         val eInkCss = if (eInkMode) """<style>$eInkPopupCss</style>""" else ""
         val selectionJs = assets?.let { """<script>${it.selectionJs}</script>""" }
             ?: """<script src="$PopupAssetBaseUrl/selection.js"></script>"""
@@ -105,9 +106,24 @@ internal object LookupPopupHtml {
         } else {
             """<div id="entries-container"></div>"""
         }
+        val warmAttribute = if (reusableRoot) """ data-hoshi-warm="parked" """ else ""
+        val warmStyle = if (reusableRoot) """
+            <style>
+              html[data-hoshi-warm="parked"], html[data-hoshi-warm="parked"] body {
+                background: transparent !important;
+                visibility: hidden !important;
+              }
+              html[data-hoshi-warm="parked"] body {opacity: 0 !important}
+              html[data-hoshi-warm="shown"]::after {
+                content:"";position:fixed;inset:0;pointer-events:none;z-index:2147483647;
+                border:1px solid ${if (eInkMode) "currentColor" else if (darkMode) "#3a3a3c" else "#d1d1d6"};
+                border-radius:${if (eInkMode) "0" else "8px"};
+              }
+            </style><script>window.nativePopupButtons = false;</script>
+        """ else ""
         return """
             <!DOCTYPE html>
-            <html data-hoshi-color-scheme="$colorScheme" data-hoshi-eink-mode="$eInkMode">
+            <html data-hoshi-color-scheme="$colorScheme" data-hoshi-eink-mode="$eInkMode"$warmAttribute>
             <head>
                 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
                 $popupCss
@@ -116,19 +132,23 @@ internal object LookupPopupHtml {
                 $customCss
                 $fontPrewarmScript
                 $eInkCss
+                $warmStyle
                 $selectionJs
                 $popupJs
             </head>
             <body>
                 <script>
+                    window.hoshiPopupGeneration = $documentGeneration;
+                    const nativePopup = ${if (reusableRoot) "parent.hoshiMangaDictionary?.native ?? window.HoshiPopup" else "window.HoshiPopup"};
                     window.HoshiAndroidPopup = window.HoshiAndroidPopup || (function() {
                         var nextMessageId = 1;
                         var pendingMessages = {};
                         function postMessage(name, body, id) {
                             try {
-                                if (window.HoshiPopup && window.HoshiPopup.postMessage) {
-                                    window.HoshiPopup.postMessage(JSON.stringify({ name: name, id: id || null, body: body || null, documentGeneration: $documentGeneration,
+                                if (nativePopup && nativePopup.postMessage) {
+                                    nativePopup.postMessage(JSON.stringify({ name: name, id: id || null, body: body || null, documentGeneration: window.hoshiPopupGeneration,
                                         viewportWidth: name === 'contentReady' ? (window.visualViewport?.width ?? window.innerWidth) : undefined }));
+                                    return;
                                 }
                             } catch (e) {
                                 console.warn('HoshiPopup bridge failed', e);
@@ -145,6 +165,11 @@ internal object LookupPopupHtml {
                                     pendingMessages[id] = resolve;
                                     postMessage(name, body, id);
                                 });
+                            },
+                            cancelPending: function() {
+                                var previous = pendingMessages;
+                                pendingMessages = {};
+                                Object.values(previous).forEach(resolve => resolve(null));
                             },
                             resolveMessage: function(id, result) {
                                 var resolve = pendingMessages[id];
@@ -163,24 +188,37 @@ internal object LookupPopupHtml {
                             playWordAudio: { postMessage: function(content) { window.HoshiAndroidPopup.postMessage('playWordAudio', content); } },
                             buttonFrames: { postMessage: function(frames) { window.HoshiAndroidPopup.postMessage('buttonFrames', frames); } },
                             visualStateButtonFrames: { postMessage: function(frames) { window.HoshiAndroidPopup.postMessage('visualStateButtonFrames', frames); } },
-                            shellReady: { postMessage: function() { window.HoshiAndroidPopup.postMessage('shellReady'); } },
                             contentReady: { postMessage: function(frames) {
                                 window.hoshiNativeContentReady = true;
+                                if (document.documentElement.hasAttribute('data-hoshi-warm')) {
+                                    const width = window.visualViewport?.width ?? window.innerWidth;
+                                    if (!window.entryCount || Math.abs(width - window.hoshiExpectedWidth) > 1) return;
+                                    const surface = parent.hoshiMangaDictionary;
+                                    if (surface && !surface.reveal(window.hoshiPopupGeneration)) return;
+                                    document.documentElement.dataset.hoshiWarm = 'shown';
+                                    const frame = window.frameElement;
+                                    if (frame) {
+                                        frame.inert = false;
+                                        frame.style.visibility = 'visible';
+                                        frame.style.pointerEvents = 'auto';
+                                        frame.removeAttribute('aria-hidden');
+                                    }
+                                }
                                 window.HoshiAndroidPopup.postMessage('contentReady', frames);
                             } },
                             popupScrolled: { postMessage: function() { window.HoshiAndroidPopup.postMessage('popupScrolled'); } },
                             mineEntry: { postMessage: function(content) { return window.HoshiAndroidPopup.requestMessage('mineEntry', content); } },
                             duplicateCheck: { postMessage: function(expression) { return window.HoshiAndroidPopup.requestMessage('duplicateCheck', expression); } },
                             getEntry: { postMessage: async function(index) {
-                                if (window.HoshiPopup && window.HoshiPopup.getEntry) {
-                                    var entryJson = window.HoshiPopup.getEntry(index);
+                                if (nativePopup && nativePopup.getEntry) {
+                                    var entryJson = nativePopup.getEntry(index, window.hoshiPopupGeneration);
                                     return entryJson ? JSON.parse(entryJson) : null;
                                 }
                                 return window.lookupEntries[index];
                             } },
                             lookupRedirect: { postMessage: async function(query) {
-                                if (window.HoshiPopup && window.HoshiPopup.lookupRedirect) {
-                                    return window.HoshiPopup.lookupRedirect(query);
+                                if (nativePopup && nativePopup.lookupRedirect) {
+                                    return nativePopup.lookupRedirect(query, window.hoshiPopupGeneration);
                                 }
                                 return 0;
                             } }
@@ -234,14 +272,124 @@ internal object LookupPopupHtml {
                         }
                         window.addEventListener('resize', resized);
                         window.visualViewport?.addEventListener('resize', resized);
-                        webkit.messageHandlers.shellReady.postMessage(null);
-                        window.renderPopup();
+                        window.hoshiNativeViewport = function(generation, width) {
+                            if (generation !== window.hoshiPopupGeneration) return;
+                            window.hoshiExpectedWidth = width;
+                            resized();
+                        };
+                        window.hoshiNativeSwap = function(generation, count, first, styles, zoom, fontScale, width) {
+                            if (generation <= window.hoshiPopupGeneration) return;
+                            window.hoshiPopupGeneration = generation;
+                            window.hoshiNativeContentReady = false;
+                            document.documentElement.dataset.hoshiWarm = 'parked';
+                            window.hoshiExpectedWidth = width;
+                            window.HoshiAndroidPopup.cancelPending();
+                            window.hoshiSelection?.clearSelection();
+                            if (!count) {
+                                window.resetPopupResults();
+                                return;
+                            }
+                            if (styles) window.dictionaryStyles = styles;
+                            document.documentElement.style.zoom = zoom;
+                            document.documentElement.style.setProperty('--hoshi-popup-font-scale', fontScale);
+                            window.replacePopupResults(count, [first]);
+                        };
+                        if (window.entryCount) window.renderPopup();
                     })();
                 </script>
             </body>
             </html>
         """.trimIndent()
     }
+
+    /** The already-painted manga document owns both card geometry and content. */
+    fun installMangaFrame(document: String, shellGeneration: Long, initialWidth: Double, initialHeight: Double, title: String): String = """
+        (() => {
+            window.hoshiMangaDictionary?.dispose();
+            const card = document.createElement('iframe');
+            card.id = 'hoshi-manga-dictionary';
+            card.title = ${JsonPrimitive(title)};
+            card.style.cssText = 'position:fixed;z-index:2147483600;border:0;background:transparent;visibility:hidden;pointer-events:none';
+            card.style.width = '${initialWidth}px';
+            card.style.height = '${initialHeight}px';
+            card.setAttribute('aria-hidden','true');
+            card.inert = true;
+            document.documentElement.appendChild(card);
+            const place = (width, left, top, height) => {
+                if (window.hoshiManga?.placeDictionaryFrame) {
+                    window.hoshiManga.placeDictionaryFrame(card, {left, top, width, height});
+                } else {
+                    Object.assign(card.style, {left:left+'px',top:top+'px',width:width+'px',height:height+'px'});
+                }
+            };
+            let latestGeneration = $shellGeneration;
+            let sourceSelection = null;
+            window.hoshiMangaDictionary = {
+                shell: $shellGeneration,
+                // A synchronously written about:blank child can run before Android injects
+                // JavaScript interfaces into its global. Call the reader's registered interface.
+                native: {
+                    postMessage: message => window.HoshiPopup.postMessage(message),
+                    getEntry: (index,generation) => window.HoshiPopup.getEntry(index,generation),
+                    lookupRedirect: (query,generation) => window.HoshiPopup.lookupRedirect(query,generation)
+                },
+                swap(generation,count,first,styles,zoom,fontScale,width,left,top,height,selectionSequence,highlightCount) {
+                    if (generation <= latestGeneration) return;
+                    if (count && selectionSequence != null && window.hoshiSelection?.selection?.mangaSelectionSequence !== selectionSequence) return;
+                    latestGeneration = generation;
+                    card.inert = true;
+                    card.style.pointerEvents = 'none';
+                    card.setAttribute('aria-hidden','true');
+                    const w = card.contentWindow;
+                    if (!count) {
+                        sourceSelection = null;
+                        card.style.visibility = 'hidden';
+                        window.hoshiManga?.clearDictionaryFrame?.(card);
+                        w.hoshiNativeSwap(generation,0,null,null,zoom,fontScale,0);
+                        return;
+                    }
+                    sourceSelection = { generation, selectionSequence, highlightCount, rect:[width,left,top,height] };
+                    const show = () => {
+                        if (latestGeneration !== generation || !card.isConnected) return;
+                        if (selectionSequence != null && window.hoshiSelection?.selection?.mangaSelectionSequence !== selectionSequence) return;
+                        place(...sourceSelection.rect);
+                        w.hoshiNativeSwap(generation,count,first,styles,zoom,fontScale,sourceSelection.rect[0]);
+                    };
+                    // Preserve the actual old card at its old position while a newly used
+                    // custom face loads. A normal ready headword swaps in this same turn.
+                    const fonts = card.style.visibility === 'visible' && w.preparePopupHeadwordFonts?.(first);
+                    if (fonts) fonts.then(show);
+                    else show();
+                },
+                reveal(generation) {
+                    if (sourceSelection?.generation !== generation) return false;
+                    const seq = sourceSelection.selectionSequence;
+                    if (seq != null && window.hoshiSelection?.selection?.mangaSelectionSequence !== seq) return false;
+                    if (seq != null && sourceSelection.highlightCount > 0) {
+                        window.hoshiSelection.highlightSelection(sourceSelection.highlightCount);
+                        sourceSelection.highlightCount = 0;
+                    }
+                    return true;
+                },
+                frame(generation,width,left,top,height) {
+                    if (sourceSelection?.generation !== generation) return;
+                    sourceSelection.rect = [width,left,top,height];
+                    if (generation !== card.contentWindow.hoshiPopupGeneration) return;
+                    place(width,left,top,height);
+                    card.contentWindow.hoshiNativeViewport(generation,width);
+                },
+                dispose() {
+                    window.hoshiManga?.clearDictionaryFrame?.(card);
+                    card.remove();
+                    delete window.hoshiMangaDictionary;
+                }
+            };
+            const doc = card.contentDocument;
+            doc.open();
+            doc.write(${JsonPrimitive(document)});
+            doc.close();
+        })()
+    """.trimIndent()
 
     fun renderIframeDocument(
         assets: LookupPopupAssets? = null,
@@ -326,6 +474,11 @@ internal object LookupPopupHtml {
                                     pendingMessages[id] = resolve;
                                     postMessage(name, body, id);
                                 });
+                            },
+                            cancelPending: function() {
+                                const previous = pendingMessages;
+                                pendingMessages = {};
+                                Object.values(previous).forEach(resolve => resolve(null));
                             },
                             resolveMessage: function(id, result) {
                                 var resolve = pendingMessages[id];
@@ -412,6 +565,7 @@ internal object LookupPopupHtml {
                                 return;
                             }
                             if (message.type === 'resetPopup') {
+                                window.HoshiAndroidPopup.cancelPending();
                                 window.popupId = null;
                                 closeOverlay();
                                 window.hoshiSelection?.clearSelection();
@@ -419,6 +573,7 @@ internal object LookupPopupHtml {
                                 return;
                             }
                             if (message.type === 'renderPopup') {
+                                window.HoshiAndroidPopup.cancelPending();
                                 window.popupId = message.popupId || null;
                                 closeOverlay();
                                 window.entryCount = message.entriesCount || 0;
@@ -456,7 +611,7 @@ internal object LookupPopupHtml {
 
     internal fun entryJsonString(result: LookupResult): String = result.toEntryJson().toString()
 
-    private fun dictionaryStylesJson(styles: Map<String, String>): JsonObject =
+    internal fun dictionaryStylesJson(styles: Map<String, String>): JsonObject =
         buildJsonObject {
             styles.forEach { (dictionary, css) ->
                 put(dictionary, css)

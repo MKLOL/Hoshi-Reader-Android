@@ -6,6 +6,8 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.ImageView
+import androidx.activity.ComponentActivity
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONArray
@@ -102,6 +104,89 @@ class PopupActionButtonWebViewTest {
             }
         } finally {
             instrumentation.runOnMainSync { webView.destroy() }
+        }
+    }
+
+    @Test
+    fun offscreenResultsStayIdleAndRemainAvailableAfterDictionaryNavigation() {
+        val assets = LookupPopupAssets.load(InstrumentationRegistry.getInstrumentation().targetContext)
+        verifyPopupFixture("""
+            <!doctype html><meta name="viewport" content="width=device-width">
+            <style>${assets.popupCss}
+                .glossary-content { min-height: 200vh; }
+            </style>
+            <body><div id="entries-container"></div><div class="overlay"></div>
+            <script>${assets.popupJs}</script>
+            <script>$offscreenResultsTest</script>
+        """.trimIndent())
+    }
+
+    @Test
+    fun customFontPreflightChecksOnlyTheGlyphsUsedByHeadwordAndRuby() {
+        val assets = LookupPopupAssets.load(InstrumentationRegistry.getInstrumentation().targetContext)
+        verifyPopupFixture("""
+            <!doctype html><style>${assets.popupCss}</style>
+            <body><div id="entries-container"></div><script>${assets.popupJs}</script>
+            <script>$headwordFontsTest</script>
+        """.trimIndent())
+    }
+
+    @Test
+    fun structuredDictionaryContentKeepsFormattingAndRestrictsElementsAndLinks() {
+        val assets = LookupPopupAssets.load(InstrumentationRegistry.getInstrumentation().targetContext)
+        verifyPopupFixture("""
+            <!doctype html><body><div id="definitions"></div><script>${assets.popupJs}</script>
+            <script>$structuredDictionaryTest</script>
+        """.trimIndent())
+    }
+
+    @Test
+    fun parkingOrReplacingAnEpubPopupFinishesItsAbandonedBridgeRequests() {
+        val assets = LookupPopupAssets.load(InstrumentationRegistry.getInstrumentation().targetContext)
+        val fixture = """
+            <script>
+            (async () => {
+                for (const type of ['resetPopup', 'renderPopup']) {
+                    const outstanding = window.HoshiAndroidPopup.requestMessage('getEntry', 1);
+                    window.dispatchEvent(new MessageEvent('message', {
+                        origin: 'https://hoshi.local', data: {type, popupId:'next', entriesCount:0}
+                    }));
+                    if (await outstanding !== null) throw Error(type + ' returned a stale entry');
+                }
+                Fixture.finish('ok');
+            })().catch(error => Fixture.finish(String(error)));
+            </script>
+        """.trimIndent()
+        verifyPopupFixture(LookupPopupHtml.renderIframeDocument(assets).replace("</body>", "$fixture</body>"))
+    }
+
+    private fun verifyPopupFixture(html: String) {
+        val done = CountDownLatch(1)
+        val result = AtomicReference<String>()
+        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+            lateinit var web: WebView
+            scenario.onActivity { activity ->
+                web = WebView(activity)
+                activity.setContentView(web)
+                web.settings.javaScriptEnabled = true
+                web.addJavascriptInterface(object {
+                    @JavascriptInterface
+                    fun finish(outcome: String) {
+                        result.set(outcome)
+                        done.countDown()
+                    }
+                }, "Fixture")
+                web.loadDataWithBaseURL("https://hoshi.local/popup/", html, "text/html", "UTF-8", null)
+            }
+            try {
+                assertTrue("WebView did not finish the popup fixture", done.await(15, TimeUnit.SECONDS))
+                assertEquals("ok", result.get())
+            } finally {
+                scenario.onActivity { activity ->
+                    activity.setContentView(View(activity))
+                    web.destroy()
+                }
+            }
         }
     }
 
@@ -323,4 +408,178 @@ async function verifyActionGeometry() {
     }
     return results;
 }
+""".trimIndent()
+
+
+private val offscreenResultsTest = """
+    (async () => {
+        const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+        const check = (ok, reason) => { if (!ok) throw Error(reason); };
+        const until = async (predicate, reason) => {
+            for (let i = 0; i < 90; i++) {
+                if (predicate()) return;
+                await frame();
+            }
+            throw Error(reason);
+        };
+        const first = {
+            expression: '来る', reading: 'くる', glossaries: [
+                {dictionary: 'First', content: JSON.stringify({tag: 'a', href: '?query=test', content: 'link'})},
+                {dictionary: 'Second', content: 'additional meaning'}
+            ]
+        };
+        const term = name => ({expression: name, reading: name, glossaries: [{dictionary: 'First', content: name}]});
+        let source = [first, term('い'), term('う')];
+        const fetched = [], duplicates = [];
+        let nativeFrames = 0, finishFirstCheck;
+        window.nativePopupButtons = false;
+        window.webkit = {messageHandlers: {
+            buttonFrames: {postMessage() { nativeFrames++; }},
+            visualStateButtonFrames: {postMessage() { nativeFrames++; }},
+            getEntry: {postMessage: async index => {
+                const entry = source[index];
+                fetched.push(entry.expression);
+                return entry;
+            }},
+            duplicateCheck: {postMessage: async word => {
+                duplicates.push(word);
+                if (duplicates.length === 1) return new Promise(resolve => { finishFirstCheck = resolve; });
+                return false;
+            }},
+            lookupRedirect: {postMessage: async () => { source = [term('え')]; return source.length; }},
+            popupScrolled: {postMessage() {}},
+            contentReady: {postMessage() {}},
+        }};
+        const headwords = () => Array.from(document.querySelectorAll('.expression'), el => el.textContent);
+        const bottom = () => window.scrollTo(0, document.scrollingElement.scrollHeight);
+        window.replacePopupResults(source.length, [first]);
+        check(headwords().length === 1 && document.querySelector('.glossary-content a'), 'first definition delayed');
+        const mine = getButtonSlot('mine', 0);
+        const appearance = button => [getComputedStyle(button).opacity, getComputedStyle(button).color,
+            button.querySelector('path').getAttribute('d')].join('|');
+        check(mine.disabled, 'pending duplicate check allowed mining');
+        const initialInk = appearance(mine);
+        await frame(); await frame(); await frame();
+        check(fetched.length === 0 && duplicates.length === 1, 'offscreen native work before scrolling');
+        check(document.querySelectorAll('.glossary-group').length === 1, 'offscreen dictionary already rendered');
+        check(constructGlossaryHtml(0).includes('additional meaning'), 'mining missed offscreen dictionary');
+
+        document.querySelector('.glossary-content a').click();
+        await until(() => headwords().join() === 'え', 'redirect did not open');
+        check(fetched.join() === 'い,う,え', 'redirect did not preserve the original result set');
+        finishFirstCheck(true);
+        await Promise.resolve();
+        window.navigateBack();
+        await until(() => !getButtonSlot('mine', 0).disabled, 'history left a pending Anki button disabled');
+        check(appearance(getButtonSlot('mine', 0)) === initialInk, 'Anki icon changed after lookup became available');
+        check(document.scrollingElement.scrollTop === 0, 'restored incorrect scroll position');
+        check(document.querySelectorAll('.glossary-group').length === 2, 'history lost part of the first entry');
+        bottom();
+        await until(() => headwords().length === 2, 'scroll did not render the second result');
+        check(headwords()[1] === 'い', 'restored result came from the redirect');
+        bottom();
+        await until(() => headwords().length === 3, 'scroll did not render the third result');
+        const scroll = document.scrollingElement.scrollTop;
+        window.navigateForward();
+        check(headwords().join() === 'え', 'forward restored the wrong result');
+        window.navigateBack();
+        check(headwords()[2] === 'う' && Math.abs(document.scrollingElement.scrollTop - scroll) <= 1,
+            'back lost results or scroll position');
+        check(fetched.join() === 'い,う,え', 'history fetched results again');
+
+        window.replacePopupResults(3, [first]);
+        window.resetPopupResults();
+        await frame(); await frame();
+        check(headwords().length === 0 && fetched.join() === 'い,う,え', 'background work survived close');
+        // Short definitions all fit. Their dictionaries and next headword must be ready
+        // before the next paint, even if no IntersectionObserver callback has run.
+        const compact = document.createElement('style');
+        compact.textContent = '.glossary-content { min-height: 0 !important; }';
+        document.head.append(compact);
+        window.IntersectionObserver = class {
+            observe() { throw Error('visible content waited for an observer'); }
+            disconnect() {}
+        };
+        source = [first, term('い')];
+        window.replacePopupResults(2, [first]);
+        await frame();
+        check(headwords().length === 2 && document.querySelectorAll('.glossary-group').length === 3,
+            'first paint missed a visible dictionary or headword');
+        check(nativeFrames === 0, 'DOM actions posted native button geometry');
+        Fixture.finish('ok');
+    })().catch(error => Fixture.finish(String(error.stack || error)));
+""".trimIndent()
+
+private val structuredDictionaryTest = """
+    (() => {
+        try {
+            const root = document.getElementById('definitions');
+            const draw = nodes => renderStructuredContent(root, nodes, 'ja', 'fixture');
+            const check = (ok, why) => { if (!ok) throw Error(why); };
+            draw([
+                {tag:'ruby', content:['来', {tag:'rt', content:'く'}]},
+                {tag:'table', content:{tag:'tr', content:{tag:'td', colSpan:2, content:'value'}}},
+                {tag:'details', content:[{tag:'summary', content:'gloss'}, {tag:'ul', content:{tag:'li', content:'item'}}]},
+                {tag:'a', href:'?query=来る', content:'internal'},
+                {tag:'a', href:'https://example.org/meaning', content:'external'},
+                {tag:'span', href:'https://example.org', content:'text only'}
+            ]);
+            check(root.querySelector('ruby rt').textContent === 'く', 'ruby');
+            check(root.querySelector('table tr td').colSpan === 2, 'table');
+            check(root.querySelector('details summary') && root.querySelector('details ul li'), 'lists and disclosure');
+            check(root.querySelectorAll('a[href]').length === 2 && !root.querySelector('span[href]'), 'valid links');
+            root.replaceChildren();
+            for (const tag of ['script','style','iframe','object','embed','link','base']) {
+                draw({tag, content:'text'});
+            }
+            check(!root.querySelector('script,style,iframe,object,embed,link,base'), 'active element in dictionary');
+            for (const href of ['file:', 'data:', 'javascript:', '//example.org', 'other-page?query=word']) {
+                draw({tag:'a', href, content:'text'});
+            }
+            check(!root.querySelector('[href]'), 'unsupported dictionary URL');
+            Fixture.finish('ok');
+        } catch(error) { Fixture.finish(String(error)); }
+    })();
+""".trimIndent()
+
+private val headwordFontsTest = """
+    (async () => {
+        const check = (ok, why) => { if (!ok) throw Error(why); };
+        const container = document.getElementById('entries-container');
+        const current = document.createElement('div');
+        current.textContent = 'Current definition';
+        container.replaceChildren(current);
+        const next = {expression:'来る', reading:'くる'};
+        const changes = new MutationObserver(() => {});
+        changes.observe(container, {childList:true});
+        document.fonts.check = () => { throw Error('probed a system font'); };
+        check(preparePopupHeadwordFonts(next) === null && !changes.takeRecords().length,
+            'default fonts should need no probe');
+        changes.disconnect();
+
+        for (const name of ['FixtureBase','FixtureRuby']) {
+            document.fonts.add(new FontFace(name, 'local(DeferredFixture)'));
+        }
+        const css = document.createElement('style');
+        css.textContent = '.entry .expression {font-family:FixtureBase} .entry .expression rt {font-family:FixtureRuby}';
+        document.head.append(css);
+        const requests = [];
+        document.fonts.check = () => false;
+        document.fonts.load = (font, glyphs) => new Promise((resolve, reject) => {
+            requests.push({font, glyphs, resolve, reject});
+        });
+        const pending = preparePopupHeadwordFonts(next);
+        check(container.childElementCount === 1 && container.firstElementChild === current, 'old definition changed');
+        check(requests.length === 2 && requests[0].font.includes('FixtureBase') && requests[0].glyphs === '来る'
+            && requests[1].font.includes('FixtureRuby') && requests[1].glyphs === 'く', 'incorrect font or subset');
+        let done = false;
+        pending.then(() => { done = true; });
+        requests[0].resolve([]);
+        await Promise.resolve();
+        check(!done, 'base font alone revealed the headword');
+        requests[1].reject(Error('font unavailable'));
+        await pending;
+        check(done && container.firstElementChild === current, 'failed font left lookup stuck');
+        Fixture.finish('ok');
+    })().catch(error => Fixture.finish(String(error.stack || error)));
 """.trimIndent()

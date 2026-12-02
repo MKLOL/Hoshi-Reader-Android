@@ -22,6 +22,7 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -51,6 +52,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -67,7 +69,7 @@ private val popupChildLookupDispatcher = Dispatchers.IO.limitedParallelism(1)
 
 @Composable
 internal fun LookupPopupAndroidStack(
-    popups: List<LookupPopupItem>,
+    popups: List<LookupPopupItem> = emptyList(),
     onPopupsChange: (List<LookupPopupItem>) -> Unit,
     lookupChildPopup: (ReaderSelectionData) -> Pair<LookupPopupItem, Int>?,
     modifier: Modifier = Modifier,
@@ -80,6 +82,10 @@ internal fun LookupPopupAndroidStack(
     onPopupBoundsChanged: (List<ReaderSelectionRect>) -> Unit = {},
     dismissOnOutsideStylusTouch: Boolean = true,
     viewportInsets: Insets = Insets.NONE,
+    warmRootOptions: LookupPopupOptions? = null,
+    mangaPage: MangaPopupPage? = null,
+    prewarmMangaRoot: Boolean = true,
+    livePopups: StateFlow<List<LookupPopupItem>>? = null,
 ) {
     val context = LocalContext.current
     val appContainer = LocalHoshiAppContainer.current
@@ -101,14 +107,23 @@ internal fun LookupPopupAndroidStack(
             fontManager = appContainer.readerFontManager,
         )
     }
+    if (livePopups != null) {
+        // Deliver a resolved manga tap to its WebView in the same main-thread turn.
+        LaunchedEffect(controller, livePopups) {
+            withContext(Dispatchers.Main.immediate) { livePopups.collect(controller::showPopups) }
+        }
+    }
     AndroidView(
         modifier = modifier,
         factory = { controller.view },
         onRelease = { controller.release() },
         update = {
+            controller.warmRootOptions = warmRootOptions
+            controller.mangaPage = mangaPage
+            controller.prewarmMangaRoot = prewarmMangaRoot
             controller.view.viewportInsets = viewportInsets
             controller.update(
-                popups = popups,
+                popups = livePopups?.value ?: popups,
                 rootHighlightRects = rootHighlightRects,
                 rootHighlightDarkMode = rootHighlightDarkMode,
                 rootHighlightEInkMode = rootHighlightEInkMode,
@@ -139,6 +154,10 @@ private class LookupPopupOverlayController(
     private val fontManager: ReaderFontManager,
 ) {
     val view = LookupPopupOverlayLayout(context)
+    var warmRootOptions: LookupPopupOptions? = null
+    var mangaPage: MangaPopupPage? = null
+    var prewarmMangaRoot = true
+    private var warmRoot: LookupPopupHostView? = null
     private val childHosts = linkedMapOf<String, LookupPopupHostView>()
     private val rootHighlightView = PopupSelectionHighlightView(context)
     private var lastUpdate: OverlayUpdate? = null
@@ -153,6 +172,7 @@ private class LookupPopupOverlayController(
             view.post(resizeUpdate)
         }
         view.onOutsideStylusTouch = ::dismissFromOverlay
+        view.onNativeControlsChanged = ::updateNativeVisibility
         view.onPopupBoundsChanged = { lastUpdate?.onPopupBoundsChanged?.invoke(it) }
         view.addView(
             rootHighlightView,
@@ -169,6 +189,14 @@ private class LookupPopupOverlayController(
         if (!update.onRootPopupDismissed()) {
             update.onPopupsChange(emptyList())
         }
+    }
+
+    fun showPopups(popups: List<LookupPopupItem>) {
+        val previous = lastUpdate ?: return
+        if (previous.popups == popups) return
+        val update = previous.copy(popups = popups)
+        lastUpdate = update
+        applyUpdate(update)
     }
 
     fun update(
@@ -223,18 +251,40 @@ private class LookupPopupOverlayController(
         view.removeCallbacks(resizeUpdate)
         view.onOverlaySizeChanged = {}
         view.onOutsideStylusTouch = {}
+        view.onNativeControlsChanged = {}
+        view.readerTouchTarget = null
         view.onPopupBoundsChanged = {}
         // Destroy every remaining popup WebView when the overlay leaves composition so no native
         // render context survives the reader teardown.
+        warmRoot?.release()
+        warmRoot = null
         childHosts.values.forEach { it.release() }
         childHosts.clear()
     }
 
-    private fun applyUpdate(update: OverlayUpdate) {
-        // The overlay sits above the reader WebView. When no popup is visible it must leave the
-        // input path entirely; some stylus implementations do not pass through a visible full-size
-        // parent even when its touch dispatch returns false.
-        view.visibility = lookupPopupOverlayVisibility(hasPopups = update.popups.isNotEmpty())
+    private fun applyUpdate(requested: OverlayUpdate) {
+        val page = mangaPage
+        // A manga tap can resolve while the page-ready notification is reaching Compose.
+        // Keep the result in lastUpdate; present it once its own reader document is available.
+        val update = if (warmRootOptions != null && page == null && requested.popups.isNotEmpty()) {
+            requested.copy(popups = emptyList())
+        } else requested
+        if (warmRoot?.mangaPage != page || warmRootOptions == null) {
+            warmRoot?.release()
+            warmRoot = null
+        }
+        val options = warmRootOptions?.takeIf { prewarmMangaRoot || update.popups.isNotEmpty() || warmRoot != null }
+        val reusable = if (page != null && options != null) {
+            (warmRoot ?: LookupPopupHostView(view.context, assets, fontManager, page).also {
+                view.addView(it)
+                warmRoot = it
+            }).also { it.prepareRoot(options, update.ankiSettings) }
+        } else null
+        view.readerTouchTarget = page?.webView
+        if (reusable == null) view.visibility = lookupPopupOverlayVisibility(hasPopups = update.popups.isNotEmpty())
+        else updateNativeVisibility()
+        if (update.popups.isEmpty()) reusable?.park()
+
         if (update.popups.isEmpty()) update.onPopupBoundsChanged(emptyList())
         view.dismissOnOutsideStylusTouch = update.dismissOnOutsideStylusTouch
 
@@ -247,7 +297,7 @@ private class LookupPopupOverlayController(
         )
 
         val childPopups = update.popups
-        val childKeys = childPopups.mapTo(mutableSetOf()) { it.id }
+        val childKeys = (if (reusable == null) childPopups else childPopups.drop(1)).mapTo(mutableSetOf()) { it.id }
         childHosts.keys.filterNot(childKeys::contains).forEach { key ->
             // release() removes the host from the overlay and destroys its WebView so the popup's
             // native context and JS bridge are not leaked as popups come and go during reading.
@@ -255,7 +305,7 @@ private class LookupPopupOverlayController(
         }
         childPopups.forEachIndexed { childIndex, popup ->
             val index = childIndex
-            val host = childHosts.getOrPut(popup.id) {
+            val host = if (index == 0 && reusable != null) reusable else childHosts.getOrPut(popup.id) {
                 LookupPopupHostView(view.context, assets, fontManager).also { view.addView(it) }
             }
             host.update(
@@ -280,6 +330,15 @@ private class LookupPopupOverlayController(
             )
             host.bringToFront()
         }
+    }
+
+    private fun updateNativeVisibility() {
+        val root = warmRoot ?: return
+        val update = lastUpdate ?: return
+        // A visible, full-size AndroidView participates in Compose's hit test before
+        // the reader. Leave its input path completely for ordinary inline cards.
+        val nativeDecoration = root.hasNativeControls || update.rootHighlightRects.isNotEmpty()
+        view.visibility = if (update.popups.size > 1 || update.popups.isNotEmpty() && nativeDecoration) View.VISIBLE else View.INVISIBLE
     }
 }
 
@@ -315,6 +374,15 @@ private class LookupPopupOverlayLayout(context: Context) : FrameLayout(context) 
     var onOutsideStylusTouch: () -> Unit = {}
     var onPopupBoundsChanged: (List<ReaderSelectionRect>) -> Unit = {}
     var dismissOnOutsideStylusTouch = true
+    var onNativeControlsChanged: () -> Unit = {}
+    var readerTouchTarget: WebView? = null
+        set(value) {
+            if (field !== value) readerTouchStream = null
+            field = value
+        }
+    private var readerTouchStream: WebView? = null
+    private val overlayLocation = IntArray(2)
+    private val readerLocation = IntArray(2)
     private val touchStreamTracker = PopupTouchStreamTracker()
 
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
@@ -331,15 +399,17 @@ private class LookupPopupOverlayLayout(context: Context) : FrameLayout(context) 
         val density = resources.displayMetrics.density.toDouble()
         onPopupBoundsChanged((0 until childCount).mapNotNull { index ->
             val child = getChildAt(index)
-            if (child !is LookupPopupHostView || child.visibility != VISIBLE || child.alpha == 0f ||
+            if (child !is LookupPopupHostView || !child.isPresented ||
                 child.width <= 0 || child.height <= 0
             ) return@mapNotNull null
-            ReaderSelectionRect(child.left / density, child.top / density, child.width / density, child.height / density)
+            child.cardBounds(density)
         })
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        val hitPopup = hitPopup(event)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) readerTouchStream = null
+        val hitHost = hitPopup(event)
+        val hitPopup = hitHost != null
         if (dismissOnOutsideStylusTouch && shouldDismissForOutsideStylusTouch(
                 actionMasked = event.actionMasked,
                 toolType = event.getToolType(0),
@@ -350,22 +420,42 @@ private class LookupPopupOverlayLayout(context: Context) : FrameLayout(context) 
             return true
         }
 
-        val shouldDispatch = touchStreamTracker.shouldDispatch(event.actionMasked, hitPopup)
+        // The root iframe belongs to the manga WebView beneath this native overlay.
+        val nativeHit = hitHost?.handlesNativeTouch(event.y) == true
+        // With native controls or a child card visible, this AndroidView remains above
+        // the manga. Route the rest of each gesture to the actual reader surface.
+        val reader = if (event.actionMasked == MotionEvent.ACTION_DOWN && !nativeHit) readerTouchTarget else readerTouchStream
+        if (reader != null && reader.isAttachedToWindow) {
+            getLocationOnScreen(overlayLocation)
+            reader.getLocationOnScreen(readerLocation)
+            val copy = MotionEvent.obtain(event)
+            val handled = try {
+                copy.offsetLocation((overlayLocation[0] - readerLocation[0]).toFloat(), (overlayLocation[1] - readerLocation[1]).toFloat())
+                reader.dispatchTouchEvent(copy)
+            } finally { copy.recycle() }
+            readerTouchStream = if (handled && event.actionMasked != MotionEvent.ACTION_UP && event.actionMasked != MotionEvent.ACTION_CANCEL) reader else null
+            return handled
+        }
+        val shouldDispatch = touchStreamTracker.shouldDispatch(event.actionMasked, nativeHit)
         if (!shouldDispatch) return false
         val handled = super.dispatchTouchEvent(event)
         touchStreamTracker.onDispatchResult(event.actionMasked, handled)
         return handled
     }
 
-    private fun hitPopup(event: MotionEvent): Boolean {
+    private fun hitPopup(event: MotionEvent): LookupPopupHostView? {
         for (index in childCount - 1 downTo 0) {
             val child = getChildAt(index)
-            if (child !is LookupPopupHostView || child.visibility != VISIBLE || child.alpha == 0f) continue
-            if (event.x >= child.left && event.x < child.right && event.y >= child.top && event.y < child.bottom) {
-                return true
+            if (child !is LookupPopupHostView || !child.isPresented) continue
+            val density = resources.displayMetrics.density.toDouble()
+            val rect = child.cardBounds(density)
+            val x = event.x / density
+            val y = event.y / density
+            if (x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height) {
+                return child
             }
         }
-        return false
+        return null
     }
 }
 
@@ -406,22 +496,33 @@ private class LookupPopupHostView(
     context: Context,
     private val assets: LookupPopupAssets,
     private val fontManager: ReaderFontManager,
+    val mangaPage: MangaPopupPage? = null,
 ) : FrameLayout(context) {
     private val density = resources.displayMetrics.density
-    private val callbacks = PopupWebViewCallbackHolder(PopupWebViewCallbacks())
-    private val lookupResultsHolder = PopupLookupResultsHolder(emptyList())
+    private val callbacks = mangaPage?.bridge?.callbacks ?: PopupWebViewCallbackHolder(PopupWebViewCallbacks())
     private val selectionOffsetHolder = PopupSelectionOffsetHolder()
     @Volatile private var activeAudioSettings = moe.antimony.hoshi.features.audio.AudioSettings()
-    private val webView = createWebView(context)
+    private val nativeWebView = if (mangaPage == null) createWebView(context) else null
+    private val webView: WebView = mangaPage?.webView ?: requireNotNull(nativeWebView)
+    private var inPageBridge: PopupWebViewBridge? = null
     private val selectionHighlightView = PopupSelectionHighlightView(context)
     private val content = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
     }
     private val actionBar = PopupControlBar(context)
     private val sasayakiBar = PopupControlBar(context)
+    // Only the manga root keeps a parsed document across selections. Children and other
+    // clients retain their normal independent document lifetime.
+    private var warmOptions: LookupPopupOptions? = null
+    private var shellGeneration = 0L
+    private var displayedWebFrame: PopupFrameDp? = null
+    private var currentPopupId: String? = null
+    private var sentStyles: Map<String, String>? = null
     private var loadedState: LookupPopupState? = null
     private var loadedAnkiSettings: AnkiPopupSettings? = null
     private var contentReady = false
+    val isPresented: Boolean get() = contentReady && visibility == VISIBLE && alpha != 0f
+    val hasNativeControls: Boolean get() = actionBar.visibility == VISIBLE || sasayakiBar.visibility == VISIBLE
     private var pendingDocumentLoad: (() -> Unit)? = null
     private var clearSelectionSignal = 0
     private var popupScale = 1.0
@@ -446,7 +547,7 @@ private class LookupPopupHostView(
         )
         content.addView(actionBar)
         content.addView(sasayakiBar)
-        content.addView(webView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        nativeWebView?.let { content.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)) }
         addView(
             selectionHighlightView,
             FrameLayout.LayoutParams(
@@ -460,15 +561,69 @@ private class LookupPopupHostView(
         alpha = 0f
     }
 
-    /**
-     * Removes this host from the overlay and destroys its WebView so the popup's native render
-     * context and JS bridge are reclaimed instead of leaking across a reading session. A fresh host
-     * is created per popup id, so a released host is never reused.
-     */
+    fun prepareRoot(options: LookupPopupOptions, anki: AnkiPopupSettings) {
+        if (warmOptions == options && loadedAnkiSettings == anki) return
+        val page = requireNotNull(mangaPage)
+        if (inPageBridge == null) {
+            val delegate = PopupWebViewBridge(webView, callbacks, selectionOffsetHolder, ::evaluatePopup)
+            page.bridge.bind(delegate, popupResources())
+            inPageBridge = delegate
+        }
+        warmOptions = options
+        loadedAnkiSettings = anki
+        park()
+        shellGeneration = callbacks.replaceDocument()
+        sentStyles = null
+        val style = options.cardStyle.resolveDictionary(readability, options.width, options.height, options.popupScale)
+        val html = LookupPopupHtml.render(
+            results = emptyList(), assets = assets, documentGeneration = shellGeneration, reusableRoot = true, settings = options.dictionarySettings,
+            swipeToDismiss = options.swipeToDismiss, swipeThreshold = options.swipeThreshold,
+            reducedMotionScrolling = options.reducedMotionScrolling, reducedMotionScrollPercent = options.reducedMotionScrollPercent,
+            reducedMotionSwipeThreshold = options.reducedMotionSwipeThreshold, darkMode = options.darkMode,
+            eInkMode = options.eInkMode, audioSettings = options.audioSettings, ankiSettings = anki,
+            fontFaceCss = fontManager.popupFontFaceCss(), popupScale = style.scale, fontScale = style.fontScale,
+        )
+        // The packaged scripts run synchronously inside document.write. Later commands on
+        // this WebView can use the frame as soon as this installation command returns in JS.
+        page.command(LookupPopupHtml.installMangaFrame(
+            html, shellGeneration, style.width, style.height, context.getString(R.string.card_dictionary),
+        ))
+    }
+
+    /** Stop pending work and drop the previous selection while retaining the parsed shell. */
+    fun park() {
+        if (currentPopupId == null) return
+        currentPopupId = null
+        childLookupJob?.cancel()
+        callbacks.replaceDocument()
+        callbacks.callbacks = PopupWebViewCallbacks()
+        pendingDocumentLoad = null
+        loadedState = null
+        contentReady = false
+        alpha = 0f
+        visibility = INVISIBLE
+        actionBar.clearActions()
+        sasayakiBar.clearActions()
+        selectionHighlightView.update(emptyList(), false, false)
+        displayedWebFrame = null
+        mangaPage?.command("window.hoshiMangaDictionary?.swap(${callbacks.documentGeneration},0,null,null,1,1,0)")
+    }
+
     fun release() {
         lookupScope.cancel()
         (parent as? ViewGroup)?.removeView(this)
-        webView.release()
+        inPageBridge?.let { delegate ->
+            if (mangaPage?.bridge?.owns(delegate) == true) {
+                mangaPage.command("if (window.hoshiMangaDictionary?.shell === $shellGeneration) window.hoshiMangaDictionary.dispose()")
+                mangaPage.bridge.reset()
+            }
+        }
+        nativeWebView?.release()
+    }
+
+    private fun evaluatePopup(script: String, reply: android.webkit.ValueCallback<String>? = null) {
+        if (mangaPage != null) mangaPage.evaluate(callbacks.documentGeneration, script, reply)
+        else webView.evaluateJavascript(script, reply)
     }
 
     fun update(
@@ -507,19 +662,34 @@ private class LookupPopupHostView(
         val style = state.cardStyle.resolveDictionary(readability, state.width, state.height, state.popupScale)
         // Sizing changes update the existing document so dragging a slider preserves scroll
         // position and never replaces the WebView or flashes an empty dictionary.
-        if (loadedState?.hasSameDocumentAs(state) != true || loadedAnkiSettings != ankiSettings) {
+        if (currentPopupId != popup.id || loadedState?.hasSameDocumentAs(state) != true || loadedAnkiSettings != ankiSettings) {
+            displayedWebFrame = null
+            currentPopupId = popup.id
+            childLookupJob?.cancel()
+            clearSelectionSignal = popup.clearSelectionSignal
+            selectionHighlightView.update(emptyList(), state.darkMode, state.eInkMode)
             loadedState = state
             loadedAnkiSettings = ankiSettings
-            callbacks.documentGeneration++
+            callbacks.replaceDocument(state.results)
             contentReady = false
             backCount = 0
             forwardCount = 0
-            webView.clearActionButtons()
-            lookupResultsHolder.results = state.results
+            nativeWebView?.clearActionButtons()
             pendingDocumentLoad = {
                 documentScale = popupScale
                 documentFontScale = fontScale
-                webView.loadDataWithBaseURL("https://hoshi.local/popup/", renderHtml(state, ankiSettings), "text/html", "UTF-8", null)
+                if (warmOptions == null) {
+                    webView.loadDataWithBaseURL("https://hoshi.local/popup/", renderHtml(state, ankiSettings), "text/html", "UTF-8", null)
+                } else {
+                    val first = state.results.firstOrNull()?.let(LookupPopupHtml::entryJsonString)
+                    val styles = if (sentStyles == state.dictionaryStyles) null else
+                        LookupPopupHtml.dictionaryStylesJson(state.dictionaryStyles)
+                    sentStyles = state.dictionaryStyles
+                    val webFrame = requireNotNull(currentWebFrame())
+                    displayedWebFrame = webFrame
+                    val highlightCount = state.results.firstOrNull()?.matchedCharacterCount ?: 0
+                    mangaPage?.command("window.hoshiMangaDictionary?.swap(${callbacks.documentGeneration},${state.results.size},$first,$styles,$popupScale,$fontScale,${webFrame.jsArguments},${state.selection.mangaSelectionSequence},$highlightCount)")
+                }
             }
         }
         if (popupScale != style.scale * uiScale || fontScale != style.fontScale) {
@@ -531,7 +701,7 @@ private class LookupPopupHostView(
             childLookupJob?.cancel()
             clearSelectionSignal = popup.clearSelectionSignal
             selectionHighlightView.update(emptyList(), state.darkMode, state.eInkMode)
-            webView.evaluateJavascript("window.hoshiSelection.clearSelection()", null)
+            evaluatePopup("window.hoshiSelection.clearSelection()")
         }
 
         val frame = state.popupFrame(
@@ -568,15 +738,15 @@ private class LookupPopupHostView(
             onSasayakiPauseStateCleared = onSasayakiPauseStateCleared,
             onSasayakiPlayForward = onSasayakiPlayForward,
         )
-        background = state.popupBackground()
-        foreground = state.popupOutline()
-        webView.setActionButtonTint(state.controlContentColor())
+        // A reusable root draws its background, border, header, buttons and glossary in
+        // one Chromium frame. A delayed content frame therefore leaves the manga visible.
+        background = if (warmOptions == null) state.popupBackground() else null
+        foreground = if (warmOptions == null) state.popupOutline() else null
+        nativeWebView?.setActionButtonTint(state.controlContentColor())
         val interactive = isPopupActive && isContentVisible && contentReady
-        webView.setPopupInputEnabled(interactive)
-        webView.isEnabled = interactive
-        webView.isClickable = interactive
-        if (!interactive) webView.clearFocus()
+        setNativeInput(interactive)
         layoutAt(frame)
+        updateWebFrame()
         visibility = if (isPopupActive) VISIBLE else INVISIBLE
         alpha = if (interactive) 1f else 0f
         if (!isPopupActive) selectionHighlightView.update(emptyList(), state.darkMode, state.eInkMode)
@@ -588,8 +758,40 @@ private class LookupPopupHostView(
         loadDocumentIfMeasured()
     }
 
-    private fun hasMeasuredCard(): Boolean = width > 0 && height > 0 &&
-        width == layoutParams.width && height == layoutParams.height &&
+    private fun setNativeInput(interactive: Boolean) {
+        nativeWebView?.apply {
+            setPopupInputEnabled(interactive)
+            isEnabled = interactive
+            isClickable = interactive
+            if (!interactive) clearFocus()
+        }
+    }
+
+    fun cardBounds(density: Double): ReaderSelectionRect =
+        ReaderSelectionRect(left / density, top / density, width / density, height / density)
+
+    fun handlesNativeTouch(y: Float): Boolean =
+        mangaPage == null || y / density < (currentWebFrame()?.topDp ?: 0.0)
+
+    private fun currentWebFrame(): PopupFrameDp? {
+        val frame = currentFrame ?: return null
+        val controlsHeight = (if (actionBar.visibility == VISIBLE) PopupControlTotalHeightDp else 0.0) +
+            (if (sasayakiBar.visibility == VISIBLE) PopupControlTotalHeightDp else 0.0)
+        val offset = controlsHeight * uiScale
+        return frame.copy(topDp = frame.topDp + offset, heightDp = (frame.heightDp - offset).coerceAtLeast(1.0))
+    }
+
+    private fun updateWebFrame() {
+        if (displayedWebFrame == null || pendingDocumentLoad != null) return
+        val webFrame = currentWebFrame() ?: return
+        if (webFrame == displayedWebFrame) return
+        displayedWebFrame = webFrame
+        mangaPage?.command("window.hoshiMangaDictionary?.frame(${callbacks.documentGeneration},${webFrame.jsArguments})")
+    }
+
+    private fun hasMeasuredCard(): Boolean = if (mangaPage != null) {
+        currentFrame != null && webView.width > 0 && webView.height > 0
+    } else width > 0 && height > 0 && width == layoutParams.width && height == layoutParams.height &&
         webView.width == width - paddingLeft - paddingRight && webView.height > 0
 
     private fun loadDocumentIfMeasured() {
@@ -684,25 +886,28 @@ private class LookupPopupHostView(
                 if (state.previewUiScale != null) reply(false) else ankiViewModel.duplicateCheckAsync(expression, reply)
             },
             onContentReady = ready@{ viewportWidth ->
-                val expectedWidth = webView.width / density.toDouble()
+                val expectedWidth = displayedWebFrame?.widthDp ?: (webView.width / density.toDouble())
                 if (!hasMeasuredCard() || abs(viewportWidth - expectedWidth) > 1.0) return@ready
                 if (documentScale != popupScale || documentFontScale != fontScale) applyCardTypography()
                 if (state.results.isNotEmpty()) {
-                    // A DOM-ready message can arrive before Chromium has painted the word.
-                    // Reveal only the completed frame for the current, still-attached document.
-                    webView.postVisualStateCallback(callbacks.documentGeneration, object : WebView.VisualStateCallback() {
-                        override fun onComplete(requestId: Long) {
-                            if (requestId != callbacks.documentGeneration || !isAttachedToWindow ||
-                                !hasMeasuredCard() || abs(viewportWidth - webView.width / density) > 1.0) return
-                            contentReady = true
-                            val interactive = isPopupActive && isContentVisible
-                            webView.setPopupInputEnabled(interactive)
-                            webView.isEnabled = interactive
-                            webView.isClickable = interactive
-                            alpha = if (interactive) 1f else 0f
-                            onContentReady(popup.id)
-                        }
-                    })
+                    fun reveal() {
+                        contentReady = true
+                        val interactive = isPopupActive && isContentVisible
+                        setNativeInput(interactive)
+                        alpha = if (interactive) 1f else 0f
+                        onContentReady(popup.id)
+                    }
+                    if (mangaPage != null) {
+                        reveal()
+                    } else {
+                        // An immediate replacement can still have old pixels in its buffer.
+                        webView.postVisualStateCallback(callbacks.documentGeneration, object : WebView.VisualStateCallback() {
+                            override fun onComplete(requestId: Long) {
+                                if (requestId == callbacks.documentGeneration && isAttachedToWindow &&
+                                    hasMeasuredCard() && abs(viewportWidth - (displayedWebFrame?.widthDp ?: (webView.width / density.toDouble()))) <= 1.0) reveal()
+                            }
+                        })
+                    }
                 }
             },
             onScroll = {
@@ -735,7 +940,7 @@ private class LookupPopupHostView(
             if (backCount > 0) {
                 backCount -= 1
                 forwardCount += 1
-                webView.evaluateJavascript(
+                evaluatePopup(
                     "window.navigateBack(); if (typeof syncButtonFrames === 'function') requestAnimationFrame(syncButtonFrames)",
                     null,
                 )
@@ -747,7 +952,7 @@ private class LookupPopupHostView(
             if (forwardCount > 0) {
                 forwardCount -= 1
                 backCount += 1
-                webView.evaluateJavascript(
+                evaluatePopup(
                     "window.navigateForward(); if (typeof syncButtonFrames === 'function') requestAnimationFrame(syncButtonFrames)",
                     null,
                 )
@@ -799,6 +1004,11 @@ private class LookupPopupHostView(
     private fun updateControlBar(state: LookupPopupState) {
         val show = state.popupActionBar || backCount > 0 || forwardCount > 0
         actionBar.visibility = if (show) VISIBLE else GONE
+        if (warmOptions != null) {
+            actionBar.background = if (show) state.popupBackground() else null
+            (parent as? LookupPopupOverlayLayout)?.onNativeControlsChanged?.invoke()
+            updateWebFrame()
+        }
         if (!show) return
         actionBar.configure(
             tint = state.controlContentColor(),
@@ -830,9 +1040,8 @@ private class LookupPopupHostView(
     private fun applyCardTypography() {
         // Keep the initial HTML's scale recorded until contentReady: an update sent while
         // loading may have reached the old document and must be applied again to the new one.
-        webView.evaluateJavascript(
+        evaluatePopup(
             "document.documentElement.style.zoom = '$popupScale'; document.documentElement.style.setProperty('--hoshi-popup-font-scale', '$fontScale'); if (typeof syncButtonFrames === 'function') requestAnimationFrame(syncButtonFrames)",
-            null,
         )
     }
 
@@ -870,17 +1079,18 @@ private class LookupPopupHostView(
                 PopupWebViewBridge(
                     webView = this,
                     callbackHolder = callbacks,
-                    lookupResultsHolder = lookupResultsHolder,
                     selectionOffsetHolder = selectionOffsetHolder,
                 ),
             )
-            webViewClient = PopupMessageWebViewClient(
-                callbackHolder = callbacks,
-                audioRequestHandler = AudioRequestHandler(LocalAudioRepository.fromContext(context), settings = { activeAudioSettings }),
-                assets = assets,
-                fontManager = fontManager,
-            )
+            webViewClient = popupResources()
         }
+
+    private fun popupResources() = PopupMessageWebViewClient(
+        callbackHolder = callbacks,
+        audioRequestHandler = AudioRequestHandler(LocalAudioRepository.fromContext(context), settings = { activeAudioSettings }),
+        assets = assets,
+        fontManager = fontManager,
+    )
 
     private fun layoutAt(frame: PopupFrameDp) {
         val params = (layoutParams as? FrameLayout.LayoutParams) ?: FrameLayout.LayoutParams(1, 1)
@@ -978,6 +1188,12 @@ private class PopupControlBar(context: Context) : LinearLayout(context) {
     var onFirst: () -> Unit = {}
     var onSecond: () -> Unit = {}
     var onThird: () -> Unit = {}
+
+    fun clearActions() {
+        onFirst = {}
+        onSecond = {}
+        onThird = {}
+    }
 
     private val row = LinearLayout(context).apply {
         orientation = HORIZONTAL
@@ -1335,7 +1551,9 @@ private data class PopupFrameDp(
     val topDp: Double,
     val widthDp: Double,
     val heightDp: Double,
-)
+) {
+    val jsArguments: String get() = "$widthDp,$leftDp,$topDp,$heightDp"
+}
 
 private const val PopupControlTotalHeightDp = 37.0
 private const val ControlHeightDp = 36

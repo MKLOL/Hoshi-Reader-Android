@@ -189,7 +189,7 @@ internal class DictionaryRepository(
 
     fun dictionaryStyles(): Map<String, String> {
         ensureLookupQueryReady()
-        return LookupEngine.getStyles().associate { it.dictName to it.styles }
+        return LookupEngine.dictionaryStyles()
     }
 
     private fun rebuildLookupQueryLocked() {

@@ -9,8 +9,8 @@ Semantic Versioning.
 
 ### Fixed
 - The Recent sort follows the last book opened or read across synced Android devices, including books inside folders and on the Reading shelf.
-- Manga dictionary cards show the complete headword and its first definition together. Play Audio and Add to Anki stay in place when readings, line lengths or duplicate status change. The tablet reader uses the free space at the top for its controls and clears the camera where needed.
-- Manga text-size preview keeps the current zoom and pan when changing a preset or switching between Original and Adjusted.
+- Tapping another manga word reuses the open dictionary card. The headword, reading, first definition, and action icons appear together. More results load as you scroll. Play Audio and Add to Anki stay in place when readings, line lengths or duplicate status change. The tablet reader uses the free space at the top for its controls and clears the camera where needed.
+- Turning a manga page after zooming in opens the next page fitted to the screen. Text-size preview keeps the current zoom and pan when changing a preset or switching between Original and Adjusted.
 - Importing an EPUB preserves other books whose titles map to the same folder name. Reimporting the matching EPUB keeps its bookmark. Library restore, concurrent book updates and storage cleanup preserve books and transfers in progress.
 - Manga and EPUB readers reopen the current page after Android restarts the web renderer. An open EPUB dictionary card and its word highlight return after a chapter reload. EPUB chapters, news articles and AI history have tighter limits on scripts and network access. Japanese articles retain their declared text encoding, and news articles saved on this device can cache their illustrations for offline reading.
 - Translation settings keep each provider’s API key when switching models or leaving the screen. Quoted Markdown tables render in replies. Offline model downloads can be canceled or resumed. Translation can use another installed model while a damaged download is replaced.

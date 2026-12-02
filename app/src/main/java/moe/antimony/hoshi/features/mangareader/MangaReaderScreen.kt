@@ -111,7 +111,9 @@ import androidx.lifecycle.findViewTreeLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -155,6 +157,7 @@ import moe.antimony.hoshi.features.dictionary.DictionarySettings
 import moe.antimony.hoshi.features.dictionary.LookupPopupItem
 import moe.antimony.hoshi.features.dictionary.LookupPopupOptions
 import moe.antimony.hoshi.features.dictionary.LookupPopupAndroidStack
+import moe.antimony.hoshi.features.dictionary.MangaPopupPage
 import moe.antimony.hoshi.features.dictionary.createLookupPopupItem
 import moe.antimony.hoshi.features.reader.ReaderNavigationDirection
 import moe.antimony.hoshi.features.reader.ReaderSelectionCommand
@@ -221,6 +224,7 @@ internal fun MangaReaderScreen(
         mutableIntStateOf(initialPageIndex.coerceIn(0, book.pages.lastIndex.coerceAtLeast(0)))
     }
     var webView by remember { mutableStateOf<WebView?>(null) }
+    var popupPage by remember(book) { mutableStateOf<MangaPopupPage?>(null) }
     textPreviewSource?.let { source ->
         MangaTextPreviewDialog(initialSource = source,
             settings = readerSettings, onApply = { draft ->
@@ -231,9 +235,10 @@ internal fun MangaReaderScreen(
     }
     val statisticsPageCounterState = remember(book) { mutableIntStateOf(0) }
     var statisticsPageCounter by statisticsPageCounterState
-    var lookupPopups by remember(book) { mutableStateOf<List<LookupPopupItem>>(emptyList()) }
-    var lookupSelectionJob by remember(book) { mutableStateOf<Job?>(null) }
-    var lookupSelectionRequest by remember(book) { mutableIntStateOf(0) }
+    var hasRevealedBubble by remember(book) { mutableStateOf(false) }
+    var lastDictionaryPage by remember(book) { mutableStateOf<Int?>(null) }
+    val lookupPopups = remember(book) { MutableStateFlow<List<LookupPopupItem>>(emptyList()) }
+    val lookupScope = rememberCoroutineScope()
     // A page turn in flight: the snapshot of the page being left, which slides off while the
     // WebView (already reloading to the new page) slides in. Null except during the slide.
     var pageTransition by remember(book) { mutableStateOf<MangaPageTransition?>(null) }
@@ -441,10 +446,9 @@ internal fun MangaReaderScreen(
     }
 
     fun clearSelectionAndPopups() {
-        lookupSelectionJob?.cancel()
-        lookupSelectionRequest += 1
+        lookupScope.coroutineContext.cancelChildren()
         webView?.clearMangaSelection()
-        lookupPopups = emptyList()
+        lookupPopups.value = emptyList()
     }
 
     fun goToPage(index: Int, countAsRead: Boolean = true) {
@@ -788,26 +792,26 @@ internal fun MangaReaderScreen(
         createLookupPopupItem(selection = selection, options = lookupOptions, lookup = dictionaryRepository::lookup)
 
     val handleTextSelected: (ReaderSelectionData, WebView) -> Unit = { selection, sourceWebView ->
-        lookupSelectionJob?.cancel()
-        lookupSelectionRequest += 1
-        val request = lookupSelectionRequest
-        lookupPopups = emptyList()
-        lookupSelectionJob = scope.launch(Dispatchers.Main.immediate) {
+        lookupScope.coroutineContext.cancelChildren()
+        lookupScope.launch(Dispatchers.Main.immediate) {
             val lookup = withContext(Dispatchers.IO) {
                 lookupPopupFor(selection)
             }
-            usageSession?.logLookup(selection, lookup?.first, UsageLookupSource.Page, page = pageIndex + 1)
-            if (!isActive || request != lookupSelectionRequest || sourceWebView !== webView) return@launch
+            if (!isActive || sourceWebView !== webView) return@launch
             if (lookup != null) {
-                val (popup, highlightCount) = lookup
-                lookupPopups = listOf(popup)
+                lookupPopups.value = listOf(lookup.first)
+                lastDictionaryPage = pageIndex
+            } else {
+                lookupPopups.value = emptyList()
+                val sequence = selection.mangaSelectionSequence
                 sourceWebView.evaluateJavascript(
-                    ReaderSelectionCommand.HighlightSelection(highlightCount).source,
+                    "if (window.hoshiMangaLoadSequence === ${selection.mangaLoadSequence} && " +
+                        "window.hoshiSelection?.selection?.mangaSelectionSequence === $sequence) " +
+                        ReaderSelectionCommand.ClearSelection.source,
                     null,
                 )
-            } else {
-                lookupPopups = emptyList()
             }
+            usageSession?.logLookup(selection, lookup?.first, UsageLookupSource.Page, page = pageIndex + 1)
         }
     }
 
@@ -913,7 +917,7 @@ internal fun MangaReaderScreen(
     DisposableEffect(book, bookRoot) {
         onDispose {
             bookmarkSaveJob?.cancel()
-            lookupSelectionJob?.cancel()
+            lookupScope.coroutineContext.cancelChildren()
             val unsaved = pendingBookmarkPage.value
             val statistics = currentStatisticsForDispose.value(false)
             val textStatistics = currentTextStatisticsForDispose.value()
@@ -1017,7 +1021,7 @@ internal fun MangaReaderScreen(
             screenshotCropMode -> screenshotCropMode = false
             showStatistics -> showStatistics = false
             aiChatState != null -> dismissAiChat()
-            lookupPopups.isNotEmpty() -> clearSelectionAndPopups()
+            lookupPopups.value.isNotEmpty() -> clearSelectionAndPopups()
             else -> onClose()
         }
     }
@@ -1107,15 +1111,15 @@ internal fun MangaReaderScreen(
                 onNavigate = { direction -> navigate(direction) },
                 onTextSelected = handleTextSelected,
                 onSelectionCleared = {
-                    lookupSelectionJob?.cancel()
-                    lookupSelectionRequest += 1
-                    lookupPopups = emptyList()
+                    lookupScope.coroutineContext.cancelChildren()
+                    lookupPopups.value = emptyList()
                 },
                 onAskAi = { bubbleText, blockId ->
                     usageSession?.bubbleTranslated(bubbleText, page = pageIndex + 1)
                     askAi(bubbleText, blockId)
                 },
                 onBubbleRevealed = { bubbleText, blockId ->
+                    hasRevealedBubble = true
                     usageSession?.bubbleRevealed(bubbleText, page = pageIndex + 1, blockId = blockId)
                 },
                 onBubbleCopied = { bubbleText -> usageSession?.bubbleCopied(bubbleText, page = pageIndex + 1) },
@@ -1125,11 +1129,12 @@ internal fun MangaReaderScreen(
                     }
                 },
                 onWebViewReady = { webView = it },
+                onPopupPageChanged = { source, page -> if (source === webView) popupPage = page },
                 onRendererLost = { webView = null },
                 onPageLoadStarted = {
-                    lookupSelectionJob?.cancel()
-                    lookupSelectionRequest += 1
-                    lookupPopups = emptyList()
+                    hasRevealedBubble = false
+                    lookupScope.coroutineContext.cancelChildren()
+                    lookupPopups.value = emptyList()
                 },
                 actionInsets = controlInsets,
                 modifier = Modifier
@@ -1166,11 +1171,18 @@ internal fun MangaReaderScreen(
                 )
             }
 
+            val dictionaryPage = popupPage
             LookupPopupAndroidStack(
-                popups = lookupPopups,
-                onPopupsChange = { lookupPopups = it },
+                mangaPage = dictionaryPage,
+                prewarmMangaRoot = book.pages.getOrNull(pageIndex)?.textBoxes?.isNotEmpty() == true &&
+                    (hasRevealedBubble || readerSettings.mangaSingleTapLookup ||
+                        prepareDictionaryOnPageOpen(pageIndex, initialPageIndex, lastDictionaryPage)),
+                warmRootOptions = lookupOptions,
+                onPopupBoundsChanged = { bounds -> dictionaryPage?.setGestureBounds(bounds) },
+                livePopups = lookupPopups,
+                onPopupsChange = { lookupPopups.value = it },
                 lookupChildPopup = { selection ->
-                    val side = lookupPopups.firstOrNull()?.state?.selection?.mangaPopupOnLeft
+                    val side = lookupPopups.value.firstOrNull()?.state?.selection?.mangaPopupOnLeft
                     lookupPopupFor(selection.copy(mangaPopupOnLeft = side)).also { lookup ->
                         usageSession?.logLookup(selection, lookup?.first, UsageLookupSource.Popup, page = pageIndex + 1)
                     }
@@ -2026,6 +2038,11 @@ internal fun MangaReaderSystemBarsEffect(overrideWindow: Window? = null) {
         }
     }
 }
+
+// Prepare the opened page, then prepare an adjacent page on arrival if the reader just used
+// the dictionary. On other pages the first bubble reveal requests the frame.
+internal fun prepareDictionaryOnPageOpen(page: Int, initialPage: Int, lastLookupPage: Int?): Boolean =
+    if (lastLookupPage == null) page == initialPage else kotlin.math.abs(page - lastLookupPage) <= 1
 
 internal fun mangaLookupPopupOptions(
     readerSettings: ReaderSettings,

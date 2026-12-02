@@ -4,6 +4,7 @@ import de.manhhao.hoshi.LookupResult
 import moe.antimony.hoshi.features.audio.AudioSettings
 import moe.antimony.hoshi.features.anki.AnkiPopupSettings
 import moe.antimony.hoshi.ui.UiText
+import java.util.concurrent.atomic.AtomicLong
 
 internal data class DictionarySearchUiState(
     val query: String = "",
@@ -32,9 +33,12 @@ internal data class DictionarySearchRenderState(
     val results: List<LookupResult>,
     val hasResults: Boolean,
     val dictionaryStyles: Map<String, String>,
+    val generation: Long = 0L,
 )
 
 internal object DictionarySearchContent {
+    private val nextGeneration = AtomicLong()
+
     fun runLookup(
         query: String,
         lookup: (String) -> List<LookupResult>,
@@ -107,10 +111,13 @@ internal object DictionarySearchContent {
                 dictionaryStyles = emptyMap(),
             )
         }
+        val generation = nextGeneration.incrementAndGet()
         return DictionarySearchRenderState(
             lastQuery = lastQuery,
+            generation = generation,
             html = LookupPopupHtml.render(
                 results = results,
+                documentGeneration = generation,
                 assets = assets,
                 dictionaryStyles = dictionaryStyles,
                 topSpacerPx = DictionarySearchTopSpacerPx,

@@ -62,7 +62,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
-import de.manhhao.hoshi.LookupResult
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.audio.AudioRequestHandler
@@ -169,7 +168,7 @@ fun DictionarySearchView(
         audioSettings = uiState.audioSettings,
         uiScale = uiScale,
     )
-    val resultHtml = remember(
+    val resultDocument = remember(
         contentScale, cardStyle,
         uiState.lastQuery,
         uiState.results,
@@ -196,7 +195,7 @@ fun DictionarySearchView(
             popupScale = cardStyle.scale,
             fontScale = cardStyle.fontScale,
             uiScale = contentScale,
-        ).html
+        )
     }
     val themedPopups = remember(
         uiState.popups,
@@ -240,8 +239,7 @@ fun DictionarySearchView(
     ) {
         when {
             uiState.html.isNotBlank() -> DictionaryResultWebView(
-                html = resultHtml,
-                results = uiState.results,
+                document = resultDocument,
                 assets = assets,
                 fontManager = fontManager,
                 audioSettings = uiState.audioSettings,
@@ -480,8 +478,7 @@ private fun DictionarySearchMessage(text: String, modifier: Modifier = Modifier)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun DictionaryResultWebView(
-    html: String,
-    results: List<LookupResult>,
+    document: DictionarySearchRenderState,
     assets: LookupPopupAssets,
     fontManager: ReaderFontManager,
     audioSettings: AudioSettings,
@@ -497,8 +494,6 @@ private fun DictionaryResultWebView(
 ) {
     val callbackHolder = remember { PopupWebViewCallbackHolder(callbacks) }
     callbackHolder.callbacks = callbacks
-    val lookupResultsHolder = remember { PopupLookupResultsHolder(results) }
-    var loadedHtml by remember { mutableStateOf<String?>(null) }
     var appliedClearSelectionSignal by remember { mutableStateOf(clearSelectionSignal) }
     var appliedBackSignal by remember { mutableStateOf(backSignal) }
     var appliedForwardSignal by remember { mutableStateOf(forwardSignal) }
@@ -518,7 +513,6 @@ private fun DictionaryResultWebView(
                     PopupWebViewBridge(
                         webView = this,
                         callbackHolder = callbackHolder,
-                        lookupResultsHolder = lookupResultsHolder,
                     ),
                 )
                 webViewClient = PopupMessageWebViewClient(
@@ -540,13 +534,12 @@ private fun DictionaryResultWebView(
                 assets,
                 fontManager,
             )
-            if (loadedHtml != html) {
-                lookupResultsHolder.results = results
-                loadedHtml = html
+            if (callbackHolder.documentGeneration != document.generation) {
+                callbackHolder.replaceDocument(document.results, document.generation)
                 webView.clearActionButtons()
                 webView.loadDataWithBaseURL(
                     "https://hoshi.local/dictionary/",
-                    html,
+                    document.html,
                     "text/html",
                     "UTF-8",
                     null,

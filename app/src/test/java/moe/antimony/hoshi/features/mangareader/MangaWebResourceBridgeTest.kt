@@ -3,6 +3,8 @@ package moe.antimony.hoshi.features.mangareader
 import moe.antimony.hoshi.mokuro.MokuroBook
 import moe.antimony.hoshi.mokuro.MokuroPage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
@@ -32,6 +34,23 @@ class MangaWebResourceBridgeTest {
         file.parentFile?.mkdirs()
         file.writeBytes(byteArrayOf(1, 2, 3))
         return file
+    }
+
+    @Test
+    fun onlyTheGeneratedMainDocumentCanNavigate() {
+        assertTrue(MangaWebResourceBridge.permitsNavigation(MangaPageHtml.BASE_URL, isMainFrame = true))
+        assertFalse(MangaWebResourceBridge.permitsNavigation(MangaPageHtml.BASE_URL, isMainFrame = false))
+        for (url in listOf(
+            "https://hoshi.local/image?dictionary=sample&path=page.svg",
+            "https://hoshi.local/manga/images/cover.jpg",
+            "https://hoshi.local/popup/popup.js",
+            "https://example.org/manga/",
+            "http://hoshi.local/manga/",
+            "about:blank",
+        )) {
+            assertFalse(url, MangaWebResourceBridge.permitsNavigation(url, isMainFrame = true))
+            assertFalse(url, MangaWebResourceBridge.permitsNavigation(url, isMainFrame = false))
+        }
     }
 
     @Test

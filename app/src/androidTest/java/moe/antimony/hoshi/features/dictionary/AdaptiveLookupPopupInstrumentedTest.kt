@@ -7,20 +7,28 @@ import android.graphics.Rect
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.core.graphics.Insets
 import de.manhhao.hoshi.GlossaryEntry
 import de.manhhao.hoshi.LookupResult
 import de.manhhao.hoshi.TermResult
+import kotlinx.coroutines.flow.MutableStateFlow
+import moe.antimony.hoshi.tapWindowAt
 import moe.antimony.hoshi.HoshiAppContainer
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.features.reader.ReaderSelectionData
@@ -28,9 +36,12 @@ import moe.antimony.hoshi.features.reader.ReaderSelectionRect
 import org.json.JSONObject
 import org.json.JSONTokener
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 class AdaptiveLookupPopupInstrumentedTest {
@@ -177,8 +188,10 @@ class AdaptiveLookupPopupInstrumentedTest {
                     // Make the previous headword's font resolve after the current selection.
                     let finish;
                     const delayed = new Promise(resolve => { finish = resolve; });
-                    document.fonts.check = (_, text) => !text.includes('先');
-                    document.fonts.load = () => delayed;
+                    const faces = new Set([{status:'loading'}]);
+                    faces.check = (_, glyphs) => !glyphs.includes('先');
+                    faces.load = () => delayed;
+                    Object.defineProperty(document, 'fonts', {value:faces, configurable:true});
                     const readyWords = [];
                     webkit.messageHandlers.contentReady.postMessage = () => readyWords.push(snapshot()[0]);
                     window.replacePopupResults(1, [previous]);
@@ -208,10 +221,14 @@ class AdaptiveLookupPopupInstrumentedTest {
         for (frame in listOf("firstVisible", "beforeNextFrame", "settled")) {
             assertEquals(frame, """["来る","く","to come"]""", observed.getJSONArray(frame).toString())
         }
-        assertEquals("""["来る"]""", observed.getJSONArray("readyWords").toString())
+        assertEquals(observed.toString(), """["来る"]""", observed.getJSONArray("readyWords").toString())
     }
 
-    @Test fun firstCardAfterAnEmptyStackPaintsAtTheFinalWidth() {
+    @Test fun firstCardAfterAnEmptyStackPaintsAtTheFinalWidth() = assertFirstCardAtFinalWidth(preheat = false)
+
+    @Test fun preheatedCardPaintsCompleteRubyAndActionsAtTheFinalWidth() = assertFirstCardAtFinalWidth(preheat = true)
+
+    private fun assertFirstCardAtFinalWidth(preheat: Boolean) {
         val result = LookupResult("来る", "来れた", emptyArray(), TermResult(
             expression = "来る", reading = "くる", rules = "",
             glossaries = arrayOf(GlossaryEntry("JMdict", "to come", "", "")),
@@ -227,38 +244,81 @@ class AdaptiveLookupPopupInstrumentedTest {
                 .entry-header .expression {color: #00af00 !important}
                 .entry-header .expression ruby {color: #f00000 !important}
                 .entry-header .expression rt {color: #0000c0 !important}
+                button[data-kind=audio] .button-slot-icon {fill: #00baff !important}
+                button[data-kind=mine] .button-slot-icon {fill: #fa00fc !important}
             """.trimIndent()),
         ))
-        data class Header(val kanji: Rect, val kana: Rect, val mineX: Int, val width: Int)
-        fun capture(): Header {
-            val web = descendants(compose.activity.window.decorView).filterIsInstance<PopupActionButtonWebView>().single()
-            // Sample the actual glyph pixels and the native button on the very first reveal.
-            val bitmap = Bitmap.createBitmap(web.width, web.height, Bitmap.Config.ARGB_8888)
+        val pageWeb = AtomicReference<WebView>()
+        data class Header(val kanji: Rect, val kana: Rect, val reading: Rect, val audioX: Int, val mineX: Int, val width: Int)
+        fun capture(frame: ReaderSelectionRect): Header {
+            val web = if (preheat) requireNotNull(pageWeb.get())
+                else descendants(compose.activity.window.decorView).filterIsInstance<PopupActionButtonWebView>().single()
+            // Sample the ruby, headword and both action glyphs on the first painted card.
+            val density = web.resources.displayMetrics.density
+            val width = if (preheat) (frame.width * density).toInt() else web.width
+            val bitmap = Bitmap.createBitmap(width, (frame.height * density / 2).toInt(), Bitmap.Config.ARGB_8888)
             val kanji = Rect()
             val kana = Rect()
+            val reading = Rect()
+            val mine = Rect()
+            val audio = Rect()
             try {
-                web.draw(Canvas(bitmap))
-                for (y in 0 until web.height / 2) for (x in 0 until web.width) {
+                web.draw(Canvas(bitmap).apply {
+                    if (preheat) translate((-frame.x * density).toFloat(), (-frame.y * density).toFloat())
+                })
+                for (y in 0 until bitmap.height) for (x in 0 until bitmap.width) {
                     val color = bitmap.getPixel(x, y)
                     if (Color.alpha(color) < 160) continue
                     if (Color.red(color) > 160 && Color.green(color) < 70 && Color.blue(color) < 70)
                         kanji.union(x, y, x + 1, y + 1)
                     if (Color.green(color) > 120 && Color.red(color) < 70 && Color.blue(color) < 70)
                         kana.union(x, y, x + 1, y + 1)
+                    if (Color.blue(color) > 120 && Color.red(color) < 70 && Color.green(color) < 65)
+                        reading.union(x, y, x + 1, y + 1)
+                    if (Color.red(color) < 75 && Color.green(color) > 115 && Color.blue(color) > 160)
+                        audio.union(x, y, x + 1, y + 1)
+                    if (Color.red(color) > 150 && Color.blue(color) > 150 && Color.green(color) < 85)
+                        mine.union(x, y, x + 1, y + 1)
                 }
             } finally { bitmap.recycle() }
-            return Header(kanji, kana, web.findViewWithTag<View>("mine-0")?.x?.toInt() ?: -1, web.width)
+            return Header(kanji, kana, reading, web.findViewWithTag<View>("audio-0")?.x?.toInt() ?: audio.left,
+                web.findViewWithTag<View>("mine-0")?.x?.toInt() ?: mine.left, width)
         }
         var popups by mutableStateOf(emptyList<LookupPopupItem>())
         val first = AtomicReference<Header?>()
+        val bounds = AtomicReference<ReaderSelectionRect>()
+        fun recordFirstPaint(frame: ReaderSelectionRect) {
+            if (first.get() != null || bounds.get() != frame) return
+            val pixels = capture(frame)
+            if (!preheat || !pixels.kanji.isEmpty || !pixels.kana.isEmpty || !pixels.reading.isEmpty || pixels.audioX > 0 || pixels.mineX > 0) {
+                first.compareAndSet(null, pixels)
+            } else {
+                // The JS layout notification can precede the first Chromium surface frame.
+                compose.activity.window.decorView.postOnAnimation { recordFirstPaint(frame) }
+            }
+        }
         val app = HoshiAppContainer(compose.activity)
         compose.setContent {
             CompositionLocalProvider(LocalHoshiAppContainer provides app) {
-                LookupPopupAndroidStack(
-                    popups = popups, onPopupsChange = {}, lookupChildPopup = { null },
-                    modifier = Modifier.requiredSize(706.dp, 935.dp),
-                    onPopupBoundsChanged = { if (it.isNotEmpty() && first.get() == null) first.set(capture()) },
-                )
+                TestPage(preheat, Modifier.requiredSize(706.dp, 935.dp), pageWeb) { page ->
+                    LookupPopupAndroidStack(
+                        popups = popups, onPopupsChange = {}, lookupChildPopup = { null },
+                        modifier = Modifier.fillMaxSize(), mangaPage = page,
+                        warmRootOptions = if (preheat) LookupPopupOptions(isVertical = false, dictionarySettings = root.state.dictionarySettings) else null,
+                        onPopupBoundsChanged = { frames ->
+                            frames.singleOrNull()?.let {
+                                bounds.set(it)
+                                recordFirstPaint(it)
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        if (preheat) {
+            compose.waitUntil(10_000) {
+                val web = pageWeb.get()
+                web != null && evaluate(web, "typeof window.replacePopupResults") == "\"function\""
             }
         }
         compose.runOnIdle { popups = listOf(root) }
@@ -267,27 +327,313 @@ class AdaptiveLookupPopupInstrumentedTest {
         assertTrue("Missing or wrapped headword on reveal: $initial",
             !initial.kanji.isEmpty && !initial.kana.isEmpty && initial.kanji.right <= initial.kana.left + 1 &&
                 kotlin.math.abs(initial.kanji.centerY() - initial.kana.centerY()) < initial.kanji.height() / 2)
-        assertTrue("Anki was outside its right-hand slot: $initial", initial.mineX > initial.width * 0.7)
+        assertTrue("Missing furigana above the kanji: $initial",
+            !initial.reading.isEmpty && initial.reading.centerY() < initial.kanji.centerY())
+        assertTrue("Audio and Anki must both be visible in the first header: $initial",
+            initial.audioX > initial.width * 0.65 && initial.mineX > initial.audioX)
         // Allow the browser's asynchronous resize/paint notifications to reach their final state.
         android.os.SystemClock.sleep(350)
-        compose.runOnIdle { assertEquals(initial, capture()) }
+        compose.runOnIdle { assertEquals(initial, capture(bounds.get())) }
     }
 
-    @Test fun aQueuedReadyMessageCannotRevealAReplacementDocument() {
-        var readyCount = 0
+    @Test fun warmRootReusesItsDocumentAndDiscardsAnOldNestedLookup() {
+        val options = LookupPopupOptions(isVertical = false)
+        fun item(word: String, gloss: String, onLeft: Boolean): LookupPopupItem {
+            val metrics = compose.activity.resources.displayMetrics
+            val displayWidth = metrics.widthPixels / metrics.density.toDouble()
+            val x = if (onLeft) displayWidth - 50.0 else 15.0
+            val selection = ReaderSelectionData(word, word, ReaderSelectionRect(x, 170.0, 30.0, 60.0), null, mangaPopupOnLeft = onLeft)
+            val term = TermResult(word, word, "", arrayOf(GlossaryEntry("Test", gloss, "", "")), emptyArray(), emptyArray())
+            return requireNotNull(createLookupPopupItem(selection, options, dictionaryStyles = emptyMap()) { _, _, _ ->
+                listOf(LookupResult(word, word, emptyArray(), term, 0))
+            }).first
+        }
+        val old = item("先", "first", true)
+        val latest = item("本", "book", false)
+        val child = item("中", "inside", false)
+        val staleChild = item("待", "wait", false)
+        val emitted = mutableListOf<List<String>>()
+        val delayed = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val bounds = AtomicReference(emptyList<ReaderSelectionRect>())
+        val stack = MutableStateFlow(emptyList<LookupPopupItem>())
+        val pageWeb = AtomicReference<WebView>()
+        val app = HoshiAppContainer(compose.activity)
+        compose.setContent {
+            CompositionLocalProvider(LocalHoshiAppContainer provides app) {
+                TestPage(true, Modifier.fillMaxSize(), pageWeb) { page ->
+                    LookupPopupAndroidStack(
+                        livePopups = stack, warmRootOptions = options,
+                        onPopupsChange = { next -> emitted += next.map { it.id }; stack.value = next },
+                        onPopupBoundsChanged = bounds::set, modifier = Modifier.fillMaxSize(), mangaPage = page,
+                        lookupChildPopup = { selection ->
+                            if (selection.text == "待") {
+                                delayed.countDown()
+                                check(release.await(15, TimeUnit.SECONDS))
+                                staleChild to 1
+                            } else child to 1
+                        },
+                    )
+                }
+            }
+        }
+        fun rootView() = pageWeb.get()
+        compose.waitUntil(15_000) {
+            val web = compose.runOnUiThread { rootView() }
+            web != null && evaluate(web, "typeof window.replacePopupResults") == "\"function\""
+        }
+        val root = compose.runOnUiThread { requireNotNull(rootView()) }
+        val timeOrigin = evaluate(root, "performance.timeOrigin")
+        assertTrue(bounds.get().isEmpty())
+        compose.runOnIdle { stack.value = listOf(old) }
+        compose.waitUntil(10_000) { bounds.get().size == 1 }
+        assertEquals("\"先\"", evaluate(root, "window.lookupEntries[0].expression"))
+        assertEquals(timeOrigin, evaluate(root, "performance.timeOrigin"))
+        fun select(text: String) = evaluate(root, """
+            webkit.messageHandlers.textSelected.postMessage({text:'$text', sentence:'$text', rect:{x:8,y:8,width:20,height:20}})
+        """.trimIndent())
+        try {
+            select("待")
+            assertTrue("nested lookup started", delayed.await(5, TimeUnit.SECONDS))
+            compose.runOnIdle {
+                stack.value = emptyList()
+                assertTrue("Dismissed bounds lingered until a Compose frame", bounds.get().isEmpty())
+            }
+            compose.runOnIdle { stack.value = listOf(latest) }
+            compose.waitUntil(5_000) { bounds.get().size == 1 }
+            assertSame(root, compose.runOnUiThread { rootView() })
+            assertEquals(timeOrigin, evaluate(root, "performance.timeOrigin"))
+            assertEquals("""["本","book"]""", evaluate(root, """
+                [window.lookupEntries[0].expression, document.querySelector('.glossary-content').textContent]
+            """.trimIndent()))
+            // Both buttons must accept real window taps on the current word. An overlay
+            // covering the embedded card would fail this even if button.click() worked.
+            evaluate(root, """
+                window.clickedWords = [];
+                fetchAudioUrl = async expression => 'audio:' + expression;
+                webkit.messageHandlers.playWordAudio.postMessage = value => clickedWords.push(value.url);
+                webkit.messageHandlers.mineEntry.postMessage = async value => {
+                    clickedWords.push('mine:' + value.expression);
+                    return true;
+                };
+            """.trimIndent())
+            // The user can tap the new location once the moved card has actually been drawn.
+            val painted = CountDownLatch(1)
+            compose.runOnUiThread {
+                root.postVisualStateCallback(1L, object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) { painted.countDown() }
+                })
+            }
+            assertTrue("Replacement card did not reach the compositor", painted.await(5, TimeUnit.SECONDS))
+            for ((index, kind) in listOf("audio", "mine").withIndex()) {
+                val hit = AtomicReference<org.json.JSONArray>()
+                compose.waitUntil(5_000) {
+                    val value = evaluate(root, """
+                        (() => {
+                            const button = document.querySelector('button[data-kind="$kind"][data-entry-index="0"]');
+                            if (!button || button.disabled) return null;
+                            const r = button.getBoundingClientRect();
+                            const x = r.left + r.width/2, y = r.top + r.height/2;
+                            if (document.elementFromPoint(x,y)?.closest('button') !== button) return null;
+                            const outer = frameElement.getBoundingClientRect();
+                            return [(outer.left+x)/parent.innerWidth,(outer.top+y)/parent.innerHeight];
+                        })()
+                    """.trimIndent())
+                    if (value == "null") false else { hit.set(org.json.JSONArray(value)); true }
+                }
+                tapWindowAt(root, hit.get().getDouble(0), hit.get().getDouble(1))
+                compose.waitUntil(5_000) { evaluate(root, "clickedWords.length") == (index + 1).toString() }
+            }
+            assertEquals("""["audio:本","mine:本"]""", evaluate(root, "clickedWords.slice().sort()"))
+        } finally {
+            release.countDown()
+        }
+        // The delayed job ran on the serialized child lookup dispatcher. Completing a subsequent
+        // child lookup puts a deterministic barrier after it, without a timing-dependent sleep.
+        select("中")
+        compose.waitUntil(10_000) { bounds.get().size == 2 }
+        compose.runOnIdle {
+            assertEquals(listOf(latest.id, child.id), stack.value.map { it.id })
+            assertTrue("Obsolete nested lookup was shown: $emitted", emitted.none { staleChild.id in it })
+        }
+        compose.runOnIdle { stack.value = listOf(latest) }
+        compose.waitUntil(5_000) { bounds.get().size == 1 }
+        assertEquals("\"本\"", evaluate(root, "window.lookupEntries[0].expression"))
+
+        // Sample the visible document at animation frames while the open card changes sides.
+        // Its geometry and word must always belong to the same selection.
+        evaluate(root, """
+            parent.swapFrames = [];
+            function sample() {
+                const frame = parent.document.getElementById('hoshi-manga-dictionary');
+                const doc = frame?.contentDocument;
+                const bounds = frame?.getBoundingClientRect();
+                parent.swapFrames.push([
+                    doc?.documentElement.dataset.hoshiWarm, doc?.querySelector('.expression')?.textContent,
+                    bounds?.left, bounds?.top, frame && parent.getComputedStyle(frame).visibility
+                ]);
+                if (parent.swapFrames.length < 20) parent.requestAnimationFrame(sample);
+            }
+            sample();
+        """.trimIndent())
+        compose.runOnIdle { stack.value = listOf(old) }
+        compose.waitUntil(5_000) { evaluate(root, "parent.swapFrames.length") == "20" }
+        val frames = org.json.JSONArray(evaluate(root, "parent.swapFrames"))
+        val previous = frames.getJSONArray(0)
+        val next = frames.getJSONArray(frames.length() - 1)
+        assertEquals("本", previous.getString(1))
+        assertEquals("先", next.getString(1))
+        assertTrue("Expected the card to switch sides", previous.getDouble(2) != next.getDouble(2))
+        for (i in 0 until frames.length()) {
+            val frame = frames.getJSONArray(i)
+            assertEquals("The card disappeared between words", "shown", frame.getString(0))
+            assertEquals("Hidden iframe during swap", "visible", frame.getString(4))
+            assertTrue("Wrong word or position in frame $i: $frame",
+                frame.toString() == previous.toString() || frame.toString() == next.toString())
+        }
+        val dismissedPoint = org.json.JSONArray(evaluate(root, """
+            (() => { const r = frameElement.getBoundingClientRect();
+                return [(r.left+r.width/2)/parent.innerWidth,(r.top+r.height/2)/parent.innerHeight];
+            })()
+        """.trimIndent()))
+        val precedingTaps = evaluate(root, "parent.pageTapCount").toInt()
+        compose.runOnIdle { stack.value = emptyList() }
+        compose.waitUntil(5_000) { bounds.get().isEmpty() && evaluate(root, "frameElement.style.pointerEvents") == "\"none\"" }
+        tapWindowAt(root, dismissedPoint.getDouble(0), dismissedPoint.getDouble(1))
+        compose.waitUntil(3_000) { evaluate(root, "parent.pageTapCount").toInt() > precedingTaps }
+        compose.runOnIdle {
+            assertTrue("The reader must own the only WebView after the nested card closes",
+                descendants(compose.activity.window.decorView).filterIsInstance<WebView>().single() === root)
+        }
+    }
+
+    @Test fun pendingFontKeepsThePreviousCardVisibleAndInertAtItsOriginalPosition() {
+        val options = LookupPopupOptions(isVertical = false)
+        fun item(word: String, x: Double, left: Boolean): LookupPopupItem {
+            val selection = ReaderSelectionData(word, word, ReaderSelectionRect(x, 90.0, 20.0, 40.0), null, mangaPopupOnLeft = left)
+            val term = TermResult(word, word, "", arrayOf(GlossaryEntry("Test", word, "", "")), emptyArray(), emptyArray())
+            return requireNotNull(createLookupPopupItem(selection, options, dictionaryStyles = emptyMap()) { _, _, _ ->
+                listOf(LookupResult(word, word, emptyArray(), term, 0))
+            }).first
+        }
+        val old = item("先", 50.0, false)
+        val latest = item("本", 290.0, true)
+        val stack = MutableStateFlow(listOf(old))
+        val pageWeb = AtomicReference<WebView>()
+        val app = HoshiAppContainer(compose.activity)
+        compose.setContent {
+            CompositionLocalProvider(LocalHoshiAppContainer provides app) {
+                TestPage(true, Modifier.fillMaxSize(), pageWeb) { page ->
+                    LookupPopupAndroidStack(livePopups = stack, mangaPage = page, warmRootOptions = options,
+                        onPopupsChange = { stack.value = it }, lookupChildPopup = { null }, modifier = Modifier.fillMaxSize())
+                }
+            }
+        }
+        compose.waitUntil(10_000) {
+            pageWeb.get()?.let { evaluate(it, "document.querySelector('.expression')?.textContent") == "\"先\"" } ?: false
+        }
+        val web = requireNotNull(pageWeb.get())
+        evaluate(web, """
+            window.oldRect = JSON.stringify(frameElement.getBoundingClientRect());
+            window.oldGeneration = window.hoshiPopupGeneration;
+            window.preparePopupHeadwordFonts = () => new Promise(resolve => { window.finishFont = resolve; });
+        """.trimIndent())
+        compose.runOnIdle { stack.value = listOf(latest) }
+        compose.waitUntil(5_000) { evaluate(web, "typeof finishFont === 'function'") == "true" }
+        assertEquals("An old close must not move or hide the already pending replacement", "true", evaluate(web, """
+            (() => {
+                parent.hoshiMangaDictionary.swap(oldGeneration,0,null,null,1,1,0);
+                return frameElement.inert && frameElement.getAttribute('aria-hidden') === 'true' &&
+                    frameElement.style.pointerEvents === 'none' && frameElement.style.visibility === 'visible' &&
+                    document.querySelector('.expression').textContent === '先' &&
+                    JSON.stringify(frameElement.getBoundingClientRect()) === oldRect;
+            })()
+        """.trimIndent()))
+        evaluate(web, "finishFont()")
+        compose.waitUntil(5_000) { evaluate(web, """
+            !frameElement.inert && frameElement.style.pointerEvents === 'auto' &&
+            !frameElement.hasAttribute('aria-hidden') && document.querySelector('.expression').textContent === '本' &&
+            JSON.stringify(frameElement.getBoundingClientRect()) !== oldRect
+        """.trimIndent()) == "true" }
+    }
+
+    @Composable
+    private fun TestPage(
+        embedded: Boolean,
+        modifier: Modifier,
+        pageWeb: AtomicReference<WebView>,
+        content: @Composable (MangaPopupPage?) -> Unit,
+    ) {
+        Box(modifier) {
+            if (embedded) {
+                val bridge = remember { MangaPopupBridge() }
+                var page by remember { mutableStateOf<MangaPopupPage?>(null) }
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { context ->
+                        WebView(context).apply {
+                            settings.javaScriptEnabled = true
+                            addJavascriptInterface(bridge, "HoshiPopup")
+                            webViewClient = object : WebViewClient() {
+                                override fun onPageFinished(view: WebView, url: String?) {
+                                    pageWeb.set(view)
+                                    page = MangaPopupPage(view, 1L, bridge)
+                                }
+                            }
+                            loadDataWithBaseURL("https://hoshi.local/manga/", """
+                                <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+                                <style>body{margin:0;min-height:100vh;background:white}</style>
+                                <script>
+                                window.hoshiMangaLoadSequence=1;window.pageTapCount=0;
+                                addEventListener('click',()=>window.pageTapCount++);
+                                </script>
+                            """.trimIndent(), "text/html", "UTF-8", null)
+                        }
+                    },
+                    onRelease = { it.destroy() },
+                    update = {},
+                )
+                page?.let { content(it) }
+            } else content(null)
+        }
+    }
+
+    private fun evaluate(web: WebView, expression: String): String {
+        val result = AtomicReference<String>()
+        val done = CountDownLatch(1)
+        val script = "(document.getElementById('hoshi-manga-dictionary')?.contentWindow ?? window).eval(" + JSONObject.quote(expression) + ")"
+        compose.runOnUiThread { web.evaluateJavascript(script) { result.set(it); done.countDown() } }
+        assertTrue("WebView evaluation timed out", done.await(5, TimeUnit.SECONDS))
+        return result.get()
+    }
+
+    @Test fun queuedMessagesCannotRevealOrActOnAReplacementWord() {
+        val received = mutableListOf<String>()
         lateinit var web: PopupActionButtonWebView
         lateinit var bridge: PopupWebViewBridge
         compose.runOnIdle {
             web = PopupActionButtonWebView(compose.activity)
-            val holder = PopupWebViewCallbackHolder(PopupWebViewCallbacks(onContentReady = { readyCount++ }), 1)
+            val holder = PopupWebViewCallbackHolder(PopupWebViewCallbacks(
+                onContentReady = { received += "ready" },
+                onSwipeDismiss = { received += "dismiss" },
+                onPlayWordAudio = { url, _ -> received += url },
+                onMineEntry = { body, _ -> received += JSONObject(body).getString("expression") },
+            ), 1)
             bridge = PopupWebViewBridge(web, holder)
-            bridge.postMessage("""{"name":"contentReady","documentGeneration":1,"body":[]}""")
-            holder.documentGeneration = 2
-            bridge.postMessage("""{"name":"contentReady","documentGeneration":2,"body":[]}""")
+            fun send(generation: Int, word: String) {
+                bridge.postMessage("""{"name":"contentReady","documentGeneration":$generation,"body":[]}""")
+                bridge.postMessage("""{"name":"swipeDismiss","documentGeneration":$generation}""")
+                bridge.postMessage("""{"name":"playWordAudio","documentGeneration":$generation,"body":{"url":"audio-$word"}}""")
+                bridge.postMessage("""{"name":"mineEntry","documentGeneration":$generation,"id":"1","body":{"expression":"$word"}}""")
+            }
+            send(1, "先")
+            holder.replaceDocument(generation = 2)
+            send(1, "古") // a late message after the old visible result has already been removed
+            send(2, "今")
         }
         compose.runOnIdle {
             try {
-                assertEquals(1, readyCount)
+                assertEquals(listOf("ready", "dismiss", "audio-今", "今"), received)
             } finally {
                 bridge.release()
                 web.release()

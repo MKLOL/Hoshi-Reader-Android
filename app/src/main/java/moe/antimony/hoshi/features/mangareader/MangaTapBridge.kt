@@ -14,16 +14,17 @@ internal class MangaTapBridge(
     private val onSelectedNothing: () -> Unit,
     private val onBubbleRevealed: (String, String?) -> Unit = { _, _ -> },
     private val onScrollableBubbleRegions: (Int, String) -> Unit = { _, _ -> },
+    private val isCurrentDocument: (Long) -> Boolean = { true },
 ) {
     @JavascriptInterface
-    fun selectedNothing() {
-        mainHandler.post { onSelectedNothing() }
+    fun selectedNothing(sequence: Long) {
+        mainHandler.post { if (isCurrentDocument(sequence)) onSelectedNothing() }
     }
 
     /** @param blockId the bubble's mokuro address (`p{page}b{block}`), or empty when unknown. */
     @JavascriptInterface
-    fun bubbleRevealed(text: String, blockId: String) {
-        mainHandler.post { onBubbleRevealed(text, blockId.ifEmpty { null }) }
+    fun bubbleRevealed(text: String, blockId: String, sequence: Long) {
+        mainHandler.post { if (isCurrentDocument(sequence)) onBubbleRevealed(text, blockId.ifEmpty { null }) }
     }
 
     /** Visible paragraph rectangles in the same host CSS coordinates as selection geometry. */

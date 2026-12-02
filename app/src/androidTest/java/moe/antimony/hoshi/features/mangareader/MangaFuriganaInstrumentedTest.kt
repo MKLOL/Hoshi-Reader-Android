@@ -387,6 +387,28 @@ class MangaFuriganaInstrumentedTest {
         assertEquals(0.0, state.getDouble("error"), 0.01)
     }
 
+    @Test fun zoomedMangaKeepsTheDictionaryAtItsHostSizeAndPosition() {
+        val state = evaluate(zoomFactor = 2f, script = """
+            var frame = document.createElement('iframe');
+            frame.style.border = '0';
+            document.body.appendChild(frame);
+            var manga = window.hoshiManga;
+            manga.placeDictionaryFrame(frame, {left: 64, top: 106, width: 210, height: 160});
+            var host = manga.hostRectFromViewportRect(frame.getBoundingClientRect());
+            var layoutWidth = frame.contentWindow.innerWidth;
+            manga.clearDictionaryFrame(frame);
+            return {host:host, layoutWidth:layoutWidth, cleared:manga.dictionaryFrame === null, zoom:manga.hostScale()};
+        """)
+        assertTrue("A real native zoom was required: $state", state.getDouble("zoom") > 1.5)
+        val bounds = state.getJSONObject("host")
+        assertEquals(64.0, bounds.getDouble("x"), 0.5)
+        assertEquals(106.0, bounds.getDouble("y"), 0.5)
+        assertEquals(210.0, bounds.getDouble("width"), 0.5)
+        assertEquals(160.0, bounds.getDouble("height"), 0.5)
+        assertEquals(210, state.getInt("layoutWidth"))
+        assertTrue(state.getBoolean("cleared"))
+    }
+
     private fun box(text: String = TEXT, vertical: Boolean = false, blockIndex: Int = 5) =
         MokuroTextBox(100, 120, if (vertical) 120 else 300, if (vertical) 300 else 120,
             40, vertical, text.split('\n'), blockIndex = blockIndex, originalFontSize = 30)

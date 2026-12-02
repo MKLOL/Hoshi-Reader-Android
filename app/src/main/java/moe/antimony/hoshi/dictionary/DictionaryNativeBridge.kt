@@ -41,6 +41,6 @@ internal object HoshiDictionaryNativeBridge : DictionaryNativeBridge {
         freqPaths: Array<String>,
         pitchPaths: Array<String>,
     ) {
-        HoshiDicts.rebuildQuery(HoshiDicts.lookupObject, termPaths, freqPaths, pitchPaths)
+        LookupEngine.rebuildQuery(termPaths, freqPaths, pitchPaths)
     }
 }

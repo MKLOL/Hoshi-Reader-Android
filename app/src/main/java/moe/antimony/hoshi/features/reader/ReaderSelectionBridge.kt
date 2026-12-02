@@ -36,6 +36,8 @@ internal object ReaderSelectionBridgePayload {
             sentenceOffset = payload.sentenceOffset,
             mangaPopupOnLeft = payload.mangaPopupOnLeft,
             mangaLookupGlyphRect = payload.mangaLookupGlyphRect?.toSelectionRect(),
+            mangaLoadSequence = payload.mangaLoadSequence,
+            mangaSelectionSequence = payload.mangaSelectionSequence,
         )
     }
 
@@ -67,6 +69,8 @@ internal object ReaderSelectionBridgePayload {
         val sentenceOffset: Int? = null,
         val mangaPopupOnLeft: Boolean? = null,
         val mangaLookupGlyphRect: Rect? = null,
+        val mangaLoadSequence: Long? = null,
+        val mangaSelectionSequence: Long? = null,
     )
 
     @Serializable

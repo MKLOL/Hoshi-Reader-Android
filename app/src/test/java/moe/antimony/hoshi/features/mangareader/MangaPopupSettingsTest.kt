@@ -7,6 +7,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MangaPopupSettingsTest {
+    @Test fun dictionaryPreparesTheOpenedPageAndFollowsActualLookupUse() {
+        assertTrue(prepareDictionaryOnPageOpen(204, 204, null))
+        assertFalse(prepareDictionaryOnPageOpen(205, 204, null))
+        assertTrue(prepareDictionaryOnPageOpen(204, 204, 204))
+        assertTrue(prepareDictionaryOnPageOpen(205, 204, 204))
+        assertTrue(prepareDictionaryOnPageOpen(203, 204, 204))
+        assertFalse(prepareDictionaryOnPageOpen(206, 204, 204))
+    }
+
     @Test fun mangaUsesTheSameCardAppearanceAndBehaviorAsTheEditor() {
         val style = PopupCardStyle(width = 510.0, height = 430.0, scale = 1.8, fontScale = 1.3)
         val settings = ReaderSettings(dictionaryCard = style, popupScale = 1.25,

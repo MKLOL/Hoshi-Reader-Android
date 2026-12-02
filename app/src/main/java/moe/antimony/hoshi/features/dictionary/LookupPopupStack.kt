@@ -79,6 +79,8 @@ internal fun LookupPopupState.hasSameDocumentAs(other: LookupPopupState): Boolea
 internal fun clearPopupSelectionHighlights(popups: List<LookupPopupItem>): List<LookupPopupItem> =
     popups.map { popup -> popup.copy(clearSelectionSignal = popup.clearSelectionSignal + 1) }
 
+internal val LookupResult.matchedCharacterCount: Int get() = matched.codePointCount(0, matched.length)
+
 internal fun createLookupPopupItem(
     selection: ReaderSelectionData,
     options: LookupPopupOptions,
@@ -120,12 +122,12 @@ internal fun createLookupPopupItem(
                 sentenceOffset = selection.sentenceOffset,
             ),
         ),
-    ) to first.matched.codePointCount(0, first.matched.length)
+    ) to first.matchedCharacterCount
 }
 
 internal fun currentDictionaryStyles(): Map<String, String> =
     runCatching {
-        LookupEngine.getStyles().associate { it.dictName to it.styles }
+        LookupEngine.dictionaryStyles()
     }.getOrDefault(emptyMap())
 
 internal fun closeChildPopups(

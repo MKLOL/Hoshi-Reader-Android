@@ -10,17 +10,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeRight
-import androidx.compose.ui.test.swipeLeft
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import moe.antimony.hoshi.features.dictionary.MangaPopupPage
 import moe.antimony.hoshi.features.reader.ReaderNavigationDirection
+import moe.antimony.hoshi.features.reader.ReaderSelectionRect
 import moe.antimony.hoshi.mokuro.MokuroBook
 import moe.antimony.hoshi.mokuro.MokuroPage
 import moe.antimony.hoshi.mokuro.MokuroTextBox
+import moe.antimony.hoshi.swipeWindowAcross
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Rule
@@ -64,6 +63,7 @@ class MangaPageZoomInstrumentedTest {
         var page by mutableIntStateOf(0)
         var visible by mutableStateOf(true)
         lateinit var webView: WebView
+        var popupPage: MangaPopupPage? = null
         compose.setContent {
             if (visible) BoxWithConstraints(Modifier.fillMaxSize()) {
                 MangaReaderWebView(
@@ -74,12 +74,14 @@ class MangaPageZoomInstrumentedTest {
                     onNavigate = { page += if (it == ReaderNavigationDirection.Forward) 1 else -1 },
                     onTextSelected = { _, _ -> }, onSelectionCleared = {}, onAskAi = { _, _ -> },
                     onPageReady = ready::set, onWebViewReady = { webView = it },
+                    onPopupPageChanged = { _, value -> popupPage = value },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
         }
         compose.waitUntil(15_000) { ready.get() == 0 }
         assertFitted(webView)
+        val previousPage = compose.runOnIdle { requireNotNull(popupPage) }
         onMain { webView.zoomBy(2f) }
         compose.waitUntil(5_000) { zoom(webView) > 1.5f }
         onMain { webView.scrollTo(100, 100) }
@@ -94,19 +96,31 @@ class MangaPageZoomInstrumentedTest {
             return
         }
         assertFitted(webView)
-        compose.onRoot().performTouchInput { advanceEventTime(500); swipeRight() }
+        if (edgeOcr) {
+            val viewport = ReaderSelectionRect(0.0, 0.0, 10_000.0, 10_000.0)
+            compose.runOnIdle { requireNotNull(popupPage).setGestureBounds(listOf(viewport)) }
+            swipeWindowAcross(webView, right = true)
+            compose.runOnIdle {
+                assertEquals("Scrolling a dictionary must not turn the manga page", 1, page)
+                requireNotNull(popupPage).setGestureBounds(emptyList())
+                previousPage.setGestureBounds(listOf(viewport))
+            }
+            assertFitted(webView)
+        }
+        swipeWindowAcross(webView, right = true)
+        compose.runOnIdle { assertEquals("A swipe outside the dismissed card must advance the reader", 2, page) }
         compose.waitUntil(15_000) { ready.get() == 2 }
         assertFitted(webView)
-        compose.onRoot().performTouchInput { advanceEventTime(500); swipeLeft() }
+        swipeWindowAcross(webView, right = false)
         compose.waitUntil(15_000) { ready.get() == 1 }
         assertFitted(webView)
         // Check both directions from the page containing overflowing OCR.
-        compose.onRoot().performTouchInput { advanceEventTime(500); swipeLeft() }
+        swipeWindowAcross(webView, right = false)
         compose.waitUntil(15_000) { ready.get() == 0 }
-        compose.onRoot().performTouchInput { advanceEventTime(500); swipeRight() }
+        swipeWindowAcross(webView, right = true)
         compose.waitUntil(15_000) { ready.get() == 1 }
         assertFitted(webView)
-        compose.onRoot().performTouchInput { advanceEventTime(500); swipeRight() }
+        swipeWindowAcross(webView, right = true)
         compose.waitUntil(15_000) { ready.get() == 2 }
         onMain { webView.zoomBy(2f) }
         compose.waitUntil(5_000) { zoom(webView) > 1.5f }

@@ -81,6 +81,9 @@ internal class MangaWebResourceBridge(
         const val HOST = "hoshi.local"
         const val PATH_PREFIX = "/manga/"
 
+        fun permitsNavigation(url: String?, isMainFrame: Boolean): Boolean =
+            isMainFrame && url == MangaPageHtml.BASE_URL
+
         fun File.imageMediaType(): String = when (extension.lowercase()) {
             "jpg", "jpeg" -> "image/jpeg"
             "png" -> "image/png"

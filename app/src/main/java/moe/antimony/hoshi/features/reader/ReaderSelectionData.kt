@@ -8,6 +8,8 @@ data class ReaderSelectionData(
     val sentenceOffset: Int? = null,
     val mangaPopupOnLeft: Boolean? = null,
     val mangaLookupGlyphRect: ReaderSelectionRect? = null,
+    val mangaLoadSequence: Long? = null,
+    val mangaSelectionSequence: Long? = null,
 )
 
 data class ReaderSelectionRect(

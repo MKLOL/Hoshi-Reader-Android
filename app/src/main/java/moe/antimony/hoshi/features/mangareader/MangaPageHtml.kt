@@ -124,6 +124,7 @@ internal object MangaPageHtml {
             <html>
             <head>
             <meta charset="utf-8">
+            <meta http-equiv="Content-Security-Policy" content="frame-src 'self'; object-src 'none'; form-action 'none'">
             <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=5, user-scalable=yes">
             <style>
             ${pageCss(backgroundCssColor, eInkMode, viewportWidth, viewportHeight, frameWidthCss, frameHeightCss, useNotoSansJpFont)}
@@ -192,6 +193,7 @@ internal object MangaPageHtml {
                 var right = Math.max(r.right, text.right), bottom = Math.max(r.bottom, text.bottom);
                 return { x: left, y: top, width: right - left, height: bottom - top };
               };
+              var selectionSequence = 0;
               var native = window.HoshiTextSelection;
               if (native) {
                 window.HoshiTextSelection = {
@@ -205,6 +207,9 @@ internal object MangaPageHtml {
                         var manga = window.hoshiManga;
                         var extent = window.hoshiOcrBoxExtent(box);
                         var data = JSON.parse(json);
+                        data.mangaLoadSequence = window.hoshiMangaLoadSequence;
+                        sel.mangaSelectionSequence = ++selectionSequence;
+                        data.mangaSelectionSequence = selectionSequence;
                         if (manga) {
                           data.mangaPopupOnLeft = manga.dictionaryOnLeft(extent);
                           if (data.rect) data.mangaLookupGlyphRect = manga.hostRectFromViewportRect(data.rect);
@@ -630,6 +635,24 @@ internal object MangaPageHtml {
             hostScaleValue: 1,
             actionInsets: [0, 0, 0, 0],
             lookupAnchor: null,
+            dictionaryFrame: null,
+            placeDictionaryFrame: function(iframe, rect) {
+              this.dictionaryFrame = { element: iframe, rect: rect };
+              var scale = this.hostScale();
+              var viewport = window.visualViewport;
+              var style = iframe.style;
+              // The iframe keeps the native card width for text layout at every manga zoom.
+              style.position = 'fixed';
+              style.left = ((viewport ? viewport.offsetLeft : 0) + rect.left / scale) + 'px';
+              style.top = ((viewport ? viewport.offsetTop : 0) + rect.top / scale) + 'px';
+              style.width = rect.width + 'px';
+              style.height = rect.height + 'px';
+              style.transformOrigin = 'top left';
+              style.transform = scale === 1 ? 'none' : 'scale(' + (1 / scale) + ')';
+            },
+            clearDictionaryFrame: function(iframe) {
+              if (this.dictionaryFrame && this.dictionaryFrame.element === iframe) this.dictionaryFrame = null;
+            },
             // When true, the first tap on a bubble both reveals and looks up immediately.
             // Default false preserves the two-tap-to-lookup model.
             singleTapLookupValue: false,
@@ -1015,7 +1038,7 @@ internal object MangaPageHtml {
                 event.preventDefault();
                 var result = window.hoshiManga.handleTap(event.clientX, event.clientY, maxLength);
                 if ((result === null || typeof result === 'undefined') && window.HoshiMangaTap) {
-                  window.HoshiMangaTap.selectedNothing();
+                  window.HoshiMangaTap.selectedNothing(window.hoshiMangaLoadSequence || 0);
                 }
               }, true);
             },
@@ -1053,12 +1076,11 @@ internal object MangaPageHtml {
                   window.hoshiManga.notifyScrollableBubbleRegions();
                   if (window.HoshiMangaTap && window.HoshiMangaTap.bubbleRevealed) {
                     var revealedBlock = (box.dataset && box.dataset.hoshiBlock) || '';
-                    window.HoshiMangaTap.bubbleRevealed(window.hoshiManga.bubbleText(box), revealedBlock);
+                    window.HoshiMangaTap.bubbleRevealed(window.hoshiManga.bubbleText(box), revealedBlock, window.hoshiMangaLoadSequence || 0);
                   }
                 }
                 // Default two-tap mode reveals the bubble before looking up a word.
                 if (alreadyRevealed || window.hoshiManga.singleTapLookupValue) {
-                  if (alreadyRevealed) window.hoshiManga.updateActionPlacement(box);
                   // Fitting ruby can move a vertical column or an edge bubble. Keep the
                   // original tapped base character when reveal and lookup share one tap.
                   if (initialHit) {
@@ -1082,6 +1104,8 @@ internal object MangaPageHtml {
             placementFrame = requestAnimationFrame(function() {
               placementFrame = null;
               var manga = window.hoshiManga;
+              var frame = manga.dictionaryFrame;
+              if (frame && frame.element.isConnected) manga.placeDictionaryFrame(frame.element, frame.rect);
               document.querySelectorAll('.ocr-box.revealed').forEach(function(box) {
                 manga.updateActionPlacement(box);
               });
@@ -1096,7 +1120,7 @@ internal object MangaPageHtml {
                 if (moved) {
                   manga.lookupAnchor = null;
                   window.hoshiSelection.clearSelection();
-                  if (window.HoshiMangaTap) window.HoshiMangaTap.selectedNothing();
+                  if (window.HoshiMangaTap) window.HoshiMangaTap.selectedNothing(window.hoshiMangaLoadSequence || 0);
                 }
               }
               manga.notifyScrollableBubbleRegions();

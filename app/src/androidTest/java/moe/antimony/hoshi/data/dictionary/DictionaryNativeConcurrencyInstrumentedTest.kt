@@ -3,9 +3,13 @@ package moe.antimony.hoshi.data.dictionary
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import de.manhhao.hoshi.HoshiDicts
+import moe.antimony.hoshi.HoshiApplication
+import moe.antimony.hoshi.dictionary.DictionaryRepository
+import moe.antimony.hoshi.dictionary.DictionaryType
 import moe.antimony.hoshi.features.reader.sentence.sentenceLookupQuery
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -17,7 +21,7 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-/** Uses its own imported fixture and native session, never the reader's dictionary query or files. */
+/** All dictionary and configuration files used by the tests live in their temporary fixture. */
 @RunWith(AndroidJUnit4::class)
 class DictionaryNativeConcurrencyInstrumentedTest {
     @Test
@@ -58,6 +62,28 @@ class DictionaryNativeConcurrencyInstrumentedTest {
         fixture.assertLookup(sentenceQuery.text, "食べる", "たべる")
         fixture.assertStyles()
         fixture.assertMedia()
+    }
+
+    @Test
+    fun stylesAreSharedUntilAnyRepositoryChangesTheNativeQuery() = withFixture { fixture ->
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as HoshiApplication
+        val files = fixture.archive.parentFile!!.resolve("style-cache")
+        val first = DictionaryRepository(files)
+        val second = DictionaryRepository(files)
+        try {
+            fixture.archive.inputStream().use { first.importDictionary(it) }
+            second.ensureLookupQueryReady()
+            val installed = first.loadDictionaries(DictionaryType.Term).single().path.name
+            val snapshot = first.dictionaryStyles()
+            assertEquals(mapOf(DictionaryTitle to DictionaryStyles), snapshot)
+            assertSame(snapshot, second.dictionaryStyles())
+            second.setDictionaryEnabled(DictionaryType.Term, installed, false)
+            assertTrue(first.dictionaryStyles().isEmpty())
+            first.setDictionaryEnabled(DictionaryType.Term, installed, true)
+            assertEquals(snapshot, second.dictionaryStyles())
+        } finally {
+            app.appContainer.dictionaryRepository.rebuildLookupQuery()
+        }
     }
 
     @Test
@@ -125,7 +151,7 @@ class DictionaryNativeConcurrencyInstrumentedTest {
             assertEquals(1L, imported.mediaCount)
             val session = HoshiDicts.createLookupObject()
             assertTrue("Native session was not created", session != 0L)
-            fixture = Fixture(session, File(directory, DictionaryTitle))
+            fixture = Fixture(session, File(directory, DictionaryTitle), archive)
             fixture.rebuild()
             block(fixture)
         } finally {
@@ -137,7 +163,7 @@ class DictionaryNativeConcurrencyInstrumentedTest {
         }
     }
 
-    private class Fixture(val session: Long, private val dictionary: File) {
+    private class Fixture(val session: Long, private val dictionary: File, val archive: File) {
         private val workers = mutableListOf<Thread>()
 
         fun worker(name: String, action: () -> Unit): Thread =

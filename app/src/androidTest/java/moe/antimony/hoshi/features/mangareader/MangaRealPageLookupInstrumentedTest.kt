@@ -3,10 +3,6 @@ package moe.antimony.hoshi.features.mangareader
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.SystemClock
-import android.view.MotionEvent
-import android.view.View
-import android.view.ViewGroup
-import android.webkit.WebView
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -14,8 +10,9 @@ import java.io.File
 import kotlin.math.abs
 import moe.antimony.hoshi.HoshiApplication
 import moe.antimony.hoshi.dictionary.DictionaryType
-import moe.antimony.hoshi.features.dictionary.PopupActionButtonWebView
+import moe.antimony.hoshi.tapWindowAt
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -40,13 +37,13 @@ class MangaRealPageLookupInstrumentedTest : MangaReaderTestHost() {
         compose.onNodeWithTag("manga-reader-surface").assertExists()
         val reader = compose.runOnUiThread { requireNotNull(findWebView(decor)) }
         compose.waitUntil(15_000) { compose.runOnUiThread { reader.isMangaPageReady() } }
-        fun tapRange(revealed: Boolean) {
-            val expression = if (revealed) {
+        fun tapRange(word: String? = null): Long {
+            val expression = if (word != null) {
                 """const walk = document.createTreeWalker(box.querySelector('p'), NodeFilter.SHOW_TEXT);
                     let node;
                     while ((node = walk.nextNode())) {
                         if (node.parentElement.closest('rt')) continue;
-                        const index = node.textContent.indexOf('来');
+                        const index = node.textContent.indexOf(${JSONObject.quote(word)});
                         if (index < 0) continue;
                         const range = document.createRange();
                         range.setStart(node,index); range.setEnd(node,index+1);
@@ -61,44 +58,64 @@ class MangaRealPageLookupInstrumentedTest : MangaReaderTestHost() {
                     return [(rect.left+rect.width/2)/innerWidth,(rect.top+rect.height/2)/innerHeight];
                 })()
             """.trimIndent()))
-            val x = (point.getDouble(0) * reader.width).toFloat()
-            val y = (point.getDouble(1) * reader.height).toFloat()
-            compose.runOnUiThread {
-                val now = SystemClock.uptimeMillis()
-                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-                    val event = MotionEvent.obtain(now, now, action, x, y, 0)
-                    try { reader.dispatchTouchEvent(event) } finally { event.recycle() }
-                }
-            }
+            return tapWindowAt(reader, point.getDouble(0), point.getDouble(1))
         }
-        tapRange(false)
+        tapRange()
         compose.waitUntil(10_000) { evaluate(reader, """!!document.querySelector('[data-hoshi-block="p204b7"].revealed')""") == "true" }
         SystemClock.sleep(android.view.ViewConfiguration.getDoubleTapTimeout().toLong() + 50)
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         val before = automation.takeScreenshot()
-        val start = SystemClock.elapsedRealtime()
-        tapRange(true)
-        fun visiblePopup(view: View): WebView? {
-            if (view.visibility != View.VISIBLE || view.alpha == 0f) return null
-            if (view is PopupActionButtonWebView) return view
-            if (view is ViewGroup) for (i in 0 until view.childCount) visiblePopup(view.getChildAt(i))?.let { return it }
-            return null
-        }
-        compose.waitUntil(15_000) { compose.runOnUiThread { visiblePopup(decor) != null } }
-        val popup = compose.runOnUiThread { requireNotNull(visiblePopup(decor)) }
-        val first = JSONArray(evaluate(popup, """
+        val firstTapNs = tapRange("来")
+        val iframe = "document.getElementById('hoshi-manga-dictionary')"
+        fun shownWord(): String = evaluate(reader, """
             (() => {
-                const expr = document.querySelector('.expression');
+                const doc = $iframe?.contentDocument;
+                if (doc?.documentElement.dataset.hoshiWarm !== 'shown') return null;
+                return doc.defaultView.lookupEntries?.[0]?.expression;
+            })()
+        """.trimIndent())
+        compose.waitUntil(15_000) { shownWord() == "\"来る\"" }
+        val first = JSONArray(evaluate(reader, """
+            (() => {
+                const frame = $iframe;
+                const card = frame.contentDocument;
+                const expr = card.querySelector('.expression');
                 const base = expr.cloneNode(true);
                 base.querySelectorAll('rt').forEach(rt => rt.remove());
                 return [base.textContent,expr.querySelector('rt')?.textContent,
-                    document.querySelector('.glossary-content')?.textContent];
+                    card.querySelector('.glossary-content')?.textContent];
             })()
         """.trimIndent()))
         assertEquals("first visible headword", "来る", first.getString(0))
         assertEquals("first visible reading", "く", first.getString(1))
         assertTrue("first visible definition: $first", first.getString(2).contains("come", ignoreCase = true))
-        val bounds = android.graphics.Rect().also { compose.runOnUiThread { popup.getGlobalVisibleRect(it) } }
+        val normalized = JSONArray(evaluate(reader, """
+            (() => {
+                const frame = $iframe;
+                const card = frame.contentDocument;
+                const rect = frame.getBoundingClientRect();
+                const normalized = (x,y,w,h) => [x/innerWidth,y/innerHeight,(x+w)/innerWidth,(y+h)/innerHeight];
+                const result = [normalized(rect.x, rect.y, rect.width, rect.height)];
+                for (const kind of ['audio','mine']) {
+                    const slot = card.querySelector(`button[data-entry-index="0"][data-kind="${'$'}{kind}"]`).getBoundingClientRect();
+                    result.push(normalized(rect.x + slot.x, rect.y + slot.y, slot.width, slot.height));
+                }
+                return result;
+            })()
+        """.trimIndent()))
+        val (bounds, audio, anki) = compose.runOnUiThread {
+            val origin = IntArray(2)
+            reader.getLocationOnScreen(origin)
+            List(normalized.length()) { index ->
+                val rect = normalized.getJSONArray(index)
+                android.graphics.Rect(
+                    origin[0] + (rect.getDouble(0) * reader.width).toInt(),
+                    origin[1] + (rect.getDouble(1) * reader.height).toInt(),
+                    origin[0] + (rect.getDouble(2) * reader.width).toInt(),
+                    origin[1] + (rect.getDouble(3) * reader.height).toInt(),
+                )
+            }
+        }
         var firstPaint: Bitmap? = null
         try {
             // The compositor can still return the prior screen even when the WebView DOM is ready.
@@ -113,20 +130,21 @@ class MangaRealPageLookupInstrumentedTest : MangaReaderTestHost() {
                         if (abs(Color.red(before.getPixel(x, y)) - Color.red(frame.getPixel(x, y))) > 30) changed++
                     }
                     if (changed < 8) return@waitUntil false
-                    android.util.Log.i("HoshiLookupQA", "Tap to captured dictionary: ${SystemClock.elapsedRealtime() - start}ms")
+                    android.util.Log.i("HoshiLookupQA", "word=来る touchDownElapsedNs=$firstTapNs frameCapturedElapsedNs=${SystemClock.elapsedRealtimeNanos()} cardScreenPx=$bounds")
                     firstPaint = frame
                     true
                 } finally { if (frame !== firstPaint) frame.recycle() }
             }
             val captured = requireNotNull(firstPaint)
-            val xRange = (bounds.left + bounds.width() * 3 / 4)..(bounds.right - 5)
-            val yRange = (bounds.top + 4)..(bounds.top + bounds.height() / 5)
-            val actionInk = yRange.step(2).sumOf { y ->
-                xRange.step(2).count { x -> Color.red(captured.getPixel(x, y)) < 185 }
+            for ((label, rect) in listOf("Audio" to audio, "Anki" to anki)) {
+                assertTrue("$label must stay inside the first card", bounds.contains(rect))
+                val ink = (rect.top + 2 until rect.bottom - 2 step 2).sumOf { y ->
+                    (rect.left + 2 until rect.right - 2 step 2).count { x -> Color.red(captured.getPixel(x, y)) < 185 }
+                }
+                assertTrue("$label glyph was missing on first paint", ink > 8)
             }
-            assertTrue("Audio and Anki should be visible at the top right on first paint", actionInk > 8)
             root.resolve("first.png").outputStream().use { captured.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            // Compare what the user saw first with the settled pixels, including native buttons.
+            // Compare the first sampled card with its settled word, buttons and glossary.
             SystemClock.sleep(650)
             val settled = automation.takeScreenshot()
             try {
@@ -153,5 +171,15 @@ class MangaRealPageLookupInstrumentedTest : MangaReaderTestHost() {
             firstPaint?.recycle()
             before.recycle()
         }
+        // The tappable OCR remains in the manga document alongside the first open card.
+        // A second physical tap on that same bubble must present the next entry in-place.
+        val documentOrigin = evaluate(reader, "$iframe.contentWindow.performance.timeOrigin")
+        tapRange("兄")
+        compose.waitUntil(5_000) { shownWord() == "\"兄ちゃん\"" }
+        assertEquals(documentOrigin, evaluate(reader, "$iframe.contentWindow.performance.timeOrigin"))
+        tapRange("来")
+        compose.waitUntil(5_000) { shownWord() == "\"来る\"" }
+        assertEquals(documentOrigin, evaluate(reader, "$iframe.contentWindow.performance.timeOrigin"))
+
     }
 }

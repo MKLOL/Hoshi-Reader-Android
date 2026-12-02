@@ -22,10 +22,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.Insets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import moe.antimony.hoshi.features.dictionary.MangaPopupBridge
+import moe.antimony.hoshi.features.dictionary.MangaPopupPage
 import moe.antimony.hoshi.features.reader.ReaderNavigationDirection
 import moe.antimony.hoshi.features.reader.ReaderSelectionBridge
 import moe.antimony.hoshi.features.reader.ReaderSelectionCommand
 import moe.antimony.hoshi.features.reader.ReaderSelectionData
+import moe.antimony.hoshi.features.reader.ReaderSelectionRect
 import moe.antimony.hoshi.features.reader.ReaderSelectionScripts
 import moe.antimony.hoshi.features.reader.ReaderSwipeGestureTracker
 import moe.antimony.hoshi.mokuro.MokuroBook
@@ -81,6 +84,7 @@ internal fun MangaReaderWebView(
     onPageLoadStarted: () -> Unit = {},
     actionInsets: Insets = Insets.NONE,
     onRendererLost: () -> Unit = {},
+    onPopupPageChanged: ((WebView, MangaPopupPage?) -> Unit)? = null,
 ) {
     val currentOnNavigate = rememberUpdatedState(onNavigate)
     val currentOnTextSelected = rememberUpdatedState(onTextSelected)
@@ -89,6 +93,7 @@ internal fun MangaReaderWebView(
     val currentOnBubbleRevealed = rememberUpdatedState(onBubbleRevealed)
     val currentOnBubbleCopied = rememberUpdatedState(onBubbleCopied)
     val currentOnPageReady = rememberUpdatedState(onPageReady)
+    val currentOnPopupPageChanged = rememberUpdatedState(onPopupPageChanged)
 
     val imageLoader = pageRenderCache.imageLoader
     val resourceBridge = remember(book, bookRoot, imageLoader) { MangaWebResourceBridge(bookRoot, book, imageLoader) }
@@ -113,7 +118,8 @@ internal fun MangaReaderWebView(
         AndroidView(
             modifier = modifier,
             factory = { context ->
-                MangaWebView(context).apply {
+                MangaWebView(context, if (onPopupPageChanged != null) MangaPopupBridge() else null).apply {
+                    popupBridge?.let { addJavascriptInterface(it, "HoshiPopup") }
                     pendingViewport = initialViewport
                     applyHoshiWebViewSecurityDefaults()
                     isVerticalScrollBarEnabled = false
@@ -144,7 +150,10 @@ internal fun MangaReaderWebView(
                         // Custom Highlight (see MangaPageHtml's `::highlight(hoshi-selection)`),
                         // so it ignores `selectionRects` and applies the highlight here.
                         ReaderSelectionBridge(this) { selection, _ ->
-                            currentOnTextSelected.value(selection, this)
+                            val current = tag as? MangaPageLoadToken
+                            if (current != null && selection.mangaLoadSequence == current.sequence) {
+                                currentOnTextSelected.value(selection, this)
+                            }
                         },
                         "HoshiTextSelection",
                     )
@@ -164,14 +173,17 @@ internal fun MangaReaderWebView(
                             onSelectedNothing = { currentOnSelectionCleared.value() },
                             onBubbleRevealed = { text, blockId -> currentOnBubbleRevealed.value(text, blockId) },
                             onScrollableBubbleRegions = bubbleScrollRegions::update,
+                            isCurrentDocument = { sequence -> (tag as? MangaPageLoadToken)?.sequence == sequence },
                         ),
                         "HoshiMangaTap",
                     )
                     webViewClient = MangaWebViewClient(resourceBridge, imageLoader, onRendererLost = {
+                        invalidateDictionaryPage(currentOnPopupPageChanged.value)
                         onRendererLost()
                         rendererGeneration++
-                    }) { readyPageIndex ->
-                        currentOnPageReady.value(readyPageIndex)
+                    }) { token ->
+                        popupBridge?.let { currentOnPopupPageChanged.value?.invoke(this, MangaPopupPage(this, token.sequence, it)) }
+                        currentOnPageReady.value(token.pageIndex)
                     }
                     attachMangaTouchListener(currentOnNavigate)
                     onWebViewReady(this)
@@ -181,6 +193,7 @@ internal fun MangaReaderWebView(
                 // Tear the WebView down when the reader leaves composition: it holds a
                 // JavaScript interface and, via the Activity context, can otherwise leak
                 // until GC. destroy() also stops any in-flight load.
+                webView.invalidateDictionaryPage(currentOnPopupPageChanged.value)
                 webView.tag = null
                 webView.destroy()
             },
@@ -203,6 +216,7 @@ internal fun MangaReaderWebView(
                 }
                 val token = MangaPageLoadToken(page.index, hash, ++webView.loadSequence, renderConfig.textSizePreview)
                 imageLoader?.onPageRequested(page.index)
+                webView.invalidateDictionaryPage(currentOnPopupPageChanged.value)
                 webView.tag = token
                 webView.bubbleScrollRegions.reset(page.index)
                 onPageLoadStarted()
@@ -216,7 +230,15 @@ internal fun MangaReaderWebView(
     }
 }
 
-private class MangaWebView(context: Context) : WebView(context) {
+private class MangaWebView(context: Context, val popupBridge: MangaPopupBridge?) : WebView(context) {
+    var popupBounds: List<ReaderSelectionRect> = emptyList()
+
+    fun invalidateDictionaryPage(onPageChanged: ((WebView, MangaPopupPage?) -> Unit)?) {
+        popupBounds = emptyList()
+        popupBridge?.reset()
+        onPageChanged?.invoke(this, null)
+    }
+
     val bubbleScrollRegions = MangaBubbleScrollRegions()
     var loadSequence = 0L
     var readyLoad: MangaPageLoadToken? = null
@@ -247,23 +269,25 @@ private fun MangaWebView.attachMangaTouchListener(
         object : View.OnTouchListener {
             private val tracker = ReaderSwipeGestureTracker(minDistance = MANGA_SWIPE_MIN_DISTANCE)
             private val navigationGate = MangaTouchNavigationGate()
-            private var scrollingBubbleGesture = false
+            private var gestureInsideContent = false
 
             override fun onTouch(view: View, event: MotionEvent): Boolean {
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                    scrollingBubbleGesture = webView.bubbleScrollRegions.containsTouch(
-                        event.x, event.y, webView.resources.displayMetrics.density,
-                    )
+                    val density = webView.resources.displayMetrics.density
+                    val x = event.x / density
+                    val y = event.y / density
+                    gestureInsideContent = webView.bubbleScrollRegions.containsTouch(event.x, event.y, density) ||
+                        webView.popupBounds.any { x >= it.x && x < it.x + it.width && y >= it.y && y < it.y + it.height }
                 }
                 val decision = navigationGate.onTouch(
                     action = event.toMangaTouchAction(),
                     pointerCount = event.pointerCount,
                 )
-                val suppressBubbleNavigation = scrollingBubbleGesture
+                val suppressPageNavigation = gestureInsideContent
                 if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-                    scrollingBubbleGesture = false
+                    gestureInsideContent = false
                 }
-                if (suppressBubbleNavigation || decision == MangaTouchNavigationDecision.CancelTracking) {
+                if (suppressPageNavigation || decision == MangaTouchNavigationDecision.CancelTracking) {
                     tracker.onCancel()
                     // WebView still receives the complete gesture for paragraph scrolling,
                     // selection and pinch zoom. Suppression lasts even after leaving its rect.
@@ -308,6 +332,11 @@ private fun WebView.rawMangaScale(): Float = scale
 
 internal data class MangaPreviewViewport(val scale: Float, val scrollX: Int, val scrollY: Int)
 
+internal fun MangaPopupPage.setGestureBounds(bounds: List<ReaderSelectionRect>) {
+    val reader = webView as? MangaWebView ?: return
+    if ((reader.tag as? MangaPageLoadToken)?.sequence == sequence) reader.popupBounds = bounds
+}
+
 internal fun WebView.isMangaPageReady(): Boolean =
     this is MangaWebView && readyLoad != null && readyLoad == tag
 
@@ -321,7 +350,7 @@ internal fun WebView.captureMangaPreviewViewport() = MangaPreviewViewport(rawMan
 internal fun WebView.restoreMangaPreviewViewport(viewport: MangaPreviewViewport) {
     val current = rawMangaScale()
     if (current.isFinite() && current > 0 && viewport.scale.isFinite() && viewport.scale > 0) {
-        zoomBy(viewport.scale / current)
+        if (abs(current - viewport.scale) > 0.001f) zoomBy(viewport.scale / current)
         scrollTo(viewport.scrollX, viewport.scrollY)
         syncMangaHostScale()
     }
@@ -395,21 +424,22 @@ private class MangaWebViewClient(
     private val resourceBridge: MangaWebResourceBridge,
     private val imageLoader: MangaImageLoaderBackend?,
     private val onRendererLost: () -> Unit,
-    private val onPageReady: (Int) -> Unit,
+    private val onPageReady: (MangaPageLoadToken) -> Unit,
 ) : WebViewClient() {
     override fun shouldInterceptRequest(
         view: WebView,
         request: WebResourceRequest,
     ): WebResourceResponse? {
-        val url = request.url?.toString() ?: return null
-        return resourceBridge.resourceForUrl(url)
+        val uri = request.url ?: return null
+        if (uri.scheme != "https" || uri.encodedAuthority != MangaWebResourceBridge.HOST) return null
+        return (view as? MangaWebView)?.popupBridge?.intercept(view, request)
+            ?: resourceBridge.resourceForUrl(uri.toString())
     }
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-        // Never override the page's own document load: loadDataWithBaseURL uses the
-        // hoshi.local base URL, and returning true for that load cancels it and blanks the
-        // WebView. Only a genuine outbound navigation (a different host) is blocked.
-        return request.url?.host != MangaWebResourceBridge.HOST
+        // The only navigated document is our generated manga page. The dictionary iframe
+        // starts at its inherited about:blank and is populated directly by the packaged renderer.
+        return !MangaWebResourceBridge.permitsNavigation(request.url?.toString(), request.isForMainFrame)
     }
 
     override fun onPageFinished(view: WebView, url: String?) {
@@ -422,18 +452,12 @@ private class MangaWebViewClient(
         view.evaluateJavascript("window.hoshiMangaLoadSequence") { identity ->
             if (identity != token.sequence.toString() || view.tag != token || manga.finalizingLoad == token) return@evaluateJavascript
             manga.finalizingLoad = token
-            val viewport = manga.pendingViewport
-            if (viewport == null) {
-                manga.zoomBy(0.1f)
-                manga.scrollTo(0, 0)
-                finishPage(manga, token)
-            } else {
-                // Chromium can apply the document's initial scale after onPageFinished.
-                // Restore once that frame has arrived so it cannot overwrite the saved zoom.
-                manga.afterVisualState(token) {
-                    manga.restoreMangaPreviewViewport(viewport)
-                    finishPage(manga, token, retryViewport = viewport)
-                }
+            val viewport = manga.pendingViewport ?: MangaPreviewViewport(manga.resources.displayMetrics.density, 0, 0)
+            // A page turn can still report the previous document's zoom at onPageFinished.
+            // Apply the intended viewport to the committed document and verify it before reporting ready.
+            manga.afterVisualState(token) {
+                manga.restoreMangaPreviewViewport(viewport)
+                finishPage(manga, token, retryViewport = viewport)
             }
         }
     }
@@ -457,7 +481,7 @@ private class MangaWebViewClient(
                     return@afterVisualState
                 }
                 view.readyLoad = token
-                onPageReady(token.pageIndex)
+                onPageReady(token)
                 imageLoader?.prepareAdjacentImages(token.pageIndex) { script ->
                     view.post {
                         if (view.tag == token && view.isAttachedToWindow) view.evaluateJavascript(script, null)

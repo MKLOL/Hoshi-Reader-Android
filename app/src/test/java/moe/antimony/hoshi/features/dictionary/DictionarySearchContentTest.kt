@@ -7,11 +7,35 @@ import de.manhhao.hoshi.PitchEntry
 import de.manhhao.hoshi.TermResult
 import moe.antimony.hoshi.features.reader.ReaderSettings
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DictionarySearchContentTest {
+    @Test
+    fun fullReloadInvalidatesReadsAndRedirectsWhileKeepingTheNewResults() {
+        val first = DictionarySearchContent.renderExistingResults("猫", listOf(lookupResult()))
+        val next = DictionarySearchContent.renderExistingResults("猫", listOf(lookupResult()))
+        assertTrue(first.generation != next.generation)
+        val bridge = PopupWebViewCallbackHolder(PopupWebViewCallbacks())
+        bridge.replaceDocument(first.results, first.generation)
+
+        // Complete the reload after the native redirect starts, before it returns its results.
+        val staleCount = bridge.redirect(first.generation) {
+            bridge.replaceDocument(next.results, next.generation)
+            first.results
+        }
+        assertEquals(0, staleCount)
+        assertNull(bridge.entry(first.generation, 0))
+        assertSame(next.results.single(), bridge.entry(next.generation, 0))
+        assertEquals(0, bridge.redirect(next.generation) { emptyList() })
+        assertSame(next.results.single(), bridge.entry(next.generation, 0))
+        assertEquals(1, bridge.redirect(next.generation) { first.results })
+        assertSame(first.results.single(), bridge.entry(next.generation, 0))
+    }
+
     @Test
     fun blankQueryClearsSearchContentLikeIos() {
         val state = DictionarySearchContent.runLookup(
