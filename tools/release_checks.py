@@ -167,6 +167,21 @@ def apk_native_abis(apk: Path) -> set[str]:
                 if len(parts) == 3 and parts[0] == "lib" and parts[2].endswith(".so")}
 
 
+def checked_study_abis(apk: Path) -> set[str]:
+    """Every supported reader ABI must carry the study bridge and its C++ runtime."""
+    required = {"libhoshiepub.so", "libc++_shared.so"}
+    abis = apk_native_abis(apk)
+    if not abis:
+        raise ValueError(f"No native study libraries in {apk.name}")
+    with zipfile.ZipFile(apk) as archive:
+        entries = set(archive.namelist())
+        for abi in sorted(abis):
+            missing = sorted(name for name in required if f"lib/{abi}/{name}" not in entries)
+            if missing:
+                raise ValueError(f"{apk.name} is missing {', '.join(missing)} for {abi}")
+    return abis
+
+
 def check_device_abi(apk_abis: set[str], device_abilist: str) -> None:
     """The release APK must run natively or through the image's translation, never silently not at all."""
     device = {abi.strip() for abi in device_abilist.split(",") if abi.strip()}

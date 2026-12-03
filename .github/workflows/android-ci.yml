@@ -103,6 +103,9 @@ jobs:
         shell: bash
         run: ./gradlew --no-daemon test lint assembleDebug
 
+      - name: Verify packaged native study libraries
+        run: python3 -c 'from pathlib import Path; from tools.release_checks import checked_study_abis; checked_study_abis(Path("app/build/outputs/apk/debug/app-debug.apk"))'
+
       - name: Verify mandatory JVM coverage ran
         run: python3 -c 'from pathlib import Path; from tools.release_checks import check_junit; print(check_junit(Path("app/build/test-results/testDebugUnitTest")))'
 

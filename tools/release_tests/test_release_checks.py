@@ -4,7 +4,7 @@ import unittest
 import xml.etree.ElementTree as ET
 import zipfile
 
-from tools.release_checks import (ANDROID_CLASSES, PREFIX, apk_native_abis, app_has_focus, check_device_abi,
+from tools.release_checks import (ANDROID_CLASSES, PREFIX, apk_native_abis, checked_study_abis, app_has_focus, check_device_abi,
                                   check_instrumentation,
                                   check_junit, check_launch, check_smoke, launcher_component)
 
@@ -141,6 +141,19 @@ class ReleaseApkSmokeReportTest(unittest.TestCase):
     LAUNCH_OK = "Starting: Intent { cmp=moe.antimony.hoshi.debug/moe.antimony.hoshi.MainActivity }\n" \
                 "Status: ok\nLaunchState: COLD\nActivity: moe.antimony.hoshi.debug/moe.antimony.hoshi.MainActivity\n" \
                 "TotalTime: 812\nWaitTime: 815\nComplete\n"
+
+    def test_study_runtime_must_be_packaged_for_each_reader_abi(self):
+        with tempfile.TemporaryDirectory() as directory:
+            apk = Path(directory) / "reader.apk"
+            with zipfile.ZipFile(apk, "w") as archive:
+                for abi in ("arm64-v8a", "x86_64"):
+                    archive.writestr(f"lib/{abi}/libhoshiepub.so", b"bridge")
+                archive.writestr("lib/arm64-v8a/libc++_shared.so", b"runtime")
+            with self.assertRaisesRegex(ValueError, "x86_64"):
+                checked_study_abis(apk)
+            with zipfile.ZipFile(apk, "a") as archive:
+                archive.writestr("lib/x86_64/libc++_shared.so", b"runtime")
+            checked_study_abis(apk)
 
     def test_native_abis_come_only_from_top_level_lib_directories(self):
         with tempfile.TemporaryDirectory() as directory:

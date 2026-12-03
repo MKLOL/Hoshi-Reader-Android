@@ -518,7 +518,7 @@ class ReleaseApkSmokeTest(unittest.TestCase):
         with patch.object(verify_release, "REPORTS", self.reports), \
                 patch.object(verify_release, "disposable_emulator", side_effect=self.emulator), \
                 patch.object(verify_release, "apk_identity", return_value=(self.PACKAGE, 1201, "0.12.1", "cert")), \
-                patch.object(verify_release, "apk_native_abis", return_value={"arm64-v8a"}), \
+                patch.object(verify_release, "checked_study_abis", return_value={"arm64-v8a"}), \
                 patch.object(verify_release, "digest", return_value="sha"), \
                 patch.object(verify_release.time, "sleep"), \
                 patch.object(verify_release.subprocess, "run", side_effect=self.adb_probe), \

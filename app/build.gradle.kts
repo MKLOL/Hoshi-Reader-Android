@@ -312,11 +312,14 @@ val buildRustAndroidDebug by tasks.registering(Exec::class) {
     outputs.files(
         rustDebugJniLibsDir.resolve("arm64-v8a/libhoshiepub.so"),
         rustDebugJniLibsDir.resolve("x86_64/libhoshiepub.so"),
+        rustDebugJniLibsDir.resolve("arm64-v8a/libc++_shared.so"),
+        rustDebugJniLibsDir.resolve("x86_64/libc++_shared.so"),
     )
 
     commandLine(
         cargo,
         "ndk",
+        "--link-libcxx-shared",
         "-t",
         "arm64-v8a",
         "-t",
@@ -344,11 +347,15 @@ val buildRustAndroidRelease by tasks.registering(Exec::class) {
     inputs.dir(sharedRustDir.resolve("apple/Resources"))
     inputs.file(sharedRustDir.resolve("build.rs"))
     inputs.property("androidNdkHome", androidNdkHome)
-    outputs.file(rustReleaseJniLibsDir.resolve("arm64-v8a/libhoshiepub.so"))
+    outputs.files(
+        rustReleaseJniLibsDir.resolve("arm64-v8a/libhoshiepub.so"),
+        rustReleaseJniLibsDir.resolve("arm64-v8a/libc++_shared.so"),
+    )
 
     commandLine(
         cargo,
         "ndk",
+        "--link-libcxx-shared",
         "-t",
         "arm64-v8a",
         "-o",

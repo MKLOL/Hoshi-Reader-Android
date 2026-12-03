@@ -34,7 +34,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from release import KEYSTORE_ENV, resolve_ndk, sdk_dir
 from tools.release_artifacts import apk_identity, digest
-from tools.release_checks import (ANDROID_CLASSES, apk_native_abis, app_has_focus, check_device_abi,
+from tools.release_checks import (ANDROID_CLASSES, checked_study_abis, app_has_focus, check_device_abi,
                                   check_instrumentation, check_junit, check_launch, check_smoke,
                                   launcher_component)
 
@@ -182,7 +182,7 @@ def smoke_release_apk(apk: Path, env: dict[str, str]) -> dict[str, object]:
     receipt = REPORTS / "release-smoke.json"
     receipt.unlink(missing_ok=True)
     package, version_code, version_name, _ = apk_identity(apk)
-    apk_abis = apk_native_abis(apk)
+    apk_abis = checked_study_abis(apk)
     sha256 = digest(apk)
     with disposable_emulator(env, label="release-smoke") as (adb, serial):
         check_device_abi(apk_abis, adb_output(adb, serial, "shell", "getprop", "ro.product.cpu.abilist"))
