@@ -84,9 +84,12 @@ jobs:
         run: |
           set -euo pipefail
           git submodule update --init --recursive third_party/hoshidicts-kotlin-bridge
-          echo "revision=$(git rev-parse HEAD:shared/sui-study-core)" >> "$GITHUB_OUTPUT"
+          # Tags predating the extraction build their embedded study core.
+          revision=$(git ls-tree --format='%(objectname)' HEAD -- shared/sui-study-core)
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
 
       - name: Check out private Sui Study Core
+        if: steps.study.outputs.revision != ''
         uses: actions/checkout@v4
         with:
           repository: MKLOL/Sui-Study-Core
