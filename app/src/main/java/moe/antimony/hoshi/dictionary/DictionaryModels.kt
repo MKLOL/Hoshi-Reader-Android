@@ -51,47 +51,25 @@ data class ImportedDictionary(
     val index: DictionaryIndex,
 )
 
+@Serializable
 data class RecommendedDictionary(
     val id: String,
     val name: String,
     val type: DictionaryType,
     val indexUrl: String,
     val description: String = "",
+    val starter: Boolean = false,
+    val repository: String = "",
+    val asset: String = "",
 )
 
-val RecommendedDictionaries = listOf(
-    RecommendedDictionary(
-        id = "jmdict",
-        name = "JMdict",
-        type = DictionaryType.Term,
-        indexUrl = "https://github.com/yomidevs/jmdict-yomitan/releases/latest/download/JMdict_english_without_proper_names.json",
-        description = "Term",
-    ),
-    RecommendedDictionary(
-        id = "jmnedict",
-        name = "JMnedict",
-        type = DictionaryType.Term,
-        indexUrl = "https://github.com/yomidevs/jmdict-yomitan/releases/latest/download/JMnedict.json",
-        description = "Names",
-    ),
-    RecommendedDictionary(
-        id = "jiten",
-        name = "Jiten",
-        type = DictionaryType.Frequency,
-        indexUrl = "https://api.jiten.moe/api/frequency-list/index",
-        description = "Frequency",
-    ),
-    RecommendedDictionary(
-        id = "jitendex",
-        name = "Jitendex",
-        type = DictionaryType.Term,
-        indexUrl = "https://jitendex.org/static/yomitan.json",
-        description = "Term",
-    ),
-)
+private val catalogJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+val RecommendedDictionaries: List<RecommendedDictionary> by lazy {
+    val catalog = moe.antimony.hoshi.core.shared.HoshiCore.call("dictionary.catalog", kotlinx.serialization.json.JsonObject(emptyMap()))
+    catalogJson.decodeFromString(catalog.toString())
+}
 
-/** The one-tap starter set offered by iOS: term definitions plus word frequency. */
-val DefaultDictionaries = RecommendedDictionaries.filter { it.id == "jmdict" || it.id == "jiten" }
+val DefaultDictionaries: List<RecommendedDictionary> get() = RecommendedDictionaries.filter { it.starter }
 
 @Serializable
 data class DictionaryConfig(

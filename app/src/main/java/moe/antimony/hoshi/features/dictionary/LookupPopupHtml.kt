@@ -27,20 +27,26 @@ internal data class LookupPopupAssets(
                 cached ?: read(context.applicationContext).also { cached = it }
             }
 
-        private fun read(context: Context): LookupPopupAssets = LookupPopupAssets(
-            popupJs = context.assets.open("hoshi-popup/popup.js")
-                .bufferedReader()
-                .use { it.readText() },
-            popupCss = context.assets.open("hoshi-popup/popup.css")
-                .bufferedReader()
-                .use { it.readText() },
-            selectionJs = context.assets.open("hoshi-popup/selection.js")
-                .bufferedReader()
-                .use { it.readText() },
-            readerPopupHostJs = context.assets.open("hoshi-popup/reader-popup-host.js")
-                .bufferedReader()
-                .use { it.readText() },
-        )
+        private fun read(context: Context): LookupPopupAssets {
+            val shared = moe.antimony.hoshi.core.shared.HoshiCore.call("dictionary.popup", buildJsonObject {
+                put("platform", "android")
+            }) as JsonObject
+            fun part(key: String) = (shared.getValue(key) as JsonPrimitive).content + "\n"
+            return LookupPopupAssets(
+                popupJs = part("script") + context.assets.open("hoshi-popup/popup.js")
+                    .bufferedReader()
+                    .use { it.readText() },
+                popupCss = part("style") + context.assets.open("hoshi-popup/popup.css")
+                    .bufferedReader()
+                    .use { it.readText() },
+                selectionJs = context.assets.open("hoshi-popup/selection.js")
+                    .bufferedReader()
+                    .use { it.readText() },
+                readerPopupHostJs = context.assets.open("hoshi-popup/reader-popup-host.js")
+                    .bufferedReader()
+                    .use { it.readText() },
+            )
+        }
     }
 }
 

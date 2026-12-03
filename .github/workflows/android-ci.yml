@@ -13,6 +13,8 @@ permissions:
 
 jobs:
   test-and-lint:
+    # The private dependency is available to trusted repository workflows.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Test and lint
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -27,12 +29,22 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Initialize required submodules
+      - name: Initialize dictionary engine and read the pinned study core commit
+        id: study
         shell: bash
         run: |
           set -euo pipefail
           git submodule update --init --recursive third_party/hoshidicts-kotlin-bridge
-          git submodule status --recursive
+          echo "revision=$(git rev-parse HEAD:shared/sui-study-core)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out private Sui Study Core
+        uses: actions/checkout@v4
+        with:
+          repository: MKLOL/Sui-Study-Core
+          ref: ${{ steps.study.outputs.revision }}
+          path: shared/sui-study-core
+          ssh-key: ${{ secrets.SUI_CORE_DEPLOY_KEY }}
+          persist-credentials: false
 
       - name: Set up JDK
         uses: actions/setup-java@v4

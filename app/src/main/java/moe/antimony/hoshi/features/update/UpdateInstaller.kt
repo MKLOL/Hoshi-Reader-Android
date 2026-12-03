@@ -5,14 +5,10 @@ import kotlinx.coroutines.Dispatchers
 import android.content.pm.PackageManager
 import android.content.pm.PackageInfo
 import android.content.ActivityNotFoundException
-import android.content.ClipData
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
-import androidx.core.content.FileProvider
 import moe.antimony.hoshi.R
+import moe.sui.study.ApkVersion
+import moe.sui.study.ApkUpdates
 import java.io.File
 
 @Suppress("DEPRECATION")
@@ -39,10 +35,9 @@ internal fun <T> isVerifiedUpgrade(
     apkPackage: String, apkCode: Long, apkVersion: String?, releaseVersion: String,
     apkSigners: Set<T>, history: Set<T>,
 ): Boolean =
-    currentPackage == apkPackage && apkCode > currentCode && apkVersion == releaseVersion &&
-        currentSigners.isNotEmpty() && apkSigners.isNotEmpty() &&
-        (apkSigners == currentSigners ||
-            (apkSigners.size == 1 && currentSigners.size == 1 && currentSigners.single() in history))
+    ApkVersion.isUpgrade(currentPackage, currentCode, currentSigners, apkPackage, apkCode,
+        apkVersion, releaseVersion, apkSigners, history)
+
 
 internal suspend fun openDownloadedUpdate(context: Context, file: File, record: UpdateDownloadRecord): String? {
     val valid = withContext(Dispatchers.IO) {
@@ -51,9 +46,8 @@ internal suspend fun openDownloadedUpdate(context: Context, file: File, record: 
     }
     if (!valid) return context.getString(R.string.update_invalid_apk)
     val appName = context.getString(R.string.app_name)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
-        val settingsIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
-            .setData(Uri.parse("package:${context.packageName}"))
+    if (ApkUpdates.needsPermission(context)) {
+        val settingsIntent = ApkUpdates.permissionIntent(context)
         return runCatching {
             context.startActivity(settingsIntent)
             context.getString(R.string.update_allow_installs, appName)
@@ -62,15 +56,7 @@ internal suspend fun openDownloadedUpdate(context: Context, file: File, record: 
         }
     }
 
-    val uri = FileProvider.getUriForFile(
-        context,
-        "${context.packageName}.fileprovider",
-        file,
-    )
-    val intent = Intent(Intent.ACTION_VIEW)
-        .setDataAndType(uri, AndroidUpdateDownloadManager.ApkMimeType)
-        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    intent.clipData = ClipData.newUri(context.contentResolver, "$appName update", uri)
+    val intent = ApkUpdates.installerIntent(context, "${context.packageName}.fileprovider", file, "$appName update")
     return try {
         context.startActivity(intent)
         null

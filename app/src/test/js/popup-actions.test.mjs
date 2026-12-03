@@ -3,7 +3,10 @@ import fs from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
-const script = fs.readFileSync(new URL('../../main/assets/hoshi-popup/popup.js', import.meta.url), 'utf8');
+const script = [
+    ...['popup-common', 'popup-kana', 'popup-readers'].map(name => '../../../../shared/sui-study-core/apple/Resources/' + name + '.js'),
+    '../../main/assets/hoshi-popup/popup.js',
+].map(path => fs.readFileSync(new URL(path, import.meta.url), 'utf8')).join('\n');
 
 function popup(needsAudio = true) {
     const played = [];

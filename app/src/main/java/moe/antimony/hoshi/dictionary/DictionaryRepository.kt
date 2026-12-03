@@ -149,7 +149,7 @@ internal class DictionaryRepository(
             onProgress(DictionaryUpdateProgress(DictionaryUpdateStage.Fetching, dictionary.name))
             val remoteIndex = remoteDataSource.fetchIndex(dictionary.indexUrl)
             onProgress(DictionaryUpdateProgress(DictionaryUpdateStage.Downloading, remoteIndex.title))
-            remoteDataSource.downloadArchive(remoteIndex.downloadUrl).use { input ->
+            remoteDataSource.downloadRecommended(dictionary, remoteIndex.downloadUrl).use { input ->
                 onProgress(DictionaryUpdateProgress(DictionaryUpdateStage.Importing, remoteIndex.title))
                 synchronized(lookupQueryLock) {
                     val imported = importDataSource.importDictionaryWithResult(

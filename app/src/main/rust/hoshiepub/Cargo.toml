@@ -9,7 +9,7 @@ name = "hoshiepub"
 
 [dependencies]
 libc = "0.2"
-hoshi-core = { path = "../../../../../shared/hoshi-core" }
+hoshi-core = { package = "sui-study-core", path = "../../../../../shared/sui-study-core" }
 rbook = { version = "0.7", default-features = false, features = ["threadsafe"] }
 uniffi = { version = "0.31", default-features = false }
 thiserror = "2"

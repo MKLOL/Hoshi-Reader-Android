@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
@@ -28,6 +29,9 @@ import moe.antimony.hoshi.epub.statisticsContentType
 import moe.antimony.hoshi.mokuro.MangaTextStatistic
 import moe.antimony.hoshi.mokuro.deduplicateMangaTextStatistics
 import moe.antimony.hoshi.storage.writeSidecarAtomically
+import moe.antimony.hoshi.features.statistics.legacyStatisticsZone
+import moe.antimony.hoshi.features.statistics.streakDate
+import java.time.Instant
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
@@ -106,6 +110,7 @@ data class HttpSyncStatisticsPreferences(
     val updatedAt: Long,
     /** The IANA zone reading days are counted in; absent from builds before it was chosen. */
     val timeZone: String? = null,
+    val goalHistory: String = "",
 )
 
 /** The statistics settings as the app stores them, with when they were last chosen. */
@@ -116,7 +121,26 @@ data class StatisticsPreferences(
     val updatedAt: Long,
     /** The IANA zone every device counts reading days in; null until one is chosen (Eastern Time). */
     val timeZone: String? = null,
+    val goalHistory: String = "",
 )
+
+internal fun StatisticsPreferences.mergingGoalHistories(histories: List<String>): StatisticsPreferences {
+    val sources = histories.filter(String::isNotEmpty).distinct()
+    if (sources.isEmpty()) return this
+    val result = HoshiCore.call("streak.merge-goals", buildJsonObject {
+        put("histories", JsonArray(sources.map(::JsonPrimitive)))
+        if (goalHistory.isEmpty() && updatedAt > 1) {
+            val clock = Instant.ofEpochMilli(updatedAt).atZone(legacyStatisticsZone(timeZone))
+            put("day", streakDate(clock, dayResetHour).toString())
+            put("minutes", streakMinimumMinutes)
+            put("stamp", updatedAt)
+        }
+    }).jsonObject
+    return copy(
+        goalHistory = result.getValue("history").jsonPrimitive.content,
+        streakMinimumMinutes = result.getValue("minutes").jsonPrimitive.intOrNull?.takeIf { it > 0 } ?: streakMinimumMinutes,
+    )
+}
 
 /** Where [HttpSyncStatisticsLane] reads and applies the synced statistics settings. */
 interface StatisticsPreferencesStore {
@@ -864,20 +888,12 @@ class HttpSyncStatisticsLane(
         var local = effectiveLocalPreferences(stored, store)
         if (local != stored) store.save(local)
         val choice = selectPreferences(index, local, deviceId)
-        var zone = choice.zone
-        if (choice.outranksLocal) {
-            val candidate = store.normalize(checkNotNull(choice.newest).toPreferences(local))
-            if (candidate != local) {
-                store.save(candidate)
-                local = candidate
-                zone = selectPreferences(index, local, deviceId).zone
-            }
-        }
-        // Builds before the zone was synced republish a choice without it; the zone comes from
-        // the newest choice that names one, so they never undo it.
-        if (zone != null && zone != local.timeZone) {
-            local = store.normalize(local.copy(timeZone = zone))
-            store.save(local)
+        val winner = if (choice.outranksLocal) checkNotNull(choice.newest).toPreferences(local) else local
+        val resolved = winner.mergingGoalHistories(index.preferences.values.map { it.goalHistory } + local.goalHistory)
+        val candidate = store.normalize(resolved.copy(timeZone = choice.zone ?: resolved.timeZone))
+        if (candidate != local) {
+            store.save(candidate)
+            local = store.load()
         }
         val ownKey = statisticsPreferencesKey(deviceId)
         val onServer = listing.firstOrNull { it.key == ownKey }
@@ -951,9 +967,10 @@ class HttpSyncStatisticsLane(
 
     /** A choice from a build that did not sync the zone keeps [local]'s zone. */
     private fun HttpSyncStatisticsPreferences.toPreferences(local: StatisticsPreferences) =
-        StatisticsPreferences(streakMinimumMinutes, dayResetHour, updatedAt, timeZone ?: local.timeZone)
+        StatisticsPreferences(streakMinimumMinutes, dayResetHour, updatedAt, timeZone ?: local.timeZone, goalHistory)
 
     private fun StatisticsPreferences.toBlob() = HttpSyncStatisticsPreferences(
+        goalHistory = goalHistory,
         streakMinimumMinutes = streakMinimumMinutes,
         dayResetHour = dayResetHour,
         updatedAt = updatedAt,

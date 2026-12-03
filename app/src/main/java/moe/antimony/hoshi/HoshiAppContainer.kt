@@ -71,6 +71,7 @@ import moe.antimony.hoshi.features.sync.syncSettingsRepository
 import moe.antimony.hoshi.features.sync.http.HttpSyncStatisticsPushScheduler
 import moe.antimony.hoshi.features.sync.http.HttpSyncStatisticsFlushWorker
 import moe.antimony.hoshi.features.sync.http.StatisticsPreferences
+import moe.antimony.hoshi.features.sync.http.mergingGoalHistories
 import moe.antimony.hoshi.features.sync.http.StatisticsPreferencesStore
 import moe.antimony.hoshi.features.sync.http.HttpSyncAutoPush
 import moe.antimony.hoshi.features.sync.http.HttpSyncBatchState
@@ -195,18 +196,22 @@ internal class HoshiAppContainer(context: Context) {
         override suspend fun load(): StatisticsPreferences = readerSettingsRepository.settings.first().toStatisticsPreferences()
 
         override suspend fun save(preferences: StatisticsPreferences) {
-            readerSettingsRepository.update {
-                it.copy(
-                    statisticsStreakMinimumMinutes = preferences.streakMinimumMinutes,
-                    statisticsDayResetHour = preferences.dayResetHour,
-                    statisticsSettingsUpdatedAt = preferences.updatedAt,
-                    statisticsTimeZone = preferences.timeZone,
+            readerSettingsRepository.update { settings ->
+                val current = settings.toStatisticsPreferences()
+                val latest = if (current.updatedAt > preferences.updatedAt) current else preferences
+                val resolved = latest.mergingGoalHistories(listOf(current.goalHistory, preferences.goalHistory))
+                settings.copy(
+                    statisticsStreakMinimumMinutes = resolved.streakMinimumMinutes,
+                    statisticsDayResetHour = resolved.dayResetHour,
+                    statisticsSettingsUpdatedAt = resolved.updatedAt,
+                    statisticsTimeZone = resolved.timeZone,
+                    statisticsGoalHistory = resolved.goalHistory,
                 )
             }
         }
 
         private fun ReaderSettings.toStatisticsPreferences() = StatisticsPreferences(
-            statisticsStreakMinimumMinutes, statisticsDayResetHour, statisticsSettingsUpdatedAt, statisticsTimeZone,
+            statisticsStreakMinimumMinutes, statisticsDayResetHour, statisticsSettingsUpdatedAt, statisticsTimeZone, statisticsGoalHistory,
         )
     }
     /** Manga on the sync server that are listed on the shelf but downloaded only when tapped. */

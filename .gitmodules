@@ -6,3 +6,6 @@
 	path = third_party/hoshidicts-kotlin-bridge
 	url = https://github.com/Manhhao/hoshidicts-kotlin-bridge.git
 	branch = main
+[submodule "shared/sui-study-core"]
+	path = shared/sui-study-core
+	url = ../Sui-Study-Core.git

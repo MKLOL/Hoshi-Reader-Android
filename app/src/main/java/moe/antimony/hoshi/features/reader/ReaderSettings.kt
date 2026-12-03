@@ -122,6 +122,8 @@ data class ReaderSettings(
     val mangaSmallTextThreshold: Int = 30,
     /** Generate readings for recognized manga text when revealing a bubble. */
     val mangaShowFurigana: Boolean = true,
+    /** Dated goals, including the saved minimum before the first edit. */
+    val statisticsGoalHistory: String = "",
 ) {
     val bottomOverlapPx: Int
         get() = if (verticalWriting) fontSize else 0
@@ -555,6 +557,7 @@ class ReaderSettingsRepository(
             statisticsSyncMode = StatisticsSyncMode.fromRawValue(this[KEY_STATISTICS_SYNC_MODE]),
             statisticsStreakMinimumMinutes = (this[KEY_STATISTICS_STREAK_MINIMUM_MINUTES] ?: DEFAULTS.statisticsStreakMinimumMinutes)
                 .coerceIn(STATISTICS_STREAK_MINIMUM_MINUTES_RANGE),
+            statisticsGoalHistory = this[KEY_STATISTICS_GOAL_HISTORY].orEmpty(),
             statisticsDayResetHour = (this[KEY_STATISTICS_DAY_RESET_HOUR] ?: DEFAULTS.statisticsDayResetHour)
                 .coerceIn(STATISTICS_DAY_RESET_HOUR_RANGE),
             statisticsSettingsUpdatedAt = (this[KEY_STATISTICS_SETTINGS_UPDATED_AT] ?: 0L).coerceAtLeast(0L),
@@ -621,6 +624,7 @@ class ReaderSettingsRepository(
         this[KEY_CONTINUOUS_MODE] = settings.continuousMode
         this[KEY_STATISTICS_SYNC_ENABLED] = settings.statisticsSyncEnabled
         this[KEY_STATISTICS_SYNC_MODE] = settings.statisticsSyncMode.rawValue
+        this[KEY_STATISTICS_GOAL_HISTORY] = settings.statisticsGoalHistory
         this[KEY_STATISTICS_STREAK_MINIMUM_MINUTES] = settings.statisticsStreakMinimumMinutes
         this[KEY_STATISTICS_DAY_RESET_HOUR] = settings.statisticsDayResetHour.coerceIn(STATISTICS_DAY_RESET_HOUR_RANGE)
         this[KEY_STATISTICS_SETTINGS_UPDATED_AT] = settings.statisticsSettingsUpdatedAt.coerceAtLeast(0L)
@@ -695,6 +699,7 @@ class ReaderSettingsRepository(
         private val KEY_CONTINUOUS_MODE = booleanPreferencesKey("continuousMode")
         private val KEY_STATISTICS_SYNC_ENABLED = booleanPreferencesKey("statisticsEnableSync")
         private val KEY_STATISTICS_SYNC_MODE = stringPreferencesKey("statisticsSyncMode")
+        private val KEY_STATISTICS_GOAL_HISTORY = stringPreferencesKey("statisticsGoalHistory")
         private val KEY_STATISTICS_STREAK_MINIMUM_MINUTES = intPreferencesKey("statisticsStreakMinimumMinutes")
         private val KEY_STATISTICS_DAY_RESET_HOUR = intPreferencesKey("statisticsDayResetHour")
         private val KEY_STATISTICS_SETTINGS_UPDATED_AT = longPreferencesKey("statisticsSettingsUpdatedAt")

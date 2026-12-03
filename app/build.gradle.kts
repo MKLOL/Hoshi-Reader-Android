@@ -5,7 +5,7 @@ plugins {
 }
 
 val rustProjectDir = file("src/main/rust/hoshiepub")
-val sharedRustDir = rootProject.file("shared/hoshi-core")
+val sharedRustDir = rootProject.file("shared/sui-study-core")
 val uniffiOutDir = layout.buildDirectory.dir("generated/source/uniffi/main/kotlin").get().asFile
 val rustDebugJniLibsDir = layout.buildDirectory.dir("jniLibs/debug").get().asFile
 val rustReleaseJniLibsDir = layout.buildDirectory.dir("jniLibs/release").get().asFile
@@ -186,6 +186,7 @@ android {
             version = "3.22.1"
         }
     }
+    sourceSets["main"].java.directories.add(sharedRustDir.resolve("android/java").absolutePath)
     sourceSets["main"].java.directories.add(uniffiOutDir.absolutePath)
     sourceSets["debug"].jniLibs.directories.add(rustDebugJniLibsDir.absolutePath)
     sourceSets["release"].jniLibs.directories.add(rustReleaseJniLibsDir.absolutePath)
@@ -251,6 +252,9 @@ val buildRustHost by tasks.registering(Exec::class) {
     inputs.dir(rustProjectDir.resolve("src"))
     inputs.file(sharedRustDir.resolve("Cargo.toml"))
     inputs.dir(sharedRustDir.resolve("src"))
+    inputs.dir(sharedRustDir.resolve("native"))
+    inputs.dir(sharedRustDir.resolve("apple/Resources"))
+    inputs.file(sharedRustDir.resolve("build.rs"))
     outputs.file(rustProjectDir.resolve("target/debug/libhoshiepub.$hostLibExtension"))
 
     commandLine(cargo, "build", "--locked", "--lib")
@@ -301,6 +305,9 @@ val buildRustAndroidDebug by tasks.registering(Exec::class) {
     inputs.dir(rustProjectDir.resolve("src"))
     inputs.file(sharedRustDir.resolve("Cargo.toml"))
     inputs.dir(sharedRustDir.resolve("src"))
+    inputs.dir(sharedRustDir.resolve("native"))
+    inputs.dir(sharedRustDir.resolve("apple/Resources"))
+    inputs.file(sharedRustDir.resolve("build.rs"))
     inputs.property("androidNdkHome", androidNdkHome)
     outputs.files(
         rustDebugJniLibsDir.resolve("arm64-v8a/libhoshiepub.so"),
@@ -333,6 +340,9 @@ val buildRustAndroidRelease by tasks.registering(Exec::class) {
     inputs.dir(rustProjectDir.resolve("src"))
     inputs.file(sharedRustDir.resolve("Cargo.toml"))
     inputs.dir(sharedRustDir.resolve("src"))
+    inputs.dir(sharedRustDir.resolve("native"))
+    inputs.dir(sharedRustDir.resolve("apple/Resources"))
+    inputs.file(sharedRustDir.resolve("build.rs"))
     inputs.property("androidNdkHome", androidNdkHome)
     outputs.file(rustReleaseJniLibsDir.resolve("arm64-v8a/libhoshiepub.so"))
 

@@ -142,6 +142,7 @@ fun StatisticsScreen(
         usage = usage,
         today = today,
         minimumMinutes = readerSettings.statisticsStreakMinimumMinutes,
+        goalHistory = readerSettings.statisticsGoalHistory,
         resetHour = resetHour,
         // A choice is stamped so sync can apply the newest one on every device.
         // Only a real change is stamped: re-picking the current value must not outrank a newer
@@ -150,7 +151,7 @@ fun StatisticsScreen(
             scope.launch {
                 appContainer.readerSettingsRepository.update {
                     if (it.statisticsDayResetHour == hour) it
-                    else it.copy(statisticsDayResetHour = hour, statisticsSettingsUpdatedAt = System.currentTimeMillis())
+                    else it.copy(statisticsDayResetHour = hour, statisticsSettingsUpdatedAt = maxOf(System.currentTimeMillis(), it.statisticsSettingsUpdatedAt.nextStamp()))
                 }
                 appContainer.httpSyncBookmarkScheduler.refreshStatistics()
             }
@@ -159,7 +160,13 @@ fun StatisticsScreen(
             scope.launch {
                 appContainer.readerSettingsRepository.update {
                     if (it.statisticsStreakMinimumMinutes == minutes) it
-                    else it.copy(statisticsStreakMinimumMinutes = minutes, statisticsSettingsUpdatedAt = System.currentTimeMillis())
+                    else {
+                        val clock = ZonedDateTime.now()
+                        val stamp = maxOf(clock.toInstant().toEpochMilli(), it.statisticsSettingsUpdatedAt.nextStamp())
+                        val day = streakDate(statisticsClock(clock, it.statisticsDayResetHour, legacyStatisticsZone(it.statisticsTimeZone)), it.statisticsDayResetHour)
+                        it.copy(statisticsStreakMinimumMinutes = minutes, statisticsSettingsUpdatedAt = stamp,
+                            statisticsGoalHistory = editGoal(it.statisticsGoalHistory, day, it.statisticsStreakMinimumMinutes, minutes, stamp))
+                    }
                 }
                 appContainer.httpSyncBookmarkScheduler.refreshStatistics()
             }
@@ -205,6 +212,7 @@ fun StatisticsScreenContent(
     /** Today's timeline and the lookup trend, from the usage log. */
     usage: UsageStatistics? = null,
     streakToday: LocalDate = today,
+    goalHistory: String = "",
     resetHour: Int = 3,
     onResetHourChange: (Int) -> Unit = {},
     /** How current other devices' reading is; null when HTTP sync is not set up. */
@@ -214,7 +222,7 @@ fun StatisticsScreenContent(
     zone: ZoneId = ZoneId.systemDefault(),
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    val streak by androidx.compose.runtime.produceState<ReadingStreak?>(null, overview, minimumMinutes, streakToday) {
+    val streak by androidx.compose.runtime.produceState<ReadingStreak?>(null, overview, minimumMinutes, streakToday, goalHistory) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             val statistics = overview ?: return@withContext null
             val older = statistics.olderStreakDays
@@ -224,8 +232,8 @@ fun StatisticsScreenContent(
             when {
                 statistics.streakWindowDay != null && statistics.streakWindowDay != streakToday -> null
                 older != null && recent != null && revision != null ->
-                    ReadingStreakCache.shared.compute(older, recent, revision, goal, streakToday)
-                else -> computeReadingStreak(statistics.streakDaily, goal, streakToday)
+                    ReadingStreakCache.shared.compute(older, recent, revision, goal, streakToday, goalHistory)
+                else -> computeReadingStreak(statistics.streakDaily, goal, streakToday, goalHistory)
             }
         }
     }
@@ -420,7 +428,7 @@ private fun StreakCard(
                 }
             }
             Spacer(Modifier.height(14.dp))
-            val goalSeconds = minimumMinutes * 60.0
+            val goalSeconds = streak?.minimumSeconds ?: (minimumMinutes * 60.0)
             val todaySeconds = streak?.todaySeconds ?: 0.0
             val fraction = if (goalSeconds > 0.0) (todaySeconds / goalSeconds).toFloat().coerceIn(0f, 1f) else 0f
             val track = if (eInk) colorScheme.onBackground.copy(alpha = 0.08f) else colorScheme.surfaceVariant

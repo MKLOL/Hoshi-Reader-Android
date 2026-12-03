@@ -19,6 +19,7 @@ internal fun applyReaderSettingsEdit(
         statisticsSyncEnabled = if (previous.statisticsSyncEnabled != edited.statisticsSyncEnabled) edited.statisticsSyncEnabled else result.statisticsSyncEnabled,
         statisticsSyncMode = if (previous.statisticsSyncMode != edited.statisticsSyncMode) edited.statisticsSyncMode else result.statisticsSyncMode,
         statisticsStreakMinimumMinutes = if (previous.statisticsStreakMinimumMinutes != edited.statisticsStreakMinimumMinutes) edited.statisticsStreakMinimumMinutes else result.statisticsStreakMinimumMinutes,
+        statisticsGoalHistory = if (previous.statisticsGoalHistory != edited.statisticsGoalHistory) edited.statisticsGoalHistory else result.statisticsGoalHistory,
         statisticsDayResetHour = if (previous.statisticsDayResetHour != edited.statisticsDayResetHour) edited.statisticsDayResetHour else result.statisticsDayResetHour,
         statisticsSettingsUpdatedAt = if (previous.statisticsSettingsUpdatedAt != edited.statisticsSettingsUpdatedAt) edited.statisticsSettingsUpdatedAt else result.statisticsSettingsUpdatedAt,
         statisticsTimeZone = if (previous.statisticsTimeZone != edited.statisticsTimeZone) edited.statisticsTimeZone else result.statisticsTimeZone,

@@ -14,7 +14,7 @@ import java.io.File
 
 class StatisticsMergeParityTest {
     @Test fun matchesTheLastShippedAndroidReadingAndMangaMerges() {
-        val relative = "shared/hoshi-core/tests/fixtures/statistics_merge_android.json"
+        val relative = "shared/sui-study-core/tests/fixtures/statistics_merge_android.json"
         val file = generateSequence(File(".").canonicalFile) { it.parentFile }
             .map { it.resolve(relative) }
             .first { it.isFile }

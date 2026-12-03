@@ -7,6 +7,9 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+- Changing the daily streak goal applies from the current reading day onward. Earlier days keep the goal they had when you read.
+
 ## [v1.1.6] - 2026-12-02
 
 ### Fixed

@@ -21,6 +21,24 @@ class StreakHistoryTest {
 
     private fun seconds(history: List<DailyReading>, date: String) = history.find { it.dateKey == date }?.seconds ?: 0.0
 
+    @Test fun editingGoalPreservesCachedHistoryAndPastMisses() {
+        val today = LocalDate.parse("2026-12-04")
+        val older = listOf(DailyReading("2026-12-01", 600.0, 0), DailyReading("2026-11-30", 599.0, 0))
+        val recent = listOf(DailyReading("2026-12-04", 300.0, 0), DailyReading("2026-12-03", 899.0, 0),
+            DailyReading("2026-12-02", 600.0, 0))
+        val cache = ReadingStreakCache()
+        val revision = Any()
+        assertEquals(3, cache.compute(older, recent, revision, 600.0, today).currentDays)
+        val raised = editGoal("", today.minusDays(1), 10, 15, 1)
+        val lowered = editGoal(raised, today, 15, 5, 2)
+        val actual = cache.compute(older, recent, revision, 300.0, today, lowered)
+        assertEquals(computeReadingStreak(older + recent, 300.0, today, lowered), actual)
+        assertEquals(1, actual.currentDays)
+        assertEquals(2, actual.longestDays)
+        assertEquals(3, actual.qualifyingDays)
+        assertEquals(300.0, actual.minimumSeconds, 0.0)
+    }
+
     @Test fun threeAmBoundaryUsesLocalDateIncludingDst() {
         for (zone in listOf("+09:00", "-04:00", "+00:00")) {
             assertEquals(LocalDate.parse("2026-09-28"), streakDate(ZonedDateTime.parse("2026-09-29T02:59:59$zone"), 3))

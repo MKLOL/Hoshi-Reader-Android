@@ -32,13 +32,26 @@ data class ReadingStreak(
     val todayQualifies: Boolean get() = todaySeconds >= minimumSeconds
 }
 
+internal fun Long.nextStamp() = if (this == Long.MAX_VALUE) this else this + 1
+
+internal fun editGoal(history: String, day: LocalDate, old: Int, new: Int, stamp: Long): String =
+    HoshiCore.call("streak.edit-goal", buildJsonObject {
+        put("history", history)
+        put("day", day.toString())
+        put("old", old)
+        put("new", new)
+        put("stamp", stamp)
+    }).jsonPrimitive.content
+
 private fun streakRun(
     days: Sequence<DailyReading>,
     goal: Double,
     through: LocalDate,
     today: LocalDate? = null,
     state: JsonObject? = null,
+    history: String = "",
 ): JsonObject = HoshiCore.call("streak.run", buildJsonObject {
+    put("history", history)
     if (state != null) put("state", state)
     put("goal", goal.takeIf(Double::isFinite) ?: 0.0)
     put("through", through.toString())
@@ -49,16 +62,16 @@ private fun streakRun(
     }.toList()))
 }).jsonObject
 
-private fun JsonObject.streakProgress(goal: Double): ReadingStreak = ReadingStreak(
+private fun JsonObject.streakProgress(): ReadingStreak = ReadingStreak(
     currentDays = getValue("current").jsonPrimitive.int,
     longestDays = getValue("longest").jsonPrimitive.int,
     qualifyingDays = getValue("count").jsonPrimitive.int,
     todaySeconds = getValue("todaySeconds").jsonPrimitive.double,
-    minimumSeconds = goal,
+    minimumSeconds = getValue("todayGoal").jsonPrimitive.double,
 )
 
-fun computeReadingStreak(daily: List<DailyReading>, minimumSeconds: Double, today: LocalDate): ReadingStreak =
-    streakRun(daily.asSequence(), minimumSeconds, today, today).streakProgress(minimumSeconds)
+fun computeReadingStreak(daily: List<DailyReading>, minimumSeconds: Double, today: LocalDate, history: String = ""): ReadingStreak =
+    streakRun(daily.asSequence(), minimumSeconds, today, today, history = history).streakProgress()
 
 /** Keep the completed run and the all-time record while only the last three days change. */
 internal class ReadingStreakCache {
@@ -67,6 +80,7 @@ internal class ReadingStreakCache {
     }
 
     private var revision: Any? = null
+    private var goalHistory = ""
     private var goalSeconds = 0.0
     private var through: LocalDate? = null
     private var historical: JsonObject? = null
@@ -78,23 +92,25 @@ internal class ReadingStreakCache {
         historyRevision: Any,
         minimumSeconds: Double,
         today: LocalDate,
+        history: String = "",
     ): ReadingStreak {
         val endOfHistory = today.minusDays(3)
         val previousEnd = through
-        if (revision !== historyRevision || goalSeconds != minimumSeconds || previousEnd == null || endOfHistory < previousEnd) {
-            historical = streakRun(older.asSequence(), minimumSeconds, endOfHistory).getValue("state").jsonObject
+        if (revision !== historyRevision || goalHistory != history || goalSeconds != minimumSeconds || previousEnd == null || endOfHistory < previousEnd) {
+            historical = streakRun(older.asSequence(), minimumSeconds, endOfHistory, history = history).getValue("state").jsonObject
         } else if (endOfHistory > previousEnd) {
             // Older days are newest first. At rollover only the newly finished days enter the prefix.
             val previousKey = previousEnd.toString()
             val matured = older.asSequence().takeWhile { it.dateKey > previousKey }
-            historical = streakRun(matured, minimumSeconds, endOfHistory, state = historical).getValue("state").jsonObject
+            historical = streakRun(matured, minimumSeconds, endOfHistory, state = historical, history = history).getValue("state").jsonObject
         }
         revision = historyRevision
+        goalHistory = history
         goalSeconds = minimumSeconds
         through = endOfHistory
         val endKey = endOfHistory.toString()
         val live = recent.asSequence().filter { it.dateKey > endKey }
-        return streakRun(live, minimumSeconds, today, today, historical).streakProgress(minimumSeconds)
+        return streakRun(live, minimumSeconds, today, today, historical, history).streakProgress()
     }
 }
 
