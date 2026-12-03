@@ -8,6 +8,7 @@ Semantic Versioning.
 ## [Unreleased]
 
 ### Fixed
+- Previously opened manga words reappear with their matching highlights immediately, even when the dictionary is busy. A new uncached selection waits until its definition is complete.
 - Following a link inside a dictionary definition keeps the current entry visible until the linked headword and glossary are ready.
 - Changing the daily streak goal applies from the current reading day onward. Earlier days keep the goal they had when you read.
 

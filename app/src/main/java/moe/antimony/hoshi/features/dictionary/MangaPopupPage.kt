@@ -34,6 +34,16 @@ internal class MangaPopupBridge {
     @Volatile private var resources: PopupMessageWebViewClient? = null
 
     @Volatile var lookupAtTap: ((ReaderSelectionData) -> MangaTapLookup?)? = null
+    private var cachedLookupAtTap: ((ReaderSelectionData) -> MangaTapLookup?)? = null
+
+    @Synchronized fun installTapLookups(
+        cached: (ReaderSelectionData) -> MangaTapLookup?,
+        lookup: (ReaderSelectionData) -> MangaTapLookup?,
+    ) {
+        cachedLookupAtTap = cached
+        lookupAtTap = lookup
+    }
+
     private class Tap(val result: CompletableFuture<MangaTapLookup?>) {
         var presented: MangaTapLookup? = null
     }
@@ -71,7 +81,10 @@ internal class MangaPopupBridge {
             currentTap?.result?.cancel(false)
             currentTap = null
             val lookup = lookupAtTap ?: return null
-            Tap(CompletableFuture.supplyAsync({ lookup(selection) }, tapLookupExecutor)).also { currentTap = it }
+            val cached = cachedLookupAtTap?.invoke(selection)
+            val result = if (cached != null) CompletableFuture.completedFuture<MangaTapLookup?>(cached)
+                else CompletableFuture.supplyAsync({ lookup(selection) }, tapLookupExecutor)
+            Tap(result).also { currentTap = it }
         }
         val result = try {
             tap.result.get(8, TimeUnit.MILLISECONDS)
@@ -95,6 +108,7 @@ internal class MangaPopupBridge {
 
     @Synchronized fun clearTapLookup() {
         lookupAtTap = null
+        cachedLookupAtTap = null
         latestSelection = null
         currentTap?.result?.cancel(false)
         currentTap = null

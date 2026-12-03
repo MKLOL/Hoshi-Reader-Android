@@ -176,6 +176,13 @@ class MangaRealPageLookupInstrumentedTest : MangaReaderTestHost() {
         val documentOrigin = evaluate(reader, "$iframe.contentWindow.performance.timeOrigin")
         evaluate(reader, """
             window.switchFrames = [];
+            const highlights = () => [...(CSS.highlights?.get('hoshi-selection') ?? [])].map(r => r.toString()).join('');
+            window.popupPair = () => {
+                const surface = $iframe, doc = surface.contentDocument;
+                const entry = doc.defaultView.lookupEntries?.[0];
+                const visible = surface.style.visibility === 'visible' && !surface.inert;
+                return [visible, entry?.expression, entry?.matched, highlights(), !!doc.querySelector('.glossary-content')?.textContent];
+            };
             document.addEventListener('click', () => {
                 const surface = $iframe;
                 const doc = surface.contentDocument;
@@ -183,7 +190,7 @@ class MangaRealPageLookupInstrumentedTest : MangaReaderTestHost() {
                 headword?.querySelectorAll('rt').forEach(node => node.remove());
                 window.switchFrames.push([surface.style.visibility, headword?.textContent,
                     !!doc.querySelector('.glossary-content')?.textContent,
-                    !!doc.querySelector('[data-kind="audio"]'), !!doc.querySelector('[data-kind="mine"]')]);
+                    !!doc.querySelector('[data-kind="audio"]'), !!doc.querySelector('[data-kind="mine"]'), ...window.popupPair().slice(2,4)]);
             });
         """.trimIndent())
         tapRange("兄")
@@ -191,30 +198,79 @@ class MangaRealPageLookupInstrumentedTest : MangaReaderTestHost() {
         assertEquals(documentOrigin, evaluate(reader, "$iframe.contentWindow.performance.timeOrigin"))
         tapRange("来")
         compose.waitUntil(5_000) { shownWord() == "\"来る\"" }
-        assertEquals("Each accepted tap must already contain the complete new definition before the next paint",
-            """[["visible","兄ちゃん",true,true,true],["visible","来る",true,true,true]]""", evaluate(reader, "window.switchFrames"))
+        val switches = JSONArray(evaluate(reader, "window.switchFrames"))
+        for ((index, expected) in listOf("兄ちゃん", "来る").withIndex()) {
+            val tap = switches.getJSONArray(index)
+            if (tap.getString(0) == "visible") {
+                assertEquals(expected, tap.getString(1))
+                assertEquals("The visible result must match the highlighted text", tap.getString(5), tap.getString(6))
+                assertTrue("Incomplete definition or actions", tap.getBoolean(2) && tap.getBoolean(3) && tap.getBoolean(4))
+            } else {
+                assertEquals("A pending word must have no highlight", "", tap.getString(6))
+                assertEquals("A repeat lookup must paint during the tap", 0, index)
+            }
+        }
         assertEquals(documentOrigin, evaluate(reader, "$iframe.contentWindow.performance.timeOrigin"))
 
-        // A media read or dictionary rebuild can hold this exact JNI monitor. Even then, the
-        // next tap must finish handling input and retire the old card before the lock is released.
+        // Force an uncached third word to wait, then tap the already prepared second word.
+        // A late completion must never paint over the newer selection.
         synchronized(de.manhhao.hoshi.HoshiDicts) {
-            tapRange("兄")
+            tapRange("今")
             compose.waitUntil(3_000) { evaluate(reader, "window.switchFrames.length") == "3" }
-            assertEquals("A busy lookup must immediately hide the retired word",
-                "true", evaluate(reader, "$iframe.inert && $iframe.style.visibility === 'hidden'"))
+            assertEquals("Do not expose an old word or highlight for an uncached lookup",
+                "true", evaluate(reader, """$iframe.inert && $iframe.style.visibility === 'hidden' && popupPair()[3] === ''"""))
+            tapRange("兄")
+            compose.waitUntil(3_000) { shownWord() == "\"兄ちゃん\"" }
+            assertEquals("A prepared word must have the right definition and highlight while JNI is busy", "true",
+                evaluate(reader, """(() => { const [visible, word, matched, highlight, gloss] = popupPair();
+                    return visible && word === '兄ちゃん' && matched === highlight && !!highlight && gloss; })()"""))
         }
-        compose.waitUntil(5_000) { shownWord() == "\"兄ちゃん\"" }
+        evaluate(reader, """
+            window.switchAfterBusy = [];
+            requestAnimationFrame(function sample() {
+                switchAfterBusy.push(popupPair());
+                if (switchAfterBusy.length < 8) requestAnimationFrame(sample);
+            });
+        """.trimIndent())
+        compose.waitUntil(3_000) { evaluate(reader, "window.switchAfterBusy.length") == "8" }
+        assertEquals("A superseded lookup cannot hide the current word or change its highlight", "true",
+            evaluate(reader, "switchAfterBusy.every(([visible,word,match,highlight,gloss]) => visible && word === '兄ちゃん' && match === highlight && gloss)"))
         assertEquals(documentOrigin, evaluate(reader, "$iframe.contentWindow.performance.timeOrigin"))
+
+        // Rebuilding the native dictionaries invalidates both prepared entries.
+        dictionary.rebuildLookupQuery()
+        synchronized(de.manhhao.hoshi.HoshiDicts) {
+            tapRange("来")
+            compose.waitUntil(3_000) {
+                evaluate(reader, """$iframe.inert && $iframe.style.visibility === 'hidden' && popupPair()[3] === ''""") == "true"
+            }
+        }
+        compose.waitUntil(5_000) { shownWord() == "\"来る\"" }
 
         // Dismiss, reveal the bubble again and look up a word using the same prepared reader.
-        tapWindowAt(reader, 0.48, 0.20)
+        val outside = JSONArray(evaluate(reader, """
+            (() => {
+                const card = document.getElementById('hoshi-manga-dictionary').getBoundingClientRect();
+                for (const x of [0.25, 0.75, 0.15, 0.85, 0.36, 0.64, 0.48, 0.52]) {
+                    if (x*innerWidth >= card.left-16 && x*innerWidth <= card.right+16) continue;
+                    for (const y of [0.45, 0.55, 0.35, 0.65, 0.25, 0.75, 0.2, 0.8]) {
+                        const hit = document.elementFromPoint(innerWidth*x, innerHeight*y);
+                        if (hit && !hit.closest('iframe,.ocr-box,button')) return [x, y];
+                    }
+                }
+                throw new Error('No clear page point outside the dictionary and speech boxes');
+            })()
+        """.trimIndent()))
+        tapWindowAt(reader, outside.getDouble(0), outside.getDouble(1))
         compose.waitUntil(3_000) { evaluate(reader, "$iframe.inert") == "true" }
         tapRange()
         compose.waitUntil(3_000) { evaluate(reader, """!!document.querySelector('[data-hoshi-block="p204b7"].revealed')""") == "true" }
         tapRange("来")
         compose.waitUntil(5_000) { shownWord() == "\"来る\"" }
         assertEquals(documentOrigin, evaluate(reader, "$iframe.contentWindow.performance.timeOrigin"))
-        assertEquals("""["visible","来る",true,true,true]""", evaluate(reader, "window.switchFrames.at(-1)"))
+        assertEquals("Reopening must show the complete matching entry", "true",
+            evaluate(reader, """(() => { const [visible,word,match,highlight,gloss] = popupPair();
+                return visible && word === '来る' && match === highlight && gloss; })()"""))
 
 
     }

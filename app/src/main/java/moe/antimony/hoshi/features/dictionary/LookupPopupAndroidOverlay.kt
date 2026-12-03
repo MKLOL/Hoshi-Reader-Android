@@ -33,6 +33,7 @@ import androidx.core.graphics.Insets
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
+import de.manhhao.hoshi.LookupResult
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.dictionary.DictionaryRepository
@@ -523,6 +524,18 @@ private class LookupPopupHostView(
     private var shellGeneration = 0L
     private var displayedWebFrame: PopupFrameDp? = null
     private var currentPopupId: String? = null
+    // Keep two fully serialized first entries per manga shell. A repeat tap can advance its
+    // selection and card together even when the native worker is servicing another query.
+    private class PreparedWord(
+        val text: String,
+        val maxResults: Int,
+        val scanLength: Int,
+        val revision: Long,
+        val results: List<LookupResult>,
+        val styles: Map<String, String>,
+        val firstEntry: String,
+    )
+    @Volatile private var recentWords = emptyList<PreparedWord>()
     @Volatile private var sentStyles: Map<String, String>? = null
     private var loadedState: LookupPopupState? = null
     private var loadedAnkiSettings: AnkiPopupSettings? = null
@@ -795,24 +808,43 @@ private class LookupPopupHostView(
         // A fresh root has no redirect history or Sasayaki controls.
         val controlOffset = if (options.popupActionBar) PopupControlTotalHeightDp * scale else 0.0
         val shell = shellGeneration
-        page.bridge.lookupAtTap = lookup@{ selection ->
-            if (selection.mangaLoadSequence != page.sequence || selection.mangaSelectionSequence == null) return@lookup null
-            val styles = sentStyles
-            val popup = createLookupPopupItem(selection, options, lookup = dictionary::lookup)?.first
-                ?: return@lookup MangaTapLookup(selection, null, shell, "[]")
+        val settings = options.dictionarySettings.normalized()
+        fun present(popup: LookupPopupItem, entry: String): MangaTapLookup {
             val state = popup.state
             val frame = state.popupFrame(viewportWidth, viewportHeight, insets, scale, windowReadability)
                 .belowControls(controlOffset)
             val generation = callbacks.reserveGeneration()
-            MangaTapLookup(selection, popup, generation,
-                state.swapArguments(generation, styles, frame, style.scale * scale, style.fontScale))
+            return MangaTapLookup(state.selection, popup, generation,
+                state.swapArguments(generation, sentStyles, frame, style.scale * scale, style.fontScale, entry))
         }
+        page.bridge.installTapLookups(cached = cached@{ selection ->
+            if (selection.mangaLoadSequence != page.sequence || selection.mangaSelectionSequence == null) return@cached null
+            val word = recentWords.firstOrNull {
+                it.text == selection.text && it.maxResults == settings.maxResults && it.scanLength == settings.scanLength &&
+                    it.revision == LookupEngine.queryRevision
+            } ?: return@cached null
+            val popup = createLookupPopupItem(selection, options, word.styles) { _, _, _ -> word.results } ?: return@cached null
+            present(popup.first, word.firstEntry)
+        }, lookup = lookup@{ selection ->
+            if (selection.mangaLoadSequence != page.sequence || selection.mangaSelectionSequence == null) return@lookup null
+            val revision = LookupEngine.queryRevision
+            val popup = createLookupPopupItem(selection, options, lookup = dictionary::lookup)?.first
+                ?: return@lookup MangaTapLookup(selection, null, shell, "[]")
+            val state = popup.state
+            val entry = LookupPopupHtml.entryJsonString(state.results.first())
+            if (state.results.size <= 32 && entry.length <= 64 * 1024 && revision == LookupEngine.queryRevision) {
+                val word = PreparedWord(selection.text, settings.maxResults, settings.scanLength, revision,
+                    state.results, state.dictionaryStyles, entry)
+                recentWords = listOf(word) + recentWords.filter { it.text != word.text }.take(1)
+            }
+            present(popup, entry)
+        })
     }
 
     private fun LookupPopupState.swapArguments(generation: Long, previousStyles: Map<String, String>?,
-        frame: PopupFrameDp, scale: Double, font: Double): String {
+        frame: PopupFrameDp, scale: Double, font: Double,
+        entry: String = LookupPopupHtml.entryJsonString(results.first())): String {
         val first = results.first()
-        val entry = LookupPopupHtml.entryJsonString(first)
         val styles = if (previousStyles == dictionaryStyles) null else LookupPopupHtml.dictionaryStylesJson(dictionaryStyles)
         return "[$generation,${results.size},$entry,$styles,$scale,$font,${frame.jsArguments},${selection.mangaSelectionSequence},${first.matchedCharacterCount}]"
     }

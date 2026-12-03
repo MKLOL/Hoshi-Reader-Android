@@ -8,10 +8,13 @@ object LookupEngine {
         HoshiDicts.lookup(HoshiDicts.lookupObject, text.withUnpairedSurrogatesReplaced(), maxResults, scanLength).toList()
 
     // All repositories use the same native session. Its styles only change on a rebuild.
+    @Volatile internal var queryRevision: Long = 0
+        private set
     @Volatile private var cachedStyles: Map<String, String>? = null
 
     internal fun rebuildQuery(termPaths: Array<String>, freqPaths: Array<String>, pitchPaths: Array<String>) {
         synchronized(HoshiDicts) {
+            queryRevision++
             cachedStyles = null
             HoshiDicts.rebuildQuery(HoshiDicts.lookupObject, termPaths, freqPaths, pitchPaths)
         }

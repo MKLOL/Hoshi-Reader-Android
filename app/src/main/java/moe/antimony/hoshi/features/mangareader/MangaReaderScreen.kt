@@ -807,8 +807,8 @@ internal fun MangaReaderScreen(
                 val sequence = selection.mangaSelectionSequence
                 sourceWebView.evaluateJavascript(
                     "if (window.hoshiMangaLoadSequence === ${selection.mangaLoadSequence} && " +
-                        "window.hoshiSelection?.selection?.mangaSelectionSequence === $sequence) " +
-                        ReaderSelectionCommand.ClearSelection.source,
+                        "window.hoshiSelection?.selection?.mangaSelectionSequence === $sequence) { " +
+                        "window.hoshiMangaDictionary?.discardSelection(); " + ReaderSelectionCommand.ClearSelection.source + " }",
                     null,
                 )
             }
@@ -1192,6 +1192,7 @@ internal fun MangaReaderScreen(
                 dismissOnOutsideStylusTouch = false,
                 viewportInsets = controlInsets,
                 onRootPopupDismissed = {
+                    lookupScope.coroutineContext.cancelChildren()
                     // Clear the in-page selection highlight, then return false so the stack view
                     // still removes the dismissed popup from the list (the manga reader has no
                     // separate root-popup teardown to own the dismissal).
