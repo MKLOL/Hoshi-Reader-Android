@@ -1,11 +1,14 @@
 package moe.antimony.hoshi.features.mangareader
 
 import android.app.Dialog
+import android.os.SystemClock
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -14,10 +17,19 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import de.manhhao.hoshi.HoshiDicts
+import java.io.ByteArrayOutputStream
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.math.abs
+import moe.antimony.hoshi.HoshiApplication
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.dictionary.DictionaryType
+import moe.antimony.hoshi.mokuro.MokuroPage
+import moe.antimony.hoshi.mokuro.MokuroTextBox
 import org.json.JSONArray
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -28,6 +40,94 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class MangaReaderFullscreenInstrumentedTest : MangaReaderTestHost() {
+    @Test
+    fun rapidDictionaryTapsKeepThePaintedDefinitionAndHighlightTogether() {
+        val dictionary = (compose.activity.application as HoshiApplication).appContainer.dictionaryRepository
+        val title = "Popup handoff ${UUID.randomUUID()}"
+        val archive = ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { zip ->
+                fun file(name: String, value: String) {
+                    zip.putNextEntry(ZipEntry(name))
+                    zip.write(value.toByteArray())
+                    zip.closeEntry()
+                }
+                file("index.json", """{"title":"$title","format":3,"revision":"1"}""")
+                file("term_bank_1.json", """[["猫甲","ねここう","","",1,["definition 猫甲"],1,""],
+                    ["鳥丙","とりへい","","",1,["definition 鳥丙"],2,""],
+                    ["犬乙","いぬおつ","","",1,["definition 犬乙"],3,""]]""")
+            }
+        }
+        try {
+            dictionary.importDictionary(archive.toByteArray().inputStream(), lowRamImport = true)
+            val box = MokuroTextBox(210, 1010, 55, 380, 28, true, listOf("猫甲。鳥丙。犬乙。"), blockIndex = 0)
+            val opened = mountReader(initialPage = 0, fixturePage = MokuroPage(0, "page.png", 800, 1600, listOf(box)))
+            compose.runOnIdle { opened.value = true }
+            compose.onNodeWithTag("manga-reader-surface").assertExists()
+            val reader = compose.runOnUiThread { requireNotNull(findWebView(compose.activity.window.decorView)) }
+            compose.waitUntil(10_000) { compose.runOnUiThread { reader.isMangaPageReady() } }
+            val selector = "[data-hoshi-block='p0b0']"
+            tapMangaBox(reader, selector)
+            compose.waitUntil(3_000) { evaluate(reader, "!!document.querySelector('.ocr-box.revealed')") == "true" }
+            SystemClock.sleep(ViewConfiguration.getDoubleTapTimeout().toLong() + 50)
+            evaluate(reader, """
+                window.popupFrame = () => {
+                    const surface = document.getElementById('hoshi-manga-dictionary');
+                    const doc = surface?.contentDocument;
+                    const visible = !!surface && surface.style.visibility === 'visible';
+                    const highlight = [...(CSS.highlights?.get('hoshi-selection') ?? [])].map(r => r.toString()).join('');
+                    const headword = doc?.querySelector('.expression')?.cloneNode(true);
+                    headword?.querySelectorAll('rt').forEach(rt => rt.remove());
+                    return [visible, surface?.inert, headword?.textContent, highlight, doc?.querySelector('.glossary-content')?.textContent];
+                };
+                window.showsWord = word => {
+                    const [visible,inert,headword,highlight,gloss] = popupFrame();
+                    return visible && !inert && headword === word && highlight === word && gloss.includes('definition '+word);
+                };
+            """.trimIndent())
+            fun tapAndWait(word: String) {
+                tapMangaBox(reader, selector, word.take(1))
+                try {
+                    compose.waitUntil(5_000) { evaluate(reader, "showsWord('$word')") == "true" }
+                } catch (e: ComposeTimeoutException) {
+                    throw AssertionError("Timed out waiting for $word, observed " + evaluate(reader, "popupFrame()"), e)
+                }
+            }
+            // Open the surface first, then prepare both words through its persistent tap bridge.
+            tapAndWait("猫甲")
+            tapAndWait("犬乙")
+            tapAndWait("猫甲")
+            evaluate(reader, """
+                window.tapFrames = [];
+                document.addEventListener('click', () => tapFrames.push(popupFrame()));
+            """.trimIndent())
+            synchronized(HoshiDicts) {
+                tapMangaBox(reader, selector, "鳥")
+                compose.waitUntil(3_000) {
+                    evaluate(reader, "(() => { const [visible,inert,,highlight] = popupFrame(); return !visible && inert && !highlight; })()") == "true"
+                }
+                tapAndWait("犬乙")
+                assertEquals("The uncached tap clears both the old card and selection in its click handler", "true",
+                    evaluate(reader, "tapFrames.length === 2 && !tapFrames[0][0] && tapFrames[0][1] && !tapFrames[0][3]"))
+                assertEquals("The prepared tap commits the current word and highlight in its click handler", "true",
+                    evaluate(reader, "tapFrames[1][0] && !tapFrames[1][1] && tapFrames[1][2] === '犬乙' && tapFrames[1][3] === '犬乙' && tapFrames[1][4].includes('definition 犬乙')"))
+            }
+            evaluate(reader, """
+                window.switchFrames = [];
+                requestAnimationFrame(function sample() {
+                    switchFrames.push(showsWord('犬乙'));
+                    if (switchFrames.length < 8) requestAnimationFrame(sample);
+                });
+            """.trimIndent())
+            compose.waitUntil(3_000) { evaluate(reader, "switchFrames.length") == "8" }
+            assertEquals("Late lookup changed the active word, highlight or definition",
+                "true", evaluate(reader, "switchFrames.every(Boolean)"))
+        } finally {
+            dictionary.loadDictionaries(DictionaryType.Term).firstOrNull { it.index.title == title }?.let {
+                dictionary.deleteDictionary(DictionaryType.Term, it.path.name)
+            }
+        }
+    }
+
     @Test
     fun firstPageFillsWindowWhileSystemBarsStayVisible() {
         val opened = mountReader(immersive = false)

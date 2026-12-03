@@ -12,7 +12,6 @@ import moe.antimony.hoshi.HoshiApplication
 import moe.antimony.hoshi.dictionary.DictionaryType
 import moe.antimony.hoshi.tapWindowAt
 import org.json.JSONArray
-import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -37,29 +36,7 @@ class MangaRealPageLookupInstrumentedTest : MangaReaderTestHost() {
         compose.onNodeWithTag("manga-reader-surface").assertExists()
         val reader = compose.runOnUiThread { requireNotNull(findWebView(decor)) }
         compose.waitUntil(15_000) { compose.runOnUiThread { reader.isMangaPageReady() } }
-        fun tapRange(word: String? = null): Long {
-            val expression = if (word != null) {
-                """const walk = document.createTreeWalker(box.querySelector('p'), NodeFilter.SHOW_TEXT);
-                    let node;
-                    while ((node = walk.nextNode())) {
-                        if (node.parentElement.closest('rt')) continue;
-                        const index = node.textContent.indexOf(${JSONObject.quote(word)});
-                        if (index < 0) continue;
-                        const range = document.createRange();
-                        range.setStart(node,index); range.setEnd(node,index+1);
-                        rect = range.getBoundingClientRect(); break;
-                    }"""
-            } else "rect = box.getBoundingClientRect();"
-            val point = JSONArray(evaluate(reader, """
-                (() => {
-                    const box = document.querySelector('[data-hoshi-block="p204b7"]');
-                    let rect;
-                    $expression
-                    return [(rect.left+rect.width/2)/innerWidth,(rect.top+rect.height/2)/innerHeight];
-                })()
-            """.trimIndent()))
-            return tapWindowAt(reader, point.getDouble(0), point.getDouble(1))
-        }
+        fun tapRange(word: String? = null) = tapMangaBox(reader, "[data-hoshi-block='p204b7']", word)
         tapRange()
         compose.waitUntil(10_000) { evaluate(reader, """!!document.querySelector('[data-hoshi-block="p204b7"].revealed')""") == "true" }
         SystemClock.sleep(android.view.ViewConfiguration.getDoubleTapTimeout().toLong() + 50)
