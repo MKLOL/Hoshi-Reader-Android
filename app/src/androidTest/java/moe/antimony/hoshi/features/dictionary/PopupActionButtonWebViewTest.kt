@@ -431,7 +431,7 @@ private val offscreenResultsTest = """
         const term = name => ({expression: name, reading: name, glossaries: [{dictionary: 'First', content: name}]});
         let source = [first, term('い'), term('う')];
         const fetched = [], duplicates = [];
-        let nativeFrames = 0, finishFirstCheck;
+        let nativeFrames = 0, finishFirstCheck, finishRedirectEntry;
         window.nativePopupButtons = false;
         window.webkit = {messageHandlers: {
             buttonFrames: {postMessage() { nativeFrames++; }},
@@ -439,6 +439,7 @@ private val offscreenResultsTest = """
             getEntry: {postMessage: async index => {
                 const entry = source[index];
                 fetched.push(entry.expression);
+                if (entry.expression === 'え') return new Promise(resolve => { finishRedirectEntry = () => resolve(entry); });
                 return entry;
             }},
             duplicateCheck: {postMessage: async word => {
@@ -464,7 +465,15 @@ private val offscreenResultsTest = """
         check(document.querySelectorAll('.glossary-group').length === 1, 'offscreen dictionary already rendered');
         check(constructGlossaryHtml(0).includes('additional meaning'), 'mining missed offscreen dictionary');
 
+        const priorWords = headwords().join();
         document.querySelector('.glossary-content a').click();
+        await until(() => !!finishRedirectEntry, 'linked word was never requested');
+        for (let i = 0; i < 4; i++) {
+            await frame();
+            check(headwords().join() === priorWords && document.querySelector('.glossary-content a'),
+                'linked lookup lost its visible definition before the replacement arrived');
+        }
+        finishRedirectEntry();
         await until(() => headwords().join() === 'え', 'redirect did not open');
         check(fetched.join() === 'い,う,え', 'redirect did not preserve the original result set');
         finishFirstCheck(true);
@@ -487,10 +496,19 @@ private val offscreenResultsTest = """
             'back lost results or scroll position');
         check(fetched.join() === 'い,う,え', 'history fetched results again');
 
+        source = [first];
+        window.replacePopupResults(1, [first]);
+        finishRedirectEntry = null;
+        document.querySelector('.glossary-content a').click();
+        await until(() => !!finishRedirectEntry, 'superseded linked word was never requested');
+        window.replacePopupResults(1, [term('今')]);
+        finishRedirectEntry();
+        await frame();
+        check(headwords().join() === '今', 'late linked result replaced a newer word');
         window.replacePopupResults(3, [first]);
         window.resetPopupResults();
         await frame(); await frame();
-        check(headwords().length === 0 && fetched.join() === 'い,う,え', 'background work survived close');
+        check(headwords().length === 0 && fetched.join() === 'い,う,え,え', 'background work survived close');
         // Short definitions all fit. Their dictionaries and next headword must be ready
         // before the next paint, even if no IntersectionObserver callback has run.
         const compact = document.createElement('style');

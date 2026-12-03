@@ -8,6 +8,7 @@ Semantic Versioning.
 ## [Unreleased]
 
 ### Fixed
+- Following a link inside a dictionary definition keeps the current entry visible until the linked headword and glossary are ready.
 - Changing the daily streak goal applies from the current reading day onward. Earlier days keep the goal they had when you read.
 
 ## [v1.1.6] - 2026-12-02

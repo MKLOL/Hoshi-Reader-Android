@@ -23,6 +23,7 @@ let currentDictionaryMedia = null;
 let selectedDictionaries = {};
 let dictionaryMediaObserver = null;
 let renderGeneration = 0;
+let redirectRequest = 0;
 
 if (typeof window.nativePopupButtons !== 'boolean') {
     window.nativePopupButtons = true;
@@ -330,10 +331,12 @@ function configureGlossaryLink(element, tagName, node, exporting) {
                 openExternalLink(href);
             } else {
                 const generation = renderGeneration;
-                if (!await retainResultsForRedirect(generation) || generation !== renderGeneration) return;
+                const request = ++redirectRequest;
+                if (!await retainResultsForRedirect(generation, request) ||
+                    request !== redirectRequest || generation !== renderGeneration) return;
                 const count = await webkit.messageHandlers.lookupRedirect.postMessage(query);
-                if (generation === renderGeneration && count > 0) {
-                    redirect(count);
+                if (count > 0 && request === redirectRequest && generation === renderGeneration) {
+                    await redirect(count, request);
                 }
             }
         };
@@ -806,12 +809,12 @@ let finishCurrentEntry = null;
 
 // Only entering history needs the entire result set. The native bridge will point at
 // the new word once the redirect runs, so retain the old raw entries before switching.
-async function retainResultsForRedirect(generation) {
+async function retainResultsForRedirect(generation, request) {
     window.lookupEntries ??= [];
     for (let i = 0; i < window.entryCount; i++) {
         if (i in window.lookupEntries) continue;
         const entry = await webkit.messageHandlers.getEntry.postMessage(i);
-        if (generation !== renderGeneration) return false;
+        if (generation !== renderGeneration || request !== redirectRequest) return false;
         window.lookupEntries[i] = entry;
     }
     return true;
@@ -862,18 +865,22 @@ window.resetPopupResults = function() {
     document.scrollingElement.scrollTop = 0;
 };
 
-function redirect(count) {
+async function redirect(count, request = ++redirectRequest) {
+    // Keep the current card painted until the linked headword and glossary can replace it together.
+    const generation = renderGeneration;
+    const first = await webkit.messageHandlers.getEntry.postMessage(0);
+    if (!first || generation !== renderGeneration || request !== redirectRequest) return;
     resetDictionaryMediaObserver();
     backStack.push(snapshot());
     forwardStack.length = 0;
-    window.lookupEntries = undefined;
+    window.lookupEntries = [first];
     window.entryCount = count;
     clearEntryAudio();
     selectedDictionaries = {};
     document.getElementById('entries-container').innerHTML = '';
     document.scrollingElement.scrollTop = 0;
-    syncButtonFrames();
     window.renderPopup();
+    syncButtonFrames();
 }
 
 window.replacePopupResults = function(count, initialEntries) {
