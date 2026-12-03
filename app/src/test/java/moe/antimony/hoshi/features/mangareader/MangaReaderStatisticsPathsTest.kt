@@ -5,7 +5,7 @@ import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.ContentType
 import moe.antimony.hoshi.epub.ReadingStatistics
-import moe.antimony.hoshi.features.reader.ReaderStatisticsClock
+import moe.antimony.hoshi.features.reader.HistoricalReaderTestClock
 import moe.antimony.hoshi.features.reader.ReaderStatisticsTracker
 import moe.antimony.hoshi.features.reader.loadReadingStatisticsOverview
 import moe.antimony.hoshi.mokuro.MangaTextStatistic
@@ -27,11 +27,6 @@ import java.time.LocalDate
  * repository and checks that the Statistics page reads back exactly what the sheet shows.
  */
 class MangaReaderStatisticsPathsTest {
-    private class FakeClock(var date: LocalDate, var millis: Long) : ReaderStatisticsClock {
-        override fun currentTimeMillis(): Long = millis
-        override fun currentDate(): LocalDate = date
-        fun advanceSeconds(seconds: Long) { millis += seconds * 1_000L }
-    }
 
     private fun box(vararg lines: String) = MokuroTextBox(0, 0, 10, 10, 12, true, lines.toList())
     private fun page(index: Int, vararg boxes: MokuroTextBox) = MokuroPage(index, "p$index.png", 100, 100, boxes.toList())
@@ -100,7 +95,7 @@ class MangaReaderStatisticsPathsTest {
 
     private suspend fun openManga(
         name: String,
-        clock: FakeClock,
+        clock: HistoricalReaderTestClock,
         history: List<ReadingStatistics> = emptyList(),
         textHistory: List<MangaTextStatistic> = emptyList(),
     ): MangaSession {
@@ -132,7 +127,7 @@ class MangaReaderStatisticsPathsTest {
 
     @Test
     fun pageTurnsInBothDirectionsKeepThePageEqualToTheSheet() = runBlocking {
-        val clock = FakeClock(LocalDate.of(2026, 9, 12), 7_000L)
+        val clock = HistoricalReaderTestClock(LocalDate.of(2026, 9, 12), 7_000L)
         val session = openManga("turns", clock)
         session.open()
 
@@ -168,7 +163,7 @@ class MangaReaderStatisticsPathsTest {
 
     @Test
     fun stopStartAndDisposePersistTheSheetAndSkipBackgroundTime() = runBlocking {
-        val clock = FakeClock(LocalDate.of(2026, 9, 12), 90_000L)
+        val clock = HistoricalReaderTestClock(LocalDate.of(2026, 9, 12), 90_000L)
         val session = openManga(
             "lifecycle",
             clock,
@@ -223,7 +218,7 @@ class MangaReaderStatisticsPathsTest {
 
     @Test
     fun stoppingBeforeAnyTimeElapsedPersistsNothingForAFreshManga() = runBlocking {
-        val clock = FakeClock(LocalDate.of(2026, 9, 12), 1L)
+        val clock = HistoricalReaderTestClock(LocalDate.of(2026, 9, 12), 1L)
         val session = openManga("instant-stop", clock)
         val changesBefore = session.repository.statisticsChanges.value
         session.open()

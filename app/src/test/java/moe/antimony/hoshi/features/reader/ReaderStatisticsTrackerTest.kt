@@ -7,14 +7,14 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
-import java.time.ZoneId
+import moe.antimony.hoshi.epub.LEGACY_READING_ZONE
 
 class ReaderStatisticsTrackerTest {
     @Test
     fun forwardProgressUpdatesSessionTodayAndAllTimeSpeeds() {
         val date = LocalDate.parse("2026-05-13")
-        val clock = FakeStatisticsClock(
-            millis = date.atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(),
+        val clock = HistoricalReaderTestClock(
+            millis = date.atTime(12, 0).atZone(LEGACY_READING_ZONE).toInstant().toEpochMilli(),
             date = date,
         )
         val tracker = ReaderStatisticsTracker(
@@ -25,7 +25,7 @@ class ReaderStatisticsTrackerTest {
         )
 
         tracker.start(currentCharacter = 100)
-        clock.advance(seconds = 10)
+        clock.advanceSeconds(seconds = 10)
         tracker.update(currentCharacter = 120)
 
         assertEquals(20, tracker.state.session.charactersRead)
@@ -49,7 +49,7 @@ class ReaderStatisticsTrackerTest {
             title = "Book",
             initialStatistics = emptyList(),
             enabled = true,
-            clock = FakeStatisticsClock(millis = 1_778_623_200_000, date = LocalDate.parse("2026-05-13")),
+            clock = HistoricalReaderTestClock(millis = 1_778_623_200_000, date = LocalDate.parse("2026-05-13")),
             onTrackingChanged = { changes += it },
         )
 
@@ -64,13 +64,13 @@ class ReaderStatisticsTrackerTest {
 
     @Test
     fun backwardProgressClampsAtNegativeSessionCharacters() {
-        val clock = FakeStatisticsClock()
+        val clock = HistoricalReaderTestClock()
         val tracker = ReaderStatisticsTracker(title = "Book", initialStatistics = emptyList(), enabled = true, clock = clock)
 
         tracker.start(currentCharacter = 100)
-        clock.advance(seconds = 10)
+        clock.advanceSeconds(seconds = 10)
         tracker.update(currentCharacter = 130)
-        clock.advance(seconds = 10)
+        clock.advanceSeconds(seconds = 10)
         tracker.update(currentCharacter = 20)
 
         assertEquals(0, tracker.state.session.charactersRead)
@@ -80,14 +80,14 @@ class ReaderStatisticsTrackerTest {
 
     @Test
     fun dayRolloverStoresPreviousTodayAndStartsCurrentDateEntry() {
-        val clock = FakeStatisticsClock(date = LocalDate.parse("2026-05-13"))
+        val clock = HistoricalReaderTestClock(date = LocalDate.parse("2026-05-13"))
         val tracker = ReaderStatisticsTracker(title = "Book", initialStatistics = emptyList(), enabled = true, clock = clock)
 
         tracker.start(currentCharacter = 0)
-        clock.advance(seconds = 10)
+        clock.advanceSeconds(seconds = 10)
         tracker.update(currentCharacter = 10)
         clock.date = LocalDate.parse("2026-05-14")
-        clock.advance(seconds = 10)
+        clock.advanceSeconds(seconds = 10)
         tracker.update(currentCharacter = 20)
 
         val persisted = tracker.statisticsForPersistence()
@@ -98,13 +98,13 @@ class ReaderStatisticsTrackerTest {
 
     @Test
     fun idleTicksLowerMinSpeedButNotAltMinSpeed() {
-        val clock = FakeStatisticsClock()
+        val clock = HistoricalReaderTestClock()
         val tracker = ReaderStatisticsTracker(title = "Book", initialStatistics = emptyList(), enabled = true, clock = clock)
 
         tracker.start(currentCharacter = 0)
-        clock.advance(seconds = 10)
+        clock.advanceSeconds(seconds = 10)
         tracker.update(currentCharacter = 10)
-        clock.advance(seconds = 10)
+        clock.advanceSeconds(seconds = 10)
         tracker.update(currentCharacter = 10)
 
         assertEquals(1800, tracker.state.session.lastReadingSpeed)
@@ -115,11 +115,11 @@ class ReaderStatisticsTrackerTest {
 
     @Test
     fun startStopUsesCurrentCharacterAsBaselineAndFlushesOnStop() {
-        val clock = FakeStatisticsClock()
+        val clock = HistoricalReaderTestClock()
         val tracker = ReaderStatisticsTracker(title = "Book", initialStatistics = emptyList(), enabled = true, clock = clock)
 
         tracker.start(currentCharacter = 50)
-        clock.advance(seconds = 5)
+        clock.advanceSeconds(seconds = 5)
         tracker.stop(currentCharacter = 55)
 
         assertFalse(tracker.state.isTracking)
@@ -129,15 +129,15 @@ class ReaderStatisticsTrackerTest {
 
     @Test
     fun lifecyclePauseFlushesWithoutCountingBackgroundTimeAndResumeUsesCurrentBaseline() {
-        val clock = FakeStatisticsClock()
+        val clock = HistoricalReaderTestClock()
         val tracker = ReaderStatisticsTracker(title = "Book", initialStatistics = emptyList(), enabled = true, clock = clock)
 
         tracker.start(currentCharacter = 100)
-        clock.advance(seconds = 5)
+        clock.advanceSeconds(seconds = 5)
         assertTrue(tracker.pause(currentCharacter = 110))
-        clock.advance(seconds = 60)
+        clock.advanceSeconds(seconds = 60)
         tracker.start(currentCharacter = 110)
-        clock.advance(seconds = 5)
+        clock.advanceSeconds(seconds = 5)
         tracker.update(currentCharacter = 120)
 
         assertTrue(tracker.state.isTracking)
@@ -159,27 +159,14 @@ class ReaderStatisticsTrackerTest {
 
     @Test
     fun pageTurnAutostartStartsFromPreTurnDisplayedCharacter() {
-        val clock = FakeStatisticsClock()
+        val clock = HistoricalReaderTestClock()
         val tracker = ReaderStatisticsTracker(title = "Book", initialStatistics = emptyList(), enabled = true, clock = clock)
 
         tracker.startForPageTurnIfNeeded(currentCharacter = 100)
-        clock.advance(seconds = 10)
+        clock.advanceSeconds(seconds = 10)
         tracker.update(currentCharacter = 140)
 
         assertTrue(tracker.state.isTracking)
         assertEquals(40, tracker.state.session.charactersRead)
-    }
-
-    private class FakeStatisticsClock(
-        var millis: Long = 1_778_623_200_000,
-        var date: LocalDate = LocalDate.parse("2026-05-13"),
-    ) : ReaderStatisticsClock {
-        override fun currentTimeMillis(): Long = millis
-
-        override fun currentDate(): LocalDate = date
-
-        fun advance(seconds: Long) {
-            millis += seconds * 1_000
-        }
     }
 }

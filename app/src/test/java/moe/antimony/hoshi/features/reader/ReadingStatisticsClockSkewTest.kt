@@ -22,11 +22,6 @@ import java.time.LocalDate
  * receives, and the time is gone when the reader closes.
  */
 class ReadingStatisticsClockSkewTest {
-    private class FakeClock(var date: LocalDate, var millis: Long) : ReaderStatisticsClock {
-        override fun currentTimeMillis(): Long = millis
-        override fun currentDate(): LocalDate = date
-        fun advanceSeconds(seconds: Long) { millis += seconds * 1_000L }
-    }
 
     private fun day(dateKey: String, seconds: Double, characters: Int, modified: Long) =
         ReadingStatistics(title = "Book", dateKey = dateKey, charactersRead = characters, readingTime = seconds, lastStatisticModified = modified)
@@ -45,7 +40,7 @@ class ReadingStatisticsClockSkewTest {
         // Today's entry carries a stamp an hour ahead of this reader's clock.
         val stampAhead = 5_000_000L
         repository.saveStatistics(root, listOf(day("2026-09-12", 600.0, 1_000, modified = stampAhead)))
-        val clock = FakeClock(LocalDate.of(2026, 9, 12), stampAhead - 3_600_000L)
+        val clock = HistoricalReaderTestClock(LocalDate.of(2026, 9, 12), stampAhead - 3_600_000L)
         val tracker = ReaderStatisticsTracker("book-a", repository.loadStatistics(root), enabled = true, clock = clock)
 
         tracker.start(1_000)
@@ -67,7 +62,7 @@ class ReadingStatisticsClockSkewTest {
         val root = repository.newBook("manga-a", manga = true)
         val stampAhead = 5_000_000L
         repository.saveMangaTextStatistics(root, listOf(MangaTextStatistic("2026-09-12", charactersRead = 400, lastModified = stampAhead)))
-        val clock = FakeClock(LocalDate.of(2026, 9, 12), stampAhead - 3_600_000L)
+        val clock = HistoricalReaderTestClock(LocalDate.of(2026, 9, 12), stampAhead - 3_600_000L)
         val counter = MangaTextReadCounter(repository.loadMangaTextStatistics(root), clock = clock)
 
         counter.add(25)
@@ -80,7 +75,7 @@ class ReadingStatisticsClockSkewTest {
 
     @Test
     fun aClockStepBackwardsMidSessionLosesAtMostOneTick() {
-        val clock = FakeClock(LocalDate.of(2026, 9, 12), 10_000_000L)
+        val clock = HistoricalReaderTestClock(LocalDate.of(2026, 9, 12), 10_000_000L)
         val tracker = ReaderStatisticsTracker("Book", emptyList(), enabled = true, clock = clock)
         tracker.start(0)
         clock.advanceSeconds(10)
@@ -102,7 +97,7 @@ class ReadingStatisticsClockSkewTest {
 
     @Test
     fun theSheetShowsTheNewDayAsTodayOnceMidnightPassedWhileTrackingWasStopped() {
-        val clock = FakeClock(LocalDate.of(2026, 9, 12), 1_000_000L)
+        val clock = HistoricalReaderTestClock(LocalDate.of(2026, 9, 12), 1_000_000L)
         val tracker = ReaderStatisticsTracker("Book", listOf(day("2026-09-12", 100.0, 10, modified = 1)), enabled = true, clock = clock)
         tracker.start(10)
         clock.advanceSeconds(20)

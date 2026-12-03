@@ -21,11 +21,6 @@ import java.time.LocalDate
  * what each side would display.
  */
 class ReadingStatisticsConsistencyTest {
-    private class FakeClock(var date: LocalDate, var millis: Long) : ReaderStatisticsClock {
-        override fun currentTimeMillis(): Long = millis
-        override fun currentDate(): LocalDate = date
-        fun advanceSeconds(seconds: Int) { millis += seconds * 1_000L }
-    }
 
     private fun day(dateKey: String, seconds: Double, characters: Int, modified: Long = 1L) =
         ReadingStatistics(title = "Book", dateKey = dateKey, charactersRead = characters, readingTime = seconds, lastStatisticModified = modified)
@@ -45,7 +40,7 @@ class ReadingStatisticsConsistencyTest {
             day("2026-09-02", 12.0, 5, modified = 0L), // stale duplicate that must lose
             day("2026-09-12", 30.0, 40),
         )
-        val tracker = ReaderStatisticsTracker("Book", statistics, enabled = true, clock = FakeClock(LocalDate.of(2026, 9, 12), 0L))
+        val tracker = ReaderStatisticsTracker("Book", statistics, enabled = true, clock = HistoricalReaderTestClock(LocalDate.of(2026, 9, 12), 0L))
         val overview = summarizeReadingStatistics(
             listOf(BookStatisticsInput("b", "Book", ContentType.Epub, statistics)),
             todayKey = "2026-09-12",
@@ -64,7 +59,7 @@ class ReadingStatisticsConsistencyTest {
         val repository = BookRepository(Files.createTempDirectory("hoshi-consistency").toFile())
         val root = repository.newBook("book-a", "Book A")
         repository.saveStatistics(root, listOf(day("2026-09-10", 900.0, 2_000)))
-        val clock = FakeClock(LocalDate.of(2026, 9, 12), 1_000_000L)
+        val clock = HistoricalReaderTestClock(LocalDate.of(2026, 9, 12), 1_000_000L)
         val tracker = ReaderStatisticsTracker("Book A", repository.loadStatistics(root), enabled = true, clock = clock)
 
         tracker.start(currentCharacter = 100)
@@ -89,7 +84,7 @@ class ReadingStatisticsConsistencyTest {
     fun aSessionThatCrossesMidnightStaysConsistentAcrossBothDays() = runBlocking {
         val repository = BookRepository(Files.createTempDirectory("hoshi-midnight").toFile())
         val root = repository.newBook("book-b", "Book B")
-        val clock = FakeClock(LocalDate.of(2026, 9, 12), 5_000L)
+        val clock = HistoricalReaderTestClock(LocalDate.of(2026, 9, 12), 5_000L)
         val tracker = ReaderStatisticsTracker("Book B", emptyList(), enabled = true, clock = clock)
 
         tracker.start(0)
@@ -112,7 +107,7 @@ class ReadingStatisticsConsistencyTest {
     fun mangaCharactersCountedInTheReaderMatchTheOverview() = runBlocking {
         val repository = BookRepository(Files.createTempDirectory("hoshi-manga-consistency").toFile())
         val root = repository.newBook("manga-a", "Manga A", manga = true)
-        val clock = FakeClock(LocalDate.of(2026, 9, 12), 7_000L)
+        val clock = HistoricalReaderTestClock(LocalDate.of(2026, 9, 12), 7_000L)
         val tracker = ReaderStatisticsTracker("Manga A", emptyList(), enabled = true, clock = clock)
         val counter = MangaTextReadCounter(repository.loadMangaTextStatistics(root), clock = clock)
 
@@ -158,7 +153,7 @@ class ReadingStatisticsConsistencyTest {
         val repository = BookRepository(Files.createTempDirectory("hoshi-import-while-open").toFile())
         val root = repository.newBook("book-d", "Book D")
         repository.saveStatistics(root, listOf(day("2026-09-10", 900.0, 2_000, modified = 10L)))
-        val clock = FakeClock(LocalDate.of(2026, 9, 12), 1_000_000L)
+        val clock = HistoricalReaderTestClock(LocalDate.of(2026, 9, 12), 1_000_000L)
         val tracker = ReaderStatisticsTracker("Book D", repository.loadStatistics(root), enabled = true, clock = clock)
         tracker.start(0)
         clock.advanceSeconds(60)

@@ -15,12 +15,6 @@ class ReaderStatisticsTrackerDeviceTest {
     private val phone = DeviceIdentity(id = "phone-id", name = "Pixel 8")
     private val tablet = DeviceIdentity(id = "tablet-id", name = "Galaxy Tab")
 
-    private class FakeClock(var millis: Long, var date: LocalDate) : ReaderStatisticsClock {
-        override fun currentTimeMillis(): Long = millis
-        override fun currentDate(): LocalDate = date
-        fun advance(seconds: Long) { millis += seconds * 1000 }
-    }
-
     private fun day(dateKey: String, seconds: Double, characters: Int, modified: Long, device: DeviceIdentity?, name: String? = device?.name) =
         ReadingStatistics(
             title = "Book",
@@ -34,7 +28,7 @@ class ReaderStatisticsTrackerDeviceTest {
 
     @Test
     fun readingAddsToThisDevicesDayAndLeavesTheOtherDevicesDayAlone() {
-        val clock = FakeClock(millis = 1_000_000L, date = LocalDate.parse("2026-09-12"))
+        val clock = HistoricalReaderTestClock(millis = 1_000_000L, date = LocalDate.parse("2026-09-12"))
         val tabletDay = day("2026-09-12", 300.0, 40, modified = 900_000L, device = tablet)
         val tracker = ReaderStatisticsTracker(
             title = "Book",
@@ -45,7 +39,7 @@ class ReaderStatisticsTrackerDeviceTest {
         )
 
         tracker.start(currentCharacter = 0)
-        clock.advance(seconds = 60)
+        clock.advanceSeconds(seconds = 60)
         tracker.update(currentCharacter = 20)
 
         val persisted = tracker.statisticsForPersistence()
@@ -64,7 +58,7 @@ class ReaderStatisticsTrackerDeviceTest {
 
     @Test
     fun thisDevicesStoredDayIsContinuedUnderItsCurrentName() {
-        val clock = FakeClock(millis = 1_000_000L, date = LocalDate.parse("2026-09-12"))
+        val clock = HistoricalReaderTestClock(millis = 1_000_000L, date = LocalDate.parse("2026-09-12"))
         val tracker = ReaderStatisticsTracker(
             title = "Book",
             initialStatistics = listOf(day("2026-09-12", 100.0, 10, modified = 1L, device = phone, name = "Old name")),
@@ -74,7 +68,7 @@ class ReaderStatisticsTrackerDeviceTest {
         )
 
         tracker.start(currentCharacter = 10)
-        clock.advance(seconds = 5)
+        clock.advanceSeconds(seconds = 5)
         tracker.update(currentCharacter = 15)
 
         val own = tracker.statisticsForPersistence().single()
@@ -86,14 +80,14 @@ class ReaderStatisticsTrackerDeviceTest {
 
     @Test
     fun aNewDayStartsThisDevicesOwnEntryForIt() {
-        val clock = FakeClock(millis = 1_000_000L, date = LocalDate.parse("2026-09-12"))
+        val clock = HistoricalReaderTestClock(millis = 1_000_000L, date = LocalDate.parse("2026-09-12"))
         val tracker = ReaderStatisticsTracker(title = "Book", initialStatistics = emptyList(), enabled = true, clock = clock, device = phone)
         tracker.start(currentCharacter = 0)
-        clock.advance(seconds = 10)
+        clock.advanceSeconds(seconds = 10)
         tracker.update(currentCharacter = 5)
 
         clock.date = LocalDate.parse("2026-09-13")
-        clock.advance(seconds = 10)
+        clock.advanceSeconds(seconds = 10)
         tracker.update(currentCharacter = 9)
 
         val persisted = tracker.statisticsForPersistence().sortedBy { it.dateKey }
@@ -105,15 +99,15 @@ class ReaderStatisticsTrackerDeviceTest {
 
     @Test
     fun aNewDayTheOtherDeviceAlreadyReadOnStartsThisDevicesEntryNextToIt() {
-        val clock = FakeClock(millis = 1_000_000L, date = LocalDate.parse("2026-09-12"))
+        val clock = HistoricalReaderTestClock(millis = 1_000_000L, date = LocalDate.parse("2026-09-12"))
         val tabletTomorrow = day("2026-09-13", 200.0, 20, modified = 1L, device = tablet)
         val tracker = ReaderStatisticsTracker(title = "Book", initialStatistics = listOf(tabletTomorrow), enabled = true, clock = clock, device = phone)
         tracker.start(currentCharacter = 0)
-        clock.advance(seconds = 10)
+        clock.advanceSeconds(seconds = 10)
         tracker.update(currentCharacter = 5)
 
         clock.date = LocalDate.parse("2026-09-13")
-        clock.advance(seconds = 10)
+        clock.advanceSeconds(seconds = 10)
         tracker.update(currentCharacter = 9)
 
         val persisted = tracker.statisticsForPersistence()
@@ -125,12 +119,12 @@ class ReaderStatisticsTrackerDeviceTest {
 
     @Test
     fun withoutADeviceTheTrackerBehavesAsBefore() {
-        val clock = FakeClock(millis = 1_000_000L, date = LocalDate.parse("2026-09-12"))
+        val clock = HistoricalReaderTestClock(millis = 1_000_000L, date = LocalDate.parse("2026-09-12"))
         val stored = day("2026-09-12", 100.0, 10, modified = 1L, device = null)
         val tracker = ReaderStatisticsTracker(title = "Book", initialStatistics = listOf(stored), enabled = true, clock = clock)
 
         tracker.start(currentCharacter = 10)
-        clock.advance(seconds = 5)
+        clock.advanceSeconds(seconds = 5)
         tracker.update(currentCharacter = 15)
 
         val own = tracker.statisticsForPersistence().single()

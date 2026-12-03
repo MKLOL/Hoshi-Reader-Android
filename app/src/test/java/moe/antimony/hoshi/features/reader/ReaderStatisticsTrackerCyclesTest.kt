@@ -15,11 +15,6 @@ import java.time.LocalDate
  * both derivations must agree to the second.
  */
 class ReaderStatisticsTrackerCyclesTest {
-    private class FakeClock(var date: LocalDate, var millis: Long) : ReaderStatisticsClock {
-        override fun currentTimeMillis(): Long = millis
-        override fun currentDate(): LocalDate = date
-        fun advanceSeconds(seconds: Long) { millis += seconds * 1_000L }
-    }
 
     private fun day(dateKey: String, seconds: Double, characters: Int, modified: Long) =
         ReadingStatistics(
@@ -52,7 +47,7 @@ class ReaderStatisticsTrackerCyclesTest {
     @Test
     fun pauseAndStartCyclesAddOnlyActiveTimeToTodayAndAllTime() {
         val history = listOf(day("2026-09-10", 900.0, 2_000, modified = 1), day("2026-09-12", 120.0, 300, modified = 2))
-        val clock = FakeClock(LocalDate.of(2026, 9, 12), 1_000_000L)
+        val clock = HistoricalReaderTestClock(LocalDate.of(2026, 9, 12), 1_000_000L)
         val tracker = ReaderStatisticsTracker("Book", history, enabled = true, clock = clock)
         assertEquals(1_020.0, tracker.state.allTime.readingTime, 0.0)
         assertEquals(120.0, tracker.state.today.readingTime, 0.0)
@@ -87,7 +82,7 @@ class ReaderStatisticsTrackerCyclesTest {
 
     @Test
     fun aPauseThatSpansMidnightPutsNewReadingOnTheNewDayOnly() {
-        val clock = FakeClock(LocalDate.of(2026, 9, 12), 5_000L)
+        val clock = HistoricalReaderTestClock(LocalDate.of(2026, 9, 12), 5_000L)
         val tracker = ReaderStatisticsTracker("Book", listOf(day("2026-09-12", 100.0, 10, modified = 1)), enabled = true, clock = clock)
 
         tracker.start(10)
@@ -113,7 +108,7 @@ class ReaderStatisticsTrackerCyclesTest {
 
     @Test
     fun reopeningTheBookShowsExactlyWhatTheLastSessionPersisted() {
-        val clock = FakeClock(LocalDate.of(2026, 9, 12), 42_000L)
+        val clock = HistoricalReaderTestClock(LocalDate.of(2026, 9, 12), 42_000L)
         val first = ReaderStatisticsTracker("Book", listOf(day("2026-09-11", 300.0, 700, modified = 1)), enabled = true, clock = clock)
         first.start(0)
         clock.advanceSeconds(75)

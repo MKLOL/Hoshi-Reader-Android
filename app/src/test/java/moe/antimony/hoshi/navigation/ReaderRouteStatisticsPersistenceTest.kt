@@ -7,7 +7,7 @@ import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.EpubBook
 import moe.antimony.hoshi.epub.EpubChapter
 import moe.antimony.hoshi.epub.ReadingStatistics
-import moe.antimony.hoshi.features.reader.ReaderStatisticsClock
+import moe.antimony.hoshi.features.reader.HistoricalReaderTestClock
 import moe.antimony.hoshi.features.reader.ReaderStatisticsTracker
 import moe.antimony.hoshi.features.reader.loadReadingStatisticsOverview
 import org.junit.Assert.assertEquals
@@ -26,11 +26,6 @@ import java.time.LocalDate
  * the sheet's numbers after every save.
  */
 class ReaderRouteStatisticsPersistenceTest {
-    private class FakeClock(var date: LocalDate, var millis: Long) : ReaderStatisticsClock {
-        override fun currentTimeMillis(): Long = millis
-        override fun currentDate(): LocalDate = date
-        fun advanceSeconds(seconds: Long) { millis += seconds * 1_000L }
-    }
 
     private class Fixture(val repository: BookRepository, val root: File, val book: EpubBook, val state: ReaderRouteLoadState.Ready)
 
@@ -65,7 +60,7 @@ class ReaderRouteStatisticsPersistenceTest {
             listOf(ReadingStatistics(title = "Book A", dateKey = "2026-09-10", charactersRead = 2_000, readingTime = 900.0, lastStatisticModified = 1)),
         )
         val stateHolder = ReaderRouteStateHolder(fixture.repository)
-        val clock = FakeClock(LocalDate.of(2026, 9, 12), 1_000_000L)
+        val clock = HistoricalReaderTestClock(LocalDate.of(2026, 9, 12), 1_000_000L)
         val tracker = ReaderStatisticsTracker("Book A", fixture.repository.loadStatistics(fixture.root), enabled = true, clock = clock)
         val book = fixture.book
         var bookmarkSaves = 0
@@ -150,7 +145,7 @@ class ReaderRouteStatisticsPersistenceTest {
     fun aFreshBookWithNoRecordedTimeSavesNothingUntilTheFirstTick() = runBlocking {
         val fixture = fixture("fresh", history = emptyList())
         val stateHolder = ReaderRouteStateHolder(fixture.repository)
-        val clock = FakeClock(LocalDate.of(2026, 9, 12), 5_000L)
+        val clock = HistoricalReaderTestClock(LocalDate.of(2026, 9, 12), 5_000L)
         val tracker = ReaderStatisticsTracker("Book A", fixture.repository.loadStatistics(fixture.root), enabled = true, clock = clock)
         val changesBefore = fixture.repository.statisticsChanges.value
 
