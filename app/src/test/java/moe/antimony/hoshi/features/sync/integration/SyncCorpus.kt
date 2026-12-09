@@ -56,7 +56,7 @@ internal object SyncCorpus {
         extraBytesPerPage: Int = 0,
         shipCover: Boolean = true,
     ): File {
-        require(pageCount in 1..pageJpegs.size * 10)
+        require(pageCount in 1..100)
         val root = repo.createBookDirectoryForImportedTitle(title)
         root.resolve("images").mkdirs()
         val pages = StringBuilder()

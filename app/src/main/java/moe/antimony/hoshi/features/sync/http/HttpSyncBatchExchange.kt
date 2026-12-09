@@ -2,7 +2,9 @@ package moe.antimony.hoshi.features.sync.http
 
 import moe.antimony.hoshi.storage.BookCollectionAccess
 import moe.antimony.hoshi.storage.writeSidecarAtomically
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -229,12 +231,12 @@ class HttpSyncBatchState(
     }
 
     suspend fun queueBookmark(bookRoot: File, title: String?, persistedSyncId: String? = null) = BookCollectionAccess.use(ioDispatcher) {
-        val bookmark = bookRepository.loadBookmark(bookRoot) ?: return@use
+        val bookmark = bookRepository.loadBookmark(bookRoot) ?: return@use false
         val metadata = bookRepository.loadMetadata(bookRoot)
         val syncId = persistedSyncId
             ?: metadata?.let(::syncIdForMetadata)
             ?: deriveSyncId(title, bookRoot.name)
-            ?: return@use
+            ?: return@use false
         val key = bookmarkKey(syncId)
         val rev = revisionStore.bumpForLocalEdit(booksRoot, key)
         val body = json.encodeToString(
@@ -262,10 +264,63 @@ class HttpSyncBatchState(
                 ),
                 previous = state,
             )
+            previousPending.isEmpty()
         }
     }
 
     internal fun hasPending(): Boolean = synchronized(stateLock) { loadPendingLocked().isNotEmpty() }
+
+    /** Check the opened book against a fresh server listing, independent of the library poll. */
+    internal suspend fun pullReaderBookmark(transport: HttpSyncKvTransport, bookId: String) = BookCollectionAccess.use(ioDispatcher) {
+        val entry = bookRepository.loadBookEntry(bookId) ?: throw IllegalStateException("Reader book disappeared")
+        val id = syncIdForMetadata(entry.metadata) ?: return@use
+        // The two representations are independently published. A late or failed request on
+        // either must not prevent the other from delivering a newer position to an open reader.
+        supervisorScope {
+            val history = async { positionSync.pullBook(transport, id, entry) { _remoteBookmarkUpdates.emit(id) } }
+            val maps = async { pullReaderMap(transport, id, entry) }
+            val mapResult = runCatching { maps.await() }
+            history.await()
+            mapResult.getOrThrow()
+        }
+    }
+
+    private suspend fun pullReaderMap(transport: HttpSyncKvTransport, id: String, entry: BookEntry) {
+        val cached = synchronized(stateLock) { loadStateLocked() }
+        val candidates = mutableListOf<HttpSyncBookmarkMapEntry>()
+        var failure: Throwable? = null
+        val shards = transport.listReaderKeys(BOOKMARKS_MAP_PREFIX.removeSuffix("/")).filter {
+            it.key == BOOKMARKS_MAP_KEY || it.key.startsWith(BOOKMARKS_MAP_PREFIX)
+        }
+        for (batch in shards.chunked(4)) {
+            val results = coroutineScope {
+                batch.map { meta -> async {
+                    val previous = cached.bookmarkShards[meta.key]
+                    if (previous != null && cached.bookmarkEtags[meta.key] == meta.etag) {
+                        return@async Result.success(previous[id])
+                    }
+                    try {
+                        val fetched = transport.get(meta.key)
+                        val candidate = fetched?.let {
+                            try { decodeBookmarksMap(it)[id] } catch (_: HttpSyncException) { previous?.get(id) }
+                        }
+                        Result.success(candidate)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Result.failure(error)
+                    }
+                } }.awaitAll()
+            }
+            for (result in results) {
+                result.onSuccess { if (it != null) candidates += it }.onFailure { failure = it }
+            }
+        }
+        candidates.maxWithOrNull(::compareBookmarkEntries)?.let { winner ->
+            applyRemoteWinners(mapOf(id to winner), emptyMap(), listOf(entry))
+        }
+        failure?.let { throw it }
+    }
 
     /**
      * Poll and merge both maps without calling a custom backend endpoint, then exchange the
@@ -280,8 +335,6 @@ class HttpSyncBatchState(
     internal suspend fun syncMaps(
         transport: HttpSyncKvTransport,
         onProgress: suspend (HttpSyncProgress) -> Unit = {},
-        /** The maps are done, applied or failed; only the history lane remains. */
-        onMapsEnded: () -> Unit = {},
         onMapsApplied: (HttpSyncMapChanges) -> Unit = {},
     ): HttpSyncMapChanges = BookCollectionAccess.use(ioDispatcher) {
         onProgress(HttpSyncProgress(messageResource = R.string.http_sync_checking_changes))
@@ -297,13 +350,11 @@ class HttpSyncBatchState(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            onMapsEnded()
             // The maps failed after the listing: histories are still exchanged with it.
             listed?.let { exchangePositions(transport, it, entries) }
             throw error
         }
         onMapsApplied(maps)
-        onMapsEnded()
         val positions = exchangePositions(transport, maps.listing, entries)
         val uploaded = maps.uploadedBookmarkKeys + positions.published.map { bookmarkKey(it) }
         maps.copy(
@@ -328,7 +379,7 @@ class HttpSyncBatchState(
             ReadingPositionExchange(emptySet(), emptySet(), listOf("positions: ${error.message ?: error.javaClass.simpleName}"))
         }
         positionSyncErrors = positions.errors
-        positions.moved.forEach { _remoteBookmarkUpdates.tryEmit(it) }
+        positions.moved.forEach { _remoteBookmarkUpdates.emit(it) }
         positions
     }
 
@@ -689,7 +740,7 @@ class HttpSyncBatchState(
             // A shard entry with an unparseable stamp is skipped, as on iOS; it must not abort
             // the whole pass (and it cannot be "newer" than anything real).
             val appliedStamp = runCatching { rfc3339ToAppleSecondsStrict(blob.lastModified) }.getOrNull() ?: continue
-            bookLocks.withBookLock(root) {
+            val moved = bookLocks.withBookLock(root) {
                 // Re-read under the lock: a page turn may have landed after readLocalBookmarks().
                 val current = bookRepository.loadBookmark(root)
                 val currentRevision = revisionStore.current(booksRoot, bookmarkKey(syncId)).localRev
@@ -706,7 +757,7 @@ class HttpSyncBatchState(
                         lastModified = currentBlob.lastModified,
                         value = currentBlob,
                     )
-                    if (compareBookmarkEntries(remoteEntry, currentEntry) <= 0) return@withBookLock
+                    if (compareBookmarkEntries(remoteEntry, currentEntry) <= 0) return@withBookLock false
                 }
                 bookRepository.saveBookmark(
                     root,
@@ -728,12 +779,12 @@ class HttpSyncBatchState(
                 }
                 // A newer stamp for the very same place only converges the stamps: the reader
                 // stays where it is and nothing was "downloaded".
-                val moved = current == null || current.chapterIndex != blob.chapterIndex ||
+                current == null || current.chapterIndex != blob.chapterIndex ||
                     current.progress != blob.progress || current.characterCount != blob.characterCount
-                if (moved) {
-                    _remoteBookmarkUpdates.tryEmit(syncId)
-                    applied += syncId
-                }
+            }
+            if (moved) {
+                applied += syncId
+                _remoteBookmarkUpdates.emit(syncId)
             }
         }
         return applied
@@ -997,10 +1048,12 @@ class HttpSyncBookmarkScheduler(
         HttpSyncKvClient(settings.baseUrl, settings.bearerToken)
     },
     initiallyForeground: Boolean = true,
+    private val scheduleBackgroundFlush: () -> Unit = {},
 ) {
     private val jobLock = Any()
     private var pollingJob: Job? = null
-    private var mapFlight: MapFlight? = null
+    private var mapFlight: Deferred<MapPass>? = null
+    private val readerPulls = mutableMapOf<String, Deferred<Boolean>>()
     private var backgroundFullJob: Job? = null
     private var statisticsFlight: Job? = null
     private var readerSettingsFlight: Job? = null
@@ -1028,7 +1081,7 @@ class HttpSyncBookmarkScheduler(
         // publishes every local position newer than the server's, and each history's unsent
         // events; nothing waits in this queue for that.
         if (!mayBeConfigured()) return
-        state.queueBookmark(bookRoot, title, persistedSyncId)
+        if (state.queueBookmark(bookRoot, title, persistedSyncId)) scheduleBackgroundFlush()
         start()
         // While the app is visible the five-second poll sends every queued page turn in one pass.
         // The poll waits while the app is not visible; a position saved just after leaving it
@@ -1072,6 +1125,7 @@ class HttpSyncBookmarkScheduler(
             // Started by a background job, the process does not poll (nor start a full
             // reconcile it could be frozen in) until a screen is shown.
             foreground.first { it }
+            if (mayBeConfigured() && pendingGeneration().getOrNull() != null) scheduleBackgroundFlush()
             runMaps()
             while (isActive) {
                 delay(BOOKMARK_SYNC_INTERVAL_MS)
@@ -1114,43 +1168,38 @@ class HttpSyncBookmarkScheduler(
      *
      * @return `true` when the refresh finished within the timeout.
      */
-    suspend fun refreshBeforeOpen(timeoutMillis: Long = REFRESH_BEFORE_OPEN_TIMEOUT_MS): Boolean =
-        // Only the maps: they carry every device's winning position. The pass's history lane
-        // goes on in the background and reloads the reader if it moves the position.
-        withTimeoutOrNull(timeoutMillis) { flight().maps.await() } != null
+    suspend fun refreshBeforeOpen(bookId: String, timeoutMillis: Long = REFRESH_BEFORE_OPEN_TIMEOUT_MS): Boolean {
+        val pull = synchronized(jobLock) {
+            readerPulls[bookId]?.takeIf { it.isActive } ?: scope.async {
+                try {
+                    val settings = currentSettings()
+                    if (settings != null && settings.isConfigured) state.pullReaderBookmark(transportFactory(settings), bookId)
+                    true
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+            }.also { started ->
+                readerPulls[bookId] = started
+                started.invokeOnCompletion { synchronized(jobLock) { readerPulls.remove(bookId, started) } }
+            }
+        }
+        return withTimeoutOrNull(timeoutMillis) { pull.await() } ?: false
+    }
 
     fun flushNow() = refreshNow()
 
     /** One map pass: whether sync was set up, and the queue it started from. */
     private class MapPass(val configured: Boolean, val generation: String?)
 
-    /** The pass in flight; [maps] completes once its bookmark maps are done, before its histories. */
-    private class MapFlight(val maps: CompletableDeferred<Unit>, val pass: Deferred<MapPass>)
-
-    private fun flight(allowFullReconcile: Boolean = true): MapFlight = synchronized(jobLock) {
-        mapFlight?.takeIf { it.pass.isActive } ?: run {
-            val maps = CompletableDeferred<Unit>()
-            val pass = scope.async {
-                try {
-                    runMapsOnce(allowFullReconcile) { maps.complete(Unit) }
-                } finally {
-                    maps.complete(Unit)
-                }
-            }
-            MapFlight(maps, pass).also { created ->
-                mapFlight = created
-                pass.invokeOnCompletion {
-                    synchronized(jobLock) {
-                        if (mapFlight === created) mapFlight = null
-                    }
-                }
-            }
-        }
+    private fun flight(allowFullReconcile: Boolean): Deferred<MapPass> = synchronized(jobLock) {
+        mapFlight?.takeIf { it.isActive } ?: scope.async { runMapsOnce(allowFullReconcile) }.also { mapFlight = it }
     }
 
     private suspend fun runMaps(allowFullReconcile: Boolean = true) {
         repeat(8) {
-            val pass = flight(allowFullReconcile).pass.await()
+            val pass = flight(allowFullReconcile).await()
             // Sync is off: no queue is read and no pass follows until it is set up again.
             if (!pass.configured) return
             // An unreadable queue waits for the next poll like a failed generation.
@@ -1205,7 +1254,7 @@ class HttpSyncBookmarkScheduler(
         }
     }
 
-    private suspend fun runMapsOnce(allowFullReconcile: Boolean = true, onMapsEnded: () -> Unit = {}): MapPass {
+    private suspend fun runMapsOnce(allowFullReconcile: Boolean): MapPass {
         val settings = try {
             currentSettings()
         } catch (cancelled: CancellationException) {
@@ -1218,7 +1267,7 @@ class HttpSyncBookmarkScheduler(
         val generation = pendingGeneration().getOrNull()
         val client = HttpSyncWriteTrackingTransport(transportFactory(settings))
         try {
-            state.syncMaps(client, onMapsEnded = onMapsEnded) { changes ->
+            state.syncMaps(client) { changes ->
                 // Started before the history lane, so statistics and book transfers never wait for it.
                 if (changes.statisticsNeeded) launchStatistics(client, changes.listing)
                 launchReaderSettings(client, changes.listing)
@@ -1317,6 +1366,20 @@ class HttpSyncBookmarkScheduler(
         const val REFRESH_BEFORE_OPEN_TIMEOUT_MS: Long = 1_500L
         private const val FULL_SYNC_RETRY_BACKOFF_MS: Long = 60_000L
     }
+}
+
+/** A fresh prefix listing; it never acknowledges keys in the library-wide delta index. */
+internal suspend fun HttpSyncKvTransport.listReaderKeys(prefix: String): List<HttpSyncKvKeyMeta> {
+    val keys = mutableListOf<HttpSyncKvKeyMeta>()
+    val cursors = mutableSetOf<String>()
+    var cursor: String? = null
+    do {
+        val page = list(prefix = prefix, cursor = cursor, limit = 200)
+        keys += page.keys
+        if (!page.truncated) return keys
+        cursor = page.nextCursor?.takeIf { it.isNotBlank() && cursors.add(it) }
+            ?: throw HttpSyncException(R.string.http_sync_invalid_pagination)
+    } while (true)
 }
 
 internal fun compareBookmarkEntries(

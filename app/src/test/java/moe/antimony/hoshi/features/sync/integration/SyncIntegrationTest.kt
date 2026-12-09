@@ -295,7 +295,7 @@ class SyncIntegrationTest(private val engineA: SyncEngine, private val engineB: 
         assertEquals(7, c.repo.loadBookmark(c.book(SyncCorpus.MANGA_SYNC_ID).root)!!.chapterIndex)
 
         // …and the reader-open gate has nothing newer to add.
-        c.beforeOpen()
+        c.beforeOpen(c.book(SyncCorpus.MANGA_SYNC_ID).metadata.id)
         assertEquals(7, c.repo.loadBookmark(c.book(SyncCorpus.MANGA_SYNC_ID).root)!!.chapterIndex)
         // A device that already had the book converges on its next sync too.
         assertClean(a.sync())

@@ -27,6 +27,8 @@ import kotlin.system.measureTimeMillis
  * refresh is stalled inside the `currentSettings` callback, which runs before any request.
  */
 class HttpSyncBookmarkSchedulerTest {
+    private companion object { const val BOOK_ID = "3019c5d7-aa48-49c1-af34-2185c93ed92d" }
+
     @get:Rule
     val temporaryFolder = TemporaryFolder()
 
@@ -50,7 +52,7 @@ class HttpSyncBookmarkSchedulerTest {
         val scheduler = newScheduler { HttpSyncSettings(baseUrl = "", bearerToken = "") }
 
         var completed = false
-        val elapsed = measureTimeMillis { completed = scheduler.refreshBeforeOpen(timeoutMillis = 10_000) }
+        val elapsed = measureTimeMillis { completed = scheduler.refreshBeforeOpen(BOOK_ID, timeoutMillis = 10_000) }
 
         assertTrue(completed)
         assertTrue("took ${elapsed}ms", elapsed < 5_000)
@@ -62,7 +64,7 @@ class HttpSyncBookmarkSchedulerTest {
         val scheduler = newScheduler { stall.await(); null }
 
         var completed = true
-        val elapsed = measureTimeMillis { completed = scheduler.refreshBeforeOpen(timeoutMillis = 200) }
+        val elapsed = measureTimeMillis { completed = scheduler.refreshBeforeOpen(BOOK_ID, timeoutMillis = 200) }
 
         assertFalse("reader must open on the local bookmark once the timeout passes", completed)
         assertTrue("took ${elapsed}ms", elapsed < 5_000)
@@ -79,14 +81,14 @@ class HttpSyncBookmarkSchedulerTest {
             null
         }
 
-        assertFalse(scheduler.refreshBeforeOpen(timeoutMillis = 100))
+        assertFalse(scheduler.refreshBeforeOpen(BOOK_ID, timeoutMillis = 100))
         assertFalse("the refresh is still parked on the stall", settingsReads.isCompleted)
 
         // Giving up on the wait must not cancel the refresh itself: it is the background job
         // whose late result reloads the reader through remoteBookmarkUpdates.
         stall.complete(Unit)
         withTimeout(5_000) { settingsReads.await() }
-        assertTrue(scheduler.refreshBeforeOpen(timeoutMillis = 10_000))
+        assertTrue(scheduler.refreshBeforeOpen(BOOK_ID, timeoutMillis = 10_000))
     }
 
     @Test
@@ -99,12 +101,12 @@ class HttpSyncBookmarkSchedulerTest {
             null
         }
 
-        assertFalse(scheduler.refreshBeforeOpen(timeoutMillis = 100))
-        assertFalse(scheduler.refreshBeforeOpen(timeoutMillis = 100))
+        assertFalse(scheduler.refreshBeforeOpen(BOOK_ID, timeoutMillis = 100))
+        assertFalse(scheduler.refreshBeforeOpen(BOOK_ID, timeoutMillis = 100))
 
         assertEquals("both timed-out opens joined the same in-flight refresh", 1, settingsCalls)
         stall.complete(Unit)
-        assertTrue(scheduler.refreshBeforeOpen(timeoutMillis = 10_000))
+        assertTrue(scheduler.refreshBeforeOpen(BOOK_ID, timeoutMillis = 10_000))
     }
 
     @Test
@@ -149,7 +151,7 @@ class HttpSyncBookmarkSchedulerTest {
         val repository = BookRepository(temporaryFolder.newFolder())
         val root = repository.createBookDirectory("book")
         repository.saveMetadata(root, moe.antimony.hoshi.epub.BookMetadata(
-            id = "book", title = "Book", cover = null, folder = "book", lastAccess = 0.0, syncId = "book",
+            id = BOOK_ID, title = "Book", cover = null, folder = "book", lastAccess = 0.0, syncId = "book",
         ))
         val installation = "11111111-1111-1111-1111-111111111111"
         val state = HttpSyncBatchState(repository, installationId = installation)
@@ -166,6 +168,47 @@ class HttpSyncBookmarkSchedulerTest {
             while (!server.body(shard).toString(Charsets.UTF_8).contains("\"chapterIndex\":3")) kotlinx.coroutines.delay(20)
         }
     }
+    @Test
+    fun queuedPageSchedulesOneDurableUploadAndAFreshProcessCanDeliverItAfterExtendedFailure() = runBlocking<Unit> {
+        val files = temporaryFolder.newFolder()
+        val repo = BookRepository(files)
+        val root = repo.installedBook()
+        val server = ContentAddressedKv()
+        val state = HttpSyncBatchState(repo)
+        state.publishMaps(server)
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        val offline = object : HttpSyncKvTransport by server {
+            override suspend fun list(prefix: String?, since: String?, cursor: String?, limit: Int?): HttpSyncKvList =
+                throw java.io.IOException("offline")
+        }
+        val firstProcess = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scheduler = HttpSyncBookmarkScheduler(state, { configured }, { _, _, _ -> emptyResult() },
+            HttpSyncFullCycleRunner(firstProcess), firstProcess, { offline }, initiallyForeground = false,
+            scheduleBackgroundFlush = { requests.incrementAndGet() })
+        try {
+            val session = repo.openReadingPosition(root)
+            for (page in 29..36) {
+                val event = session.navigate(moe.antimony.hoshi.epub.Bookmark(page - 1, 0.0, page, 800_000_000.0 + page))!!
+                repo.recordReadingPosition(root, event)
+                scheduler.onBookmarkChanged(root, null, "book")
+            }
+            assertEquals(1, requests.get())
+        } finally {
+            firstProcess.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+            firstProcess.coroutineContext[kotlinx.coroutines.Job]!!.join()
+        }
+        val restarted = HttpSyncBatchState(BookRepository(files))
+        assertTrue(shouldRetryFlush(true, 20) { restarted.hasPendingBookmarks() })
+        val worker = backgroundScheduler(restarted, server)
+        assertTrue(worker.flushInBackground()!!.errors.isEmpty())
+        assertFalse(restarted.hasPendingBookmarks())
+        assertFalse(shouldRetryFlush(true, 20) { restarted.hasPendingBookmarks() })
+        val receiver = BookRepository(temporaryFolder.newFolder())
+        val other = receiver.installedBook()
+        HttpSyncBatchState(receiver).pullReaderBookmark(server, BOOK_ID)
+        assertEquals(35, receiver.openReadingPosition(other).initialBookmark?.chapterIndex)
+    }
+
     private fun emptyResult() = HttpSyncResult(
         uploadedBookmarks = 0, uploadedChatEntries = 0, uploadedMetadata = 0,
         downloadedBookmarks = 0, downloadedChatEntries = 0, remoteOnlyBooks = 0, errors = emptyList(),
@@ -174,7 +217,7 @@ class HttpSyncBookmarkSchedulerTest {
     private suspend fun BookRepository.installedBook(): java.io.File {
         val root = createBookDirectory("book")
         saveMetadata(root, moe.antimony.hoshi.epub.BookMetadata(
-            id = "book", title = "Book", cover = null, folder = "book", lastAccess = 0.0, syncId = "book",
+            id = BOOK_ID, title = "Book", cover = null, folder = "book", lastAccess = 0.0, syncId = "book",
         ))
         return root
     }
@@ -205,7 +248,7 @@ class HttpSyncBookmarkSchedulerTest {
         val session = repository.openReadingPosition(root)
         repository.recordReadingPosition(root, session.navigate(moe.antimony.hoshi.epub.Bookmark(3, 0.3, 30, 800_000_000.0))!!)
         scheduler.onBookmarkChanged(root, "Book", "book")
-        assertTrue(scheduler.refreshBeforeOpen(timeoutMillis = 5_000))
+        assertTrue(scheduler.refreshBeforeOpen(BOOK_ID, timeoutMillis = 5_000))
         kotlinx.coroutines.delay(200)
         assertFalse("nothing is queued while sync is off", state.hasPending())
         assertEquals("no request is made or prepared", 0, transports.get())
@@ -257,10 +300,10 @@ class HttpSyncBookmarkSchedulerTest {
         scheduler.refreshNow()
         withTimeout(5_000) { transfers.await() }
         release.complete(Unit)
-        assertTrue(scheduler.refreshBeforeOpen(timeoutMillis = 10_000))
+        assertTrue(scheduler.refreshBeforeOpen(BOOK_ID, timeoutMillis = 10_000))
     }
     @Test
-    fun aReaderOpenWaitsForTheMapsButNotForPositionHistories() = runBlocking<Unit> {
+    fun aTimedOutOpenAppliesTheMapAndDeliversTheLaterHistory() = runBlocking<Unit> {
         val server = ContentAddressedKv()
         val phone = BookRepository(temporaryFolder.newFolder())
         val root = phone.installedBook()
@@ -293,9 +336,9 @@ class HttpSyncBookmarkSchedulerTest {
             transportFactory = { stalling },
         )
 
-        // The history read never finishes until released, yet the reader opens on the maps.
-        assertTrue(scheduler.refreshBeforeOpen(timeoutMillis = 5_000))
-        assertEquals(5, phone.loadBookmark(root)!!.chapterIndex)
+        scheduler.refreshNow()
+        assertFalse(scheduler.refreshBeforeOpen(BOOK_ID, timeoutMillis = 300))
+        withTimeout(5_000) { while (phone.loadBookmark(root)?.chapterIndex != 5) kotlinx.coroutines.delay(10) }
         // The history lane finishes in the background and reloads the reader with its move.
         val update = scope.async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             state.remoteBookmarkUpdates.first { it == "book" }

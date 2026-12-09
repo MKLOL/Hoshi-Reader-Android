@@ -100,33 +100,15 @@ internal class ReadingPositionSync(
         // next publish. Only a failed request is an error, retried after a pause.
         suspend fun receive(meta: HttpSyncKvKeyMeta, bookId: String, writer: String): Boolean = attempt(meta, meta.key) {
             reads += 1
-            val fetched = try {
-                transport.getBounded(meta.key, MAX_HISTORY_BYTES)
-            } catch (tooLarge: HttpSyncTooLargeException) {
-                null
-            }
-            if (fetched == null) {
-                // Too large, or deleted since a stale listing showed it.
-                markUnusable(meta.key, meta.etag)
+            val (journal, etag) = readJournal(transport, meta, bookId, writer)
+            if (journal == null) {
+                markUnusable(meta.key, etag)
                 return@attempt
             }
-            val etag = acknowledgedEtag(meta.etag, fetched)
             try {
-                val text = fetched.body.toString(Charsets.UTF_8)
-                if (json.decodeFromString<PositionJournalVersion>(text).version > 1) {
-                    markUnusable(meta.key, etag)
-                    return@attempt
-                }
-                val journal = json.decodeFromString<ReadingPositionJournal>(text)
-                require(journal.bookId == bookId && journal.deviceId == writer) { "Position history writer/book mismatch" }
                 if (store.merge(journal, roots[bookId])) moved += bookId
-                // A listing ETag is not an acknowledgement: only the successfully merged body is.
-                index = index.copy(
-                    applied = index.applied + (meta.key to etag),
-                    unusable = index.unusable - meta.key,
-                )
-            } catch (invalid: IllegalArgumentException) {
-                // SerializationException is one, as are the history's own validation failures.
+                index = index.copy(applied = index.applied + (meta.key to etag), unusable = index.unusable - meta.key)
+            } catch (_: IllegalArgumentException) {
                 markUnusable(meta.key, etag)
             }
         }
@@ -196,6 +178,43 @@ internal class ReadingPositionSync(
 
         checkpoint()
         return ReadingPositionExchange(moved, published, errors)
+    }
+
+    /** A reader can receive its book even if another library exchange is waiting on the network. */
+    suspend fun pullBook(transport: HttpSyncKvTransport, id: String, entry: BookEntry, moved: suspend () -> Unit) {
+        val (stored, _) = store.loadSyncIndex()
+        val index = stored?.let { runCatching { json.decodeFromString<PositionSyncIndex>(it) }.getOrNull() }
+        for (meta in transport.listReaderKeys("$READING_POSITION_PREFIX$id/")) {
+            val (book, writer) = parseKey(meta.key) ?: continue
+            if (book != id || index?.applied?.get(meta.key) == meta.etag || index?.unusable?.get(meta.key) == meta.etag) continue
+            val journal = readJournal(transport, meta, id, writer).first ?: continue
+            val changed = try {
+                store.merge(journal, entry.root)
+            } catch (_: IllegalArgumentException) {
+                false
+            }
+            if (changed) moved()
+        }
+        // The library exchange owns the shared ETag index. A concurrent read may merge twice,
+        // which is idempotent; it must never acknowledge another book or overwrite that index.
+    }
+
+    private suspend fun readJournal(
+        transport: HttpSyncKvTransport, meta: HttpSyncKvKeyMeta, book: String, writer: String,
+    ): Pair<ReadingPositionJournal?, String> {
+        val fetched = try {
+            transport.getBounded(meta.key, MAX_HISTORY_BYTES)
+        } catch (_: HttpSyncTooLargeException) {
+            null
+        } ?: return null to meta.etag
+        val text = fetched.body.toString(Charsets.UTF_8)
+        val journal = try {
+            if (json.decodeFromString<PositionJournalVersion>(text).version > 1) null
+            else json.decodeFromString<ReadingPositionJournal>(text).takeIf { it.bookId == book && it.deviceId == writer }
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        return journal to acknowledgedEtag(meta.etag, fetched)
     }
 
     private fun parseKey(key: String): Pair<String, String>? {

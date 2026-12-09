@@ -201,7 +201,7 @@ internal fun SentenceReaderScreen(
                     // Protect static EPUB bytes before parsing, just like normal mode.
                     activeBookLease.acquire(syncId)
                     appContainer.bookRepository.awaitPendingStatisticsSaves(entry.root)
-                    appContainer.httpSyncBookmarkScheduler.refreshBeforeOpen()
+                    appContainer.httpSyncBookmarkScheduler.refreshBeforeOpen(bookId)
                     val initialSync = ReaderRouteAutoSyncState(
                         syncSettings ?: appContainer.syncSettingsRepository.settings.first(),
                         sasayakiSettings ?: appContainer.sasayakiSettingsRepository.settings.first(),
@@ -239,7 +239,7 @@ internal fun SentenceReaderScreen(
     val currentLifecycleResume by rememberUpdatedState {
         val inactive = lastInactiveAtMillis
         lastInactiveAtMillis = null
-        scope.launch { appContainer.httpSyncBookmarkScheduler.refreshBeforeOpen() }
+        scope.launch { appContainer.httpSyncBookmarkScheduler.refreshBeforeOpen(bookId) }
         val import = readerLifecycleAutoSyncPlan(
             ReaderLifecycleAutoSyncEvent.Resume,
             inactiveElapsedMillis = inactive?.let { SystemClock.elapsedRealtime() - it },

@@ -139,7 +139,7 @@ internal fun ReaderRouteDestination(
                 remoteUpdateGate.expect(syncId)
                 activeBookLease.acquire(syncId)
                 appContainer.bookRepository.awaitPendingStatisticsSaves(entry.root)
-                appContainer.httpSyncBookmarkScheduler.refreshBeforeOpen()
+                appContainer.httpSyncBookmarkScheduler.refreshBeforeOpen(bookId)
                 val initialAutoSyncState = ReaderRouteAutoSyncState(
                     syncSettings = syncSettings ?: appContainer.syncSettingsRepository.settings.first(),
                     sasayakiSettings = sasayakiSettings ?: appContainer.sasayakiSettingsRepository.settings.first(),
@@ -174,7 +174,7 @@ internal fun ReaderRouteDestination(
     DisposableEffect(lifecycleOwner, bookId) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                bookmarkScope.launch { appContainer.httpSyncBookmarkScheduler.refreshBeforeOpen() }
+                bookmarkScope.launch { appContainer.httpSyncBookmarkScheduler.refreshBeforeOpen(bookId) }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

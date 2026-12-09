@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.mangareader
 
 import android.app.Dialog
+import android.graphics.Bitmap
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewConfiguration
@@ -8,7 +9,9 @@ import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -25,7 +28,13 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.math.abs
+import kotlinx.coroutines.runBlocking
 import moe.antimony.hoshi.HoshiApplication
+import moe.antimony.hoshi.LocalHoshiAppContainer
+import moe.antimony.hoshi.epub.BookMetadata
+import moe.antimony.hoshi.epub.Bookmark
+import moe.antimony.hoshi.features.reader.ReaderSettings
+import moe.antimony.hoshi.navigation.MangaReaderRouteDestination
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.dictionary.DictionaryType
 import moe.antimony.hoshi.mokuro.MokuroPage
@@ -40,6 +49,43 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class MangaReaderFullscreenInstrumentedTest : MangaReaderTestHost() {
+    @Test
+    fun resumingMangaUsesTheSyncedPageForDisplayAndTheNextTurn() {
+        val activity = compose.activity
+        val container = (activity.application as HoshiApplication).appContainer
+        val repo = container.bookRepository
+        val id = UUID.randomUUID().toString()
+        val root = runBlocking {
+            val root = repo.createBookDirectory(id)
+            repo.saveMetadata(root, BookMetadata(id, "Resume test", null, id, 0.0, id))
+            val image = Bitmap.createBitmap(48, 64, Bitmap.Config.ARGB_8888)
+            try {
+                root.resolve("page.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            } finally { image.recycle() }
+            val pages = (1..40).joinToString(",") { """{"img_width":48,"img_height":64,"img_path":"page.png","blocks":[]}""" }
+            root.resolve("mokuro.json").writeText("""{"title":"Resume test","pages":[$pages]}""")
+            repo.saveBookmark(root, Bookmark(28, 0.0, 29, 800_000_000.0))
+            root
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalHoshiAppContainer provides container) {
+                MangaReaderRouteDestination(id, ReaderSettings(), {}, {}, {}, {})
+            }
+        }
+        fun expectPage(index: Int) = compose.waitUntil(10_000) {
+            val reader = compose.runOnUiThread { findWebView(activity.window.decorView) } ?: return@waitUntil false
+            pageDimensions(reader)?.optInt(0) == index
+        }
+        expectPage(28)
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        runBlocking { repo.saveBookmark(root, Bookmark(35, 0.0, 36, 800_000_100.0)) }
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        expectPage(35)
+        compose.onNodeWithContentDescription(activity.getString(R.string.manga_reader_next_page)).performClick()
+        expectPage(36)
+        compose.waitUntil(5_000) { runBlocking { repo.loadBookmark(root)?.chapterIndex } == 36 }
+    }
+
     @Test
     fun rapidDictionaryTapsKeepThePaintedDefinitionAndHighlightTogether() {
         val dictionary = (compose.activity.application as HoshiApplication).appContainer.dictionaryRepository

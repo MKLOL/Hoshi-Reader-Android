@@ -15,7 +15,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,7 +57,6 @@ internal fun MangaReaderRouteDestination(
 ) {
     val appContainer = LocalHoshiAppContainer.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val syncScope = rememberCoroutineScope()
     val activeBookLease = remember(bookId) { HttpSyncActiveBooks.Lease() }
     var bookmarkReloadKey by remember(bookId) { mutableIntStateOf(0) }
     val systemDark = isSystemInDarkTheme()
@@ -90,29 +89,35 @@ internal fun MangaReaderRouteDestination(
             }
         }
     }
-    val loadState by produceState<MangaReaderLoadState>(
-        MangaReaderLoadState.Loading,
-        bookId,
-        loader,
-        bookmarkReloadKey,
-    ) {
-        value = MangaReaderLoadState.Loading
-        remoteUpdateGate.close()
-        value = loader.load(
-            bookId = bookId,
-            beforeParse = { syncId ->
-                remoteUpdateGate.expect(syncId)
-                activeBookLease.acquire(syncId)
-                appContainer.httpSyncBookmarkScheduler.refreshBeforeOpen()
-            },
-            beforeBookmarkRead = remoteUpdateGate::open,
-        )
+    var foregroundGeneration by remember(bookId) { mutableIntStateOf(0) }
+    val loadState = key(bookId, foregroundGeneration) {
+        var checkedServer by remember { mutableStateOf(false) }
+        val loaded by produceState<MangaReaderLoadState>(MangaReaderLoadState.Loading, loader, bookmarkReloadKey) {
+            value = MangaReaderLoadState.Loading
+            remoteUpdateGate.close()
+            value = loader.load(
+                bookId = bookId,
+                beforeParse = { syncId ->
+                    remoteUpdateGate.expect(syncId)
+                    activeBookLease.acquire(syncId)
+                    if (!checkedServer) {
+                        appContainer.httpSyncBookmarkScheduler.refreshBeforeOpen(bookId)
+                        checkedServer = true
+                    }
+                },
+                beforeBookmarkRead = remoteUpdateGate::open,
+            )
+        }
+        loaded
     }
 
     DisposableEffect(lifecycleOwner, bookId) {
+        var stopped = false
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                syncScope.launch { appContainer.httpSyncBookmarkScheduler.refreshBeforeOpen() }
+            if (event == Lifecycle.Event.ON_STOP) stopped = true
+            if (event == Lifecycle.Event.ON_START && stopped) {
+                stopped = false
+                foregroundGeneration++
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -139,7 +144,7 @@ internal fun MangaReaderRouteDestination(
         ) {
             Text(state.message)
         }
-        is MangaReaderLoadState.Ready -> {
+        is MangaReaderLoadState.Ready -> key(state.positionSession) {
             MangaReaderScreen(
                 book = state.book,
                 bookRoot = state.bookRoot,

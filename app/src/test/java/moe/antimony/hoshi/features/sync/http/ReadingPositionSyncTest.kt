@@ -359,7 +359,7 @@ class ReadingPositionSyncTest {
                 transportFactory = { server },
             )
             // Reading what is queued fails too; the poll must survive it.
-            assertTrue(scheduler.refreshBeforeOpen(10_000))
+            assertTrue(scheduler.refreshBeforeOpen(repository.loadBookEntries().single().metadata.id, 10_000))
         } finally {
             scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         }

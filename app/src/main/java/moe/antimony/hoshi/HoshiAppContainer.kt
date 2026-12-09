@@ -318,6 +318,7 @@ internal class HoshiAppContainer(context: Context) {
         scope = appScope,
         // HoshiApplication reports when a screen is visible; until then the poll waits.
         initiallyForeground = false,
+        scheduleBackgroundFlush = { HttpSyncStatisticsFlushWorker.enqueue(appContext) },
     )
     // Fire-and-forget metadata writes plus a map refresh for new/replaced/deleted books.
     val httpSyncAutoPush: HttpSyncAutoPush = HttpSyncAutoPush(

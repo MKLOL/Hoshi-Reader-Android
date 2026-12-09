@@ -274,8 +274,8 @@ class SyncDevice(
     }
 
     /** The reader-open gate: one cheap map exchange before a book is displayed. */
-    suspend fun beforeOpen() {
-        batchState.syncMaps(transportFactory(settings))
+    suspend fun beforeOpen(bookId: String) {
+        batchState.pullReaderBookmark(transportFactory(settings), bookId)
     }
 
     /** Waits for every fire-and-forget push the hooks have launched so far. */

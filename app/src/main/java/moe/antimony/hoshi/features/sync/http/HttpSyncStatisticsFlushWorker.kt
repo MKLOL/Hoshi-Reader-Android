@@ -21,21 +21,20 @@ import java.util.concurrent.TimeUnit
 class HttpSyncStatisticsFlushWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val container = (applicationContext as? HoshiApplication)?.appContainer ?: return Result.success()
-        return try {
-            // Anything left unsent (a failed write, a queued position) is tried again later,
-            // a bounded number of times, while the app may not be opened for hours.
-            val result = container.httpSyncBookmarkScheduler.flushInBackground()
-            if (result == null || result.errors.isEmpty() || runAttemptCount >= MAX_ATTEMPTS) Result.success() else Result.retry()
+        val failed = try {
+            val result = container.httpSyncBookmarkScheduler.flushInBackground() ?: return Result.success()
+            result.errors.isNotEmpty()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            if (runAttemptCount >= MAX_ATTEMPTS) Result.success() else Result.retry()
+            true
         }
+        return if (shouldRetryFlush(failed, runAttemptCount) { container.httpSyncBatchState.hasPendingBookmarks() })
+            Result.retry() else Result.success()
     }
 
     companion object {
         private const val UNIQUE_NAME = "hoshi-statistics-flush"
-        private const val MAX_ATTEMPTS = 8
 
         /** Queues one flush; a newer request replaces a waiting one, so reading sessions coalesce. */
         fun enqueue(context: Context) {
@@ -46,5 +45,17 @@ class HttpSyncStatisticsFlushWorker(context: Context, params: WorkerParameters) 
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_NAME, ExistingWorkPolicy.REPLACE, request)
         }
+    }
+}
+
+/** Keep retrying an unsent page across outages. Only statistics-only failures have an attempt limit. */
+internal suspend fun shouldRetryFlush(failed: Boolean, attempt: Int, hasBookmarks: suspend () -> Boolean): Boolean {
+    if (!failed || attempt < 8) return failed
+    return try {
+        hasBookmarks()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        true
     }
 }

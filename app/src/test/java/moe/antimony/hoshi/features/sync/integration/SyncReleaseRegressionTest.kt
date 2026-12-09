@@ -1,12 +1,17 @@
 package moe.antimony.hoshi.features.sync.integration
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import moe.antimony.hoshi.epub.Bookmark
 import moe.antimony.hoshi.epub.DeviceIdentity
 import moe.antimony.hoshi.epub.ReadingStatistics
 import moe.antimony.hoshi.features.reader.DailyReading
@@ -15,6 +20,9 @@ import moe.antimony.hoshi.features.reader.loadReadingStatisticsOverview
 import moe.antimony.hoshi.features.statistics.TrendPoint
 import moe.antimony.hoshi.features.statistics.computeReadingStreak
 import moe.antimony.hoshi.features.statistics.rollingAverageSeries
+import moe.antimony.hoshi.features.sync.http.HttpSyncBookmarkScheduler
+import moe.antimony.hoshi.features.sync.http.HttpSyncFullCycleRunner
+import moe.antimony.hoshi.features.sync.http.READING_POSITION_PREFIX
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvFetched
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
 import moe.antimony.hoshi.features.sync.http.STATISTICS_SYNC_STATE_FILENAME
@@ -79,6 +87,69 @@ class SyncReleaseRegressionTest(private val phoneEngine: SyncEngine, private val
         name, engine, directories.getOrPut(name) { temp.newFolder(name) }, server,
         installationId = name, deviceIdentity = identity, decorateTransport = decorate,
     ).also { devices += it }
+
+    @Test
+    fun nextDayReaderOpenSeesSevenTabletTurnsWhileTheOldLibraryPassIsStillRunning() = runBlocking<Unit> {
+        val tablet = device("tablet", tabletEngine)
+        val phone = device("phone", phoneEngine)
+        val tabletRoot = tablet.importManga(pageCount = 40)
+        assertClean(tablet.sync())
+        assertClean(phone.sync())
+        val id = requireNotNull(tablet.repo.loadMetadata(tabletRoot)?.syncId)
+        val phoneEntry = phone.book(id)
+        val tabletSession = tablet.repo.openReadingPosition(tabletRoot)
+        suspend fun turn(page: Int, time: Double) {
+            val event = requireNotNull(tabletSession.navigate(Bookmark(page - 1, 0.0, page, time)))
+            tablet.repo.recordReadingPosition(tabletRoot, event)
+            tablet.batchState.queueBookmark(tabletRoot, null, id)
+        }
+        turn(29, 800_000_000.0)
+        tablet.poll()
+
+        val oldHistory = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val client = server.client()
+        val stallOnce = AtomicBoolean(true)
+        val delayed = object : HttpSyncKvTransport by client {
+            override suspend fun getBounded(key: String, maxBytes: Int): HttpSyncKvFetched? {
+                val fetched = client.getBounded(key, maxBytes)
+                if (key.startsWith("$READING_POSITION_PREFIX$id/") && stallOnce.getAndSet(false)) {
+                    oldHistory.complete(Unit)
+                    release.await()
+                }
+                return fetched
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val scheduler = HttpSyncBookmarkScheduler(phone.batchState, { phone.settings },
+            { _, _, _ -> error("no book transfer expected") }, HttpSyncFullCycleRunner(scope), scope, { delayed })
+        try {
+            scheduler.refreshNow()
+            withTimeout(10_000) { oldHistory.await() }
+            assertEquals(28, phone.repo.loadBookmark(phoneEntry.root)?.chapterIndex)
+            for (page in 30..36) turn(page, 800_000_000.0 + page)
+            tablet.poll()
+            server.clearRequests()
+            assertTrue(scheduler.refreshBeforeOpen(phoneEntry.metadata.id, 5_000))
+            val resumed = phone.repo.openReadingPosition(phoneEntry.root)
+            assertEquals(35, resumed.initialBookmark?.chapterIndex)
+            assertNoPayloadTransfer()
+            // Genuine backwards navigation the next evening must still win, with the tablet
+            // in its observed history. Choosing the furthest page would fail this handoff.
+            val back = requireNotNull(resumed.navigate(Bookmark(34, 0.0, 35, 800_086_400.0)))
+            val tabletHead = tablet.repo.readingPositions.snapshot(tabletRoot).winner()!!
+            assertEquals(tabletHead.sequence, back.seen[tabletHead.originId])
+            phone.repo.recordReadingPosition(phoneEntry.root, back)
+            phone.batchState.queueBookmark(phoneEntry.root, null, id)
+            release.complete(Unit)
+            phone.poll()
+            tablet.poll()
+            assertEquals(34, tablet.repo.openReadingPosition(tabletRoot).initialBookmark?.chapterIndex)
+        } finally {
+            release.complete(Unit)
+            scope.cancel()
+        }
+    }
 
     private fun assertClean(outcome: SyncOutcome) {
         assertEquals("sync errors: ${outcome.errors}", emptyList<String>(), outcome.errors)
