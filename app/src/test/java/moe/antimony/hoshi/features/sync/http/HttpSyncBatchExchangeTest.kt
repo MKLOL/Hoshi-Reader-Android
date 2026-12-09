@@ -36,6 +36,26 @@ class HttpSyncBatchExchangeTest {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     @Test
+    fun readerChecksTheLegacyBookmarkBeforeMigrationAndIgnoresItAfterMapsExist() = runBlocking {
+        val repository = BookRepository(temporaryFolder.newFolder())
+        val state = HttpSyncBatchState(repository)
+        val root = createBook(repository, "Book", "book")
+        val bookId = requireNotNull(repository.loadMetadata(root)).id
+        val server = ContentAddressedKv()
+        suspend fun legacy(index: Int, time: Double) {
+            val blob = HttpSyncBookmarkBlob(index, 0.0, index + 1, appleSecondsToRfc3339(time))
+            server.put(bookmarkKey("book"), "application/json", json.encodeToString(HttpSyncBookmarkBlob.serializer(), blob).toByteArray())
+        }
+        legacy(35, 800_000_000.0)
+        state.pullReaderBookmark(server, bookId)
+        assertEquals(35, repository.openReadingPosition(root).initialBookmark?.chapterIndex)
+        state.publishMaps(server)
+        legacy(28, 800_000_100.0)
+        state.pullReaderBookmark(server, bookId)
+        assertEquals(35, repository.openReadingPosition(root).initialBookmark?.chapterIndex)
+    }
+
+    @Test
     fun noChangeUsesOneMetadataCall() = runBlocking {
         val repository = BookRepository(temporaryFolder.newFolder())
         val state = HttpSyncBatchState(repository)

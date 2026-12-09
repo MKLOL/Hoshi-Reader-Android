@@ -139,6 +139,7 @@ fun ReaderWebView(
     onOpenSentenceMode: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     savedNewsUrl: String? = null,
+    navigationAllowed: () -> Boolean = { true },
 ) = PlatformReaderUi {
     var webView by remember { mutableStateOf<WebView?>(null) }
     val context = LocalContext.current
@@ -872,6 +873,7 @@ fun ReaderWebView(
         saveReaderPosition(savedPosition)
     }
     fun navigateReaderPage(direction: ReaderNavigationDirection): Boolean {
+        if (!navigationAllowed()) return true
         val currentWebView = webView ?: return false
         if (!stateHolder.beginReaderNavigationInput()) return false
         closeLookupPopupsAndSelection()
@@ -1268,6 +1270,7 @@ fun ReaderWebView(
             sasayakiEnabled = sasayakiSettings.enabled,
             hasSasayakiAudio = sasayakiPlayer?.hasAudio == true,
         ) ?: return@rememberUpdatedState false
+        if (!navigationAllowed()) return@rememberUpdatedState true
         when (action) {
             is ReaderHardwareKeyAction.ReaderNavigation -> navigateReaderPage(action.direction)
             ReaderHardwareKeyAction.SasayakiSeekBackward -> {

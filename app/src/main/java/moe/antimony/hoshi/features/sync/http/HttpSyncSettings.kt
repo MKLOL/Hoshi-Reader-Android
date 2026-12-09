@@ -2,6 +2,7 @@ package moe.antimony.hoshi.features.sync.http
 
 import moe.antimony.hoshi.network.HttpEndpoints
 import android.content.Context
+import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
@@ -9,6 +10,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
@@ -87,12 +89,14 @@ private val Context.httpSyncSettingsDataStore by preferencesDataStore(name = "ht
 fun Context.httpSyncSettingsRepository(): HttpSyncSettingsRepository {
     val previouslyUsed = (applicationContext as? HoshiApplication)?.hadPreviousAppUse ?: hasPriorAppUse(filesDir)
     val appFilesDir = filesDir
+    val app = applicationContext
     return HttpSyncSettingsRepository(
         httpSyncSettingsDataStore,
         isFreshInstall = !previouslyUsed,
         restoredInstall = RestoredInstallMarker.inDirectory(noBackupFilesDir),
         // Startup reads this; an unreadable library offers the dictionaries instead of crashing.
         hasTermDictionary = { runCatching { hasInstalledTermDictionary(appFilesDir) }.getOrDefault(false) },
+        configureBookmarkRecovery = { enabled -> HttpSyncStatisticsFlushWorker.configureBookmarkRecovery(app, enabled) },
     )
 }
 
@@ -103,6 +107,7 @@ class HttpSyncSettingsRepository(
     private val restoredInstall: RestoredInstallMarker? = null,
     /** Read only while seeding a restored install's dictionary step. */
     private val hasTermDictionary: () -> Boolean = { false },
+    private val configureBookmarkRecovery: suspend (Boolean) -> Unit = {},
 ) {
     val settings: Flow<HttpSyncSettings> = dataStore.data
         .onStart { initializeOnboarding() }
@@ -115,9 +120,16 @@ class HttpSyncSettingsRepository(
      * Seed both steps once; a later launch's storage evidence cannot complete a pending step. A
      * restore's marker is let go once both steps it re-offered are completed or skipped.
      */
-    suspend fun initializeOnboarding() {
+    suspend fun initializeOnboarding(verifyBookmarkRecovery: Boolean = false) {
         try {
-            releaseResolvedRestore(dataStore.edit { preferences -> preferences.seedOnboarding() })
+            releaseResolvedRestore(dataStore.edit { preferences ->
+                preferences.seedOnboarding()
+                val configured = preferences.toHttpSyncSettings().isConfigured
+                // A restore or OS cleanup can lose WorkManager's database independently of
+                // these preferences. KEEP verifies registration once on each process start.
+                if (verifyBookmarkRecovery && configured) preferences.remove(KEY_BOOKMARK_RECOVERY_ENABLED)
+                preferences.ensureBookmarkRecovery(configured)
+            })
         } catch (_: IOException) {
             // Startup runs this, so a full disk must not crash every launch. Until a later
             // attempt persists it, the unseeded defaults in toHttpSyncSettings decide.
@@ -136,6 +148,26 @@ class HttpSyncSettingsRepository(
         )
         if (tokenStep == null) this[KEY_ONBOARDING_COMPLETED] = seed.tokenCompleted
         if (dictionaryStep == null) this[KEY_DICTIONARY_ONBOARDING_COMPLETED] = seed.dictionariesCompleted
+    }
+
+    /**
+     * Complete WorkManager registration before making a configured connection visible. A killed
+     * process repeats an interrupted transition. Both calls are idempotent, and the DataStore
+     * transaction orders overlapping settings changes. Normal settings reads check the flag.
+     */
+    private suspend fun MutablePreferences.ensureBookmarkRecovery(enabled: Boolean) {
+        if ((this[KEY_BOOKMARK_RECOVERY_ENABLED] == true) == enabled) return
+        try {
+            configureBookmarkRecovery(enabled)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            // A broken/full WorkManager database must not make the reader unopenable. Keep
+            // the mismatch so the next settings read tries again.
+            Log.w("HttpSync", "Could not update bookmark recovery work", error)
+            return
+        }
+        if (enabled) this[KEY_BOOKMARK_RECOVERY_ENABLED] = true else remove(KEY_BOOKMARK_RECOVERY_ENABLED)
     }
 
     private fun isRestorePending(): Boolean =
@@ -163,6 +195,11 @@ class HttpSyncSettingsRepository(
             val current = preferences.toHttpSyncSettings()
             val edited = transform(current)
             val next = edited.copy(baseUrl = edited.baseUrl.trim().trimEnd('/'), bearerToken = edited.bearerToken.trim())
+            if (next.isConfigured) {
+                // A previous disable may have been interrupted after cancelling the work.
+                if (!current.isConfigured) preferences.remove(KEY_BOOKMARK_RECOVERY_ENABLED)
+                preferences.ensureBookmarkRecovery(true)
+            }
             preferences[KEY_BASE_URL] = next.baseUrl
             preferences[KEY_TOKEN] = next.bearerToken
             preferences[KEY_USE_V3_SYNC] = next.useV3Sync
@@ -177,6 +214,13 @@ class HttpSyncSettingsRepository(
             }
         }
         releaseResolvedRestore(saved)
+        if (saved[KEY_BOOKMARK_RECOVERY_ENABLED] == true && !saved.toHttpSyncSettings().isConfigured) {
+            // Cancel only after disabling is durable. A concurrent re-enable may already
+            // have committed, so check again inside the serialized transaction.
+            dataStore.edit { current ->
+                if (!current.toHttpSyncSettings().isConfigured) current.ensureBookmarkRecovery(false)
+            }
+        }
     }
 
     private fun Preferences.toHttpSyncSettings(): HttpSyncSettings =
@@ -197,6 +241,7 @@ class HttpSyncSettingsRepository(
     private companion object {
         val KEY_BASE_URL = stringPreferencesKey("baseUrl")
         val KEY_TOKEN = stringPreferencesKey("bearerToken")
+        val KEY_BOOKMARK_RECOVERY_ENABLED = booleanPreferencesKey("bookmarkRecoveryEnabled")
         val KEY_LAST_SYNCED_AT = stringPreferencesKey("lastSyncedAt")
         val KEY_USE_V3_SYNC = booleanPreferencesKey("useV3Sync")
         val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("hasCompletedOnboarding")

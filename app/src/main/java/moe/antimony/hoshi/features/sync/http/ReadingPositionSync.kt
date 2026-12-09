@@ -1,6 +1,11 @@
 package moe.antimony.hoshi.features.sync.http
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -13,6 +18,7 @@ internal const val READING_POSITION_PREFIX = "sync/maps/positions/v1/"
 
 @Serializable
 private data class PositionSyncIndex(
+    val account: String? = null,
     val applied: Map<String, String> = emptyMap(),
     val published: Map<String, String> = emptyMap(),
     /**
@@ -40,6 +46,7 @@ internal data class ReadingPositionExchange(val moved: Set<String>, val publishe
 internal class ReadingPositionSync(
     private val repository: BookRepository,
     private val maxReadsPerPass: Int = MAX_READS_PER_PASS,
+    private val requireCurrentAccount: suspend (HttpSyncKvTransport) -> Unit = {},
 ) {
     private val store get() = repository.readingPositions
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -48,8 +55,7 @@ internal class ReadingPositionSync(
     suspend fun exchange(transport: HttpSyncKvTransport, listing: List<HttpSyncKvKeyMeta>, entries: List<BookEntry>): ReadingPositionExchange {
         // An unreadable index only costs one re-read of each history.
         val (stored, generation) = store.loadSyncIndex()
-        var index = stored?.let { runCatching { json.decodeFromString<PositionSyncIndex>(it) }.getOrNull() }
-            ?: PositionSyncIndex()
+        var index = indexForAccount(stored, transport)
         val roots = entries.mapNotNull { entry -> syncIdForMetadata(entry.metadata)?.let { it to entry.root } }.toMap()
         val moved = mutableSetOf<String>()
         val published = mutableSetOf<String>()
@@ -106,7 +112,7 @@ internal class ReadingPositionSync(
                 return@attempt
             }
             try {
-                if (store.merge(journal, roots[bookId])) moved += bookId
+                if (store.merge(journal, roots[bookId]) { requireCurrentAccount(transport) }) moved += bookId
                 index = index.copy(applied = index.applied + (meta.key to etag), unusable = index.unusable - meta.key)
             } catch (_: IllegalArgumentException) {
                 markUnusable(meta.key, etag)
@@ -183,20 +189,43 @@ internal class ReadingPositionSync(
     /** A reader can receive its book even if another library exchange is waiting on the network. */
     suspend fun pullBook(transport: HttpSyncKvTransport, id: String, entry: BookEntry, moved: suspend () -> Unit) {
         val (stored, _) = store.loadSyncIndex()
-        val index = stored?.let { runCatching { json.decodeFromString<PositionSyncIndex>(it) }.getOrNull() }
-        for (meta in transport.listReaderKeys("$READING_POSITION_PREFIX$id/")) {
-            val (book, writer) = parseKey(meta.key) ?: continue
-            if (book != id || index?.applied?.get(meta.key) == meta.etag || index?.unusable?.get(meta.key) == meta.etag) continue
-            val journal = readJournal(transport, meta, id, writer).first ?: continue
-            val changed = try {
-                store.merge(journal, entry.root)
-            } catch (_: IllegalArgumentException) {
-                false
-            }
-            if (changed) moved()
+        val index = indexForAccount(stored, transport)
+        val permits = Semaphore(MAX_READER_REQUESTS)
+        val failures = coroutineScope {
+            transport.listReaderKeys("$READING_POSITION_PREFIX$id/").mapNotNull { meta ->
+                val (book, writer) = parseKey(meta.key) ?: return@mapNotNull null
+                if (book != id || index.applied[meta.key] == meta.etag || index.unusable[meta.key] == meta.etag) {
+                    return@mapNotNull null
+                }
+                async {
+                    try {
+                        permits.withPermit {
+                            val journal = readJournal(transport, meta, id, writer).first ?: return@withPermit
+                            val changed = try {
+                                store.merge(journal, entry.root) { requireCurrentAccount(transport) }
+                            } catch (_: IllegalArgumentException) {
+                                false
+                            }
+                            if (changed) moved()
+                        }
+                        null
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        error
+                    }
+                }
+            }.awaitAll()
         }
         // The library exchange owns the shared ETag index. A concurrent read may merge twice,
         // which is idempotent; it must never acknowledge another book or overwrite that index.
+        failures.firstOrNull { it != null }?.let { throw it }
+    }
+
+    private fun indexForAccount(stored: String?, transport: HttpSyncKvTransport): PositionSyncIndex {
+        val account = transport.cacheIdentity
+        return stored?.let { runCatching { json.decodeFromString<PositionSyncIndex>(it) }.getOrNull() }
+            ?.takeIf { it.account == account } ?: PositionSyncIndex(account = account)
     }
 
     private suspend fun readJournal(
@@ -234,5 +263,6 @@ internal class ReadingPositionSync(
         const val MAX_RETRY_MILLIS = 10 * 60_000L
         const val MAX_HISTORY_BYTES = 2 * 1024 * 1024
         const val MAX_READS_PER_PASS = 32
+        const val MAX_READER_REQUESTS = 4
     }
 }

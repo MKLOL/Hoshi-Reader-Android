@@ -110,6 +110,8 @@ import moe.antimony.hoshi.navigation.ReaderAutoSyncExportController
 import moe.antimony.hoshi.navigation.ReaderForegroundImport
 import moe.antimony.hoshi.navigation.ReaderRouteAutoSyncState
 import moe.antimony.hoshi.navigation.ReaderSessionReloadBarrier
+import moe.antimony.hoshi.navigation.rememberReaderBookmarkCheck
+import moe.antimony.hoshi.navigation.rememberCheckingReaderBookmark
 import moe.antimony.hoshi.navigation.RemoteBookmarkUpdateGate
 import moe.antimony.hoshi.features.sasayaki.SasayakiSettings
 import moe.antimony.hoshi.features.sync.http.HttpSyncActiveBooks
@@ -138,6 +140,7 @@ internal fun SentenceReaderScreen(
 ) {
     val context = LocalContext.current
     val appContainer = LocalHoshiAppContainer.current
+    val bookmarkCheck = rememberReaderBookmarkCheck(bookId, appContainer.httpSyncBookmarkScheduler, onClose)
     val positionStore = remember(context) { SentenceReaderPositionStore(context.filesDir) }
     val readerStateHolder = remember(appContainer) { appContainer.readerRouteStateHolder() }
     val syncSettings = appContainer.syncSettingsRepository.settings.collectAsLoadedSettings()
@@ -201,7 +204,7 @@ internal fun SentenceReaderScreen(
                     // Protect static EPUB bytes before parsing, just like normal mode.
                     activeBookLease.acquire(syncId)
                     appContainer.bookRepository.awaitPendingStatisticsSaves(entry.root)
-                    appContainer.httpSyncBookmarkScheduler.refreshBeforeOpen(bookId)
+                    if (requestedKey == 0) bookmarkCheck.awaitBookmark()
                     val initialSync = ReaderRouteAutoSyncState(
                         syncSettings ?: appContainer.syncSettingsRepository.settings.first(),
                         sasayakiSettings ?: appContainer.sasayakiSettingsRepository.settings.first(),
@@ -234,12 +237,16 @@ internal fun SentenceReaderScreen(
     DisposableEffect(bookId, autoSyncExportController) {
         onDispose { releaseAbandonedReload() }
     }
+    val ready = (loadState as? SentenceReaderLoadState.Ready)?.readerState
+    val checking by rememberCheckingReaderBookmark(
+        bookId, ready?.positionSession, ready?.bookRoot, remoteUpdateGate,
+        awaitBookmark = { bookmarkCheck.awaitBookmark() }, reload = ::reloadReader,
+    )
     var lastInactiveAtMillis by remember(bookId) { mutableStateOf<Long?>(null) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentLifecycleResume by rememberUpdatedState {
         val inactive = lastInactiveAtMillis
         lastInactiveAtMillis = null
-        scope.launch { appContainer.httpSyncBookmarkScheduler.refreshBeforeOpen(bookId) }
         val import = readerLifecycleAutoSyncPlan(
             ReaderLifecycleAutoSyncEvent.Resume,
             inactiveElapsedMillis = inactive?.let { SystemClock.elapsedRealtime() - it },
@@ -297,6 +304,7 @@ internal fun SentenceReaderScreen(
     val background = Color(readerSettings.backgroundColor(systemDark))
     val foreground = Color(readerSettings.textColor(systemDark))
 
+    val sessionKey = loadedKey
     Box(modifier = modifier.fillMaxSize().background(background)) {
         when (val state = loadState) {
             SentenceReaderLoadState.Loading -> CircularProgressIndicator(
@@ -313,6 +321,7 @@ internal fun SentenceReaderScreen(
             is SentenceReaderLoadState.Ready -> key(loadedKey) { SentenceReaderContent(
                 bookId = bookId,
                 state = state,
+                navigationAllowed = { !checking && sessionKey == reloadKey },
                 readerSettings = readerSettings,
                 onReaderSettingsChange = onReaderSettingsChange,
                 positionStore = positionStore,
@@ -333,6 +342,7 @@ internal fun SentenceReaderScreen(
 private fun SentenceReaderContent(
     bookId: String,
     state: SentenceReaderLoadState.Ready,
+    navigationAllowed: () -> Boolean,
     readerSettings: ReaderSettings,
     onReaderSettingsChange: (ReaderSettings) -> Unit,
     positionStore: SentenceReaderPositionStore,
@@ -507,7 +517,7 @@ private fun SentenceReaderContent(
         highlight = null
     }
     fun move(next: SentencePosition?) {
-        if (next == null || next == position || closing || sessionRetired || statisticsSession == null) return
+        if (!navigationAllowed() || next == null || next == position || closing || sessionRetired || statisticsSession == null) return
         currentOnBookmarkSaved()
         progressSession.navigate(next)
         progressMapping.at(next)?.let { point ->
@@ -523,7 +533,7 @@ private fun SentenceReaderContent(
     val previous = position?.let { SentenceNavigation.previous(book, it) }
     fun finishBook() {
         val current = position ?: return
-        if (bookFinished || closing || sessionRetired || statisticsSession == null || next != null) return
+        if (!navigationAllowed() || bookFinished || closing || sessionRetired || statisticsSession == null || next != null) return
         currentOnBookmarkSaved()
         progressSession.finish(current)
         progressMapping.endOf(current)?.let { point ->

@@ -7,6 +7,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -24,10 +25,12 @@ import moe.antimony.hoshi.features.sync.http.HttpSyncBookmarkScheduler
 import moe.antimony.hoshi.features.sync.http.HttpSyncFullCycleRunner
 import moe.antimony.hoshi.features.sync.http.READING_POSITION_PREFIX
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvFetched
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvList
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
 import moe.antimony.hoshi.features.sync.http.STATISTICS_SYNC_STATE_FILENAME
 import moe.antimony.hoshi.features.sync.http.statisticsKey
 import moe.antimony.hoshi.mokuro.MangaTextStatistic
+import moe.antimony.hoshi.navigation.ReaderBookmarkCheck
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -107,10 +110,17 @@ class SyncReleaseRegressionTest(private val phoneEngine: SyncEngine, private val
         tablet.poll()
 
         val oldHistory = CompletableDeferred<Unit>()
+        val freshListing = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         val client = server.client()
         val stallOnce = AtomicBoolean(true)
         val delayed = object : HttpSyncKvTransport by client {
+            override suspend fun list(prefix: String?, since: String?, cursor: String?, limit: Int?): HttpSyncKvList {
+                if (prefix?.startsWith("sync/maps/bookmarks") == true || prefix == "$READING_POSITION_PREFIX$id/") {
+                    freshListing.await()
+                }
+                return client.list(prefix, since, cursor, limit)
+            }
             override suspend fun getBounded(key: String, maxBytes: Int): HttpSyncKvFetched? {
                 val fetched = client.getBounded(key, maxBytes)
                 if (key.startsWith("$READING_POSITION_PREFIX$id/") && stallOnce.getAndSet(false)) {
@@ -130,8 +140,15 @@ class SyncReleaseRegressionTest(private val phoneEngine: SyncEngine, private val
             for (page in 30..36) turn(page, 800_000_000.0 + page)
             tablet.poll()
             server.clearRequests()
-            assertTrue(scheduler.refreshBeforeOpen(phoneEntry.metadata.id, 5_000))
-            val resumed = phone.repo.openReadingPosition(phoneEntry.root)
+            val check = ReaderBookmarkCheck({ scheduler.readerBookmarkPull(phoneEntry.metadata.id) }, waitMillis = 50)
+            val open = async {
+                check.awaitBookmark()
+                phone.repo.openReadingPosition(phoneEntry.root)
+            }
+            assertTrue(withTimeout(5_000) { check.prompt.filterNotNull().first().waiting })
+            assertFalse("the stale page must not start a new session", open.isCompleted)
+            freshListing.complete(Unit)
+            val resumed = withTimeout(5_000) { open.await() }
             assertEquals(35, resumed.initialBookmark?.chapterIndex)
             assertNoPayloadTransfer()
             // Genuine backwards navigation the next evening must still win, with the tablet
@@ -146,6 +163,7 @@ class SyncReleaseRegressionTest(private val phoneEngine: SyncEngine, private val
             tablet.poll()
             assertEquals(34, tablet.repo.openReadingPosition(tabletRoot).initialBookmark?.chapterIndex)
         } finally {
+            freshListing.complete(Unit)
             release.complete(Unit)
             scope.cancel()
         }

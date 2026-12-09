@@ -31,13 +31,22 @@ internal class HttpSyncMetadataIndex(
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private var loaded = false
     private var cached: Snapshot? = null
+    private var restoredAccount: String? = null
+
+    /** The identity saved by the preceding process also identifies pre-account bookmark caches. */
+    @Synchronized
+    fun restoredAccount(): String? {
+        if (!loaded) {
+            cached = runCatching { json.decodeFromString<Snapshot>(file.readText()) }.getOrNull()
+            restoredAccount = cached?.scope
+            loaded = true
+        }
+        return restoredAccount
+    }
 
     suspend fun list(transport: HttpSyncKvTransport): List<HttpSyncKvKeyMeta> {
         val scope = transport.cacheIdentity
-        if (!loaded && scope != null) {
-            cached = runCatching { json.decodeFromString<Snapshot>(file.readText()) }.getOrNull()
-            loaded = true
-        }
+        if (scope != null) restoredAccount()
         val saved = cached?.takeIf { scope != null && it.scope == scope }
         val currentTime = now()
         // Application deletion uses metadata tombstones and is visible in deltas. A daily full

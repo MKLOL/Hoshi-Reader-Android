@@ -993,6 +993,10 @@
     <string name="http_sync_reader_error_invalid_local">Reader settings: local choices are invalid.</string>
     <string name="http_sync_reader_error_upload_limit">Reader settings exceed the upload size limit.</string>
     <string name="http_sync_reader_error_upload">Reader settings: could not upload local choices.</string>
+    <string name="bookmark_check_waiting">Checking your bookmark…</string>
+    <string name="bookmark_check_failed">Couldn’t check your bookmark</string>
+    <string name="bookmark_check_explanation">Another device may have a newer reading position.</string>
+    <string name="bookmark_use_saved_page">Read from saved page</string>
     <string name="http_sync_reader_error_exchange">Reader settings could not sync. Your changes are saved and will retry.</string>
     <string name="manga_small_text_title">Small text</string>
     <string name="manga_small_text_visual_options">Visual options</string>

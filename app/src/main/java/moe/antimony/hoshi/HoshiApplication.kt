@@ -35,7 +35,7 @@ class HoshiApplication : Application() {
         // A process killed at the first prompt must stay pending even after an update, and a
         // restored or transferred install re-offers what its backup could not carry.
         // Only this small preferences initialization gates startup; transfers stay async.
-        runBlocking(Dispatchers.IO) { httpSyncSettingsRepository().initializeOnboarding() }
+        runBlocking(Dispatchers.IO) { httpSyncSettingsRepository().initializeOnboarding(verifyBookmarkRecovery = true) }
         installCrashDiagnostics(this)
         // HTTP sync polls only while a screen is visible, and pulls at once when one appears.
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {

@@ -991,6 +991,10 @@
     <string name="http_sync_reader_error_invalid_local">阅读设置：本机偏好无效。</string>
     <string name="http_sync_reader_error_upload_limit">阅读设置超出上传大小限制。</string>
     <string name="http_sync_reader_error_upload">阅读设置：无法上传本机偏好。</string>
+    <string name="bookmark_check_waiting">正在检查书签…</string>
+    <string name="bookmark_check_failed">未能检查书签</string>
+    <string name="bookmark_check_explanation">其他设备可能有更新的阅读位置。</string>
+    <string name="bookmark_use_saved_page">从本机保存的位置阅读</string>
     <string name="http_sync_reader_error_exchange">阅读设置同步失败。更改已保存，稍后将重试。</string>
     <string name="manga_small_text_title">小字放大</string>
     <string name="manga_small_text_visual_options">效果预设</string>

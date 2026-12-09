@@ -22,6 +22,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import moe.antimony.hoshi.features.reader.ReaderSettings
 import moe.antimony.hoshi.features.reader.ReaderWebView
@@ -36,9 +37,6 @@ import moe.antimony.hoshi.features.sync.SyncDirection
 import moe.antimony.hoshi.features.sync.SyncResult
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import moe.antimony.hoshi.features.sync.http.HttpSyncActiveBooks
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 
 @Composable
 internal fun ReaderRouteDestination(
@@ -53,6 +51,7 @@ internal fun ReaderRouteDestination(
     modifier: Modifier = Modifier,
 ) {
     val appContainer = LocalHoshiAppContainer.current
+    val bookmarkCheck = rememberReaderBookmarkCheck(bookId, appContainer.httpSyncBookmarkScheduler, onClose)
     val syncSettings = appContainer.syncSettingsRepository.settings.collectAsLoadedSettings()
     val sasayakiSettings = appContainer.sasayakiSettingsRepository.settings.collectAsLoadedSettings()
     val autoSyncState = ReaderRouteAutoSyncState(
@@ -61,7 +60,6 @@ internal fun ReaderRouteDestination(
     )
     val bookmarkScope = rememberCoroutineScope()
     val activeBookLease = remember(bookId) { HttpSyncActiveBooks.Lease() }
-    val lifecycleOwner = LocalLifecycleOwner.current
     var reloadKey by remember(bookId) { mutableIntStateOf(0) }
     // The reader is keyed by the load that produced its state, not by the reload request: keying
     // by the request composes a throwaway reader from the retired state until Loading arrives.
@@ -139,7 +137,7 @@ internal fun ReaderRouteDestination(
                 remoteUpdateGate.expect(syncId)
                 activeBookLease.acquire(syncId)
                 appContainer.bookRepository.awaitPendingStatisticsSaves(entry.root)
-                appContainer.httpSyncBookmarkScheduler.refreshBeforeOpen(bookId)
+                if (requestedKey == 0) bookmarkCheck.awaitBookmark()
                 val initialAutoSyncState = ReaderRouteAutoSyncState(
                     syncSettings = syncSettings ?: appContainer.syncSettingsRepository.settings.first(),
                     sasayakiSettings = sasayakiSettings ?: appContainer.sasayakiSettingsRepository.settings.first(),
@@ -171,15 +169,13 @@ internal fun ReaderRouteDestination(
         onDispose { releaseAbandonedReload() }
     }
 
-    DisposableEffect(lifecycleOwner, bookId) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                bookmarkScope.launch { appContainer.httpSyncBookmarkScheduler.refreshBeforeOpen(bookId) }
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
+    val ready = routeState as? ReaderRouteLoadState.Ready
+    val checking by rememberCheckingReaderBookmark(
+        bookId, ready?.positionSession, ready?.bookRoot, remoteUpdateGate,
+        awaitBookmark = { bookmarkCheck.awaitBookmark() }, reload = ::reloadReader,
+    )
+    val sessionKey = loadedKey
+    fun navigationBlocked() = checking || sessionKey != reloadKey
 
     suspend fun exportBook(entry: BookEntry) {
         runCatching {
@@ -241,6 +237,7 @@ internal fun ReaderRouteDestination(
         }
         is ReaderRouteLoadState.Ready -> {
             fun prepareBookmarkSave(chapterIndex: Int, progress: Double, onlyChanged: Boolean = false): ((List<moe.antimony.hoshi.epub.ReadingStatistics>?) -> Unit)? {
+                if (navigationBlocked()) return null
                 val occurredAt = appContainer.bookRepository.currentAppleReferenceDateSeconds()
                 val event = state.positionSession?.navigate(moe.antimony.hoshi.epub.Bookmark(
                     chapterIndex, progress, state.book.characterCountAt(chapterIndex, progress), occurredAt,
@@ -266,39 +263,49 @@ internal fun ReaderRouteDestination(
                 }
             }
             key(loadedKey) {
-            ReaderWebView(
-                book = state.book,
-                bookRoot = state.bookRoot,
-                savedNewsUrl = state.savedNewsUrl,
-                initialChapterIndex = state.bookmark?.chapterIndex ?: 0,
-                initialProgress = state.bookmark?.progress ?: 0.0,
-                readerSettings = readerSettings,
-                onReaderSettingsChange = onReaderSettingsChange,
-                onReaderKeyEventHandlerChange = onReaderKeyEventHandlerChange,
-                onSaveBookmark = { chapterIndex, progress, statistics ->
-                    prepareBookmarkSave(chapterIndex, progress)?.invoke(statistics)
-                },
-                onPrepareBookmarkSave = { chapterIndex, progress ->
-                    prepareBookmarkSave(chapterIndex, progress, onlyChanged = true)?.let { prepared ->
-                        val persist: () -> Unit = { prepared(null) }
-                        persist
+                Box(modifier = modifier.fillMaxSize()) {
+                    ReaderWebView(
+                        book = state.book,
+                        bookRoot = state.bookRoot,
+                        savedNewsUrl = state.savedNewsUrl,
+                        initialChapterIndex = state.bookmark?.chapterIndex ?: 0,
+                        initialProgress = state.bookmark?.progress ?: 0.0,
+                        readerSettings = readerSettings,
+                        onReaderSettingsChange = onReaderSettingsChange,
+                        onReaderKeyEventHandlerChange = onReaderKeyEventHandlerChange,
+                        navigationAllowed = { !navigationBlocked() },
+                        onSaveBookmark = { chapterIndex, progress, statistics ->
+                            prepareBookmarkSave(chapterIndex, progress)?.invoke(statistics)
+                        },
+                        onPrepareBookmarkSave = { chapterIndex, progress ->
+                            prepareBookmarkSave(chapterIndex, progress, onlyChanged = true)?.let { prepared ->
+                                val persist: () -> Unit = { prepared(null) }
+                                persist
+                            }
+                        },
+                        onSaveStatistics = { statistics ->
+                            val save = autoSyncExportController.launchSave {
+                                stateHolder.saveStatistics(state = state, statistics = statistics)
+                            }
+                            appContainer.bookRepository.trackStatisticsSave(state.bookRoot, save)
+                            scheduleExport(state.entry)
+                        },
+                        onFlushAutoSyncExport = ::flushExport,
+                        onForegroundAutoSyncImport = ::importOnForeground,
+                        onPrepareSessionReloadChange = { sessionReloadBarrier.attach(it, autoSyncExportController::awaitSaves) },
+                        onAudiobookPlayingQueryChange = remoteUpdateGate::setAudiobookPlaying,
+                        onClose = onClose,
+                        onOpenSentenceMode = onOpenSentenceMode,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (navigationBlocked()) {
+                        // Cover the WebView while the resumed chapter is being verified. A turn here
+                        // could otherwise author a fresh position from yesterday's page.
+                        Box(Modifier.fillMaxSize().pointerInput(Unit) {
+                            awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
+                        })
                     }
-                },
-                onSaveStatistics = { statistics ->
-                    val save = autoSyncExportController.launchSave {
-                        stateHolder.saveStatistics(state = state, statistics = statistics)
-                    }
-                    appContainer.bookRepository.trackStatisticsSave(state.bookRoot, save)
-                    scheduleExport(state.entry)
-                },
-                onFlushAutoSyncExport = ::flushExport,
-                onForegroundAutoSyncImport = ::importOnForeground,
-                onPrepareSessionReloadChange = { sessionReloadBarrier.attach(it, autoSyncExportController::awaitSaves) },
-                onAudiobookPlayingQueryChange = remoteUpdateGate::setAudiobookPlaying,
-                onClose = onClose,
-                onOpenSentenceMode = onOpenSentenceMode,
-                modifier = modifier.fillMaxSize(),
-            )
+                }
             }
         }
     }

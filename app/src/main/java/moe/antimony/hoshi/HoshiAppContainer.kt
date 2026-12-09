@@ -228,10 +228,10 @@ internal class HoshiAppContainer(context: Context) {
         readerSettings = moe.antimony.hoshi.features.reader.CompositeReaderSettingsSyncStore(
             readerSettingsRepository, sasayakiSettingsRepository,
         ),
-        readerSettingsAccountIsCurrent = { transport ->
+        accountIsCurrent = { transport ->
             val current = httpSyncSettingsRepository.settings.first()
             current.isConfigured && transport.cacheIdentity ==
-                moe.antimony.hoshi.features.sync.http.HttpSyncKvClient(current.baseUrl, current.bearerToken).cacheIdentity
+                moe.antimony.hoshi.features.sync.http.httpSyncCacheIdentity(current.baseUrl, current.bearerToken)
         },
     )
     val httpSyncFullCycleRunner: HttpSyncFullCycleRunner = HttpSyncFullCycleRunner(appScope)

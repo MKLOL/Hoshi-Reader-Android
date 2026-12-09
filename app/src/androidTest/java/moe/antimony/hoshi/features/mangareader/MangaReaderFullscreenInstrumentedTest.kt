@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.mangareader
 import android.app.Dialog
 import android.graphics.Bitmap
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
@@ -12,6 +13,9 @@ import android.widget.TextView
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -67,9 +71,10 @@ class MangaReaderFullscreenInstrumentedTest : MangaReaderTestHost() {
             repo.saveBookmark(root, Bookmark(28, 0.0, 29, 800_000_000.0))
             root
         }
+        var handleKey: ((KeyEvent) -> Boolean)? = null
         compose.setContent {
             CompositionLocalProvider(LocalHoshiAppContainer provides container) {
-                MangaReaderRouteDestination(id, ReaderSettings(), {}, {}, {}, {})
+                MangaReaderRouteDestination(id, ReaderSettings(), {}, { handleKey = it }, {}, {})
             }
         }
         fun expectPage(index: Int) = compose.waitUntil(10_000) {
@@ -77,10 +82,29 @@ class MangaReaderFullscreenInstrumentedTest : MangaReaderTestHost() {
             pageDimensions(reader)?.optInt(0) == index
         }
         expectPage(28)
+        val original = compose.runOnUiThread { requireNotNull(findWebView(activity.window.decorView)) }
+        val next = activity.getString(R.string.manga_reader_next_page)
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        // A newer timestamp for the same page must preserve the WebView and its live state.
+        runBlocking { repo.saveBookmark(root, Bookmark(28, 0.0, 29, 800_000_050.0)) }
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(hasContentDescription(next) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertSame(original, compose.runOnUiThread { findWebView(activity.window.decorView) })
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         runBlocking { repo.saveBookmark(root, Bookmark(35, 0.0, 36, 800_000_100.0)) }
+        var keyConsumed = false
+        compose.runOnUiThread {
+            activity.lifecycle.addObserver(LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    keyConsumed = handleKey?.invoke(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_PAGE_DOWN)) == true
+                }
+            })
+        }
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         expectPage(35)
+        assertTrue("The stale hardware turn was intercepted on resume", keyConsumed)
         compose.onNodeWithContentDescription(activity.getString(R.string.manga_reader_next_page)).performClick()
         expectPage(36)
         compose.waitUntil(5_000) { runBlocking { repo.loadBookmark(root)?.chapterIndex } == 36 }

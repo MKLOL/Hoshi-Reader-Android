@@ -47,6 +47,32 @@ class HttpSyncSettingsRepositoryTest {
     }
 
     @Test
+    fun recoveryIsArmedForExistingAccountsAndFollowsConfigurationChanges() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val file = temp.newFolder().resolve("recovery.preferences_pb")
+            val store = PreferenceDataStoreFactory.create(scope = scope) { file }
+            // Credentials from a release predating the periodic recovery job.
+            store.edit { it[stringPreferencesKey("bearerToken")] = "existing" }
+            val configured = mutableListOf<Boolean>()
+            val repository = HttpSyncSettingsRepository(store, configureBookmarkRecovery = { configured.add(it) })
+            repository.initializeOnboarding()
+            repository.initializeOnboarding()
+            repository.update { it.copy(bearerToken = "changed") }
+            assertEquals(listOf(true), configured)
+            // The restored settings say the job exists, but WorkManager's database was lost.
+            repository.initializeOnboarding(verifyBookmarkRecovery = true)
+            repository.settings.first()
+            assertEquals(listOf(true, true), configured)
+            repository.update { it.copy(bearerToken = "") }
+            repository.update { it.copy(bearerToken = "restored") }
+            assertEquals(listOf(true, true, false, true), configured)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun existingInstallationDoesNotShowNewInstallOnboarding() = withRepository(isFreshInstall = false) { repository ->
         assertTrue(repository.settings.first().hasCompletedOnboarding)
         assertFalse(repository.settings.first().isConfigured)

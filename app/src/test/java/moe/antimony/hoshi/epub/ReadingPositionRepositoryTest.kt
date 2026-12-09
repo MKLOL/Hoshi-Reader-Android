@@ -68,6 +68,21 @@ class ReadingPositionRepositoryTest {
         assertNull(repository.readingPositions.export("example"))
     }
 
+    @Test fun foregroundCheckComparesTheShownSessionWithSilentWritesAndIgnoresPendingLocalTurns() = runBlocking {
+        val (repo, root) = fixture("phone")
+        val shown = repo.openReadingPosition(root)
+        val turn = requireNotNull(shown.navigate(bookmark(101, 150.0)))
+        assertFalse(repo.readingPositions.needsReaderReload(root, shown))
+        repo.recordReadingPosition(root, turn)
+        repo.saveBookmark(root, bookmark(101, 200.0))
+        assertFalse(repo.readingPositions.needsReaderReload(root, shown))
+        repo.saveBookmark(root, bookmark(95, 205.0))
+        assertTrue(repo.readingPositions.needsReaderReload(root, shown))
+        val resumed = repo.openReadingPosition(root)
+        assertEquals(95, resumed.initialBookmark?.chapterIndex)
+        assertFalse(repo.readingPositions.needsReaderReload(root, resumed))
+    }
+
     @Test fun staleReopenAdoptsOtherDeviceWithoutReauthoringIt() = runBlocking {
         val (phone, phoneRoot) = fixture("phone")
         val (tablet, tabletRoot) = fixture("tablet")

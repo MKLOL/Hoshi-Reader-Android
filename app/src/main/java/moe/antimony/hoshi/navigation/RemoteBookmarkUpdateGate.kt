@@ -30,6 +30,8 @@ internal class RemoteBookmarkUpdateGate {
         audiobookPlaying.set(query)
     }
 
+    fun isAudiobookPlaying(): Boolean = audiobookPlaying.get()?.invoke() == true
+
     fun expect(syncId: String?) {
         expectedSyncId.set(syncId)
     }
@@ -43,5 +45,5 @@ internal class RemoteBookmarkUpdateGate {
     }
 
     fun shouldReload(changedSyncId: String): Boolean =
-        open.get() && changedSyncId == expectedSyncId.get() && audiobookPlaying.get()?.invoke() != true
+        open.get() && changedSyncId == expectedSyncId.get() && !isAudiobookPlaying()
 }

@@ -208,6 +208,7 @@ internal fun MangaReaderScreen(
     modifier: Modifier = Modifier,
     positionSession: moe.antimony.hoshi.epub.ReadingPositionSession? = null,
     onOpenSettings: () -> Unit = {},
+    navigationAllowed: () -> Boolean = { true },
 ) = PlatformReaderUi {
     val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
     val backgroundColor = Color(readerSettings.backgroundColor(systemDark))
@@ -452,6 +453,7 @@ internal fun MangaReaderScreen(
     }
 
     fun goToPage(index: Int, countAsRead: Boolean = true) {
+        if (!navigationAllowed()) return
         val clamped = index.coerceIn(0, book.pages.lastIndex.coerceAtLeast(0))
         if (clamped == pageIndex) return
         val direction = if (clamped > pageIndex) {
@@ -1274,7 +1276,7 @@ internal fun MangaReaderScreen(
                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                     contentDescription = stringResource(R.string.manga_reader_next_page),
                     darkInterface = readerSettings.usesDarkInterface(systemDark),
-                    enabled = pageIndex < pageCount - 1,
+                    enabled = navigationAllowed() && pageIndex < pageCount - 1,
                     onClick = { navigate(ReaderNavigationDirection.Forward) },
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -1296,7 +1298,7 @@ internal fun MangaReaderScreen(
                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                     contentDescription = stringResource(R.string.manga_reader_previous_page),
                     darkInterface = readerSettings.usesDarkInterface(systemDark),
-                    enabled = pageIndex > 0,
+                    enabled = navigationAllowed() && pageIndex > 0,
                     onClick = { navigate(ReaderNavigationDirection.Backward) },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)

@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.sync.http
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.epub.*
@@ -11,6 +12,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 
 class ReadingPositionSyncTest {
     @get:Rule val temporary = TemporaryFolder()
@@ -47,6 +50,55 @@ class ReadingPositionSyncTest {
         assertEquals(100, tablet.loadBookmark(t)!!.chapterIndex)
         // The rewind is newer for released map clients too, which order by this timestamp.
         assertTrue(tablet.loadBookmark(t)!!.lastModified!! > 200.0)
+    }
+
+    @Test fun anOpenBookReceivesTheHealthyWriterWhileAnotherStallsAndAThirdFails() = runBlocking {
+        val server = ContentAddressedKv()
+        val (phone, root) = fixture("phone")
+        val (tablet, tabletRoot) = fixture("tablet")
+        move(tablet, tabletRoot, 136, 200.0)
+        exchange(tablet, server)
+        val prefix = "${READING_POSITION_PREFIX}example/"
+        for (writer in listOf("a", "b", "c", "d", "e", "f")) {
+            server.put("$prefix$writer.json", "application/json", "{}".toByteArray())
+        }
+        val firstFour = CompletableDeferred<Unit>()
+        val releaseHealthy = CompletableDeferred<Unit>()
+        val releaseSlow = CompletableDeferred<Unit>()
+        val inFlight = AtomicInteger()
+        val peak = AtomicInteger()
+        val error = IOException("writer b unavailable")
+        val transport = object : HttpSyncKvTransport by server {
+            override suspend fun getBounded(key: String, maxBytes: Int): HttpSyncKvFetched? {
+                val active = inFlight.incrementAndGet()
+                peak.accumulateAndGet(active, ::maxOf)
+                if (active == 4) firstFour.complete(Unit)
+                try {
+                    if (key == "${prefix}a.json") releaseSlow.await() else releaseHealthy.await()
+                    if (key == "${prefix}b.json") throw error
+                    return server.getBounded(key, maxBytes)
+                } finally {
+                    inFlight.decrementAndGet()
+                }
+            }
+        }
+        val entry = phone.loadBookEntries().single()
+        val moved = CompletableDeferred<Unit>()
+        val pull = async {
+            runCatching { ReadingPositionSync(phone).pullBook(transport, "example", entry) { moved.complete(Unit) } }
+        }
+        try {
+            withTimeout(5_000) { firstFour.await() }
+            releaseHealthy.complete(Unit)
+            withTimeout(5_000) { moved.await() }
+            assertEquals(136, phone.loadBookmark(root)!!.chapterIndex)
+            assertFalse(pull.isCompleted)
+        } finally {
+            releaseHealthy.complete(Unit)
+            releaseSlow.complete(Unit)
+        }
+        assertSame(error, pull.await().exceptionOrNull())
+        assertEquals(4, peak.get())
     }
 
     @Test fun releasedMapOnlyClientStillSendsAndReceivesPositions() = runBlocking {

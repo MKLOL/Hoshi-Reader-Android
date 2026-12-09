@@ -165,8 +165,18 @@ class ReadingPositionSession internal constructor(
     private var previous = initialBookmark?.readingPosition() ?: ReadingPosition(0, 0.0, 0)
     private var parent = initialState.winner()?.id
     private var stamp = initialBookmark?.lastModified ?: 0.0
+    private var lastNavigationSequence = 0L
     private var seen = initialState.frontier().toMutableMap()
     internal val bookId = initialState.bookId
+
+    /** An older disk snapshot may still be catching up with this session's own page turn. */
+    @Synchronized
+    internal fun needsReload(state: ReadingPositionState): Boolean {
+        val winner = state.winner() ?: return false
+        if (previous.samePlace(winner.position)) return false
+        val localWritePending = (state.heads[originId]?.sequence ?: 0L) < lastNavigationSequence
+        return !localWritePending || (seen[winner.originId] ?: 0L) < winner.sequence
+    }
 
     @Synchronized
     fun navigate(bookmark: Bookmark, action: String = "pageTurn"): ReadingPositionEvent? {
@@ -184,6 +194,7 @@ class ReadingPositionSession internal constructor(
         parent = event.id
         stamp = nextStamp
         seen[originId] = number
+        lastNavigationSequence = number
         return event
     }
 
@@ -303,12 +314,15 @@ class ReadingPositionRepository(
      * Existing clients/importers supply a projection; importing it never assigns a new time.
      * @return whether it was adopted (it is not older than the current position).
      */
-    suspend fun saveLegacy(root: File, bookmark: Bookmark): Boolean = withContext(Dispatchers.IO + NonCancellable) {
+    suspend fun saveLegacy(
+        root: File, bookmark: Bookmark, beforeWrite: suspend () -> Unit = {},
+    ): Boolean = withContext(Dispatchers.IO + NonCancellable) {
         val id = bookId(root)
         locks.getOrPut(id) { Mutex() }.withLock {
             val state = observedProjection(id, root, read(id))
             val current = state.winner()
             val time = bookmark.lastModified ?: 0.0
+            beforeWrite()
             if (current == null || positionWireMillis(time) > positionWireMillis(current.compatibilityAt) ||
                 (positionWireMillis(time) == positionWireMillis(current.compatibilityAt) && bookmark != current.bookmark())) {
                 persist(importLegacy(state, bookmark), root)
@@ -320,7 +334,9 @@ class ReadingPositionRepository(
         }
     }
 
-    suspend fun merge(journal: ReadingPositionJournal, root: File?): Boolean = withContext(Dispatchers.IO + NonCancellable) {
+    suspend fun merge(
+        journal: ReadingPositionJournal, root: File?, beforeWrite: suspend () -> Unit = {},
+    ): Boolean = withContext(Dispatchers.IO + NonCancellable) {
         require(journal.version == 1 && journal.bookId.isNotBlank())
         val incoming = (journal.events + journal.heads).distinctBy { it.id }
         require(incoming.size <= 512 && incoming.all { it.deviceId == journal.deviceId &&
@@ -329,6 +345,7 @@ class ReadingPositionRepository(
             val before = root?.let { observedProjection(journal.bookId, it, read(journal.bookId)) } ?: read(journal.bookId)
             val old = root?.let { storage.loadBookmark(it) }?.readingPosition()
             val state = before.merging(incoming)
+            beforeWrite()
             persist(state, root)
             val winner = state.winner()?.position
             winner != null && (old == null || !winner.samePlace(old)) && root != null
@@ -393,9 +410,31 @@ class ReadingPositionRepository(
         }
     }
 
+    /** Includes legacy writers that update the projection without a live reader notification. */
+    internal suspend fun needsReaderReload(root: File, session: ReadingPositionSession): Boolean = withContext(Dispatchers.IO) {
+        val id = session.bookId
+        locks.getOrPut(id) { Mutex() }.withLock {
+            session.needsReload(observedProjection(id, root, read(id)))
+        }
+    }
+
     suspend fun snapshot(root: File): ReadingPositionState = withContext(Dispatchers.IO) {
         val id = bookId(root)
         locks.getOrPut(id) { Mutex() }.withLock { read(id) }
+    }
+
+    /** The released bookmark map also sees a journal committed just before a process death. */
+    internal suspend fun bookmarkForMap(bookId: String, root: File): Bookmark? = withContext(Dispatchers.IO) {
+        if (scanned && outbox[bookId].isNullOrEmpty()) return@withContext storage.loadBookmark(root)
+        locks.getOrPut(bookId) { Mutex() }.withLock {
+            val projected = storage.loadBookmark(root)
+            val state = fileFor(bookId).takeIf { it.isFile }?.let(::decode)
+            if (state == null || state.bookId != bookId || state.pending.isEmpty()) return@withLock projected
+            val winner = state.winner() ?: return@withLock projected
+            if (projected == null || positionWireMillis(projected.lastModified ?: 0.0) <= positionWireMillis(winner.compatibilityAt)) {
+                winner.bookmark()
+            } else projected
+        }
     }
 
     private suspend fun observedProjection(id: String, root: File, state: ReadingPositionState): ReadingPositionState {

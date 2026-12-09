@@ -25,7 +25,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -48,6 +50,7 @@ internal const val BOOKMARKS_MAP_PREFIX = "sync/maps/bookmarks/"
 
 @Serializable
 private data class CachedMapState(
+    val account: String? = null,
     val booksEtag: String? = null,
     val books: Map<String, String> = emptyMap(),
     val bookmarkEtags: Map<String, String> = emptyMap(),
@@ -187,7 +190,7 @@ class HttpSyncBatchState(
     private val cloudCatalogueActive: suspend () -> Boolean = { true },
     /** Shared by both manual engines and the small automatic exchange. */
     readerSettings: moe.antimony.hoshi.features.reader.ReaderSettingsSyncStore? = null,
-    readerSettingsAccountIsCurrent: suspend (HttpSyncKvTransport) -> Boolean = { true },
+    private val accountIsCurrent: suspend (HttpSyncKvTransport) -> Boolean = { true },
 ) {
     internal val booksDirectory: java.io.File get() = bookRepository.booksDirectory
 
@@ -198,7 +201,7 @@ class HttpSyncBatchState(
         bookRepository, bookLocks, statisticsPreferences, usageLane = usageLog?.let { HttpSyncUsageLane(it) },
     )
     private val statisticsMutex = Mutex()
-    private val readerPreferences = readerSettings?.let { HttpSyncReaderSettings(it, readerSettingsAccountIsCurrent) }
+    private val readerPreferences = readerSettings?.let { HttpSyncReaderSettings(it, accountIsCurrent) }
 
     internal suspend fun syncReaderSettings(
         transport: HttpSyncKvTransport,
@@ -213,7 +216,11 @@ class HttpSyncBatchState(
         }
     }
     internal val shelfRecents = HttpSyncShelfRecents(bookRepository.booksDirectory)
-    private val positionSync = ReadingPositionSync(bookRepository)
+    private val positionSync = ReadingPositionSync(bookRepository, requireCurrentAccount = ::requireCurrentAccount)
+
+    private suspend fun requireCurrentAccount(transport: HttpSyncKvTransport) {
+        check(accountIsCurrent(transport)) { "Sync account changed" }
+    }
     /** One history pass at a time; never held together with [syncMutex] (see [syncMaps]). */
     private val positionMutex = Mutex()
     internal var positionSyncErrors: List<String> = emptyList()
@@ -283,43 +290,67 @@ class HttpSyncBatchState(
             history.await()
             mapResult.getOrThrow()
         }
+        // Even an empty listing only verifies the account that supplied it.
+        requireCurrentAccount(transport)
     }
 
     private suspend fun pullReaderMap(transport: HttpSyncKvTransport, id: String, entry: BookEntry) {
-        val cached = synchronized(stateLock) { loadStateLocked() }
-        val candidates = mutableListOf<HttpSyncBookmarkMapEntry>()
-        var failure: Throwable? = null
+        val cached = synchronized(stateLock) { loadStateForAccountLocked(transport) }
+        val projection = ReaderMapProjection()
+        suspend fun apply(candidate: HttpSyncBookmarkMapEntry) {
+            applyRemoteWinners(mapOf(id to candidate), emptyMap(), listOf(entry), projection) {
+                requireCurrentAccount(transport)
+            }
+        }
         val shards = transport.listReaderKeys(BOOKMARKS_MAP_PREFIX.removeSuffix("/")).filter {
             it.key == BOOKMARKS_MAP_KEY || it.key.startsWith(BOOKMARKS_MAP_PREFIX)
         }
-        for (batch in shards.chunked(4)) {
-            val results = coroutineScope {
-                batch.map { meta -> async {
-                    val previous = cached.bookmarkShards[meta.key]
-                    if (previous != null && cached.bookmarkEtags[meta.key] == meta.etag) {
-                        return@async Result.success(previous[id])
-                    }
-                    try {
-                        val fetched = transport.get(meta.key)
-                        val candidate = fetched?.let {
+        // Before an account's first map publication the released per-book key is authoritative.
+        // After migration it can be stale indefinitely, so only consult it when no maps exist.
+        if (shards.isEmpty()) {
+            transport.get(bookmarkKey(id))?.let { fetched ->
+                val blob = json.decodeFromString(HttpSyncBookmarkBlob.serializer(), fetched.body.toString(Charsets.UTF_8))
+                apply(HttpSyncBookmarkMapEntry(fetched.etag, blob.lastModified, blob))
+            }
+            return
+        }
+        val permits = Semaphore(4)
+        val failures = coroutineScope {
+            shards.map { meta -> async {
+                try {
+                    val candidate = permits.withPermit {
+                        val previous = cached.bookmarkShards[meta.key]
+                        if (previous != null && cached.bookmarkEtags[meta.key] == meta.etag) {
+                            previous[id]
+                        } else transport.get(meta.key)?.let {
                             try { decodeBookmarksMap(it)[id] } catch (_: HttpSyncException) { previous?.get(id) }
                         }
-                        Result.success(candidate)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        Result.failure(error)
                     }
-                } }.awaitAll()
-            }
-            for (result in results) {
-                result.onSuccess { if (it != null) candidates += it }.onFailure { failure = it }
-            }
+                    if (candidate != null) apply(candidate)
+                    null
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    error
+                }
+            } }.awaitAll()
         }
-        candidates.maxWithOrNull(::compareBookmarkEntries)?.let { winner ->
-            applyRemoteWinners(mapOf(id to winner), emptyMap(), listOf(entry))
+        failures.firstOrNull { it != null }?.let { throw it }
+    }
+
+    /** Compare later shards to the wire entry we actually applied, including its original ETag.
+     * A subsequent local edit or a different winning history makes this observation obsolete.
+     * Read and written only under the book lock.
+     */
+    private class ReaderMapProjection {
+        var entry: HttpSyncBookmarkMapEntry? = null
+        var revision = 0
+
+        fun matching(current: HttpSyncBookmarkBlob): HttpSyncBookmarkMapEntry? = entry?.takeIf {
+            val blob = it.value
+            revision == current.rev && blob != null && compareRfc3339(blob.lastModified, current.lastModified) == 0 &&
+                blob.copy(rev = revision, lastModified = current.lastModified) == current
         }
-        failure?.let { throw it }
     }
 
     /**
@@ -400,7 +431,7 @@ class HttpSyncBatchState(
         } catch (error: Exception) {
             listOf("bookshelf activity: ${error.message}")
         }
-        val before = synchronized(stateLock) { loadStateLocked() }
+        val before = synchronized(stateLock) { loadStateForAccountLocked(transport) }
         // The cached metadata index fetches only changed keys on routine checks. It also
         // notices writes from per-book clients and changes to chats/settings/translations
         // without fetching unchanged bodies.
@@ -478,7 +509,9 @@ class HttpSyncBatchState(
         val localEntries = bookRepository.loadBookEntries().also(onEntries)
         val localBookmarks = readLocalBookmarks(localEntries)
         onProgress(HttpSyncProgress(messageResource = R.string.http_sync_updating_positions))
-        val downloaded = applyRemoteWinners(remoteBookmarks, localBookmarks, localEntries).also(onMoved)
+        val downloaded = applyRemoteWinners(remoteBookmarks, localBookmarks, localEntries) {
+            requireCurrentAccount(transport)
+        }.also(onMoved)
 
         val deviceKey = bookmarkMapKey(loadDeviceIdLocked())
         val ownRemote = shardBodies[deviceKey].orEmpty()
@@ -509,9 +542,10 @@ class HttpSyncBatchState(
         synchronized(stateLock) {
             val pending = loadPendingLocked()
             savePendingLocked(pending.filterNot { completed[it.key] == it.mutationId }, pending)
-            val latest = loadStateLocked()
+            val latest = loadStateForAccountLocked(transport)
             saveStateLocked(
                 CachedMapState(
+                    account = transport.cacheIdentity,
                     booksEtag = booksMeta.etag,
                     books = remoteBooks,
                     bookmarkEtags = acknowledgedShards.apply {
@@ -636,7 +670,7 @@ class HttpSyncBatchState(
     ): HttpSyncMapChanges = BookCollectionAccess.use(ioDispatcher) {
         val catalogueActive = cloudCatalogueActive()
         syncMutex.withLock {
-            val before = synchronized(stateLock) { loadStateLocked() }
+            val before = synchronized(stateLock) { loadStateForAccountLocked(transport) }
             val pendingSnapshot = synchronized(stateLock) { loadPendingLocked() }
             val localEntries = bookRepository.loadBookEntries()
             // The preflight fetched every shard before the reconcile imported remote-only books,
@@ -647,7 +681,7 @@ class HttpSyncBatchState(
                 mergeShards(before.bookmarkShards.values),
                 readLocalBookmarks(localEntries),
                 localEntries,
-            ).size
+            ) { requireCurrentAccount(transport) }.size
             val localBookmarks = readLocalBookmarks(localEntries)
             val owned = mergeBookmarkMaps(before.ownedBookmarks, localBookmarks)
             // A successful full reconcile has materialized a SHA sidecar for every live payload.
@@ -675,9 +709,10 @@ class HttpSyncBatchState(
                     .toByteArray(Charsets.UTF_8),
             )
             synchronized(stateLock) {
-                val latest = loadStateLocked()
+                val latest = loadStateForAccountLocked(transport)
                 saveStateLocked(
                     CachedMapState(
+                        account = transport.cacheIdentity,
                         booksEtag = booksResponse.etag,
                         books = books,
                         bookmarkEtags = before.bookmarkEtags + (deviceKey to bookmarksResponse.etag),
@@ -727,6 +762,8 @@ class HttpSyncBatchState(
         remote: Map<String, HttpSyncBookmarkMapEntry>,
         local: Map<String, HttpSyncBookmarkMapEntry>,
         localEntries: List<BookEntry>,
+        readerProjection: ReaderMapProjection? = null,
+        beforeWrite: suspend () -> Unit = {},
     ): Set<String> {
         val roots = localEntries.mapNotNull { entry ->
             syncIdForMetadata(entry.metadata)?.let { it to entry.root }
@@ -757,9 +794,11 @@ class HttpSyncBatchState(
                         lastModified = currentBlob.lastModified,
                         value = currentBlob,
                     )
-                    if (compareBookmarkEntries(remoteEntry, currentEntry) <= 0) return@withBookLock false
+                    if (compareBookmarkEntries(remoteEntry, readerProjection?.matching(currentBlob) ?: currentEntry) <= 0) {
+                        return@withBookLock false
+                    }
                 }
-                bookRepository.saveBookmark(
+                bookRepository.readingPositions.saveLegacy(
                     root,
                     Bookmark(
                         chapterIndex = blob.chapterIndex,
@@ -767,16 +806,20 @@ class HttpSyncBatchState(
                         characterCount = blob.characterCount,
                         lastModified = appliedStamp,
                     ),
+                    beforeWrite,
                 )
                 revisionStore.noteRemote(booksRoot, bookmarkKey(syncId), blob.rev, appliedLocally = true)
+                var revision = maxOf(currentRevision, blob.rev ?: 0)
                 if (current != null && currentRevision == (blob.rev ?: 0) &&
                     compareRfc3339(current.toBlob().lastModified, blob.lastModified) == 0 &&
                     (current.chapterIndex != blob.chapterIndex || current.progress != blob.progress || current.characterCount != blob.characterCount)) {
                     // A map ETag can select this position at an identical timestamp/revision.
                     // Its per-book JSON has a different hash: carry that resolved ordering
                     // forward as a compatibility revision, without authoring navigation/time.
-                    revisionStore.bumpForLocalEdit(booksRoot, bookmarkKey(syncId))
+                    revision = revisionStore.bumpForLocalEdit(booksRoot, bookmarkKey(syncId))
                 }
+                readerProjection?.entry = remoteEntry
+                readerProjection?.revision = revision
                 // A newer stamp for the very same place only converges the stamps: the reader
                 // stays where it is and nothing was "downloaded".
                 current == null || current.chapterIndex != blob.chapterIndex ||
@@ -796,7 +839,7 @@ class HttpSyncBatchState(
         val result = linkedMapOf<String, HttpSyncBookmarkMapEntry>()
         for (entry in entries) {
             val syncId = syncIdForMetadata(entry.metadata) ?: continue
-            val bookmark = bookRepository.loadBookmark(entry.root) ?: continue
+            val bookmark = bookRepository.readingPositions.bookmarkForMap(syncId, entry.root) ?: continue
             val key = bookmarkKey(syncId)
             val rev = revisionStore.current(booksRoot, key).localRev
             val blob = bookmark.toBlob().copy(rev = rev)
@@ -900,6 +943,18 @@ class HttpSyncBatchState(
                     }.isSuccess
                 }
         }.getOrElse { throw HttpSyncException("The server's bookmark map is malformed (${it.message}).") }
+    }
+
+    private fun loadStateForAccountLocked(transport: HttpSyncKvTransport): CachedMapState {
+        val account = transport.cacheIdentity
+        val state = loadStateLocked()
+        if (state.account == account) return state
+        // Older builds already persisted their account in the listing index. Keep their
+        // completed bootstrap, but read the actual map bodies once to establish this cache.
+        if (state.account == null && state.initialized && account == metadataIndex.restoredAccount()) {
+            return CachedMapState(account = account, initialized = true, legacyEtags = state.legacyEtags)
+        }
+        return CachedMapState(account = account)
     }
 
     private fun loadStateLocked(): CachedMapState {
@@ -1053,7 +1108,6 @@ class HttpSyncBookmarkScheduler(
     private val jobLock = Any()
     private var pollingJob: Job? = null
     private var mapFlight: Deferred<MapPass>? = null
-    private val readerPulls = mutableMapOf<String, Deferred<Boolean>>()
     private var backgroundFullJob: Job? = null
     private var statisticsFlight: Job? = null
     private var readerSettingsFlight: Job? = null
@@ -1159,33 +1213,23 @@ class HttpSyncBookmarkScheduler(
         refreshNow()
     }
 
-    /**
-     * Refreshes the bookmark maps before a reader opens, waiting at most [timeoutMillis] for
-     * the network. A slow or offline connection must not keep the book on its loading
-     * spinner: once the timeout passes the reader opens on the local bookmark while the
-     * refresh keeps running in the background, and [HttpSyncBatchState.remoteBookmarkUpdates]
-     * reloads the reader if that late refresh pulls a newer remote bookmark for the open book.
-     *
-     * @return `true` when the refresh finished within the timeout.
-     */
+    /** Audio and other nonblocking consumers may stop waiting while the actual request continues. */
     suspend fun refreshBeforeOpen(bookId: String, timeoutMillis: Long = REFRESH_BEFORE_OPEN_TIMEOUT_MS): Boolean {
-        val pull = synchronized(jobLock) {
-            readerPulls[bookId]?.takeIf { it.isActive } ?: scope.async {
-                try {
-                    val settings = currentSettings()
-                    if (settings != null && settings.isConfigured) state.pullReaderBookmark(transportFactory(settings), bookId)
-                    true
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    false
-                }
-            }.also { started ->
-                readerPulls[bookId] = started
-                started.invokeOnCompletion { synchronized(jobLock) { readerPulls.remove(bookId, started) } }
-            }
-        }
+        val pull = readerBookmarkPull(bookId)
         return withTimeoutOrNull(timeoutMillis) { pull.await() } ?: false
+    }
+
+    /** Each open checks a fresh listing. A previous route's late pull may still be running. */
+    internal fun readerBookmarkPull(bookId: String): Deferred<Boolean> = scope.async {
+        try {
+            val settings = currentSettings()
+            if (settings != null && settings.isConfigured) state.pullReaderBookmark(transportFactory(settings), bookId)
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun flushNow() = refreshNow()
@@ -1219,6 +1263,14 @@ class HttpSyncBookmarkScheduler(
         val settings = currentSettings() ?: return null
         if (!settings.isConfigured) return null
         return state.syncStatisticsNow(transportFactory(settings), flush = flush)
+    }
+
+    /** Periodic recovery after a process death. With no unsent position it makes no requests. */
+    internal suspend fun recoverPendingBookmarks(): Boolean {
+        val settings = currentSettings() ?: return true
+        if (!settings.isConfigured || !state.hasPendingBookmarks()) return true
+        state.syncMaps(transportFactory(settings))
+        return !state.hasPendingBookmarks()
     }
 
     /**
