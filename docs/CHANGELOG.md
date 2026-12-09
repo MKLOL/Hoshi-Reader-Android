@@ -7,6 +7,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [v1.1.7] - 2026-12-08
+
 ### Fixed
 - Opening a book checks the latest reading position from your other devices. If a check takes time, you can wait for the synced page or choose to read from the saved page. Pending pages keep retrying after you leave the app.
 - Previously opened manga words reappear with their matching highlights immediately, even when the dictionary is busy. A new uncached selection waits until its definition is complete.
