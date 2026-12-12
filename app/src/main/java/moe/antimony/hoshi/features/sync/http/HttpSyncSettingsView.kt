@@ -161,7 +161,9 @@ internal fun HttpSyncSettingsContent(
                 Text(stringResource(R.string.http_sync_stop))
             }
         }
-        HttpSyncStatusLine(status)
+        if (status !is SyncStatus.Done || (baseUrl.trim().trimEnd('/') == settings.baseUrl && token.trim() == settings.bearerToken)) {
+            HttpSyncStatusLine(status.forAccount(settings))
+        }
     }
 }
 
@@ -209,6 +211,9 @@ internal fun HttpSyncStatusLine(status: SyncStatus) {
             val changes = buildList {
                 if (packs.translations.isNotEmpty()) add(stringResource(
                     R.string.http_sync_pack_titles, packs.translations.values.joinToString(),
+                ))
+                if (packs.epubTranslations.isNotEmpty()) add(stringResource(
+                    R.string.http_sync_epub_pack_titles, packs.epubTranslations.values.joinToString(),
                 ))
                 if (packs.mokuro.isNotEmpty()) add(stringResource(
                     R.string.http_sync_mokuro_titles, packs.mokuro.values.joinToString(),

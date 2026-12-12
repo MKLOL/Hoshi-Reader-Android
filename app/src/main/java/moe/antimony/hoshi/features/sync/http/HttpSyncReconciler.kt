@@ -112,7 +112,7 @@ class HttpSyncReconciler(
             downloadedPayloads = inbound.downloadedPayloads,
             downloadedPretranslations = inbound.mangaPacks.translations.size,
             mangaPacks = inbound.mangaPacks,
-            downloadedSentenceTranslations = inbound.downloadedSentenceTranslations,
+            downloadedSentenceTranslations = inbound.mangaPacks.epubTranslations.size,
             uploadedStatistics = outbound.uploadedStatistics + inbound.uploadedStatistics,
             downloadedStatistics = inbound.downloadedStatistics + outbound.downloadedStatistics,
             downloadedAppSettings = appSettings.downloaded,
@@ -356,7 +356,6 @@ class HttpSyncReconciler(
         val uploadedStatistics: Int = 0,
         /** Books whose offline pre-translation blob was pulled this pass. */
         val mangaPacks: MangaPackChanges,
-        val downloadedSentenceTranslations: Int,
         val downloadedPayloads: Int,
         val remoteOnlyBooks: Int,
         val maxHandledLastModified: String?,
@@ -394,7 +393,7 @@ class HttpSyncReconciler(
         val translationTitles = mutableMapOf<String, String>()
         var downloadedStatistics = 0
         var uploadedStatisticsWhilePulling = 0
-        var downloadedSentenceTranslations = 0
+        val epubTitles = mutableMapOf<String, String>()
         var downloadedPayloads = 0
         var maxHandledLastModified: String? = null
         var minUnhandledLastModified: String? = null
@@ -774,7 +773,10 @@ class HttpSyncReconciler(
                         }
                     BookKeyKind.Sentences ->
                         if (applySentencesFromRemote(transport, parsed.syncId, root, meta)) {
-                            downloadedSentenceTranslations += 1
+                            val title = bookRepository.loadMetadata(root)?.displayTitle
+                                ?.takeIf(String::isNotBlank) ?: parsed.syncId
+                            epubTitles[parsed.syncId] = title
+                            onMangaPack(transport.cacheIdentity, MangaPackChanges(epubTranslations = mapOf(parsed.syncId to title)))
                         }
                     BookKeyKind.Statistics, BookKeyKind.MangaStatistics -> {
                         val kind = if (parsed.kind == BookKeyKind.Statistics) StatisticsSyncKind.Reading else StatisticsSyncKind.MangaText
@@ -874,8 +876,7 @@ class HttpSyncReconciler(
             downloadedChatEntries = downloadedChatEntries,
             downloadedStatistics = downloadedStatistics,
             uploadedStatistics = uploadedStatisticsWhilePulling,
-            mangaPacks = MangaPackChanges(translationTitles + updates.lessons, updates.ocr),
-            downloadedSentenceTranslations = downloadedSentenceTranslations,
+            mangaPacks = MangaPackChanges(translationTitles + updates.lessons, updates.ocr, epubTitles),
             downloadedPayloads = downloadedPayloads,
             remoteOnlyBooks = remoteOnly,
             maxHandledLastModified = maxHandledLastModified,
@@ -976,13 +977,12 @@ class HttpSyncReconciler(
         if (meta.size > MAX_EPUB_SENTENCES_BLOB_BYTES) {
             throw HttpSyncException("Sentence translations at ${meta.key}: blob is too large (${meta.size} bytes).")
         }
-        val fetched = transport.getBounded(meta.key, MAX_EPUB_SENTENCES_BLOB_BYTES)
+        // Unchanged packs still need validation against this EPUB, but no second download.
+        val local = target.takeIf { it.isFile && it.length() == meta.size }?.readBytes()
+        val bytes = local?.takeIf { meta.etag == "sha256:" + it.digest() }
+            ?: transport.getBounded(meta.key, MAX_EPUB_SENTENCES_BLOB_BYTES)?.body
             ?: throw HttpSyncException("Sentence translations at ${meta.key}: listed key is missing.")
-        val alreadyInstalled = target.isFile &&
-            target.length() == fetched.body.size.toLong() &&
-            target.length() <= MAX_EPUB_SENTENCES_BLOB_BYTES &&
-            target.readBytes().contentEquals(fetched.body)
-        val body = fetched.body.toString(Charsets.UTF_8)
+        val body = bytes.toString(Charsets.UTF_8)
         val spineCount = runCatching {
             EpubBookParser().parse(
                 root = bookRoot,
@@ -994,18 +994,18 @@ class HttpSyncReconciler(
                     "(${error.message ?: error.javaClass.simpleName})",
             )
         }
-        runCatching {
+        val validated = runCatching {
             EpubTranslationStore.decodeAndValidate(body, syncId, spineCount)
         }.getOrElse { error ->
             throw HttpSyncException(
                 "Sentence translations at ${meta.key}: ${error.message ?: error.javaClass.simpleName}",
             )
         }
-        if (alreadyInstalled) return false
+        if (local?.contentEquals(bytes) == true) return false
         val temp = File(bookRoot, "$EPUB_TRANSLATIONS_FILENAME.tmp")
         temp.writeText(body, Charsets.UTF_8)
         replaceSyncSidecar(temp, target, meta.key)
-        EpubTranslationStore.invalidate(bookRoot)
+        EpubTranslationStore.refreshIfLoaded(bookRoot, validated)
         return true
     }
 
@@ -1885,6 +1885,7 @@ data class HttpSyncResult(
     val readerSettingsErrors: List<ReaderSettingsSyncError> = emptyList(),
     val mangaPacks: MangaPackChanges = MangaPackChanges(),
     val onPacksShown: (() -> Unit)? = null,
+    internal val reportAccount: String? = null,
 ) {
     val hasErrors: Boolean get() = errors.isNotEmpty() || readerSettingsErrors.isNotEmpty()
 
@@ -1908,7 +1909,9 @@ data class HttpSyncResult(
         } else if (includePacks && downloadedPretranslations > 0) {
             parts += "$downloadedPretranslations offline translation set${plural(downloadedPretranslations)} down"
         }
-        if (downloadedSentenceTranslations > 0) {
+        if (includePacks && mangaPacks.epubTranslations.isNotEmpty()) {
+            parts += "EPUB translations updated for " + mangaPacks.epubTranslations.values.joinToString()
+        } else if (mangaPacks.epubTranslations.isEmpty() && downloadedSentenceTranslations > 0) {
             parts += "$downloadedSentenceTranslations EPUB translation set${plural(downloadedSentenceTranslations)} down"
         }
         if (uploadedStatistics > 0) parts += "$uploadedStatistics statistics up"
@@ -1931,8 +1934,10 @@ internal fun HttpSyncResult.followedBy(next: HttpSyncResult): HttpSyncResult = H
     downloadedBookmarks = downloadedBookmarks + next.downloadedBookmarks,
     downloadedChatEntries = downloadedChatEntries + next.downloadedChatEntries,
     downloadedPayloads = downloadedPayloads + next.downloadedPayloads,
-    downloadedPretranslations = downloadedPretranslations + next.downloadedPretranslations,
-    downloadedSentenceTranslations = downloadedSentenceTranslations + next.downloadedSentenceTranslations,
+    downloadedPretranslations = downloadedPretranslations + next.downloadedPretranslations -
+        mangaPacks.translations.keys.intersect(next.mangaPacks.translations.keys).size,
+    downloadedSentenceTranslations = downloadedSentenceTranslations + next.downloadedSentenceTranslations -
+        mangaPacks.epubTranslations.keys.intersect(next.mangaPacks.epubTranslations.keys).size,
     uploadedStatistics = uploadedStatistics + next.uploadedStatistics,
     downloadedStatistics = downloadedStatistics + next.downloadedStatistics,
     downloadedAppSettings = downloadedAppSettings || next.downloadedAppSettings,

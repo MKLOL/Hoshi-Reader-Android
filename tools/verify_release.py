@@ -229,6 +229,8 @@ def verify() -> None:
             env.pop(key)
     run([sys.executable, "-m", "unittest", "discover", "-s", "tools/release_tests", "-v"],
         env=env, log=REPORTS / "gate-tests.log", timeout=120)
+    run([sys.executable, "tools/test_manga_updates.py", "-v"],
+        env=env, log=REPORTS / "manga-updates.log", timeout=120)
     run([sys.executable, "tools/sync-test-server/test_sync_test_server.py"],
         env=env, log=REPORTS / "kv-contract.log", timeout=120)
     results = REPO / "app/build/test-results/testDebugUnitTest"

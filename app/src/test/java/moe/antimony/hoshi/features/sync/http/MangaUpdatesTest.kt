@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.sync.http
 
 import java.io.File
+import moe.antimony.hoshi.features.bookshelf.readUpdateInfo
 import java.util.UUID
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.CancellationException
@@ -86,6 +87,32 @@ class MangaUpdatesTest {
             "p0b2" to lesson("春", "Spring")))
         lib.pack.writeText(Json.encodeToString(PretranslationsBlob.serializer(), pack))
         return lib
+    }
+
+    @Test fun bookInfoShowsOnlyAppliedRevisionsAndKeepsOriginalDatesOnRepeatSync() = runBlocking {
+        with(library()) {
+            val book = repo.loadBookEntries().single()
+            val base = book.readUpdateInfo()
+            assertNull(base.ocr!!.revision)
+            assertNull(base.translations!!.revision)
+            post(change())
+            apply()
+            val partial = book.readUpdateInfo()
+            assertEquals(1, partial.ocr!!.revision)
+            assertEquals(root.resolve(MangaLayer.OCR.filename).lastModified(), partial.ocr.modifiedAt)
+            assertEquals(base.translations, partial.translations)
+            post(lessons())
+            apply()
+            val both = book.readUpdateInfo()
+            assertEquals(1, both.translations!!.revision)
+            assertTrue(both.translations.modifiedAt > 0)
+            apply()
+            assertEquals(both, book.readUpdateInfo())
+            ocr.appendText(" ")
+            assertNull(book.readUpdateInfo().ocr!!.revision)
+            assertTrue(pack.delete())
+            assertNull(book.readUpdateInfo().translations)
+        }
     }
 
     @Test fun ocrOnlyKeepsOfflineMeaningEvenWhenAnotherBubbleHasTheNewText() = runBlocking {
@@ -300,7 +327,8 @@ class MangaUpdatesTest {
             server.put(key, "application/json", updated.toByteArray())
             assertEquals(1, sync(v3).downloadedPretranslations)
             assertEquals("Here", translate("来"))
-            for (bad in listOf("{}", before.replace("book", "oops"))) {
+            val emptyLesson = """{"syncId":"book","entries":{"p0b0":{}}}"""
+            for (bad in listOf("{}", emptyLesson, before.replace("book", "oops"))) {
                 server.put(key, "application/json", bad.toByteArray())
                 assertTrue(sync(v3).hasErrors)
                 assertEquals(updated, pack.readText())
@@ -378,6 +406,54 @@ class MangaUpdatesTest {
         val updated = afterUpgrade.syncNow(settings) { _, transport, _ -> lib.sync(true, transport) }
         assertEquals(1, updated.mangaPacks.mokuro.size)
         assertEquals("来る", lib.boxes().first().lines.single())
+    }
+
+    @Test fun changingSyncIdDropsWarmLessonCorrectionsAndOcrAliasesForTheOldBook() = runBlocking {
+        with(library()) {
+            post(lessons())
+            post(change("来た"))
+            assertTrue(apply().failures.isEmpty())
+            assertEquals("To come", translate("来"))
+            assertEquals("To come", translate("来た"))
+            assertNull(translate("来る", "p0b1"))
+
+            val old = repo.loadMetadata(root)!!
+            repo.saveMetadata(root, old.copy(syncId = "renamed"))
+            PretranslationStore.preload(root)
+            assertEquals("Come", translate("来"))
+            assertNull(translate("来た"))
+            assertEquals("Different context", translate("来る", "p0b1"))
+            repo.saveMetadata(root, old)
+            assertEquals("To come", translate("来た"))
+        }
+    }
+
+    @Test fun changingSyncIdDropsCachedMissWhenOldBookSuppressedEveryLesson() = runBlocking {
+        with(library()) {
+            post(lessons().copy(entries = mapOf("p0b0" to null, "p0b1" to null, "p0b2" to null)))
+            assertTrue(apply().failures.isEmpty())
+            assertEquals(0, PretranslationStore.count(root))
+            repo.saveMetadata(root, repo.loadMetadata(root)!!.copy(syncId = "renamed"))
+            assertEquals(3, PretranslationStore.count(root))
+        }
+    }
+
+    @Test fun correctedBookSurvivesLastAccessWritesButReparsesForADifferentSyncId() = runBlocking {
+        with(library()) {
+            post(change())
+            assertTrue(apply().failures.isEmpty())
+            val corrected = parser.parse(root)
+            assertEquals("来る", corrected.pages.first().textBoxes.first().lines.single())
+
+            val opened = repo.loadMetadata(root)!!.copy(lastAccess = 123456.0)
+            repo.saveMetadata(root, opened)
+            assertSame(corrected, parser.parse(root))
+
+            repo.saveMetadata(root, opened.copy(syncId = "renamed"))
+            val migrated = parser.parse(root)
+            assertNotSame(corrected, migrated)
+            assertEquals("来", migrated.pages.first().textBoxes.first().lines.single())
+        }
     }
 
     @Test fun migratedBookGetsItsOwnRevisionEvenForSameSourceBytes() = runBlocking {

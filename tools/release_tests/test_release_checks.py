@@ -34,6 +34,12 @@ class AndroidReportTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "MangaActionPlacementInstrumentedTest"):
             check_instrumentation(android_output(without_placement))
 
+    def test_sync_report_must_run_before_publication(self):
+        report = PREFIX + "features.sync.http.MangaPackReportInstrumentedTest"
+        without_report = tuple(name for name in ANDROID_CLASSES if name != report)
+        with self.assertRaisesRegex(ValueError, "MangaPackReportInstrumentedTest"):
+            check_instrumentation(android_output(without_report))
+
     def test_zero_tests_is_not_success(self):
         with self.assertRaises(ValueError):
             check_instrumentation("OK (0 tests)\nINSTRUMENTATION_CODE: -1", ())

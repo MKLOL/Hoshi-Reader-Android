@@ -133,6 +133,14 @@
     <string name="bookshelf_no_shelf" comment="Shelf picker empty value, intentionally matching generic none.">无</string>
     <string name="bookshelf_delete_selected_books">删除所选书籍</string>
     <string name="bookshelf_manage_shelves">管理书架</string>
+    <string name="book_update_info">书籍信息</string>
+    <string name="book_update_ocr">Mokuro 文字识别</string>
+    <string name="book_update_translations">离线翻译</string>
+    <string name="book_update_revision">已安装修订版 %1$d</string>
+    <string name="book_update_original">原始文件 · 未安装补丁</string>
+    <string name="book_update_installed">已安装</string>
+    <string name="book_update_unavailable">此设备上不可用</string>
+    <string name="book_update_date">本地文件更新时间 %1$s</string>
     <string name="bookshelf_sync">同步</string>
     <string name="bookshelf_move">移动</string>
     <string name="bookshelf_match_sasayaki">匹配有声书</string>
@@ -980,6 +988,7 @@
     <string name="reader_epub_show_furigana_desc">显示 EPUB 原有的注音。漫画使用独立的生成振假名设置。</string>
     <string name="http_sync_reader_settings_up">阅读设置已上传</string>
     <string name="http_sync_pack_titles">已更新以下书籍的翻译包：%1$s</string>
+    <string name="http_sync_epub_pack_titles">已更新以下 EPUB 书籍的翻译包：%1$s</string>
     <string name="http_sync_mokuro_titles">已更新以下书籍的 Mokuro 文字识别结果：%1$s。请重新打开书籍以查看更改。</string>
     <string name="http_sync_reader_settings_down">阅读设置已下载</string>
     <string name="http_sync_reader_error_local_read">阅读设置：无法读取本机偏好。</string>

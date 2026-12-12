@@ -136,3 +136,10 @@ sealed interface SyncStatus {
         val tokenRejected: Boolean = false,
     ) : SyncStatus
 }
+
+/** A completed transfer can outlive the account selected in Settings. */
+internal fun SyncStatus.forAccount(settings: HttpSyncSettings?): SyncStatus {
+    val account = (this as? SyncStatus.Done)?.result?.reportAccount ?: return this
+    return if (settings != null && account == httpSyncCacheIdentity(settings.baseUrl, settings.bearerToken)) this
+    else SyncStatus.Idle
+}

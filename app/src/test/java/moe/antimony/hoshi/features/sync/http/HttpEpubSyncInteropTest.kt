@@ -13,11 +13,13 @@ import moe.antimony.hoshi.features.sync.v3.V3SyncEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import moe.antimony.hoshi.features.bookshelf.readUpdateInfo
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -293,6 +295,67 @@ class HttpEpubSyncInteropTest {
             listOf(occupant.canonicalFile),
             receiver.booksDirectory.listFiles().orEmpty().filter(File::isDirectory).map(File::getCanonicalFile),
         )
+    }
+
+    @Test
+    fun bothEnginesReportAutomaticEpubUpdatesOnceWithoutRedownloading() = runBlocking {
+        for (useV3 in listOf(false, true)) {
+            val account = settings.copy(useV3Sync = useV3)
+            val server = ContentAddressedKv(httpSyncCacheIdentity(account.baseUrl, account.bearerToken))
+            val syncId = "epub_pack"
+            val title = "My novel"
+            val key = sentencesKey(syncId)
+            var requests = 0
+            val transport = object : HttpSyncKvTransport by server {
+                override suspend fun getBounded(key: String, maxBytes: Int): HttpSyncKvFetched? {
+                    if (key == sentencesKey(syncId)) requests++
+                    return server.getBounded(key, maxBytes)
+                }
+            }
+            val repo = BookRepository(temp.newFolder())
+            val root = repo.createBookDirectoryForImportedTitle(title)
+            writeMinimalEpub(root)
+            repo.saveMetadata(root, BookMetadata(UUID.randomUUID().toString(), title, null,
+                root.name, 0.0, syncId = syncId))
+            val noticesDir = temp.newFolder()
+            val notices = MangaUpdateNotices(noticesDir)
+            val legacy = HttpSyncReconciler(repo, onMangaPack = notices::record)
+            val v3 = V3SyncEngine(repo, onMangaPack = notices::record)
+            suspend fun sync() = HttpSyncEngineDispatcher.syncOnce(legacy, v3, account, transport).also {
+                assertTrue(it.errors.toString(), it.errors.isEmpty())
+            }
+            sync()
+            val hash = "食べる".toByteArray().digest().take(16)
+            fun pack(english: String) = json.encodeToString(HttpSyncSentencesBlob.serializer(),
+                HttpSyncSentencesBlob(kind = "epub", syncId = syncId, spineCount = 1, entries = mapOf(
+                    "c0s0" to HttpSyncSentenceEntry(0, 0, 3, "食べる。", hash, english),
+                ))).toByteArray()
+            root.resolve(EPUB_TRANSLATIONS_FILENAME).writeBytes(pack("To run."))
+            assertTrue(EpubTranslationStore.preload(root, syncId, 1))
+            server.put(key, "application/json", pack("To eat."))
+            val background = sync()
+            val info = repo.loadBookEntries().single().readUpdateInfo()
+            assertNull(info.ocr)
+            assertEquals(root.resolve(EPUB_TRANSLATIONS_FILENAME).lastModified(), info.translations!!.modifiedAt)
+            assertNull(info.translations.revision)
+            assertEquals(mapOf(syncId to title), background.mangaPacks.epubTranslations)
+            assertEquals(1, background.followedBy(background).downloadedSentenceTranslations)
+            assertEquals(0, background.downloadedPretranslations)
+            assertEquals("To eat.", EpubTranslationStore.lookup("c0s0#$hash", root, syncId, 1)?.translation)
+
+            val manual = sync()
+            assertEquals(1, requests)
+            assertEquals(0, manual.downloadedSentenceTranslations)
+            assertTrue(manual.mangaPacks.epubTranslations.isEmpty())
+            val restarted = MangaUpdateNotices(noticesDir)
+            assertTrue(restarted.collect(account.copy(bearerToken = "other"), manual).mangaPacks.epubTranslations.isEmpty())
+            val shown = restarted.collect(account, manual)
+            assertEquals(1, shown.downloadedSentenceTranslations)
+            assertTrue(shown.summary().contains(title))
+            assertFalse(shown.summaryParts(includePacks = false).any { it.contains("EPUB") })
+            shown.onPacksShown!!.invoke()
+            assertTrue(restarted.collect(account, manual).mangaPacks.epubTranslations.isEmpty())
+        }
     }
 
     @Test

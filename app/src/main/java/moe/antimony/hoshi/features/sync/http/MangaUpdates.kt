@@ -59,7 +59,8 @@ internal fun checkedTranslationBase(
     val body = bytes.decodeToString(throwOnInvalidSequence = true)
     val blob = sourceJson.decodeFromString<PretranslationsBlob>(body)
     if (blob.version !in 1..PretranslationStore.SUPPORTED_BLOB_VERSION ||
-        blob.entries.isEmpty() || (blob.syncId.isNotEmpty() && blob.syncId != syncId)
+        blob.entries.values.none { it.text.isNotBlank() && it.translation.isNotBlank() } ||
+        (blob.syncId.isNotEmpty() && blob.syncId != syncId)
     ) throw HttpSyncException("Invalid offline translations for $syncId.")
     return body
 }
@@ -125,9 +126,10 @@ private fun readInstalled(file: File, base: String): InstalledUpdate? {
 data class MangaPackChanges(
     val translations: Map<String, String> = emptyMap(),
     val mokuro: Map<String, String> = emptyMap(),
+    val epubTranslations: Map<String, String> = emptyMap(),
 ) {
     operator fun plus(other: MangaPackChanges) =
-        MangaPackChanges(translations + other.translations, mokuro + other.mokuro)
+        MangaPackChanges(translations + other.translations, mokuro + other.mokuro, epubTranslations + other.epubTranslations)
 }
 
 /** The automatic pass can finish before the user taps Sync. Keep its titles until
@@ -157,6 +159,7 @@ internal class MangaUpdateNotices(private val directory: File) {
         val pending = load(file) ?: return result
         val all = pending.changes + result.mangaPacks
         return result.copy(mangaPacks = all, downloadedPretranslations = all.translations.size,
+            downloadedSentenceTranslations = all.epubTranslations.size,
             onPacksShown = { acknowledge(file, pending.receipt) })
     }
 

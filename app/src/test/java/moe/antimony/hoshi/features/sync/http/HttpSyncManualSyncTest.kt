@@ -103,6 +103,18 @@ class HttpSyncManualSyncTest {
         assertEquals(resource, (sync.status.value as SyncStatus.Failed).messageResource)
     }
 
+    @Test
+    fun completedReportIsVisibleOnlyUnderTheOriginalAccount() {
+        val account = HttpSyncSettings("https://sync.example.invalid", "a")
+        val result = emptyResult().copy(reportAccount = httpSyncCacheIdentity(account.baseUrl, account.bearerToken))
+        val status = SyncStatus.Done(result)
+        assertEquals(status, status.forAccount(account))
+        assertEquals(SyncStatus.Idle, status.forAccount(null))
+        assertEquals(SyncStatus.Idle, status.forAccount(account.copy(bearerToken = "b")))
+        assertEquals(SyncStatus.Idle, status.forAccount(account.copy(baseUrl = "https://other.invalid")))
+        assertEquals(status, status.forAccount(account))
+    }
+
     private fun emptyResult() = HttpSyncResult(
         uploadedBookmarks = 0, uploadedChatEntries = 0, uploadedMetadata = 0,
         downloadedBookmarks = 0, downloadedChatEntries = 0, remoteOnlyBooks = 0, errors = emptyList(),

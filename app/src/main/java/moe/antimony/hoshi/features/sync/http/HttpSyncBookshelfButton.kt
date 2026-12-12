@@ -48,7 +48,7 @@ internal fun HttpSyncBookshelfButton(enabled: Boolean) {
     }
     if (showStatus) {
         HttpSyncStatusDialog(
-            status = status,
+            status = status.forAccount(settings),
             onDismiss = { showStatus = false },
             onStop = {
                 sync.cancel()

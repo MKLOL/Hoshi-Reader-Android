@@ -43,12 +43,16 @@ object EpubTranslationStore {
     private val cache = ConcurrentHashMap<String, Loaded>()
     private val generations = ConcurrentHashMap<String, AtomicLong>()
 
-    fun invalidate(bookRoot: File) {
+    fun invalidate(bookRoot: File) = refreshIfLoaded(bookRoot, null)
+
+    /** Replace a live reader's snapshot after sync commits a validated pack. Cold books stay cold. */
+    internal fun refreshIfLoaded(bookRoot: File, installed: HttpSyncSentencesBlob?) {
         val key = bookRoot.canonicalPath
         val generation = generations.computeIfAbsent(key) { AtomicLong() }
         synchronized(generation) {
-            cache.remove(key)
             generation.incrementAndGet()
+            if (installed == null) cache.remove(key)
+            else if (cache.containsKey(key)) cache[key] = index(installed)
         }
     }
 
@@ -222,6 +226,10 @@ object EpubTranslationStore {
             File(bookRoot, EPUB_TRANSLATIONS_FILENAME).readText(Charsets.UTF_8)
         }.getOrNull() ?: return null
         val blob = runCatching { decodeAndValidate(body, expectedSyncId, spineCount) }.getOrNull() ?: return null
+        return index(blob)
+    }
+
+    private fun index(blob: HttpSyncSentencesBlob): Loaded {
         val anchors = blob.entries.entries
             .groupBy(
                 keySelector = { it.value.spine },
@@ -235,6 +243,6 @@ object EpubTranslationStore {
                 },
             )
             .mapValues { (_, entries) -> entries.sortedBy(EpubSentenceAnchor::start) }
-        return Loaded(blob, expectedSyncId, spineCount, anchors)
+        return Loaded(blob, blob.syncId, blob.spineCount, anchors)
     }
 }

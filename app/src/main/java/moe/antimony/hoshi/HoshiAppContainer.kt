@@ -309,7 +309,11 @@ internal class HoshiAppContainer(context: Context) {
         if (!result.hasErrors) {
             httpSyncManualSyncSuccessAt.value = System.currentTimeMillis()
         }
-        withContext(Dispatchers.IO) { mangaNotices.collect(settings, result) }
+        withContext(Dispatchers.IO) {
+            mangaNotices.collect(settings, result).copy(
+                reportAccount = moe.antimony.hoshi.features.sync.http.httpSyncCacheIdentity(settings.baseUrl, settings.bearerToken),
+            )
+        }
     }
     val httpSyncBookmarkScheduler: HttpSyncBookmarkScheduler = HttpSyncBookmarkScheduler(
         transportFactory = httpSyncSettingsRepository::transportFor,

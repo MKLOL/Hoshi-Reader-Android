@@ -135,6 +135,14 @@
     <string name="bookshelf_no_shelf" comment="Shelf picker empty value, intentionally matching generic none.">None</string>
     <string name="bookshelf_delete_selected_books">Delete selected books</string>
     <string name="bookshelf_manage_shelves">Manage Shelves</string>
+    <string name="book_update_info">Book info</string>
+    <string name="book_update_ocr">Mokuro OCR</string>
+    <string name="book_update_translations">Offline translations</string>
+    <string name="book_update_revision">Revision %1$d installed</string>
+    <string name="book_update_original">Original file · No patch installed</string>
+    <string name="book_update_installed">Installed</string>
+    <string name="book_update_unavailable">Not available on this device</string>
+    <string name="book_update_date">Local file updated %1$s</string>
     <string name="bookshelf_sync">Sync</string>
     <string name="bookshelf_move">Move</string>
     <string name="bookshelf_match_sasayaki">Match Sasayaki</string>
@@ -982,6 +990,7 @@
     <string name="reader_epub_show_furigana_desc">Shows readings included in the EPUB. Manga uses its own generated furigana setting.</string>
     <string name="http_sync_reader_settings_up">Reader settings up</string>
     <string name="http_sync_pack_titles">Updated translations for %1$s</string>
+    <string name="http_sync_epub_pack_titles">Updated EPUB translations for %1$s</string>
     <string name="http_sync_mokuro_titles">Updated Mokuro OCR for %1$s. Reopen the book to see changes.</string>
     <string name="http_sync_reader_settings_down">Reader settings down</string>
     <string name="http_sync_reader_error_local_read">Reader settings: could not read local choices.</string>

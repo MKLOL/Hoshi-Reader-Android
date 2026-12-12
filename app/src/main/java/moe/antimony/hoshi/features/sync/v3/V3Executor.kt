@@ -189,11 +189,11 @@ class V3Executor(
         onProgress(V3Progress(V3Phase.Done, "Sync complete"))
         return V3SyncResult(
             applied = V3AppliedCounts(
-                mangaPacks = MangaPackChanges(state.translationTitles + updates.lessons, updates.ocr),
+                mangaPacks = MangaPackChanges(state.translationTitles + updates.lessons, updates.ocr, state.epubTitles),
                 bookmarks = state.appliedBookmarks,
                 chatEntries = state.appliedChatEntries,
                 payloads = state.appliedPayloads,
-                sentenceTranslations = state.appliedSentenceTranslations,
+                sentenceTranslations = state.epubTitles.size,
                 statistics = state.appliedStatistics,
                 metadataDeletes = state.appliedMetadataDeletes,
                 shelfPlacements = state.appliedShelfPlacements,
@@ -389,11 +389,14 @@ class V3Executor(
                     root = targetRoot,
                     cachedBookInfo = bookRepository.loadBookInfo(targetRoot),
                 ).spineCount
-                EpubTranslationStore.decodeAndValidate(body, action.syncId, spineCount)
+                val validated = EpubTranslationStore.decodeAndValidate(body, action.syncId, spineCount)
                 if (alreadyInstalled) return
                 writeSidecarAtomically(target, body)
-                EpubTranslationStore.invalidate(targetRoot)
-                state.appliedSentenceTranslations += 1
+                EpubTranslationStore.refreshIfLoaded(targetRoot, validated)
+                val title = bookRepository.loadMetadata(targetRoot)?.displayTitle
+                    ?.takeIf(String::isNotBlank) ?: action.syncId
+                state.epubTitles[action.syncId] = title
+                onMangaPack(transport.cacheIdentity, MangaPackChanges(epubTranslations = mapOf(action.syncId to title)))
             }
             is V3Action.SyncStatistics -> {
                 val targetRoot = resolveRoot(action.root, action.syncId, state.rootBySyncId)
@@ -812,7 +815,7 @@ private class RunState(val existingShelfState: MutableMap<String, HttpSyncShelfP
     var appliedBookmarks = 0
     var appliedChatEntries = 0
     val translationTitles = mutableMapOf<String, String>()
-    var appliedSentenceTranslations = 0
+    val epubTitles = mutableMapOf<String, String>()
     var appliedStatistics = 0
     var pushedStatistics = 0
     var appliedPayloads = 0

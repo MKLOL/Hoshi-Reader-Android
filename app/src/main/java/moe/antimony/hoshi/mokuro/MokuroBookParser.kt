@@ -5,9 +5,11 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromStream
+import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.MOKURO_SIDECAR_FILE
 import moe.antimony.hoshi.features.sync.http.MangaLayer
 import moe.antimony.hoshi.features.sync.http.OcrCorrection
+import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.BasicFileAttributes
@@ -35,10 +37,14 @@ class MokuroBookParser {
         val path = sidecar.absolutePath
         val source = sidecar.stamp()
         val overlay = bookRoot.resolve(MangaLayer.OCR.filename).stamp()
-        val identity = if (overlay == null) null else bookRoot.resolve("metadata.json").stamp()
+        // Opening a volume rewrites lastAccess between the shelf and reader parses. Only a
+        // different sync identity can change which corrections apply to the same source.
+        val syncId = if (overlay == null) null else runCatching {
+            syncIdForMetadata(json.decodeFromString<BookMetadata>(bookRoot.resolve("metadata.json").readText()))
+        }.getOrNull()
         cached?.let { hit ->
             if (hit.path == path && source != null && hit.source == source &&
-                hit.overlay == overlay && hit.identity == identity
+                hit.overlay == overlay && hit.syncId == syncId
             ) return hit.book
         }
         val edits = MangaLayer.OCR.read(bookRoot)?.ocr.orEmpty()
@@ -58,7 +64,7 @@ class MokuroBookParser {
             pages = pages,
             coverImagePath = pages.firstOrNull()?.imagePath,
         )
-        cached = CachedParse(path, source, overlay, identity, book)
+        cached = CachedParse(path, source, overlay, syncId, book)
         return book
     }
 
@@ -73,7 +79,7 @@ class MokuroBookParser {
         val path: String,
         val source: Stamp?,
         val overlay: Stamp?,
-        val identity: Stamp?,
+        val syncId: String?,
         val book: MokuroBook,
     )
 }

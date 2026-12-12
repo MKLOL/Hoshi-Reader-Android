@@ -24,6 +24,7 @@ import moe.antimony.hoshi.mokuro.MangaTextStatistic
 import moe.antimony.hoshi.mokuro.attributedTo
 import moe.antimony.hoshi.mokuro.deduplicateMangaTextStatistics
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.features.ai.PretranslationStore
 import moe.antimony.hoshi.features.sync.http.HttpSyncActiveBooks
 import moe.antimony.hoshi.features.sync.http.HttpSyncBookLocks
 import moe.antimony.hoshi.features.sync.http.HttpSyncPayloadCodec
@@ -1328,8 +1329,14 @@ class BookSidecarDataSource(
     suspend fun loadMetadata(bookRoot: File): BookMetadata? =
         loadJson(BookMetadata.serializer(), bookRoot.resolve(METADATA_FILE_NAME))
 
-    suspend fun saveMetadata(bookRoot: File, metadata: BookMetadata) {
+    suspend fun saveMetadata(bookRoot: File, metadata: BookMetadata) = withContext(ioDispatcher) {
+        val previous = loadMetadata(bookRoot)
         saveJson(bookRoot, METADATA_FILE_NAME, BookMetadata.serializer(), metadata)
+        // A split or alias migration reuses the directory. Drop both cached lessons and
+        // cached misses for the old identity, without flushing on ordinary last-access updates.
+        if (previous != null && syncIdForMetadata(previous) != syncIdForMetadata(metadata)) {
+            PretranslationStore.invalidate(bookRoot)
+        }
     }
 
     suspend fun loadBookmark(bookRoot: File): Bookmark? =

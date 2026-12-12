@@ -1309,7 +1309,7 @@ private fun BookshelfSectionHeader(
 }
 
 @Composable
-private fun BookGridCell(
+internal fun BookGridCell(
     entry: BookEntry,
     progress: Double,
     coverSource: BookCoverSource?,
@@ -1567,7 +1567,7 @@ private fun ReadingProgressPill(progress: Double, modifier: Modifier = Modifier)
 }
 
 @Composable
-private fun BookContextMenu(
+internal fun BookContextMenu(
     entry: BookEntry,
     shelves: List<BookShelf>,
     currentShelfName: String?,
@@ -1583,6 +1583,10 @@ private fun BookContextMenu(
     syncSettings: SyncSettings,
     onSyncBook: (BookEntry, SyncDirection?) -> Unit,
 ) {
+    var showBookInfo by remember(entry.root) { mutableStateOf(false) }
+    if (showBookInfo) {
+        BookUpdateDialog(entry, onDismiss = { showBookInfo = false })
+    }
     var moveMenuExpanded by remember { mutableStateOf(false) }
     var syncMenuExpanded by remember { mutableStateOf(false) }
     // Manga books reuse Bookmark/BookInfo with page-index semantics and have no EPUB spine,
@@ -1601,6 +1605,14 @@ private fun BookContextMenu(
         expanded = expanded && !moveMenuExpanded && !syncMenuExpanded,
         onDismissRequest = onDismiss,
     ) {
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.book_update_info)) },
+            onClick = {
+                showBookInfo = true
+                onDismiss()
+            },
+        )
+        HorizontalDivider()
         if (syncSettings.enabled && !isManga) {
             if (syncSettings.mode == SyncMode.Manual) {
                 DropdownMenuItem(

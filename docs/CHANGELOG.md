@@ -8,7 +8,10 @@ Semantic Versioning.
 ## [Unreleased]
 
 ### Added
-- Sync downloads new manga translation and Mokuro OCR corrections independently. Only changed bubbles are transferred for an installed edition. The sync report lists the titles updated in each category, including changes received in the background.
+- Installed manga can now receive translation and Mokuro OCR corrections separately. Sync downloads only the changed bubbles and keeps the original page images. Reopen an active volume to see corrected OCR.
+- Tap the cloud on the bookshelf to see which manga and EPUBs received updated translations and which manga received new OCR, including updates downloaded in the background.
+- Long-press an installed book and choose **Book info** to check local update dates. Manga shows separate OCR and translation revisions. EPUBs show the offline sentence pack.
+- Updated EPUB translations stay available in an open book. Changing accounts hides the previous account’s sync report.
 
 ## [v1.1.8] - 2026-12-12
 
