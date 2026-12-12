@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.sync.v3
 
 import kotlinx.coroutines.CancellationException
+import moe.antimony.hoshi.features.sync.http.isMangaUpdateKey
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvKeyMeta
 import moe.antimony.hoshi.features.sync.http.HttpSyncException
@@ -51,6 +52,7 @@ class V3RemoteState(cacheDirectory: File? = null) {
             val meta: HttpSyncKvKeyMeta,
         )
         val keys = mutableListOf<RemoteKey>()
+        val updates = mutableListOf<HttpSyncKvKeyMeta>()
         var cursor: String? = null
         val seenCursors = mutableSetOf<String>()
         var pages = 0
@@ -69,6 +71,10 @@ class V3RemoteState(cacheDirectory: File? = null) {
             val page = transport.list(prefix = ALL_BOOKS_PREFIX, cursor = cursor)
             pages += 1
             for (meta in page.keys) {
+                if (isMangaUpdateKey(meta.key)) {
+                    updates += meta
+                    continue
+                }
                 val parsed = parseBookKey(meta.key) ?: continue
                 keys += RemoteKey(parsed.first, parsed.second, meta.key, meta.lastModified, meta.size.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), meta)
             }
@@ -338,6 +344,7 @@ class V3RemoteState(cacheDirectory: File? = null) {
 
         bodyCache.save()
         return V3RemoteSnapshotResult(
+            updates = updates,
             snapshot = V3RemoteSnapshot(
                 books = books,
                 aiSettings = aiSettings,
@@ -394,5 +401,6 @@ class V3RemoteState(cacheDirectory: File? = null) {
 /** Pair of snapshot + per-key errors. See [V3RemoteState.read]. */
 data class V3RemoteSnapshotResult(
     val snapshot: V3RemoteSnapshot,
+    val updates: List<HttpSyncKvKeyMeta> = emptyList(),
     val errors: List<V3Error>,
 )

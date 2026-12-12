@@ -66,6 +66,7 @@ class HttpSyncReconciler(
         HttpSyncKvClient(settings.baseUrl, settings.bearerToken)
     },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val onMangaPack: (String?, MangaPackChanges) -> Unit = { _, _ -> },
 ) {
     /** Where this engine installs books; sync download spools live beside it. */
     internal val booksDirectory: File get() = bookRepository.booksDirectory
@@ -109,7 +110,8 @@ class HttpSyncReconciler(
             downloadedBookmarks = inbound.downloadedBookmarks,
             downloadedChatEntries = inbound.downloadedChatEntries,
             downloadedPayloads = inbound.downloadedPayloads,
-            downloadedPretranslations = inbound.downloadedPretranslations,
+            downloadedPretranslations = inbound.mangaPacks.translations.size,
+            mangaPacks = inbound.mangaPacks,
             downloadedSentenceTranslations = inbound.downloadedSentenceTranslations,
             uploadedStatistics = outbound.uploadedStatistics + inbound.uploadedStatistics,
             downloadedStatistics = inbound.downloadedStatistics + outbound.downloadedStatistics,
@@ -353,7 +355,7 @@ class HttpSyncReconciler(
         /** Statistics merged and re-uploaded while applying listed keys. */
         val uploadedStatistics: Int = 0,
         /** Books whose offline pre-translation blob was pulled this pass. */
-        val downloadedPretranslations: Int,
+        val mangaPacks: MangaPackChanges,
         val downloadedSentenceTranslations: Int,
         val downloadedPayloads: Int,
         val remoteOnlyBooks: Int,
@@ -389,7 +391,7 @@ class HttpSyncReconciler(
     ): InboundResult {
         var downloadedBookmarks = 0
         var downloadedChatEntries = 0
-        var downloadedPretranslations = 0
+        val translationTitles = mutableMapOf<String, String>()
         var downloadedStatistics = 0
         var uploadedStatisticsWhilePulling = 0
         var downloadedSentenceTranslations = 0
@@ -448,6 +450,7 @@ class HttpSyncReconciler(
         //    process bookmark/chat keys inline because they may arrive lex-before the
         //    payload manifest that imports the book they belong to (regression caught by
         //    `freshDeviceSyncDownloadsPayloadBookmarkAndChatInOnePass`).
+        val updateKeys = mutableListOf<HttpSyncKvKeyMeta>()
         val payloadManifests = mutableListOf<Pair<ParsedBookKey, HttpSyncKvKeyMeta>>()
         val metadataKeys = mutableListOf<Pair<ParsedBookKey, HttpSyncKvKeyMeta>>()
         val bookmarksAndChats = mutableListOf<Pair<ParsedBookKey, HttpSyncKvKeyMeta>>()
@@ -480,6 +483,10 @@ class HttpSyncReconciler(
             )
             listedPages += 1
             for (meta in page.keys) {
+                if (isMangaUpdateKey(meta.key)) {
+                    updateKeys += meta
+                    continue
+                }
                 val parsed = parseBookKey(meta.key)
                 if (parsed == null) {
                     markHandled(meta)
@@ -760,7 +767,10 @@ class HttpSyncReconciler(
                         if (applyChatEntryFromRemote(transport, root, meta)) downloadedChatEntries += 1
                     BookKeyKind.Pretranslations ->
                         if (applyPretranslationsFromRemote(transport, root, meta)) {
-                            downloadedPretranslations += 1
+                            val title = bookRepository.loadMetadata(root)?.displayTitle
+                                ?.takeIf(String::isNotBlank) ?: parsed.syncId
+                            translationTitles[parsed.syncId] = title
+                            onMangaPack(transport.cacheIdentity, MangaPackChanges(translations = mapOf(parsed.syncId to title)))
                         }
                     BookKeyKind.Sentences ->
                         if (applySentencesFromRemote(transport, parsed.syncId, root, meta)) {
@@ -853,13 +863,18 @@ class HttpSyncReconciler(
             }
         }
 
+        val updates = bookRepository.syncMangaUpdates(transport, updateKeys, bookLocks, onMangaPack)
+        errors += updates.failures.values
+        for (meta in updateKeys) {
+            if (meta.key.substringBeforeLast('/') in updates.failures) markUnhandled(meta) else markHandled(meta)
+        }
         val remoteOnly = remoteSyncIds.count { it !in rootsBySyncId.keys && it !in deletedSyncIds }
         return InboundResult(
             downloadedBookmarks = downloadedBookmarks,
             downloadedChatEntries = downloadedChatEntries,
             downloadedStatistics = downloadedStatistics,
             uploadedStatistics = uploadedStatisticsWhilePulling,
-            downloadedPretranslations = downloadedPretranslations,
+            mangaPacks = MangaPackChanges(translationTitles + updates.lessons, updates.ocr),
             downloadedSentenceTranslations = downloadedSentenceTranslations,
             downloadedPayloads = downloadedPayloads,
             remoteOnlyBooks = remoteOnly,
@@ -934,34 +949,18 @@ class HttpSyncReconciler(
         // sync lists every key with no cursor, so without this a 30-volume shelf would re-download
         // and rewrite every blob on every sync and report them all as freshly downloaded.
         val remoteSize = meta.size
-        if (target.isFile && target.length() == remoteSize.toLong()) {
+        if (target.isFile && target.length() == remoteSize && meta.etag == "sha256:" + target.sidecarDigest()) {
             return false
         }
         val fetched = transport.getBounded(meta.key, MAX_EPUB_SENTENCES_BLOB_BYTES)
             ?: throw HttpSyncException("Offline translations at ${meta.key}: listed key is missing.")
-        val body = fetched.body.toString(Charsets.UTF_8)
-        val blob = runCatching {
-            json.decodeFromString(PretranslationsBlob.serializer(), body)
-        }.getOrElse { error ->
-            throw HttpSyncException(
-                "Offline translations at ${meta.key}: malformed JSON " +
-                    "(${error.message ?: error.javaClass.simpleName})",
-            )
-        }
-        // "Valid JSON" alone is far too weak: every field decodes leniently, so `{}` or a proxy
-        // error page returned with HTTP 200 would decode to an empty blob and wipe a good cache.
-        if (blob.version > PretranslationStore.SUPPORTED_BLOB_VERSION) {
-            throw HttpSyncException("Offline translations at ${meta.key}: unsupported version ${blob.version}.")
-        }
-        if (blob.entries.isEmpty()) {
-            throw HttpSyncException("Offline translations at ${meta.key}: no entries.")
-        }
+        val body = checkedTranslationBase(fetched.body, meta.key.split('/')[1], meta.etag, meta.size)
         // Temp + rename, matching AiChatHistoryStore: a direct writeText would leave a truncated
         // file behind if the process died mid-write, silently losing every offline translation.
         val temp = File(bookRoot, "$PRETRANSLATIONS_FILENAME.tmp")
         temp.writeText(body, Charsets.UTF_8)
         replaceSyncSidecar(temp, target, meta.key)
-        PretranslationStore.invalidate(bookRoot)
+        PretranslationStore.refreshIfLoaded(bookRoot)
         return true
     }
 
@@ -1884,13 +1883,15 @@ data class HttpSyncResult(
     val uploadedReaderSettings: Boolean = false,
     val downloadedReaderSettings: Boolean = false,
     val readerSettingsErrors: List<ReaderSettingsSyncError> = emptyList(),
+    val mangaPacks: MangaPackChanges = MangaPackChanges(),
+    val onPacksShown: (() -> Unit)? = null,
 ) {
     val hasErrors: Boolean get() = errors.isNotEmpty() || readerSettingsErrors.isNotEmpty()
 
     fun summary(): String = summaryParts().ifEmpty { listOf("nothing to sync") }.joinToString(", ")
 
     /** What this sync moved, one phrase each; empty when nothing changed. */
-    fun summaryParts(): List<String> {
+    fun summaryParts(includePacks: Boolean = true): List<String> {
         val parts = mutableListOf<String>()
         if (uploadedBookmarks > 0) parts += "$uploadedBookmarks bookmark${plural(uploadedBookmarks)} up"
         if (uploadedChatEntries > 0) parts += "$uploadedChatEntries chat${plural(uploadedChatEntries)} up"
@@ -1899,7 +1900,12 @@ data class HttpSyncResult(
         if (downloadedBookmarks > 0) parts += "$downloadedBookmarks bookmark${plural(downloadedBookmarks)} down"
         if (downloadedChatEntries > 0) parts += "$downloadedChatEntries chat${plural(downloadedChatEntries)} down"
         if (downloadedPayloads > 0) parts += "$downloadedPayloads book payload${plural(downloadedPayloads)} down"
-        if (downloadedPretranslations > 0) {
+        if (includePacks && mangaPacks.mokuro.isNotEmpty()) {
+            parts += "Mokuro OCR updated for " + mangaPacks.mokuro.values.joinToString()
+        }
+        if (includePacks && mangaPacks.translations.isNotEmpty()) {
+            parts += "Translations updated for " + mangaPacks.translations.values.joinToString()
+        } else if (includePacks && downloadedPretranslations > 0) {
             parts += "$downloadedPretranslations offline translation set${plural(downloadedPretranslations)} down"
         }
         if (downloadedSentenceTranslations > 0) {
@@ -1934,6 +1940,7 @@ internal fun HttpSyncResult.followedBy(next: HttpSyncResult): HttpSyncResult = H
     errors = (errors + next.errors).distinct(),
     newLastSyncedAt = next.newLastSyncedAt ?: newLastSyncedAt,
     newCloudBooks = newCloudBooks + next.newCloudBooks,
+    mangaPacks = mangaPacks + next.mangaPacks,
     uploadedReaderSettings = uploadedReaderSettings || next.uploadedReaderSettings,
     downloadedReaderSettings = downloadedReaderSettings || next.downloadedReaderSettings,
     readerSettingsErrors = (readerSettingsErrors + next.readerSettingsErrors).distinct(),

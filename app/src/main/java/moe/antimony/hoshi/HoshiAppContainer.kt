@@ -10,6 +10,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import moe.antimony.hoshi.features.sync.http.MangaUpdateNotices
 import moe.antimony.hoshi.dictionary.DictionaryRepository
 import moe.antimony.hoshi.dictionary.DictionaryType
 import moe.antimony.hoshi.epub.BookRepository
@@ -177,7 +179,9 @@ internal class HoshiAppContainer(context: Context) {
         bookRepository = bookRepository,
         bookLocks = httpSyncBookLocks,
     )
+    private val mangaNotices = MangaUpdateNotices(appContext.noBackupFilesDir)
     val httpSyncReconciler: HttpSyncReconciler = HttpSyncReconciler(
+        onMangaPack = mangaNotices::record,
         transportFactory = httpSyncSettingsRepository::transportFor,
         bookRepository = bookRepository,
         aiSettingsRepository = aiChatSettingsRepository,
@@ -247,6 +251,7 @@ internal class HoshiAppContainer(context: Context) {
     // Both write the same on-disk + remote state, so flipping mid-life is safe. See
     // HttpSyncEngineDispatcher for the call-site branch.
     val v3SyncEngine: V3SyncEngine = V3SyncEngine(
+        onMangaPack = mangaNotices::record,
         transportFactory = httpSyncSettingsRepository::transportFor,
         bookRepository = bookRepository,
         aiSettingsRepository = aiChatSettingsRepository,
@@ -304,7 +309,7 @@ internal class HoshiAppContainer(context: Context) {
         if (!result.hasErrors) {
             httpSyncManualSyncSuccessAt.value = System.currentTimeMillis()
         }
-        result
+        withContext(Dispatchers.IO) { mangaNotices.collect(settings, result) }
     }
     val httpSyncBookmarkScheduler: HttpSyncBookmarkScheduler = HttpSyncBookmarkScheduler(
         transportFactory = httpSyncSettingsRepository::transportFor,

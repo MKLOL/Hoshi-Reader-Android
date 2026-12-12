@@ -7,6 +7,9 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+- Sync downloads new manga translation and Mokuro OCR corrections independently. Only changed bubbles are transferred for an installed edition. The sync report lists the titles updated in each category, including changes received in the background.
+
 ## [v1.1.8] - 2026-12-12
 
 ### Fixed

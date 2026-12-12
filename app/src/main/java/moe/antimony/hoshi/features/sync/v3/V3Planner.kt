@@ -159,6 +159,8 @@ class V3Planner {
                             root = sentinelRoot(syncId),
                             syncId = syncId,
                             key = key,
+                            etag = r.pretranslationsEtag,
+                            size = r.pretranslationsSize,
                         )
                     }
                     r.sentencesKey?.takeIf { r.manifest.format == HttpSyncContentType.Epub }?.let { key ->
@@ -403,6 +405,8 @@ class V3Planner {
                                 root = l.root,
                                 syncId = syncId,
                                 key = pretranslationsKey,
+                                etag = r.pretranslationsEtag,
+                                size = r.pretranslationsSize,
                             )
                         }
                     }

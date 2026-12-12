@@ -14,6 +14,7 @@ import moe.antimony.hoshi.features.ai.PretranslationStore
 import moe.antimony.hoshi.features.sync.http.HttpSyncSentencesBlob
 import moe.antimony.hoshi.features.sync.http.MAX_EPUB_SENTENCES_BLOB_BYTES
 import moe.antimony.hoshi.features.sync.http.PretranslationsBlob
+import moe.antimony.hoshi.features.sync.http.MangaLayer
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import java.io.File
 import java.nio.file.Files
@@ -68,16 +69,22 @@ internal object BookTranslationAvailability {
             return false
         }
         val syncId = syncIdForMetadata(entry.metadata)
-        val stamp = listOf(attributes.lastModifiedTime(), attributes.size(), attributes.fileKey(), syncId)
+        val overlay = if (!manga) null else runCatching {
+            Files.readAttributes(entry.root.resolve(MangaLayer.LESSONS.filename).toPath(), BasicFileAttributes::class.java)
+        }.getOrNull()
+        val stamp = listOf(attributes.lastModifiedTime(), attributes.size(), attributes.fileKey(), syncId,
+            overlay?.lastModifiedTime(), overlay?.size(), overlay?.fileKey())
         cache[path]?.takeIf { it.stamp == stamp }?.let { return it.available }
         val available = runCatching {
             sidecarReads.incrementAndGet()
             val body = file.readText()
             if (manga) {
                 val blob = json.decodeFromString(PretranslationsBlob.serializer(), body)
+                val edits = MangaLayer.LESSONS.read(entry.root)?.entries.orEmpty()
                 blob.version in 1..PretranslationStore.SUPPORTED_BLOB_VERSION &&
                     (blob.syncId.isEmpty() || blob.syncId == syncId) &&
-                    blob.entries.values.any { it.text.isNotBlank() && it.translation.isNotBlank() }
+                    (edits.values.any { it != null && it.translation.isNotBlank() } ||
+                        blob.entries.any { (id, line) -> id !in edits && line.text.isNotBlank() && line.translation.isNotBlank() })
             } else {
                 val blob = json.decodeFromString(HttpSyncSentencesBlob.serializer(), body)
                 // Sync validates spine count against the EPUB before installing this sidecar.

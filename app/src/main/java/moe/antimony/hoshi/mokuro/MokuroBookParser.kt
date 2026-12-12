@@ -6,7 +6,11 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromStream
 import moe.antimony.hoshi.epub.MOKURO_SIDECAR_FILE
+import moe.antimony.hoshi.features.sync.http.MangaLayer
+import moe.antimony.hoshi.features.sync.http.OcrCorrection
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 
 /**
  * Parses the `mokuro.json` sidecar — the raw mokuro tool output, copied verbatim into the
@@ -17,7 +21,7 @@ import java.io.File
 class MokuroBookParser {
     private val json = Json { ignoreUnknownKeys = true }
 
-    // Single-entry cache keyed by (sidecar path, mtime, size). The book-open path parses
+    // Single-entry cache keyed by source and installed corrections. The book-open path parses
     // the same mokuro.json twice in quick succession — once in BookshelfRepository to write
     // metadata sidecars, once in MangaReaderLoader when navigation lands on the reader.
     // Coalesces those into one parse + decode. Cleared automatically when the file changes.
@@ -29,19 +33,23 @@ class MokuroBookParser {
         val sidecar = bookRoot.resolve(MOKURO_SIDECAR_FILE)
         require(sidecar.isFile) { "Not a mokuro book directory: ${bookRoot.absolutePath}" }
         val path = sidecar.absolutePath
-        val mtime = sidecar.lastModified()
-        val size = sidecar.length()
+        val source = sidecar.stamp()
+        val overlay = bookRoot.resolve(MangaLayer.OCR.filename).stamp()
+        val identity = if (overlay == null) null else bookRoot.resolve("metadata.json").stamp()
         cached?.let { hit ->
-            if (hit.path == path && hit.mtime == mtime && hit.size == size) return hit.book
+            if (hit.path == path && source != null && hit.source == source &&
+                hit.overlay == overlay && hit.identity == identity
+            ) return hit.book
         }
+        val edits = MangaLayer.OCR.read(bookRoot)?.ocr.orEmpty()
         val raw = sidecar.inputStream().buffered().use { json.decodeFromStream<RawMokuro>(it) }
         // A volume reuses a small set of glyph heights. Cross the native bridge once and
         // keep each block's source order and index as the pages are converted.
         val originalSizes = raw.pages.asSequence().flatMap { it.blocks.asSequence() }
-            .map { it.fontSize.toInt() }.distinct().toList()
+            .map { it.fontSize.toInt() }.plus(edits.values.mapNotNull { it.fontSize }).distinct().toList()
         val defaultSizes = if (originalSizes.isEmpty()) emptyMap() else
             originalSizes.zip(MangaSmallTextRules.fontSizes(originalSizes, enabled = true)).toMap()
-        val pages = raw.pages.mapIndexed { index, page -> page.toMokuroPage(index, defaultSizes) }
+        val pages = raw.pages.mapIndexed { index, page -> page.toMokuroPage(index, defaultSizes, edits) }
         require(pages.isNotEmpty()) { "mokuro.json contains no pages" }
         val book = MokuroBook(
             title = raw.volume?.ifBlank { null }
@@ -50,19 +58,31 @@ class MokuroBookParser {
             pages = pages,
             coverImagePath = pages.firstOrNull()?.imagePath,
         )
-        cached = CachedParse(path = path, mtime = mtime, size = size, book = book)
+        cached = CachedParse(path, source, overlay, identity, book)
         return book
     }
 
+    // The updater uses atomic rename. Include inode identity for same-size writes in one tick.
+    private data class Stamp(val key: Any?, val modified: java.nio.file.attribute.FileTime, val size: Long)
+    private fun File.stamp(): Stamp? = if (!isFile) null else runCatching {
+        val attrs = Files.readAttributes(toPath(), BasicFileAttributes::class.java)
+        Stamp(attrs.fileKey(), attrs.lastModifiedTime(), attrs.size())
+    }.getOrNull()
+
     private data class CachedParse(
         val path: String,
-        val mtime: Long,
-        val size: Long,
+        val source: Stamp?,
+        val overlay: Stamp?,
+        val identity: Stamp?,
         val book: MokuroBook,
     )
 }
 
-private fun RawMokuroPage.toMokuroPage(index: Int, defaultSizes: Map<Int, Int>): MokuroPage =
+private fun RawMokuroPage.toMokuroPage(
+    index: Int,
+    defaultSizes: Map<Int, Int>,
+    edits: Map<String, OcrCorrection>,
+): MokuroPage =
     MokuroPage(
         index = index,
         imagePath = imgPath,
@@ -72,7 +92,15 @@ private fun RawMokuroPage.toMokuroPage(index: Int, defaultSizes: Map<Int, Int>):
         // unusable blocks, which would otherwise silently renumber every later bubble and break
         // the offline pre-translation addresses (`p{page}b{block}`).
         textBoxes = blocks.mapIndexedNotNull { blockIndex, block ->
-            block.toMokuroTextBox(blockIndex, defaultSizes.getValue(block.fontSize.toInt()))
+            val correction = if (edits.isEmpty()) null else edits["p${index}b$blockIndex"]
+            if (correction?.lines?.isEmpty() == true) return@mapIndexedNotNull null
+            val effective = if (correction == null) block else block.copy(
+                lines = correction.lines,
+                box = correction.box?.map(Int::toDouble) ?: block.box,
+                vertical = correction.vertical ?: block.vertical,
+                fontSize = correction.fontSize?.toDouble() ?: block.fontSize,
+            )
+            effective.toMokuroTextBox(blockIndex, defaultSizes.getValue(effective.fontSize.toInt()))
         },
     )
 

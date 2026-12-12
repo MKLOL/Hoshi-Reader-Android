@@ -118,6 +118,11 @@ internal fun isReconcileKey(key: String): Boolean =
     !key.startsWith(SYNC_MAP_PREFIX) && !key.startsWith(READER_SETTINGS_PREFIX) &&
         !isStatisticsKey(key) && !isLegacyBookmarkKey(key)
 
+// Older clients acknowledged unknown keys without applying them. Change the local
+// fingerprint once on upgrade so patches already present on the server are picked up.
+private fun HttpSyncKvKeyMeta.reconcileEtag() =
+    if (key.contains("/updates/") && isMangaUpdateKey(key)) "manga-v1/$etag" else etag
+
 /** Tracks exact legacy-key mutations authored by one full reconcile. */
 private class HttpSyncWriteTrackingTransport(
     private val delegate: HttpSyncKvTransport,
@@ -479,7 +484,7 @@ class HttpSyncBatchState(
         }
         val legacyKeyEtags = listing.keys
             .filter { isReconcileKey(it.key) }
-            .associate { it.key to it.etag }.toMutableMap()
+            .associate { it.key to it.reconcileEtag() }.toMutableMap()
         // Reading statistics have their own lane, decided per key against this listing, so a
         // statistics write never waits for (or starts) a full reconcile.
         suspend fun statisticsNeeded(entries: List<BookEntry>?): Boolean = try {
@@ -811,7 +816,7 @@ class HttpSyncBatchState(
         syncMutex.withLock {
             listAllMetadata(transport).keys
                 .filter { isReconcileKey(it.key) }
-                .associate { it.key to it.etag }
+                .associate { it.key to it.reconcileEtag() }
         }
     }
 

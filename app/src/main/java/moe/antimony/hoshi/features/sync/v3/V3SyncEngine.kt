@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.sync.v3
 
+import moe.antimony.hoshi.features.sync.http.MangaPackChanges
 import moe.antimony.hoshi.storage.BookCollectionAccess
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +45,7 @@ class V3SyncEngine(
      * only the ones the user tapped are downloaded. Null downloads every remote-only book.
      */
     private val cloudBooks: HttpSyncCloudBooks? = null,
+    onMangaPack: (String?, MangaPackChanges) -> Unit = { _, _ -> },
     /** Runs on downloaded cloud manga before they leave the catalogue (see [V3Executor]). */
     beforeCloudBooksShown: suspend (List<java.io.File>) -> Unit = {},
 ) {
@@ -68,6 +70,7 @@ class V3SyncEngine(
         bookLocks = bookLocks,
         cloudBooks = cloudBooks,
         beforeCloudBooksShown = beforeCloudBooksShown,
+        onMangaPack = onMangaPack,
     )
 
     // Serialize syncOnce calls. The shelf-state and deleted-book sidecars are written
@@ -120,7 +123,7 @@ class V3SyncEngine(
             // conflicts (e.g. cross-content-type syncId collisions, Bug 6) accumulate
             // alongside any per-action executor errors so the UI surfaces them in one
             // place.
-            val executed = executor.run(plan, transport, onProgress)
+            val executed = executor.run(plan.copy(updates = remoteResult.updates), transport, onProgress)
             executed.copy(errors = remoteResult.errors + plan.errors + executed.errors)
         }
     }

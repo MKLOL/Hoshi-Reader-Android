@@ -25,6 +25,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -198,7 +201,19 @@ internal fun HttpSyncStatusLine(status: SyncStatus) {
         is SyncStatus.Running -> "" to MaterialTheme.colorScheme.onSurfaceVariant
         is SyncStatus.Done -> {
             val errors = status.result.errors + status.result.readerSettingsErrors.map { stringResource(it.messageResource) }
-            val summaryParts = status.result.summaryParts().toMutableList()
+            status.result.onPacksShown?.let { acknowledge ->
+                LaunchedEffect(acknowledge) { withContext(Dispatchers.IO) { acknowledge() } }
+            }
+            val packs = status.result.mangaPacks
+            val summaryParts = status.result.summaryParts(includePacks = false).toMutableList()
+            val changes = buildList {
+                if (packs.translations.isNotEmpty()) add(stringResource(
+                    R.string.http_sync_pack_titles, packs.translations.values.joinToString(),
+                ))
+                if (packs.mokuro.isNotEmpty()) add(stringResource(
+                    R.string.http_sync_mokuro_titles, packs.mokuro.values.joinToString(),
+                ))
+            }
             if (status.result.uploadedReaderSettings) summaryParts += stringResource(R.string.http_sync_reader_settings_up)
             if (status.result.downloadedReaderSettings) summaryParts += stringResource(R.string.http_sync_reader_settings_down)
             val summary = summaryParts.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: status.result.summary()
@@ -210,17 +225,19 @@ internal fun HttpSyncStatusLine(status: SyncStatus) {
             // New manga, or the errors, are the news when nothing else moved: "nothing to sync"
             // would contradict them.
             val text = when {
+                nothingMoved && changes.isNotEmpty() -> cloudLine
                 cloudLine != null && nothingMoved -> cloudLine
                 nothingMoved && errors.isNotEmpty() -> null
                 else -> stringResource(R.string.http_sync_complete_format, summary) +
                     cloudLine?.let { "\n" + it }.orEmpty()
             }
+            val report = (listOfNotNull(text) + changes).joinToString("\n")
             val errorText = when {
                 errors.isEmpty() -> ""
-                text == null -> stringResource(R.string.http_sync_finished_with_errors) + "\n" + errorBullets
+                report.isEmpty() -> stringResource(R.string.http_sync_finished_with_errors) + "\n" + errorBullets
                 else -> "\n" + stringResource(R.string.http_sync_errors) + "\n" + errorBullets
             }
-            text.orEmpty() + errorText to MaterialTheme.colorScheme.onSurface
+            report + errorText to MaterialTheme.colorScheme.onSurface
         }
         is SyncStatus.Failed -> stringResource(
             R.string.http_sync_failed_format,

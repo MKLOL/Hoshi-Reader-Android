@@ -981,6 +981,8 @@
     <string name="reader_epub_show_furigana">Show furigana</string>
     <string name="reader_epub_show_furigana_desc">Shows readings included in the EPUB. Manga uses its own generated furigana setting.</string>
     <string name="http_sync_reader_settings_up">Reader settings up</string>
+    <string name="http_sync_pack_titles">Updated translations for %1$s</string>
+    <string name="http_sync_mokuro_titles">Updated Mokuro OCR for %1$s. Reopen the book to see changes.</string>
     <string name="http_sync_reader_settings_down">Reader settings down</string>
     <string name="http_sync_reader_error_local_read">Reader settings: could not read local choices.</string>
     <string name="http_sync_reader_error_identity">Reader settings: invalid local device identity.</string>

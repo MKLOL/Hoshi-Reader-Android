@@ -23,12 +23,14 @@ import moe.antimony.hoshi.features.sync.http.HttpSyncCloudBooks
 import moe.antimony.hoshi.features.sync.http.MAX_COVER_BYTES
 import moe.antimony.hoshi.features.sync.http.fetchRemoteMangaCover
 import moe.antimony.hoshi.features.sync.http.HttpSyncChatEntryBlob
-import moe.antimony.hoshi.features.sync.http.PretranslationsBlob
+import moe.antimony.hoshi.features.sync.http.checkedTranslationBase
 import moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookStateStore
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
 import moe.antimony.hoshi.features.sync.http.HttpSyncTooLargeException
 import moe.antimony.hoshi.features.sync.http.HttpSyncPayloadCodec
 import moe.antimony.hoshi.features.sync.http.MAX_EPUB_SENTENCES_BLOB_BYTES
+import moe.antimony.hoshi.features.sync.http.syncMangaUpdates
+import moe.antimony.hoshi.features.sync.http.MangaPackChanges
 import moe.antimony.hoshi.epub.EpubBookParser
 import moe.antimony.hoshi.epub.bookContentType
 import moe.antimony.hoshi.features.sync.http.HttpSyncRevisionStore
@@ -65,6 +67,7 @@ class V3Executor(
     private val bookLocks: HttpSyncBookLocks = HttpSyncBookLocks(),
     /** Receives [V3Plan.cloudBooks], their covers and the tapped downloads' progress. */
     private val cloudBooks: HttpSyncCloudBooks? = null,
+    private val onMangaPack: (String?, MangaPackChanges) -> Unit = { _, _ -> },
     /** Brings downloaded cloud manga up to date (reading position) before the shelf shows them. */
     private val beforeCloudBooksShown: suspend (List<File>) -> Unit = {},
 ) {
@@ -146,6 +149,10 @@ class V3Executor(
             }
         }
 
+        val updates = bookRepository.syncMangaUpdates(transport, plan.updates, bookLocks, onMangaPack)
+        for ((prefix, message) in updates.failures) {
+            state.errors += V3Error(prefix.split('/')[1], "ApplyMangaUpdate", message)
+        }
         val cloudStore = cloudBooks
         if (cloudStore != null && cloudListed != null) {
             // A downloaded manga leaves the catalogue (and appears on the shelf) only now, with its
@@ -182,6 +189,7 @@ class V3Executor(
         onProgress(V3Progress(V3Phase.Done, "Sync complete"))
         return V3SyncResult(
             applied = V3AppliedCounts(
+                mangaPacks = MangaPackChanges(state.translationTitles + updates.lessons, updates.ocr),
                 bookmarks = state.appliedBookmarks,
                 chatEntries = state.appliedChatEntries,
                 payloads = state.appliedPayloads,
@@ -353,26 +361,18 @@ class V3Executor(
             is V3Action.ImportPretranslations -> {
                 val targetRoot = resolveRoot(action.root, action.syncId, state.rootBySyncId)
                     ?: return
-                val fetched = transport.get(action.key)
+                val fetched = transport.getBounded(action.key, MAX_EPUB_SENTENCES_BLOB_BYTES)
                     ?: throw IllegalStateException("Listed offline translations are missing at ${action.key}.")
-                val body = fetched.body.toString(Charsets.UTF_8)
-                val blob = json.decodeFromString(
-                    PretranslationsBlob.serializer(),
-                    body,
-                )
-                // Every field decodes leniently, so "valid JSON" alone is too weak a
-                // check: an empty object or a proxy error page would wipe a good cache.
-                if (blob.version > PretranslationStore.SUPPORTED_BLOB_VERSION ||
-                    blob.entries.isEmpty()
-                ) {
-                    return
-                }
+                val body = checkedTranslationBase(fetched.body, action.syncId, action.etag, action.size?.toLong())
                 // Temp + rename: a truncated write would silently lose every offline
                 // translation for this book.
                 val target = File(targetRoot, PRETRANSLATIONS_FILENAME)
                 writeSidecarAtomically(target, body)
-                PretranslationStore.invalidate(targetRoot)
-                state.appliedPretranslations += 1
+                PretranslationStore.refreshIfLoaded(targetRoot)
+                val title = bookRepository.loadMetadata(targetRoot)?.displayTitle
+                    ?.takeIf(String::isNotBlank) ?: action.syncId
+                state.translationTitles[action.syncId] = title
+                onMangaPack(transport.cacheIdentity, MangaPackChanges(translations = mapOf(action.syncId to title)))
             }
             is V3Action.ImportSentences -> {
                 val targetRoot = resolveRoot(action.root, action.syncId, state.rootBySyncId)
@@ -811,7 +811,7 @@ private fun V3CloudBook.toListing() = HttpSyncCloudBookListing(
 private class RunState(val existingShelfState: MutableMap<String, HttpSyncShelfPlacementRecord>) {
     var appliedBookmarks = 0
     var appliedChatEntries = 0
-    var appliedPretranslations = 0
+    val translationTitles = mutableMapOf<String, String>()
     var appliedSentenceTranslations = 0
     var appliedStatistics = 0
     var pushedStatistics = 0

@@ -1,5 +1,7 @@
 package moe.antimony.hoshi.features.sync.v3
 
+import moe.antimony.hoshi.features.sync.http.MangaPackChanges
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvKeyMeta
 import moe.antimony.hoshi.epub.Bookmark
 import moe.antimony.hoshi.epub.ContentType
 import moe.antimony.hoshi.features.ai.AiChatEntry
@@ -184,6 +186,8 @@ sealed interface V3Action {
         val root: File,
         override val syncId: String,
         val key: String,
+        val etag: String? = null,
+        val size: Int? = null,
     ) : V3Action
     data class ImportSentences(
         val root: File,
@@ -244,6 +248,7 @@ data class V3Plan(
      * catalogue match this list.
      */
     val cloudBooks: List<V3CloudBook>? = null,
+    val updates: List<HttpSyncKvKeyMeta> = emptyList(),
 )
 
 /** A remote-only manga kept in the cloud catalogue until the user downloads it. */
@@ -280,8 +285,10 @@ data class V3AppliedCounts(
     val metadataDeletes: Int = 0,
     val shelfPlacements: Int = 0,
     val aiSettings: Int = 0,
+    val mangaPacks: MangaPackChanges = MangaPackChanges(),
 ) {
-    val total: Int get() = bookmarks + statistics + chatEntries + payloads + sentenceTranslations + metadataDeletes + shelfPlacements + aiSettings
+    val total: Int get() = mangaPacks.translations.size + mangaPacks.mokuro.size +
+        bookmarks + statistics + chatEntries + payloads + sentenceTranslations + metadataDeletes + shelfPlacements + aiSettings
 }
 
 data class V3PushedCounts(

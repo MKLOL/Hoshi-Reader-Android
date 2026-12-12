@@ -5,6 +5,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import moe.antimony.hoshi.storage.writeSidecarAtomically
+import moe.antimony.hoshi.features.ai.PretranslationStore
 import moe.antimony.hoshi.storage.isSidecarTemporaryFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -91,6 +92,8 @@ data class HttpSyncPayloadManifest(
  *  - `.payload.sha256.cache` — the cache itself; including it would be circular.
  */
 internal val PAYLOAD_EXCLUDED_FILES: Set<String> = setOf(
+    MangaLayer.OCR.filename,
+    MangaLayer.LESSONS.filename,
     "bookmark.json",
     "ai_chat_log.json",
     "metadata.json",
@@ -124,6 +127,7 @@ internal val PAYLOAD_EXCLUDED_DIRS: Set<String> = setOf("Sasayaki")
 
 // Derived from static payload bytes. Replacements regenerate chapter offsets and cover art.
 private val PAYLOAD_REPLACEMENT_PRESERVED_FILES = PAYLOAD_EXCLUDED_FILES - setOf(
+    MangaLayer.OCR.filename,
     "bookinfo.json",
     GENERATED_COVER_FILENAME,
     PAYLOAD_SHA_CACHE_FILENAME,
@@ -311,6 +315,8 @@ class HttpSyncPayloadCodec(
                 replacePayloadDirectories(bookRoot, stagingRoot, sha, backup)
             }
         }
+        // A replacement can drop OCR corrections while keeping the offline pack.
+        PretranslationStore.refreshIfLoaded(bookRoot)
     }
 
     private fun replacePayloadDirectories(bookRoot: File, stagingRoot: File, sha: String, backup: File) {
@@ -787,6 +793,9 @@ class HttpSyncPayloadCodec(
                     if (!outFile.path.startsWith(canonicalTarget.path + File.separator) &&
                         outFile.path != canonicalTarget.path) {
                         throw HttpSyncException("Refused to unpack zip-slip entry: ${entry.name}")
+                    }
+                    if (MangaLayer.entries.any { outFile.name == it.filename }) {
+                        throw HttpSyncException("Unexpected local manga update in book archive")
                     }
                     if (entry.isDirectory) {
                         outFile.mkdirs()

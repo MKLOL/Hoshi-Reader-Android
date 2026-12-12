@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.ai
 
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.features.sync.http.MangaLayer
 import moe.antimony.hoshi.features.sync.http.PretranslationEntryBlob
 import moe.antimony.hoshi.features.sync.http.PretranslationsBlob
 import java.io.File
@@ -49,6 +50,9 @@ object PretranslationStore {
         val blob: PretranslationsBlob,
         /** Secondary index: source-text hash -> entry, for when block indices have shifted. */
         val byHash: Map<String, PretranslationEntryBlob>,
+        val originalTexts: Map<String, String>,
+        val ocrTexts: Map<String, String>,
+        val removed: Set<String>,
     )
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -58,16 +62,37 @@ object PretranslationStore {
      * at a time, so caching the parsed form avoids re-reading on every bubble tap.
      */
     private val cache = HashMap<String, Loaded?>()
+    // Imports return canonical roots, directory listings can return an alias of that root.
+    // Resolve it once off the tap path so either spelling refreshes the same loaded snapshot.
+    private val paths = HashMap<String, String>()
+    @Synchronized
+    private fun keyFor(root: File) = paths.getOrPut(root.absolutePath) {
+        runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+    }
 
     /** Drops the cached parse for a book (called after sync writes a fresh blob). */
     @Synchronized
     fun invalidate(bookRoot: File) {
-        cache.remove(bookRoot.absolutePath)
+        cache.remove(keyFor(bookRoot))
+    }
+
+    /** Sync already runs on IO. Keep the old snapshot usable until the replacement is ready. */
+    internal fun refreshIfLoaded(bookRoot: File) {
+        val key = keyFor(bookRoot)
+        val old = synchronized(this) {
+            if (!cache.containsKey(key)) return
+            cache[key]
+        }
+        val refreshed = readFromDisk(bookRoot)
+        synchronized(this) {
+            if (cache.containsKey(key) && cache[key] === old) cache[key] = refreshed
+        }
     }
 
     @Synchronized
     fun invalidateAll() {
         cache.clear()
+        paths.clear()
     }
 
     /**
@@ -103,12 +128,15 @@ object PretranslationStore {
         val wantedHash = textHash(trimmed)
 
         if (!blockId.isNullOrEmpty()) {
+            if (blockId in loaded.removed) return null
             val entry = loaded.blob.entries[blockId]
             // Trust the address only while the text still matches. A blob generated before a
             // re-OCR would otherwise hand back a neighbouring line with total confidence.
-            if (entry != null && (entry.hash == wantedHash || entry.text == trimmed)) {
+            if (entry != null && (entry.hash == wantedHash || entry.text == trimmed ||
+                    loaded.originalTexts[blockId] == trimmed || loaded.ocrTexts[blockId] == trimmed)) {
                 return entry.toPretranslation(loaded.blob.model)
             }
+            if (blockId in loaded.ocrTexts || blockId in loaded.originalTexts) return null
         }
         // Either no address (an older page render) or the address went stale — fall back to the
         // text itself. Identical lines elsewhere in the volume share a translation, which is the
@@ -124,7 +152,7 @@ object PretranslationStore {
     )
 
     private fun load(bookRoot: File): Loaded? {
-        val key = bookRoot.absolutePath
+        val key = keyFor(bookRoot)
         if (cache.containsKey(key)) return cache[key]
         val loaded = readFromDisk(bookRoot)
         cache[key] = loaded
@@ -141,11 +169,31 @@ object PretranslationStore {
         // blob with zero entries and silently serve nothing instead of falling back to the live
         // path. Reject it outright instead.
         if (blob.version > SUPPORTED_BLOB_VERSION || blob.entries.isEmpty()) return null
-        val byHash = HashMap<String, PretranslationEntryBlob>(blob.entries.size)
-        for (entry in blob.entries.values) {
+        val patch = MangaLayer.LESSONS.read(bookRoot)
+            ?.takeIf { blob.syncId.isEmpty() || it.syncId == blob.syncId }
+        val originals = mutableMapOf<String, String>()
+        val removed = mutableSetOf<String>()
+        val effective = if (patch == null) blob else {
+            val entries = blob.entries.toMutableMap()
+            for ((key, value) in patch.entries) {
+                if (value == null) {
+                    entries.remove(key)
+                    removed += key
+                } else {
+                    // A translation can arrive before the OCR, or while the old page is open.
+                    // Only accept that exact old text at its original address.
+                    entries.put(key, value)?.let { originals[key] = it.text }
+                }
+            }
+            blob.copy(entries = entries)
+        }
+        if (effective.entries.isEmpty()) return null
+        val byHash = HashMap<String, PretranslationEntryBlob>(effective.entries.size)
+        for (entry in effective.entries.values) {
             byHash.putIfAbsent(entry.hash, entry)
         }
-        return Loaded(blob, byHash)
+        val ocrTexts = MangaLayer.OCR.alignedTexts(bookRoot, blob)
+        return Loaded(effective, byHash, originals, ocrTexts, removed)
     }
 
     /**

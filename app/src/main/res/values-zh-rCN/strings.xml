@@ -979,6 +979,8 @@
     <string name="reader_epub_show_furigana">显示振假名</string>
     <string name="reader_epub_show_furigana_desc">显示 EPUB 原有的注音。漫画使用独立的生成振假名设置。</string>
     <string name="http_sync_reader_settings_up">阅读设置已上传</string>
+    <string name="http_sync_pack_titles">已更新以下书籍的翻译包：%1$s</string>
+    <string name="http_sync_mokuro_titles">已更新以下书籍的 Mokuro 文字识别结果：%1$s。请重新打开书籍以查看更改。</string>
     <string name="http_sync_reader_settings_down">阅读设置已下载</string>
     <string name="http_sync_reader_error_local_read">阅读设置：无法读取本机偏好。</string>
     <string name="http_sync_reader_error_identity">阅读设置：本机设备标识无效。</string>
