@@ -7,6 +7,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [v1.1.9] - 2026-12-12
+
 ### Added
 - Installed manga can now receive translation and Mokuro OCR corrections separately. Sync downloads only the changed bubbles and keeps the original page images. Reopen an active volume to see corrected OCR.
 - Tap the cloud on the bookshelf to see which manga and EPUBs received updated translations and which manga received new OCR, including updates downloaded in the background.
