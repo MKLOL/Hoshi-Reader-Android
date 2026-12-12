@@ -253,6 +253,12 @@ private class MangaWebView(context: Context, val popupBridge: MangaPopupBridge?)
     }
 }
 
+/** A ready document will not post a second onPageReady when a rapid turn returns to it. */
+internal fun WebView.readyMangaPageIndex(): Int? {
+    val view = this as? MangaWebView ?: return null
+    return view.readyLoad?.takeIf { it == view.tag }?.pageIndex
+}
+
 private data class MangaPageLoadToken(
     val pageIndex: Int,
     val htmlHash: Int,

@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.news.pretranslate
 import java.io.IOException
 import kotlinx.coroutines.runBlocking
 import moe.antimony.hoshi.features.reader.sentence.ReaderSentence
+import moe.antimony.hoshi.features.ai.offline.OfflineTranslationResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -56,6 +57,27 @@ class PretranslationRunnerTest {
         assertEquals("already", result["c0s10"]?.translation)
         assertTrue("stale" !in result)
         assertEquals(listOf(listOf("c0s0", "c0s20", "c0s30", "c0s40")), translator.batchCalls)
+    }
+
+    @Test
+    fun onDeviceJobPinsItsModelAndNeverAcceptsResultsFromAnotherModel() = runBlocking {
+        var selected = "initial"
+        val requested = mutableListOf<String>()
+        val engine = PretranslationEngine.OnDevice(selected)
+        val translator = OnDeviceSentenceTranslator(engine.modelId) { pinned, text ->
+            requested += pinned
+            // Simulate the user switching models after the first sentence, plus a mismatched
+            // result from a backend that ignored the pinned model on the final sentence.
+            val returned = if (text == sentences.last().text) selected else pinned
+            selected = "new selection"
+            OfflineTranslationResult("from $returned", returned, 1, 1, 1.0, 1)
+        }
+
+        val result = PretranslationRunner(translator, config(engine)).run(sentences)
+
+        assertEquals(List(sentences.size) { engine.modelId }, requested)
+        assertEquals(sentences.dropLast(1).map { it.id }.toSet(), result.keys)
+        assertTrue(result.values.all { it.translation == "from initial" })
     }
 
     @Test

@@ -27,6 +27,7 @@ import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.features.sync.http.HttpSyncActiveBooks
 import moe.antimony.hoshi.features.sync.http.HttpSyncBookLocks
 import moe.antimony.hoshi.features.sync.http.HttpSyncPayloadCodec
+import moe.antimony.hoshi.storage.BookCollectionAccess
 import moe.antimony.hoshi.features.sync.http.deriveSyncId
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import moe.antimony.hoshi.importing.ImportFileType
@@ -77,9 +78,22 @@ class BookRepository(
      * ッツ import). Null only in tests that do not care about devices.
      */
     private val deviceIdentity: DeviceIdentity? = null,
-    positionDirectory: File = File(filesDir, "ReadingPositions"),
+    private val positionDirectory: File = File(filesDir, "ReadingPositions"),
 ) : ReaderRouteBookRepository, SasayakiSidecarRepository {
-    val readingPositions = ReadingPositionRepository(positionDirectory, sidecarDataSource, deviceIdentity)
+    private var positionGeneration = -1L
+    private var positions: ReadingPositionRepository? = null
+
+    // Restore replaces all Books sidecars in one swap. Discard the corresponding in-memory
+    // sessions, pending events and sync index together, including on an already running device.
+    val readingPositions: ReadingPositionRepository
+        @Synchronized get() {
+            val generation = BookCollectionAccess.generation
+            positions?.takeIf { positionGeneration == generation }?.let { return it }
+            return ReadingPositionRepository(positionDirectory, sidecarDataSource, deviceIdentity, booksDirectory).also {
+                positionGeneration = generation
+                positions = it
+            }
+        }
     private val importDataSource = BookImportDataSource(
         filesDir = filesDir,
         fileDataSource = fileDataSource,
@@ -106,9 +120,41 @@ class BookRepository(
         if (idReplacements.isNotEmpty()) {
             replaceShelfBookIds(idReplacements)
         }
+        // Keep explicit server keys and unambiguous legacy IDs. Only split an old automatically
+        // generated key when it actually aliases two books. The old shared journal cannot safely
+        // be attributed to either title. Each new identity starts from its own bookmark.json.
+        val counts = entries.mapNotNull { syncIdForMetadata(it.metadata) }.groupingBy { it }.eachCount()
+        val duplicates = counts.filterValues { it > 1 }.keys.toMutableSet()
+        // A crash between metadata writes can leave only one alias. A quarantine marker
+        // and an already split sibling together distinguish this from an ordinary singleton.
+        val retired = readingPositions.quarantinedKeys
+        if (retired.any { it in counts }) {
+            for ((root, metadata) in entries) {
+                val slug = deriveSyncId(metadata.title) ?: continue
+                if (slug in retired && slug in counts && metadata.syncId != slug &&
+                    metadata.syncId == deriveSyncId(metadata.title, root.name)
+                ) duplicates.add(slug)
+            }
+        }
+        val distinct = if (duplicates.isEmpty()) entries else entries.map { entry ->
+            val metadata = entry.metadata
+            val legacy = metadata.syncId
+            if (legacy !in duplicates || legacy != deriveSyncId(metadata.title)) return@map entry
+            val id = deriveSyncId(metadata.title, entry.root.name) ?: return@map entry
+            if (id == legacy) return@map entry
+            val updated = metadata.copy(syncId = id)
+            entry.copy(metadata = updated)
+        }
+        if (duplicates.isNotEmpty()) {
+            val unused = duplicates - distinct.mapNotNull { syncIdForMetadata(it.metadata) }
+            for (key in unused) readingPositions.quarantineCollision(key)
+            for (i in entries.indices) {
+                if (entries[i] !== distinct[i]) saveMetadata(entries[i].root, distinct[i].metadata)
+            }
+        }
         return when (sortOption) {
-            BookSortOption.Recent -> entries.sortedByDescending { it.metadata.lastAccess }
-            BookSortOption.Title -> entries.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.displayTitle })
+            BookSortOption.Recent -> distinct.sortedByDescending { it.metadata.lastAccess }
+            BookSortOption.Title -> distinct.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.displayTitle })
         }
     }
 
@@ -119,7 +165,14 @@ class BookRepository(
                 replaceShelfBookIds(mapOf(migration.oldId to migration.metadata.id))
             }
             if (migration.metadata.id == bookId || migration.oldId == bookId) {
-                return BookEntry(root = root, metadata = migration.metadata)
+                val metadata = migration.metadata
+                if (metadata.syncId != null && metadata.syncId == deriveSyncId(metadata.title) &&
+                    metadata.syncId != deriveSyncId(metadata.title, root.name)
+                ) {
+                    // Direct resume may run before the first shelf scan after an upgrade.
+                    return loadBookEntries().firstOrNull { it.root == root }
+                }
+                return BookEntry(root = root, metadata = metadata)
             }
         }
         return null
@@ -162,13 +215,15 @@ class BookRepository(
         // count the days read in it, here and (through sync) on every other device. The folder
         // is first moved aside in one step, so a statistics save landing meanwhile (a reader's
         // last one included) either went into it and is kept from the moved copy, or finds it
-        // gone and goes to the history. Nothing here waits for a book lock or a save: sync
+        // gone and goes to the history. Nothing here takes the per-book sync lock: sync
         // deletes inside its open-book gate, and re-imports take the book lock before that gate.
         val syncId = metadata?.let(::syncIdForMetadata)?.takeIf(::isUsableStatisticsHistoryName)
         if (syncId != null) retiredBookRoots[bookRoot.canonicalPath] = syncId
         // Once started, never stopped halfway: a moved folder would hide the book's days.
         withContext(NonCancellable) {
-            val retired = fileDataSource.retireBook(bookRoot) ?: return@withContext
+            val retired = moe.antimony.hoshi.features.ai.AiChatHistoryStore.retiring(bookRoot) {
+                fileDataSource.retireBook(bookRoot)
+            } ?: return@withContext
             retiring += retired.name
             try {
                 val kept = syncId == null || try {
@@ -294,9 +349,8 @@ class BookRepository(
                 true
             }
         } catch (error: IOException) {
-            // The folder is still there: the file could not be read or written. Nothing was
-            // overwritten, and a reader's next save carries the same day's running total.
-            if (bookRoot.isDirectory) return
+            // A live book needs a visible retry, including the last save on reader exit.
+            if (bookRoot.isDirectory) throw error
             false
         }
         if (wrote) return
@@ -326,19 +380,19 @@ class BookRepository(
     private suspend fun <T> readSidecar(forWrite: Boolean, read: suspend () -> List<T>?): List<T> = try {
         read().orEmpty()
     } catch (damaged: DamagedSidecarException) {
-        preserveUnreadable(damaged.file)
+        if (!preserveUnreadable(damaged.file) && forWrite) throw damaged
         emptyList()
     } catch (error: IOException) {
         if (forWrite) throw error
         emptyList()
     }
 
-    private fun preserveUnreadable(file: File) {
-        if (!file.isFile || file.length() == 0L) return
+    private fun preserveUnreadable(file: File): Boolean {
+        if (!file.isFile || file.length() == 0L) return true
         val aside = booksDirectory.resolve(UNREADABLE_DIRECTORY_NAME)
         aside.mkdirs()
         val target = aside.resolve("${file.parentFile?.name}-${file.name}-${System.currentTimeMillis()}")
-        if (!file.renameTo(target)) runCatching { file.copyTo(target, overwrite = true) }
+        return file.renameTo(target) || runCatching { file.copyTo(target) }.isSuccess
     }
 
     /**
@@ -944,7 +998,7 @@ class BookFileDataSource(
     suspend fun loadAllBooks(): List<File> = withContext(ioDispatcher) {
         booksDirectory
             .listFiles()
-            ?.filter { it.isDirectory && !it.name.startsWith(".") }
+            ?.filter { it.isDirectory && (!it.name.startsWith(".") || isLegacyDotBook(it)) }
             ?.sortedByDescending { it.lastModified() }
             .orEmpty()
     }
@@ -1053,7 +1107,17 @@ class BookFileDataSource(
 
     /** Folders [retireBook] moved aside that a stopped app never finished deleting. */
     suspend fun leftoverRetiredBooks(): List<File> = withContext(ioDispatcher) {
-        booksDirectory.listFiles().orEmpty().filter { it.isDirectory && it.name.startsWith(RETIRED_PREFIX) }
+        booksDirectory.listFiles().orEmpty().filter {
+            it.isDirectory && it.name.startsWith(RETIRED_PREFIX) &&
+                it.name.removePrefix(RETIRED_PREFIX).isUuidString() && !isLegacyDotBook(it)
+        }
+    }
+
+    // Older imports used the title verbatim. A real retirement changed the directory name
+    // but left the original folder in metadata. Never delete an import that still matches.
+    private suspend fun isLegacyDotBook(root: File): Boolean {
+        if (!root.resolve(METADATA_FILE_NAME).isFile) return false
+        return BookSidecarDataSource(ioDispatcher).loadMetadata(root)?.folder == root.name
     }
 
     private fun safeBookRoot(bookRoot: File): File {
@@ -1235,10 +1299,10 @@ class BookImportDataSource(
             ?: error("Unable to derive a sync identity for $title")
         val replaced = bookLocks.withBookLock(targetRoot) {
             HttpSyncActiveBooks.runIfInactive(syncId) {
+                // Publish the dirty marker with the new bytes, even if the process dies
+                // immediately after the directory swap.
+                codec.markPayloadContentDirty(tempRoot)
                 codec.installReplacement(targetRoot, tempRoot, contentSha)
-                // Publish the local generation before releasing the same lock used by remote
-                // installers. A download already waiting here must observe this and abort.
-                codec.markPayloadContentDirty(targetRoot)
             }
         }
         if (!replaced) {
@@ -1421,6 +1485,10 @@ private fun String.sanitizeImportedBookTitle(): String =
     split(Regex("[\\\\/:*?\"<>|\\n\\r\\u0000-\\u001F]"))
         .joinToString("_")
         .trim()
+        .let { name ->
+            val dots = name.takeWhile { it == '.' }.length
+            "_".repeat(dots) + name.drop(dots)
+        }
 
 internal fun String.isUuidString(): Boolean =
     runCatching { UUID.fromString(this) }.isSuccess

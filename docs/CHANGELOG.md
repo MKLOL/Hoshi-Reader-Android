@@ -7,6 +7,15 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+- Books with similar numbered titles keep separate bookmarks. Restoring a backup also restores its saved pages, and the reader can retry a failed save.
+- Sync retries failed page uploads and shelf changes, checks bookmarks before resuming, and respects newer book replacements and deletions. Editing the server address keeps credentials private until you confirm. Automatic Google Drive exports preserve newer reading positions.
+- Restore checks that a backup contains the right collection before replacing anything. Export checks the same size limits as restore. Books with titles starting with a dot stay visible.
+- Repeated chapter jumps, page turns during resume, quick backward manga turns and audiobook previews behave more reliably.
+- Dictionary updates protect other dictionaries. Damaged chat entries no longer hide the rest of a conversation, and late replies stay out of replacement books.
+- Model edits save promptly. On-device translation stays on the device, and news translations use the model selected for that job.
+- Interrupted app updates can be retried.
+
 ## [v1.1.7] - 2026-12-08
 
 ### Fixed

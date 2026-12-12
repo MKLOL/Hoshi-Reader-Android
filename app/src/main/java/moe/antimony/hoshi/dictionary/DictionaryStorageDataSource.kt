@@ -116,7 +116,7 @@ internal class DictionaryStorageDataSource(
         val directory = typeDirectory(type)
         directory.mkdirs()
         return directory.listFiles()
-            ?.filter { it.isDirectory }
+            ?.filter { it.isDirectory && !it.name.startsWith(".dictionary-replacement-") }
             ?.mapNotNull { dictionaryDir ->
                 val index = runCatching {
                     json.decodeFromString<DictionaryIndex>(File(dictionaryDir, "index.json").readText())

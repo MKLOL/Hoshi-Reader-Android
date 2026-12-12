@@ -544,17 +544,19 @@ fun ReaderWebView(
     }
     fun jumpToPositionWithHistory(position: ReaderChapterPosition, fragment: String? = null) {
         val statistics = statisticsForSave()
-        val savedPosition = stateHolder.jumpToWithHistory(position, fragment)
+        val savedPosition = stateHolder.jumpToWithHistory(position, fragment, navigationAllowed()) ?: return
         resetStatisticsBaseline()
         saveReaderPosition(savedPosition, statistics)
     }
     fun navigateJumpBack() {
+        if (!navigationAllowed()) return
         val statistics = statisticsForSave()
         val savedPosition = stateHolder.navigateBackInJumpHistory() ?: return
         resetStatisticsBaseline()
         saveReaderPosition(savedPosition, statistics)
     }
     fun navigateJumpForward() {
+        if (!navigationAllowed()) return
         val statistics = statisticsForSave()
         val savedPosition = stateHolder.navigateForwardInJumpHistory() ?: return
         resetStatisticsBaseline()
@@ -1610,6 +1612,7 @@ fun ReaderWebView(
                         book = book,
                         chapterPosition = readerPosition.loadPosition,
                         chapterFragment = readerPosition.loadFragment,
+                        jumpRevision = readerPosition.jumpRevision,
                         webViewViewportSize = stateHolder.webViewViewportSize,
                         onReaderViewportSizeChanged = stateHolder::updateViewportSize,
                         onWebViewReady = { webView = it },
@@ -1829,6 +1832,7 @@ fun ReaderWebView(
         if (showChapters) {
             ReaderChapterSheet(
                 book = book,
+                navigationAllowed = navigationAllowed,
                 currentPosition = readerPosition.displayedPosition,
                 onJump = { target, fragment ->
                     closeLookupPopupsAndSelection()

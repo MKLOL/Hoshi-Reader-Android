@@ -4,6 +4,7 @@ import android.content.Context
 import moe.antimony.hoshi.features.ai.ChatProvider
 import moe.antimony.hoshi.features.ai.CloudChat
 import moe.antimony.hoshi.features.ai.offline.OfflineLlmManager
+import moe.antimony.hoshi.features.ai.offline.OfflineTranslationResult
 import moe.antimony.hoshi.features.reader.sentence.ReaderSentence
 
 /** The model behind a pre-translation job. Implementations are stateless and may be called serially. */
@@ -50,8 +51,20 @@ class CloudSentenceTranslator(
 }
 
 /** Runs the downloaded llama.cpp model one sentence at a time; explanations are not requested. */
-class OnDeviceSentenceTranslator(context: Context) : SentenceTranslator {
-    private val appContext = context.applicationContext
+class OnDeviceSentenceTranslator internal constructor(
+    private val modelId: String,
+    private val infer: suspend (String, String) -> OfflineTranslationResult,
+) : SentenceTranslator {
+    constructor(context: Context, modelId: String) : this(modelId, { requiredModel, text ->
+        OfflineLlmManager.translate(
+            appContext = context.applicationContext,
+            instruction = ON_DEVICE_INSTRUCTION,
+            japaneseText = text,
+            maxTokens = 512,
+            requiredModelId = requiredModel,
+        )
+    })
+
     override val supportsBatches: Boolean = false
 
     override suspend fun translateBatch(sentences: List<ReaderSentence>, includeExplanations: Boolean, customInstructions: String?): Map<String, SentenceTranslation> =
@@ -59,12 +72,8 @@ class OnDeviceSentenceTranslator(context: Context) : SentenceTranslator {
 
     /** The on-device model keeps its fixed instruction; custom text is a cloud-model feature. */
     override suspend fun translateOne(sentence: ReaderSentence, includeExplanations: Boolean, customInstructions: String?): SentenceTranslation? {
-        val result = OfflineLlmManager.translate(
-            appContext = appContext,
-            instruction = ON_DEVICE_INSTRUCTION,
-            japaneseText = sentence.text,
-            maxTokens = 512,
-        )
+        val result = infer(modelId, sentence.text)
+        if (result.modelId != modelId) return null
         val text = result.text.trim().takeIf { it.isNotEmpty() } ?: return null
         return SentenceTranslation(sentence.id, text)
     }

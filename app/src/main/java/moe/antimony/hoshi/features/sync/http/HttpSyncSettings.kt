@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import moe.antimony.hoshi.HoshiApplication
@@ -180,6 +181,15 @@ class HttpSyncSettingsRepository(
             restorePending = false
         }
     }
+
+    /** Check the saved pair directly. Reading settings through onStart here would repeat
+     * onboarding and recovery registration for every upload part. */
+    internal fun transportFor(account: HttpSyncSettings): HttpSyncKvClient =
+        HttpSyncKvClient(account.baseUrl, account.bearerToken, requireCurrentAccount = {
+            val current = dataStore.data.first().toHttpSyncSettings()
+            check(current.isConfigured && current.baseUrl == account.baseUrl &&
+                current.bearerToken == account.bearerToken) { "Sync account changed" }
+        })
 
     /** A pass started on another server/account cannot advance this connection's cursor. */
     suspend fun recordSyncCursor(startedWith: HttpSyncSettings, cursor: String) = update { current ->

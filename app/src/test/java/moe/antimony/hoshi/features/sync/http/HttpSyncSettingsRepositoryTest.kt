@@ -37,6 +37,30 @@ class HttpSyncSettingsRepositoryTest {
     }
 
     @Test
+    fun urlDraftNeverReusesTokenForANewOrigin() {
+        val url = "https://example.invalid"
+        assertEquals("token", tokenForEditedUrl(url, url + "/api/", "token"))
+        for (other in listOf("", "https://other.invalid", "http://example.invalid", url + ":8080")) {
+            assertEquals("", tokenForEditedUrl(url, other, "token"))
+        }
+    }
+
+    @Test
+    fun obsoleteTransportRejectsTheRequestBeforeOpeningAConnection() = withRepository { repository ->
+        for (changeHost in listOf(false, true)) {
+            repository.update { it.copy(baseUrl = "https://example.invalid", bearerToken = "old") }
+            val old = repository.transportFor(repository.settings.first())
+            repository.update { settings ->
+                if (changeHost) settings.copy(baseUrl = "https://other.invalid", bearerToken = "new")
+                else settings.copy(bearerToken = "")
+            }
+            val error = runCatching { old.put("books/book/metadata", "application/json", byteArrayOf()) }.exceptionOrNull()
+            assertTrue(error.toString(), error is IllegalStateException)
+            assertEquals("Sync account changed", error?.message)
+        }
+    }
+
+    @Test
     fun defaultsDoNotEnableSyncWithoutAToken() = withRepository { repository ->
         val settings = repository.settings.first()
         assertEquals(HttpSyncSettings.DEFAULT_BASE_URL, settings.baseUrl)

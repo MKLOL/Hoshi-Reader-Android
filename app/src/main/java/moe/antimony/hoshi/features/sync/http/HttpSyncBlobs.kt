@@ -195,10 +195,16 @@ internal fun deriveSyncId(title: String?): String? {
 internal fun deriveSyncId(title: String?, folderName: String?): String? {
     val base = deriveSyncId(title) ?: return null
     val folder = folderName?.trim().orEmpty()
-    if (folder.isEmpty()) return base
-    val folderDerived = deriveSyncId(folder)
-    if (folderDerived == null || folderDerived == base) return base
-    val hash = shortTitleHash(folder)
+    val raw = title.orEmpty().trim()
+    // The legacy ASCII slug of both 青い空 1 and 赤い海 1 is just "1". Keep
+    // existing title-only and fully hashed IDs, but qualify a lossy mixed slug.
+    val distinctFolder = folder.isNotEmpty() && deriveSyncId(folder) != base
+    val hash = when {
+        distinctFolder -> shortTitleHash(folder)
+        raw.any { it.code > 127 } && raw.any { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' } ->
+            shortTitleHash(java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFC))
+        else -> return base
+    }
     val prefixLength = SYNC_ID_MAX_SEGMENT_LENGTH - hash.length - 1
     val prefix = base.take(prefixLength.coerceAtLeast(1)).trim('_').ifEmpty { "book" }
     return "${prefix}_$hash"

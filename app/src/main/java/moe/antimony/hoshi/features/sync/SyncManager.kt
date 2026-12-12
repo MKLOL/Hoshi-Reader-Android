@@ -30,19 +30,22 @@ class SyncManager(
         statsSyncMode: StatisticsSyncMode,
         syncAudioBook: Boolean,
         importOnly: Boolean = false,
+        /** A reader pause can publish time without forcing a stale position or importing behind the reader. */
+        exportOnly: Boolean = false,
         /**
          * Called when this sync's import changed a day's reading time or characters here,
          * whether or not the position moved. An open reader then rebuilds on the new totals.
          */
         onStatisticsImported: () -> Unit = {},
     ): SyncResult = moe.antimony.hoshi.storage.BookCollectionAccess.use(ioDispatcher) {
+        require(!exportOnly || (!importOnly && direction == null))
         bookSyncLocks.computeIfAbsent(entry.root.canonicalPath) { Mutex() }.withLock {
             try {
-                syncBookOnce(entry, direction, syncStats, statsSyncMode, syncAudioBook, importOnly, onStatisticsImported)
+                syncBookOnce(entry, direction, syncStats, statsSyncMode, syncAudioBook, importOnly, exportOnly, onStatisticsImported)
             } catch (error: GoogleDriveApiException) {
                 if (!error.isStaleCacheError) throw error
                 drive.clearCache()
-                syncBookOnce(entry, direction, syncStats, statsSyncMode, syncAudioBook, importOnly, onStatisticsImported)
+                syncBookOnce(entry, direction, syncStats, statsSyncMode, syncAudioBook, importOnly, exportOnly, onStatisticsImported)
             }
         }
     }
@@ -54,6 +57,7 @@ class SyncManager(
         statsSyncMode: StatisticsSyncMode,
         syncAudioBook: Boolean,
         importOnly: Boolean,
+        exportOnly: Boolean,
         onStatisticsImported: () -> Unit,
     ): SyncResult {
         val title = entry.metadata.title ?: return SyncResult.Skipped
@@ -77,6 +81,10 @@ class SyncManager(
         val progressFileId = syncFiles.progress?.id
         val statsFileId = if (syncStats) syncFiles.statistics?.id else null
         val audioBookFileId = if (syncAudioBook) syncFiles.audioBook?.id else null
+
+        if (exportOnly && syncDirection != SyncDirection.ExportToTtu) {
+            return exportReadingTime(entry, driveFolderId, statsFileId, syncStats, statsSyncMode)
+        }
 
         if (syncDirection == SyncDirection.Synced || (importOnly && syncDirection != SyncDirection.ImportFromTtu)) {
             // Reading time can change without a bookmark move. Refresh statistics on open
@@ -113,6 +121,7 @@ class SyncManager(
                 statsFileId = statsFileId,
                 audioBookFileId = audioBookFileId,
                 localBookmark = localBookmark,
+                automatic = direction == null,
                 syncStats = syncStats,
                 statsSyncMode = statsSyncMode,
                 syncAudioBook = syncAudioBook,
@@ -134,13 +143,12 @@ class SyncManager(
         onStatisticsImported: () -> Unit,
     ): SyncResult {
         val progress = progressFileId?.let { drive.getProgressFile(it) } ?: return SyncResult.Skipped
-        importProgress(entry, progress, explicit)
+        // Finish every fallible Drive read before committing a new position. An
+        // interrupted foreground import must not leave the displayed bookmark stale.
+        val audio = if (syncAudioBook) audioBookFileId?.let { drive.getAudioBookFile(it) } else null
         if (syncStats) reconcileStatistics(entry, statsFileId, statsSyncMode, onStatisticsImported)
-        if (syncAudioBook) {
-            audioBookFileId?.let { fileId ->
-                importAudioBook(entry, drive.getAudioBookFile(fileId))
-            }
-        }
+        if (audio != null) importAudioBook(entry, audio)
+        importProgress(entry, progress, explicit)
         return SyncResult.Imported(title, progress.exploredCharCount)
     }
 
@@ -171,6 +179,16 @@ class SyncManager(
         }
     }
 
+    private suspend fun exportReadingTime(
+        entry: BookEntry,
+        driveFolderId: String,
+        statsFileId: String?,
+        syncStats: Boolean,
+        statsSyncMode: StatisticsSyncMode,
+    ): SyncResult = if (syncStats && exportStatistics(
+        entry, driveFolderId, statsFileId, statsSyncMode, requireLocalReading = true,
+    )) SyncResult.Synced(entry.displayTitle) else SyncResult.Skipped
+
     private suspend fun exportToTtu(
         title: String,
         entry: BookEntry,
@@ -179,14 +197,18 @@ class SyncManager(
         statsFileId: String?,
         audioBookFileId: String?,
         localBookmark: Bookmark?,
+        automatic: Boolean,
         syncStats: Boolean,
         statsSyncMode: StatisticsSyncMode,
         syncAudioBook: Boolean,
     ): SyncResult {
-        val bookmark = localBookmark ?: return if (syncStats && exportStatistics(
-            entry, driveFolderId, statsFileId, statsSyncMode, requireLocalReading = true,
-        )) SyncResult.Synced(title) else SyncResult.Skipped
+        val bookmark = localBookmark ?: return exportReadingTime(entry, driveFolderId, statsFileId, syncStats, statsSyncMode)
         val remoteProgress = progressFileId?.let { drive.getProgressFile(it) }
+        // The file can change between listing it and reading it.
+        val localTime = bookmark.lastModified?.let(TtuSyncRules::appleReferenceSecondsToUnixMillis)
+        if (automatic && remoteProgress != null && (localTime == null || localTime <= remoteProgress.lastBookmarkModified)) {
+            return exportReadingTime(entry, driveFolderId, statsFileId, syncStats, statsSyncMode)
+        }
         exportProgress(entry, driveFolderId, progressFileId, bookmark, remoteProgress)
 
         if (syncStats) exportStatistics(entry, driveFolderId, statsFileId, statsSyncMode)

@@ -149,7 +149,7 @@ class StatisticsHistoryTest {
         val root = book(first, "book", "Book")
         first.saveStatistics(root, listOf(day("2026-10-01", 600.0, phone)))
         // The app stopped right after the folder was moved aside.
-        val leftover = first.booksDirectory.resolve(".deleting-crashed")
+        val leftover = first.booksDirectory.resolve(".deleting-${java.util.UUID.randomUUID()}")
         assertTrue(root.renameTo(leftover))
 
         val restarted = BookRepository(files, deviceIdentity = phone)

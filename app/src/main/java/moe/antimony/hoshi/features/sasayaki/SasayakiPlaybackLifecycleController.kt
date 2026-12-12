@@ -99,6 +99,13 @@ class SasayakiPlaybackLifecycleController(
         updateMediaSession()
     }
 
+    internal fun runScheduledTick(tick: () -> Unit, scheduleNext: () -> Unit) {
+        if (!playbackState.isPlaying || engine == null) return
+        tick()
+        // A temporary cue can pause playback and remove callbacks during this very tick.
+        if (playbackState.isPlaying && engine != null) scheduleNext()
+    }
+
     fun updateTick(): SasayakiPlaybackTickUpdate? {
         if (playbackState.hasPendingSeek) return null
         val engine = engine ?: return null

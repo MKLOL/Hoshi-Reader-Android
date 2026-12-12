@@ -40,6 +40,8 @@ data class AiChatEntry(
 @Serializable
 data class AiChatLog(
     val entries: List<AiChatEntry> = emptyList(),
+    /** Preserve the warning when appending another reply repairs an unreadable log. */
+    val incomplete: Boolean = false,
 )
 
 /** Compact Yomitan-style lookup context stored beside a ChatGPT exchange. */

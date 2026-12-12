@@ -55,24 +55,35 @@ internal class UpdateDownloadCoordinator(
 
     private suspend fun refreshLocked(): UpdateDownloadRecord? {
         val record = store.load() ?: return null
-        val target = File(verified, record.fileName)
+        val downloaded = UpdateDownloadRecordStatus.Downloaded
+        if (!record.status.isInFlight && record.status != downloaded) return record
+        val target = file(record)
         val staging = directory?.let { File(it, record.fileName) }
-        if (record.status == UpdateDownloadRecordStatus.Downloaded) {
-            if (!target.isFile && !promote(record, staging, target)) {
-                store.updateTransfer(record, UpdateTransferSnapshot(UpdateDownloadRecordStatus.Failed))
+        // A crash after promotion can leave only the private copy. Verify it independently
+        // of the system download row, including when that row has already disappeared.
+        if (record.downloadUrl?.let(acceptsUrl) == true &&
+            record.downloadIsInstallable(target) && acceptsArchive(target, record.versionName)
+        ) {
+            if (record.status != downloaded) {
+                store.updateTransfer(record, UpdateTransferSnapshot(downloaded, target.length(), target.length()))
             }
-        } else if (record.status.isInFlight) {
-            var snapshot = record.downloadId?.let(backend::query)
-                ?: UpdateTransferSnapshot(UpdateDownloadRecordStatus.Failed)
-            if (snapshot.status == UpdateDownloadRecordStatus.Downloaded && !promote(record, staging, target)) {
-                staging?.delete()
-                // Drop the system row too, or its "download complete" notification would keep
-                // pointing at a file that no longer exists.
-                record.downloadId?.let(backend::remove)
-                snapshot = snapshot.copy(status = UpdateDownloadRecordStatus.Failed)
-            }
-            store.updateTransfer(record, snapshot)
+            return store.load()
         }
+
+        var snapshot = if (record.status == downloaded) UpdateTransferSnapshot(downloaded)
+        else record.downloadId?.let(backend::query) ?: UpdateTransferSnapshot(UpdateDownloadRecordStatus.Failed)
+        val completed = snapshot.status == downloaded
+        if (completed) {
+            snapshot = if (promote(record, staging, target)) {
+                UpdateTransferSnapshot(downloaded, target.length(), target.length())
+            } else {
+                // A corrupt private copy must not leave the UI stuck on Install.
+                record.downloadId?.let(backend::remove)
+                snapshot.copy(status = UpdateDownloadRecordStatus.Failed)
+            }
+        }
+        store.updateTransfer(record, snapshot)
+        if (completed && snapshot.status == UpdateDownloadRecordStatus.Failed) staging?.delete()
         return store.load()
     }
 

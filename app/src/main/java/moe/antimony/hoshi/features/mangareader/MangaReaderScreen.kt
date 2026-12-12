@@ -133,6 +133,7 @@ import moe.antimony.hoshi.features.usage.UsageContentType
 import moe.antimony.hoshi.features.usage.UsageLookupSource
 import moe.antimony.hoshi.features.usage.logLookup
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.navigation.ReaderSaveRecovery
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.ReadingStatistics
 import moe.antimony.hoshi.features.ai.AiChatEntry
@@ -144,6 +145,7 @@ import moe.antimony.hoshi.features.ai.PretranslationStore
 import moe.antimony.hoshi.features.ai.AiChatHistoryStore
 import moe.antimony.hoshi.features.ai.AiChatImage
 import moe.antimony.hoshi.features.ai.AiChatHistoryView
+import moe.antimony.hoshi.features.ai.AiChatLog
 import moe.antimony.hoshi.features.ai.AiChatPopupView
 import moe.antimony.hoshi.features.ai.AiChatSettings
 import moe.antimony.hoshi.features.ai.AiChatUiState
@@ -151,6 +153,7 @@ import moe.antimony.hoshi.features.ai.ChatModelCatalog
 import moe.antimony.hoshi.features.ai.CloudChat
 import moe.antimony.hoshi.features.ai.aiChatSettingsRepository
 import moe.antimony.hoshi.features.ai.offline.OfflineLlmManager
+import moe.antimony.hoshi.features.ai.offline.OfflineTranslationSettings
 import moe.antimony.hoshi.features.ai.offline.offlineTranslationSettingsRepository
 import moe.antimony.hoshi.features.ai.buildAiChatDictionaryLookup
 import moe.antimony.hoshi.features.dictionary.DictionarySettings
@@ -209,12 +212,14 @@ internal fun MangaReaderScreen(
     positionSession: moe.antimony.hoshi.epub.ReadingPositionSession? = null,
     onOpenSettings: () -> Unit = {},
     navigationAllowed: () -> Boolean = { true },
+    localBookId: String = bookRoot.name,
 ) = PlatformReaderUi {
     val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
     val backgroundColor = Color(readerSettings.backgroundColor(systemDark))
     val backgroundCssColor = remember(backgroundColor) { backgroundColor.toCssHex() }
     val pageCount = book.pages.size
     val context = LocalContext.current
+    val translationSettingsLoading = stringResource(R.string.ai_translation_settings_loading)
     val missingTranslationKey = stringResource(R.string.ai_translation_configuration_missing)
     val missingCloudKey = stringResource(R.string.ai_cloud_translation_key_missing)
     val view = LocalView.current
@@ -278,7 +283,7 @@ internal fun MangaReaderScreen(
     var aiAskLiveAction by remember(book) { mutableStateOf<(() -> Unit)?>(null) }
     /// True when the reply on screen came from the cache, so the popup can offer the live model.
     var aiShowingPretranslation by remember(book) { mutableStateOf(false) }
-    var aiHistory by remember(book) { mutableStateOf<List<AiChatEntry>>(emptyList()) }
+    var aiHistory by remember(book) { mutableStateOf(AiChatLog()) }
     var showAiHistory by remember(book) { mutableStateOf(false) }
     var showStatistics by remember(book) { mutableStateOf(false) }
     val currentShowStatistics = rememberUpdatedState(showStatistics)
@@ -289,6 +294,7 @@ internal fun MangaReaderScreen(
     // A scope that outlives the reader route, used only to flush a pending bookmark save on
     // exit — rememberCoroutineScope is cancelled on dispose, which would drop the save.
     val persistenceScope = LocalHoshiAppContainer.current.appScope
+    val saveRecovery = LocalHoshiAppContainer.current.readerSaveRecovery
     val statisticsDevice = LocalHoshiAppContainer.current.deviceIdentity
     val usageLog = LocalHoshiAppContainer.current.usageLog
     var bookmarkSaveJob by remember(book) { mutableStateOf<Job?>(null) }
@@ -381,6 +387,19 @@ internal fun MangaReaderScreen(
         return statisticsTracker?.statisticsForPersistenceOrNull()
     }
 
+    suspend fun persistMangaStatistics(statistics: List<ReadingStatistics>?, text: List<MangaTextStatistic>?) {
+        if (statistics != null) {
+            saveRecovery.save(bookRoot, localBookId, ReaderSaveRecovery.Kind.Statistics) {
+                repository.saveStatistics(bookRoot, statistics)
+            }
+        }
+        if (text != null) {
+            saveRecovery.save(bookRoot, localBookId, ReaderSaveRecovery.Kind.MangaText) {
+                repository.saveMangaTextStatistics(bookRoot, text)
+            }
+        }
+    }
+
     fun toggleStatisticsTracking() {
         val tracker = statisticsTracker ?: return
         val currentPosition = statisticsPageCounter
@@ -393,12 +412,7 @@ internal fun MangaReaderScreen(
                 repository.trackStatisticsSave(
                     bookRoot,
                     persistenceScope.launch {
-                        if (statistics != null) {
-                            repository.saveStatistics(bookRoot, statistics)
-                        }
-                        if (textStatistics != null) {
-                            repository.saveMangaTextStatistics(bookRoot, textStatistics)
-                        }
+                        persistMangaStatistics(statistics, textStatistics)
                         httpSyncHooks.onStatisticsPersisted()
                     },
                 )
@@ -423,25 +437,26 @@ internal fun MangaReaderScreen(
             // Every action is persisted on the app scope. The statistics debounce and a
             // reader reload cannot cancel it or manufacture a later timestamp for it.
             persistenceScope.launch {
-                repository.recordReadingPosition(bookRoot, event)
-                httpSyncHooks.onPageTurnPersisted()
-                currentOnBookmarkSaved.value()
+                val saved = saveRecovery.save(bookRoot, localBookId, ReaderSaveRecovery.Kind.Position) {
+                    repository.recordReadingPosition(bookRoot, event)
+                }
+                if (saved) {
+                    httpSyncHooks.onPageTurnPersisted()
+                    currentOnBookmarkSaved.value()
+                }
             }
         }
         pendingBookmarkPage.value = if (positionSession == null) captured else null
         bookmarkSaveJob?.cancel()
         bookmarkSaveJob = scope.launch {
             delay(BOOKMARK_SAVE_DEBOUNCE_MS)
-            if (positionSession == null) repository.saveBookmark(bookRoot, captured)
-            statisticsForSave(statisticsPageCounter)?.let { statistics ->
-                repository.saveStatistics(bookRoot, statistics)
+            val saved = positionSession != null || saveRecovery.save(bookRoot, localBookId, ReaderSaveRecovery.Kind.Position) {
+                repository.saveBookmark(bookRoot, captured)
             }
-            textStatisticsForSave()?.let { statistics ->
-                repository.saveMangaTextStatistics(bookRoot, statistics)
-            }
+            persistMangaStatistics(statisticsForSave(statisticsPageCounter), textStatisticsForSave())
             pendingBookmarkPage.value = null
-            currentOnBookmarkSaved.value()
-            if (positionSession == null) httpSyncHooks.onPageTurnPersisted()
+            if (saved) currentOnBookmarkSaved.value()
+            if (saved && positionSession == null) httpSyncHooks.onPageTurnPersisted()
             httpSyncHooks.onStatisticsPersisted()
         }
     }
@@ -471,6 +486,8 @@ internal fun MangaReaderScreen(
                     settings = readerSettings,
                     width = view.width,
                     height = view.height,
+                    destination = clamped,
+                    readyPage = view.readyMangaPageIndex(),
                 )
             }
             ?.let(::captureWebViewBitmap)
@@ -571,19 +588,19 @@ internal fun MangaReaderScreen(
         // already paid for, instant. A live request happens only when the user asks for one.
         if (!forceLive && serveOfflinePretranslation(bubbleText, blockId)) return
 
-        val settings = aiSettings
-        if (settings == null) {
+        val target = mangaTranslationTarget(aiSettings, offlineTranslationSettings)
+        if (target == null) {
             // DataStore's first emission is async; a tap in that brief window would otherwise
             // do nothing at all. Tell the user to retry instead of leaving a dead button.
             detachAiRequest()
             aiChatState = AiChatUiState.Failed(
                 bubbleText,
-                "Translation is still loading — tap again in a moment.",
+                translationSettingsLoading,
             )
             return
         }
-        // Route to the on-device LLM when the user has turned it on; otherwise ChatGPT.
-        val useOnDevice = offlineTranslationSettings?.useOnDeviceTranslation == true
+        val settings = target.settings
+        val useOnDevice = target.onDevice
 
         if (!useOnDevice && !settings.isConfigured) {
             detachAiRequest()
@@ -611,6 +628,10 @@ internal fun MangaReaderScreen(
         ) {
             // Read when it runs, so a Retry from the history uses a key or model fixed since.
             val settings = aiSettingsRepository.settings.first()
+            // A history retry can outlive this screen and a change to on-device mode.
+            check(useOnDevice || !offlineTranslationRepository.settings.first().useOnDeviceTranslation) {
+                translationSettingsLoading
+            }
             coroutineScope {
                 val dictionaryLookup = async(Dispatchers.IO) {
                     buildAiChatDictionaryLookup(bubbleText, lookupSettings)
@@ -886,12 +907,7 @@ internal fun MangaReaderScreen(
                             repository.trackStatisticsSave(
                                 bookRoot,
                                 persistenceScope.launch {
-                                    if (statistics != null) {
-                                        repository.saveStatistics(bookRoot, statistics)
-                                    }
-                                    if (textStatistics != null) {
-                                        repository.saveMangaTextStatistics(bookRoot, textStatistics)
-                                    }
+                                    persistMangaStatistics(statistics, textStatistics)
                                     httpSyncHooks.onStatisticsPersisted()
                                 },
                             )
@@ -929,16 +945,10 @@ internal fun MangaReaderScreen(
                 repository.trackStatisticsSave(
                     bookRoot,
                     persistenceScope.launch {
-                        repository.saveBookmark(
-                            bookRoot,
-                            unsaved,
-                        )
-                        if (statistics != null) {
-                            repository.saveStatistics(bookRoot, statistics)
+                        saveRecovery.save(bookRoot, localBookId, ReaderSaveRecovery.Kind.Position) {
+                            repository.saveBookmark(bookRoot, unsaved)
                         }
-                        if (textStatistics != null) {
-                            repository.saveMangaTextStatistics(bookRoot, textStatistics)
-                        }
+                        persistMangaStatistics(statistics, textStatistics)
                         // onLeave queues this just-saved final position before flushing the map.
                         httpSyncHooks.onLeave()
                     },
@@ -947,12 +957,7 @@ internal fun MangaReaderScreen(
                 repository.trackStatisticsSave(
                     bookRoot,
                     persistenceScope.launch {
-                        if (statistics != null) {
-                            repository.saveStatistics(bookRoot, statistics)
-                        }
-                        if (textStatistics != null) {
-                            repository.saveMangaTextStatistics(bookRoot, textStatistics)
-                        }
+                        persistMangaStatistics(statistics, textStatistics)
                         // After the writes, like the branch above: onLeave schedules the
                         // statistics push that reads these files.
                         httpSyncHooks.onLeave()
@@ -971,7 +976,7 @@ internal fun MangaReaderScreen(
         aiRequests.historyRevisions
             .map { revisions -> revisions[bookRoot.path] }
             .distinctUntilChanged()
-            .collectLatest { aiHistory = aiHistoryStore.load(bookRoot).entries }
+            .collectLatest { aiHistory = aiHistoryStore.load(bookRoot) }
     }
     // The popup follows the request it shows, and takes its reply or error when it ends.
     LaunchedEffect(aiChatRequestId) {
@@ -992,11 +997,11 @@ internal fun MangaReaderScreen(
     // This manga's requests running or failed out of sight, and replies in its history not seen yet.
     val backgroundAiRequests = aiRequestList.filter { request ->
         val status = request.status
-        request.bookRoot?.path == bookRoot.path && !request.visible &&
+        request.belongsTo(bookRoot) && !request.visible &&
             (status !is AiChatRequest.Status.Done || status.saved)
     }
     val historyAiRequests = aiRequestList.filter {
-        it.bookRoot?.path == bookRoot.path && it.status !is AiChatRequest.Status.Done
+        it.belongsTo(bookRoot) && it.status !is AiChatRequest.Status.Done
     }
     // Replies that arrived out of sight are in the history: opening it shows them.
     val hasUnseenAiReplies = backgroundAiRequests.any { it.status is AiChatRequest.Status.Done }
@@ -1351,7 +1356,7 @@ internal fun MangaReaderScreen(
             }
             if (showAiHistory) {
                 AiChatHistoryView(
-                    entries = aiHistory,
+                    log = aiHistory,
                     requests = historyAiRequests,
                     onRetryRequest = aiRequests::retry,
                     onDismissRequest = aiRequests::dismiss,
@@ -1697,6 +1702,16 @@ private fun mangaFloatingControlBackground(darkInterface: Boolean): Color =
         Color(0xFFF1F3F4).copy(alpha = 0.92f)
     }
 
+internal data class MangaTranslationTarget(val settings: AiChatSettings, val onDevice: Boolean)
+
+/** The cloud key may arrive before the on-device preference. Unknown is never permission to send. */
+internal fun mangaTranslationTarget(
+    settings: AiChatSettings?,
+    offline: OfflineTranslationSettings?,
+): MangaTranslationTarget? = if (settings == null || offline == null) null else {
+    MangaTranslationTarget(settings, offline.useOnDeviceTranslation)
+}
+
 internal fun shouldAnimateMangaPageTurns(settings: ReaderSettings): Boolean =
     !settings.eInkMode && !settings.disablePageTurnAnimation
 
@@ -1704,7 +1719,10 @@ internal fun shouldCaptureMangaPageTurnSnapshot(
     settings: ReaderSettings,
     width: Int,
     height: Int,
+    destination: Int? = null,
+    readyPage: Int? = null,
 ): Boolean {
+    if (destination != null && destination == readyPage) return false
     if (!shouldAnimateMangaPageTurns(settings)) return false
     if (width <= 0 || height <= 0) return false
     return width.toLong() * height.toLong() <= MANGA_PAGE_TURN_SNAPSHOT_MAX_PIXELS

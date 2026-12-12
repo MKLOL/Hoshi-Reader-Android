@@ -62,6 +62,7 @@ internal fun ChapterWebView(
     onWebViewReady: (WebView) -> Unit,
     isWebViewRestoring: Boolean,
     webViewRestoreEpoch: Int,
+    jumpRevision: Int = 0,
     onRestoreStarted: () -> Unit,
     onRestoreCompleted: () -> Unit,
     onNextChapter: () -> Boolean,
@@ -155,6 +156,7 @@ internal fun ChapterWebView(
         baseUrl = baseUrl,
         readerContentReloadKey = readerContentReloadKey,
         readerSetupReloadKey = readerSetupReloadKey,
+        jumpRevision = jumpRevision,
         webViewViewportSize = webViewViewportSize,
     )
     val popupHostScript = readerPopupResourceHandler.popupHostScript
@@ -204,8 +206,10 @@ internal fun ChapterWebView(
         if (restoreToken != loadKey) return@rememberUpdatedState false
         if (chapterFragment != null) {
             restoredWebView.evaluateJavascript(ReaderPaginationScripts.progressInvocation()) { progressResult ->
-                ReaderPaginationScripts.doubleResult(progressResult)?.let(currentOnSaveBookmark.value)
-                currentOnRestoreCompleted.value()
+                if (restoredWebView.tag == restoreToken) {
+                    ReaderPaginationScripts.doubleResult(progressResult)?.let(currentOnSaveBookmark.value)
+                    currentOnRestoreCompleted.value()
+                }
             }
         } else {
             currentOnRestoreCompleted.value()
@@ -519,8 +523,9 @@ internal fun readerWebViewLoadKey(
     readerContentReloadKey: ReaderContentReloadKey,
     readerSetupReloadKey: ReaderWebViewSetupReloadKey,
     webViewViewportSize: IntSize,
+    jumpRevision: Int = 0,
 ): String =
-    "$baseUrl#${readerContentReloadKey.hashCode()}#${readerSetupReloadKey.hashCode()}#$webViewViewportSize"
+    "$baseUrl#${readerContentReloadKey.hashCode()}#${readerSetupReloadKey.hashCode()}#$webViewViewportSize#$jumpRevision"
 
 internal fun readerHtmlWithEarlyViewport(html: String): String {
     val withoutViewport = readerViewportMetaRegex.replace(html, "")

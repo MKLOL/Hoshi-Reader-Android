@@ -224,7 +224,12 @@ internal class ReaderWebViewStateHolder(
         return readerPosition.displayedPosition
     }
 
-    fun jumpToWithHistory(position: ReaderChapterPosition, fragment: String? = null): ReaderChapterPosition {
+    fun jumpToWithHistory(
+        position: ReaderChapterPosition,
+        fragment: String? = null,
+        navigationAllowed: Boolean = true,
+    ): ReaderChapterPosition? {
+        if (!navigationAllowed || (fragment == null && position == readerPosition.displayedPosition)) return null
         recordJumpOrigin()
         return jumpTo(position, fragment)
     }

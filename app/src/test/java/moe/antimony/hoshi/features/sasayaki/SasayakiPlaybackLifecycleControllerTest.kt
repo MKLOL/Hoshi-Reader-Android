@@ -127,6 +127,29 @@ class SasayakiPlaybackLifecycleControllerTest {
     }
 
     @Test
+    fun previewEndingInsideATickNeverRearmsThePausedTimer() {
+        val harness = lifecycleHarness()
+        val controller = harness.controller
+        controller.attachEngine(harness.engine)
+        controller.start(1f, {}, {})
+        harness.playbackState.setStopPlaybackTime(2.0)
+        var scheduled = 0
+        fun tick() = controller.runScheduledTick({
+            if (controller.updateTick()?.shouldStopPlayback == true) controller.pause(true, {}, {})
+        }, { scheduled++ })
+        harness.engine.durationMs = 10_000
+        harness.engine.currentPositionMs = 1_500
+        tick()
+        assertEquals(1, scheduled)
+        harness.engine.currentPositionMs = 2_500
+        tick()
+        assertFalse(harness.playbackState.isPlaying)
+        tick() // Even a stale queued callback must not restart the loop.
+        assertEquals(1, scheduled)
+        assertEquals("scheduler-stop", harness.events.last())
+    }
+
+    @Test
     fun releaseStopsTickingReleasesEngineAndDetachesIt() {
         val harness = lifecycleHarness()
         harness.controller.attachEngine(harness.engine)

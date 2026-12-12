@@ -128,6 +128,7 @@ private val PAYLOAD_REPLACEMENT_PRESERVED_FILES = PAYLOAD_EXCLUDED_FILES - setOf
     GENERATED_COVER_FILENAME,
     PAYLOAD_SHA_CACHE_FILENAME,
     PAYLOAD_ZIP_SHA_CACHE_FILENAME,
+    PAYLOAD_LOCAL_DIRTY_FILENAME,
     PAYLOAD_REPLACEMENT_TARGET_FILENAME,
 )
 
@@ -149,6 +150,11 @@ private const val PAYLOAD_LOCAL_DIRTY_FILENAME: String = ".payload.content.local
 private const val PAYLOAD_REPLACEMENT_TARGET_FILENAME = ".payload.replacement.target"
 private const val PAYLOAD_REPLACEMENT_BACKUP_PREFIX = ".hoshi-sync-backup-"
 private val replacementRecoveryLock = Any()
+
+// The reader, importer and sync engines use separate codec instances. Share the locks
+// for their local snapshots and swaps, releasing them before any network operation.
+private val payloadLocks = Array(64) { Any() }
+private fun payloadLock(root: File) = payloadLocks[root.canonicalPath.hashCode().and(63)]
 
 internal fun payloadZipKey(syncId: String): String = "books/$syncId/payload.zip"
 internal fun payloadManifestKey(syncId: String): String = "books/$syncId/payload.manifest"
@@ -227,8 +233,8 @@ class HttpSyncPayloadCodec(
 
     /** One-time/import-time content hash; later fast syncs only read the sidecar. */
     internal suspend fun ensurePayloadContentSha(bookRoot: File): String = withContext(ioDispatcher) {
-        cachedPayloadSha(bookRoot) ?: computePayloadContentSha(bookRoot).also {
-            writeCachedSha(bookRoot.resolve(PAYLOAD_SHA_CACHE_FILENAME), it)
+        synchronized(payloadLock(bookRoot)) {
+            cachedPayloadSha(bookRoot) ?: cacheCurrentContent(bookRoot)
         }
     }
 
@@ -239,10 +245,11 @@ class HttpSyncPayloadCodec(
      * multi-hundred-MB download that installs identical bytes.
      */
     internal suspend fun refreshPayloadContentSha(bookRoot: File): String = withContext(ioDispatcher) {
-        computePayloadContentSha(bookRoot).also {
-            writeCachedSha(bookRoot.resolve(PAYLOAD_SHA_CACHE_FILENAME), it)
-        }
+        synchronized(payloadLock(bookRoot)) { cacheCurrentContent(bookRoot) }
     }
+
+    private fun cacheCurrentContent(root: File): String =
+        computePayloadContentSha(root).also { rememberPayloadSha(root, it) }
 
     internal fun computePayloadContentSha(bookRoot: File, excludedRootFiles: Set<String> = emptySet()): String {
         require(bookRoot.isDirectory) { "Book root is not a directory: $bookRoot" }
@@ -279,7 +286,9 @@ class HttpSyncPayloadCodec(
     }
 
     internal fun markPayloadContentDirty(bookRoot: File) {
-        writeSidecarAtomically(bookRoot.resolve(PAYLOAD_LOCAL_DIRTY_FILENAME), "1")
+        synchronized(payloadLock(bookRoot)) {
+            writeSidecarAtomically(bookRoot.resolve(PAYLOAD_LOCAL_DIRTY_FILENAME), UUID.randomUUID().toString())
+        }
     }
 
     internal fun hasPayloadContentDirty(bookRoot: File): Boolean =
@@ -298,7 +307,9 @@ class HttpSyncPayloadCodec(
         // The journal becomes visible at the first rename. Claim its unique path before then so
         // recovery on another book cannot mistake a live publication for an interrupted one.
         StorageCleanupWork.hold(backup).use {
-            replacePayloadDirectories(bookRoot, stagingRoot, sha, backup)
+            synchronized(payloadLock(bookRoot)) {
+                replacePayloadDirectories(bookRoot, stagingRoot, sha, backup)
+            }
         }
     }
 
@@ -393,26 +404,35 @@ class HttpSyncPayloadCodec(
     ): Boolean = withContext(ioDispatcher) {
         val keys = HttpSyncPayloadKeys.forFormat(format, syncId)
         val remoteManifest = fetchManifest(transport, syncId, keys)
-        if (remoteManifest != null) {
-            // Only explicit local re-imports may replace an existing remote payload.
-            val contentSha = ensurePayloadContentSha(bookRoot)
-            val forceReplacement = hasPayloadContentDirty(bookRoot) &&
-                remoteManifest.contentSha256 != contentSha
-            if (hasPayloadContentDirty(bookRoot) && remoteManifest.contentSha256 == contentSha) {
-                bookRoot.resolve(PAYLOAD_LOCAL_DIRTY_FILENAME).delete()
+        val marker = bookRoot.resolve(PAYLOAD_LOCAL_DIRTY_FILENAME)
+        val lock = payloadLock(bookRoot)
+        if (remoteManifest != null) synchronized(lock) {
+            if (!marker.isFile) {
+                cachedPayloadSha(bookRoot) ?: cacheCurrentContent(bookRoot)
+                return@withContext false
             }
-            if (!forceReplacement) return@withContext false
         }
-
         val spoolDir = bookRoot.parentFile ?: bookRoot
         val zipFile = File.createTempFile("hoshi-sync-upload-", ".zip", spoolDir)
         try {
-            // First upload of this book from this device. This is the only path that does the
-            // multi-second zip + hash.
-            val sha = zipDirectoryToFile(bookRoot, zipFile)
+            val generation: String?
+            val sha: String
+            val contentSha: String
+            synchronized(lock) {
+                generation = marker.takeIf { it.isFile }?.readText()
+                if (remoteManifest != null) {
+                    // Only explicit local re-imports may replace an existing remote payload.
+                    val local = cachedPayloadSha(bookRoot) ?: cacheCurrentContent(bookRoot)
+                    if (generation == null) return@withContext false
+                    if (remoteManifest.contentSha256 == local) {
+                        marker.delete()
+                        return@withContext false
+                    }
+                }
+                sha = zipDirectoryToFile(bookRoot, zipFile)
+                contentSha = cacheCurrentContent(bookRoot)
+            }
             val localSize = zipFile.length()
-            val contentSha = computePayloadContentSha(bookRoot)
-            writeCachedSha(bookRoot.resolve(PAYLOAD_SHA_CACHE_FILENAME), contentSha)
 
             // PUT zip first so the manifest never points at a missing or stale blob.
             transport.putFile(
@@ -433,8 +453,13 @@ class HttpSyncPayloadCodec(
                 contentType = "application/json; charset=utf-8",
                 body = json.encodeToString(HttpSyncPayloadManifest.serializer(), manifest).toByteArray(),
             )
-            rememberZipSha(bookRoot, sha)
-            bookRoot.resolve(PAYLOAD_LOCAL_DIRTY_FILENAME).delete()
+            synchronized(lock) {
+                // A newer import may have landed while uploading this immutable ZIP.
+                if (cachedPayloadSha(bookRoot) == contentSha && marker.takeIf { it.isFile }?.readText() == generation) {
+                    rememberZipSha(bookRoot, sha)
+                    marker.delete()
+                }
+            }
             true
         } finally {
             zipFile.delete()

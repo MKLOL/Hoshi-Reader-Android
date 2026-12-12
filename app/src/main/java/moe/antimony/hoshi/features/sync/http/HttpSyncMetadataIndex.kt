@@ -44,7 +44,11 @@ internal class HttpSyncMetadataIndex(
         return restoredAccount
     }
 
-    suspend fun list(transport: HttpSyncKvTransport): List<HttpSyncKvKeyMeta> {
+    suspend fun list(
+        transport: HttpSyncKvTransport,
+        requireCurrentAccount: suspend () -> Unit = {},
+    ): List<HttpSyncKvKeyMeta> {
+        requireCurrentAccount()
         val scope = transport.cacheIdentity
         if (scope != null) restoredAccount()
         val saved = cached?.takeIf { scope != null && it.scope == scope }
@@ -64,13 +68,14 @@ internal class HttpSyncMetadataIndex(
         suspend fun checkpoint(): Instant = Instant.parse(transport.put(
             "${SYNC_MAP_PREFIX}checkpoint.json", "application/json; charset=utf-8",
             ("\"" + UUID.randomUUID().toString() + "\"").toByteArray(Charsets.UTF_8),
-        ).lastModified)
+        ).also { requireCurrentAccount() }.lastModified)
         var scanBoundary = if (scope != null && since == null) checkpoint() else null
         var cursor: String? = null
         val cursors = mutableSetOf<String>()
         var firstPageStamp: Instant? = null
         do {
             val page = transport.list(since = since, cursor = cursor, limit = 2_000)
+            requireCurrentAccount()
             if (cursor == null && page.truncated && scanBoundary == null && scope != null) {
                 // Restart after establishing a boundary. Writes to a key passed on a later
                 // page will be newer than it and therefore remain visible on the next poll.

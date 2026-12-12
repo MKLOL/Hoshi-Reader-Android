@@ -97,15 +97,48 @@ internal class DictionaryRepository(
                 synchronized(lookupQueryLock) {
                     // A deletion, update or reorder may have happened while the network was busy.
                     val current = storage.loadDictionaries(candidate.type).firstOrNull {
-                        it.path == installed.path && it.index.revision == installedIndex.revision
+                        it.path == installed.path && it.index == installedIndex
                     } ?: return@forEach
-                    val replacement = importDataSource.importDictionaryWithResult(
-                        input, storage.typeDirectory(candidate.type), lowRamImport = lowRamImport,
-                    ).firstOrNull() ?: return@forEach
-                    if (replacement.fileName != current.path.name) storage.deleteDictionary(candidate.type, current.path.name)
-                    storage.saveConfig(storage.configWithImportedDictionaryReplacing(candidate.type, replacement.fileName,
-                        enabled = current.isEnabled, order = current.order))
-                    rebuildLookupQueryLocked()
+                    val original = storage.currentConfig()
+                    val directory = storage.typeDirectory(candidate.type)
+                    val replacement = try {
+                        importDataSource.importDictionaryWithResult(
+                            input = input,
+                            typeDirectory = directory,
+                            lowRamImport = lowRamImport,
+                            beforeCommit = { incomingNames ->
+                                // Use the actual staged name, even if it differs from the remote index.
+                                // An update may replace only its own folder, never a neighbour.
+                                val name = incomingNames.singleOrNull() ?: throw IllegalStateException()
+                                if (name != current.path.name && directory.resolve(name).exists()) {
+                                    throw IllegalStateException()
+                                }
+                            },
+                            activate = { imported ->
+                                storage.saveConfig(
+                                    storage.configWithImportedDictionaryReplacing(
+                                        candidate.type, imported.fileName, current.isEnabled, current.order,
+                                    ),
+                                )
+                                if (imported.fileName != current.path.name) {
+                                    storage.saveConfig(
+                                        storage.configWithDictionaryEnabled(candidate.type, current.path.name, false),
+                                    )
+                                }
+                                rebuildLookupQueryLocked()
+                            },
+                        ).single()
+                    } catch (error: Throwable) {
+                        runCatching {
+                            storage.saveConfig(original)
+                            rebuildLookupQueryLocked()
+                        }.exceptionOrNull()?.let(error::addSuppressed)
+                        throw error
+                    }
+                    if (replacement.fileName != current.path.name) {
+                        storage.deleteDictionary(candidate.type, current.path.name)
+                        storage.saveConfigFromStorage()
+                    }
                     replacement
                 }
             }

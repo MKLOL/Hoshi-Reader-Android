@@ -78,11 +78,15 @@ fun AboutScreen(
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     var transferBusy by remember { mutableStateOf(false) }
-    LaunchedEffect(appContainer, lifecycleOwner) {
+    val recordLoadState = appContainer.updateDownloadStore.record.collectAsSettingsLoadState()
+    val record = (recordLoadState as? SettingsLoadState.Loaded)?.value
+    LaunchedEffect(appContainer, lifecycleOwner, record?.downloadId) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
                 try {
-                    appContainer.updateDownloadManager.refresh()
+                    // The final refresh validates the private APK. Do not rehash it every second.
+                    val status = appContainer.updateDownloadManager.refresh()?.status
+                    if (status?.isInFlight != true) return@repeatOnLifecycle
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -92,8 +96,6 @@ fun AboutScreen(
             }
         }
     }
-    val recordLoadState = appContainer.updateDownloadStore.record.collectAsSettingsLoadState()
-    val record = (recordLoadState as? SettingsLoadState.Loaded)?.value
     val actionableRecord = record?.takeIf { it.shouldSurfaceInAbout(BuildConfig.VERSION_NAME) }
     var checkState by remember { mutableStateOf<AboutUpdateCheckState>(AboutUpdateCheckState.Idle) }
     var cleanupState by remember { mutableStateOf<StorageCleanupUiState>(StorageCleanupUiState.Idle) }
@@ -526,6 +528,7 @@ fun AboutScreen(
                                         scope.launch {
                                             openDownloadedUpdate(context, downloadedFile, actionableRecord)?.let { message ->
                                                 checkState = AboutUpdateCheckState.Error(message)
+                                                appContainer.updateDownloadManager.refresh(actionableRecord.downloadId)
                                             }
                                         }
                                     },

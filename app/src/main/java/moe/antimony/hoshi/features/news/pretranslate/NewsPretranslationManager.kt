@@ -26,7 +26,6 @@ import moe.antimony.hoshi.features.ai.offline.OfflineTranslationSettingsReposito
 import moe.antimony.hoshi.features.ai.offline.offlineTranslationSettingsRepository
 import moe.antimony.hoshi.features.news.NewsFeedStore
 import moe.antimony.hoshi.features.news.NewsTranslationRecord
-import moe.antimony.hoshi.features.sync.http.HttpSyncKvClient
 import moe.antimony.hoshi.features.sync.http.HttpSyncSettingsRepository
 import moe.antimony.hoshi.features.sync.http.httpSyncSettingsRepository
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
@@ -201,7 +200,7 @@ object NewsPretranslationManager {
                     if (!SentenceTranslationsWriter.writeResult(bookRoot, blob, currentPlan.sentences.size)) return@runCatching 0
                     val sync = deps.syncSettings.settings.first()
                     if (sync.isConfigured) {
-                        runCatching { SentenceTranslationsUploader(HttpSyncKvClient(sync.baseUrl, sync.bearerToken)).upload(currentPlan.syncId, bytes) }
+                        runCatching { SentenceTranslationsUploader(deps.syncSettings.transportFor(sync)).upload(currentPlan.syncId, bytes) }
                     }
                     sink.size - existingCount
                 }.getOrDefault(0)
@@ -227,12 +226,12 @@ object NewsPretranslationManager {
                     CloudSentenceTranslator(provider, apiKey, engine.modelId)
                 }
                 is PretranslationEngine.OnDevice -> {
-                    // The offline manager always runs the model selected in settings.
+                    // Check the requested model at startup and pin it for the entire job.
                     val active = deps.offlineSettings.settings.first().activeModelId
                     if (active != engine.modelId) {
                         throw JobFailure(UiText.Resource(R.string.news_pretranslate_error_on_device_model_format, engine.modelId))
                     }
-                    OnDeviceSentenceTranslator(appContext)
+                    OnDeviceSentenceTranslator(appContext, engine.modelId)
                 }
             }
             val builtPlan = withContext(Dispatchers.IO) { PretranslationPlanner.plan(bookId, syncId, entry.root, config) }
@@ -258,7 +257,7 @@ object NewsPretranslationManager {
             if (sync.isConfigured) {
                 publish(PretranslationJobState.Uploading(bookId))
                 runCatching {
-                    SentenceTranslationsUploader(HttpSyncKvClient(sync.baseUrl, sync.bearerToken)).upload(syncId, bytes)
+                    SentenceTranslationsUploader(deps.syncSettings.transportFor(sync)).upload(syncId, bytes)
                 }.onSuccess { uploaded = true }
             }
             deps.newsStore.updateSaved(request.articleId) { saved ->

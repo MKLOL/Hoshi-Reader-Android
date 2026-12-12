@@ -221,9 +221,11 @@ object OfflineLlmManager {
         // gets generated. A translate-only / non-reasoning model still stops at EOG after the short
         // translation, so this larger cap doesn't slow it down.
         maxTokens: Int = 1024,
+        // A pre-translation job labels all of its output with one model. Never substitute another.
+        requiredModelId: String? = null,
     ): OfflineTranslationResult {
         val context = appContext.applicationContext
-        val (model, file) = resolveActiveModel(context)
+        val (model, file) = resolveActiveModel(context, requiredModelId)
         val userContent = if (instruction.isBlank()) {
             japaneseText
         } else {
@@ -269,9 +271,13 @@ object OfflineLlmManager {
      *
      * @throws LlamaModelException if no model is downloaded.
      */
-    private suspend fun resolveActiveModel(context: Context): Pair<LlmModel, File> {
-        val activeId = context.offlineTranslationSettingsRepository().settings.first().activeModelId
-        val candidates = LlmModelCatalog.ALL.sortedBy { it.id != activeId }
+    private suspend fun resolveActiveModel(context: Context, requiredModelId: String?): Pair<LlmModel, File> {
+        val candidates = if (requiredModelId != null) {
+            listOfNotNull(LlmModelCatalog.byId(requiredModelId))
+        } else {
+            val activeId = context.offlineTranslationSettingsRepository().settings.first().activeModelId
+            LlmModelCatalog.ALL.sortedBy { it.id != activeId }
+        }
         for (model in candidates) {
             availableFile(context, model)?.let { return model to it }
         }

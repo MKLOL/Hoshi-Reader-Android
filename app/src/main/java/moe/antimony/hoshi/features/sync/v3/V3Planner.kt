@@ -131,6 +131,7 @@ class V3Planner {
                         manifest = r.manifest,
                         payloadKeys = r.payloadKeys
                             ?: moe.antimony.hoshi.features.sync.http.HttpSyncPayloadKeys.forFormat(r.manifest.format, syncId),
+                        importedAt = r.metadata?.importedAt,
                         shelfName = r.metadata?.shelfName,
                         shelfUpdatedAt = r.metadata?.shelfUpdatedAt
                             ?: r.metadata?.let { r.metadataLastModified },

@@ -173,10 +173,12 @@ internal class HoshiAppContainer(context: Context) {
     val httpSyncManualSyncSuccessAt: kotlinx.coroutines.flow.MutableStateFlow<Long> =
         kotlinx.coroutines.flow.MutableStateFlow(0L)
     val httpSyncPusher: HttpSyncPusher = HttpSyncPusher(
+        transportFactory = httpSyncSettingsRepository::transportFor,
         bookRepository = bookRepository,
         bookLocks = httpSyncBookLocks,
     )
     val httpSyncReconciler: HttpSyncReconciler = HttpSyncReconciler(
+        transportFactory = httpSyncSettingsRepository::transportFor,
         bookRepository = bookRepository,
         aiSettingsRepository = aiChatSettingsRepository,
         bookLocks = httpSyncBookLocks,
@@ -236,6 +238,7 @@ internal class HoshiAppContainer(context: Context) {
     )
     val httpSyncFullCycleRunner: HttpSyncFullCycleRunner = HttpSyncFullCycleRunner(appScope)
     val httpSyncFastSync: HttpSyncFastSync = HttpSyncFastSync(
+        transportFactory = httpSyncSettingsRepository::transportFor,
         state = httpSyncBatchState,
         fullCycleRunner = httpSyncFullCycleRunner,
     )
@@ -244,6 +247,7 @@ internal class HoshiAppContainer(context: Context) {
     // Both write the same on-disk + remote state, so flipping mid-life is safe. See
     // HttpSyncEngineDispatcher for the call-site branch.
     val v3SyncEngine: V3SyncEngine = V3SyncEngine(
+        transportFactory = httpSyncSettingsRepository::transportFor,
         bookRepository = bookRepository,
         aiSettingsRepository = aiChatSettingsRepository,
         bookLocks = httpSyncBookLocks,
@@ -303,6 +307,7 @@ internal class HoshiAppContainer(context: Context) {
         result
     }
     val httpSyncBookmarkScheduler: HttpSyncBookmarkScheduler = HttpSyncBookmarkScheduler(
+        transportFactory = httpSyncSettingsRepository::transportFor,
         state = httpSyncBatchState,
         currentSettings = { httpSyncSettingsRepository.settings.first() },
         syncBooksNow = { settings, transport, report ->
@@ -374,9 +379,12 @@ internal class HoshiAppContainer(context: Context) {
             },
         )
 
+    val readerSaveRecovery = moe.antimony.hoshi.navigation.ReaderSaveRecovery()
+
     fun readerRouteStateHolder(): ReaderRouteStateHolder =
         ReaderRouteStateHolder(
             repository = bookRepository,
+            saveRecovery = readerSaveRecovery,
             newsFeed = newsFeedStore,
             onBookmarkPersisted = { root, title, syncId ->
                 httpSyncBookmarkScheduler.onBookmarkChanged(root, title, syncId)

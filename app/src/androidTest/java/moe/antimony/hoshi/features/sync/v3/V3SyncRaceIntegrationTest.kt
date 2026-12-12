@@ -591,15 +591,24 @@ class V3SyncRaceIntegrationTest {
             val b = freshDevice(server, "B", tempFolder.newFolder("b-root"))
             for (i in 1..3) a.importMokuro("Idem Vol $i")
             assertNoErrors(a.sync())
+            // A passive download must preserve the original import time. Giving each
+            // installation a fresh stamp can make it outrank a concurrent deletion.
+            suspend fun stamps(device: SimDevice) = device.repo.loadBookEntries().associate {
+                requireNotNull(it.metadata.title) to requireNotNull(it.metadata.importedAt)
+            }
+            val source = stamps(a)
+            assertEquals(3, source.size)
+            fun serverMetadata() = source.keys.associateWith {
+                requireNotNull(server.bytesAt(metadataKey(requireNotNull(deriveSyncId(it))))).toList()
+            }
+            val original = serverMetadata()
             assertNoErrors(b.sync())
-
-            // Installing a remote book records this device's importedAt (as on iOS).
-            // The following pass publishes those three new device-registration stamps;
-            // only after that exchange are both devices' metadata fully converged.
-            val registered = b.sync()
-            assertNoErrors(registered)
-            assertEquals(3, registered.pushed.metadata)
-            assertEquals(0, registered.pushed.payloads)
+            assertEquals(source, stamps(b))
+            assertEquals(original, serverMetadata())
+            val repeated = b.sync()
+            assertNoErrors(repeated)
+            assertEquals(0, repeated.pushed.total)
+            assertEquals(original, serverMetadata())
             assertConvergent(a, b)
 
             val firstKeySnapshot = server.keys().toSet()

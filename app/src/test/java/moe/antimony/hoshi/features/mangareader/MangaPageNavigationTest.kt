@@ -131,6 +131,28 @@ class MangaPageNavigationTest {
     }
 
     @Test
+    fun rapidReversalDoesNotWaitForAnAlreadyReadyPage() {
+        fun capture(destination: Int, ready: Int?) = shouldCaptureMangaPageTurnSnapshot(
+            ReaderSettings(), width = 720, height = 1280, destination = destination, readyPage = ready,
+        )
+        // The intermediate page is still preparing HTML. There is no WebView reload on return.
+        assertTrue(capture(4, 3))
+        assertFalse(capture(3, 3))
+        assertTrue(capture(3, 4))
+        assertTrue(capture(3, null))
+    }
+
+    @Test
+    fun bubbleTranslationWaitsForBothSettingsEvenWhenACloudKeyIsConfigured() {
+        val settings = moe.antimony.hoshi.features.ai.AiChatSettings(apiKey = "fixture", promptText = "translate")
+        val local = moe.antimony.hoshi.features.ai.offline.OfflineTranslationSettings(useOnDeviceTranslation = true)
+        assertNull(mangaTranslationTarget(settings, null))
+        assertNull(mangaTranslationTarget(null, local))
+        assertTrue(requireNotNull(mangaTranslationTarget(settings, local)).onDevice)
+        assertFalse(requireNotNull(mangaTranslationTarget(settings, local.copy(useOnDeviceTranslation = false))).onDevice)
+    }
+
+    @Test
     fun moderateWebViewCapturesPageTurnSnapshot() {
         assertTrue(
             shouldCaptureMangaPageTurnSnapshot(

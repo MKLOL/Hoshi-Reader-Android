@@ -20,7 +20,7 @@ class HttpSyncSettingsInputTest {
     @get:Rule val compose = createComposeRule()
 
     @Test
-    fun delayedPersistenceCannotReplaceNewerTypingAndSyncUsesVisibleCredentials() {
+    fun editedCredentialsStayLocalUntilOneExplicitAction() {
         val persisted = mutableStateOf(HttpSyncSettings(baseUrl = "https://old.test", bearerToken = "old"))
         val edits = mutableListOf<Pair<String, String>>()
         var submitted: Pair<String, String>? = null
@@ -29,24 +29,32 @@ class HttpSyncSettingsInputTest {
                 HttpSyncSettingsContent(
                     settings = persisted.value,
                     status = SyncStatus.Idle,
-                    onCredentialsChange = { url, token -> edits += url to token },
+                    onSave = { url, token -> edits += url to token },
                     onSync = { url, token -> submitted = url to token },
                     onStop = {},
                 )
             }
         }
         compose.onNodeWithText("Base URL").performTextReplacement("https://new.test")
+        compose.onNodeWithText("Sync now").assertIsNotEnabled()
+        compose.runOnIdle { assertEquals(0, edits.size) }
         compose.onNodeWithText("Bearer token").performTextReplacement("new-token")
-        // The URL write returns after the token has already been edited.
-        compose.runOnIdle { persisted.value = persisted.value.copy(baseUrl = "https://new.test") }
+        compose.runOnIdle { assertEquals(emptyList<Pair<String, String>>(), edits) }
         compose.onNodeWithText("Base URL").assertTextContains("https://new.test")
         compose.onNodeWithText("Sync now").performClick()
         compose.runOnIdle {
             assertEquals("https://new.test" to "new-token", submitted)
-            assertEquals(submitted, edits.last())
+            assertEquals(0, edits.size)
+        }
+        compose.onNodeWithText("Save").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("https://new.test" to "new-token"), edits)
+            persisted.value = persisted.value.copy(baseUrl = "https://new.test", bearerToken = "new-token")
         }
         compose.onNodeWithText("Bearer token").performTextReplacement("")
         compose.onNodeWithText("Sync now").assertIsNotEnabled()
+        compose.onNodeWithText("Save").performClick()
+        compose.runOnIdle { assertEquals("https://new.test" to "", edits.last()) }
     }
 
     @Test
@@ -58,7 +66,7 @@ class HttpSyncSettingsInputTest {
                 HttpSyncSettingsContent(
                     settings = HttpSyncSettings(baseUrl = "https://sync.test", bearerToken = "token"),
                     status = status.value,
-                    onCredentialsChange = { _, _ -> },
+                    onSave = { _, _ -> },
                     onSync = { _, _ -> },
                     onStop = { stops++ },
                 )

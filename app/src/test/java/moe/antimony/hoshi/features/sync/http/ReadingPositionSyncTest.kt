@@ -60,7 +60,8 @@ class ReadingPositionSyncTest {
         exchange(tablet, server)
         val prefix = "${READING_POSITION_PREFIX}example/"
         for (writer in listOf("a", "b", "c", "d", "e", "f")) {
-            server.put("$prefix$writer.json", "application/json", "{}".toByteArray())
+            val journal = ReadingPositionJournal(bookId = "example", deviceId = writer, events = emptyList(), heads = emptyList())
+            server.put("$prefix$writer.json", "application/json", json.encodeToString(journal).toByteArray())
         }
         val firstFour = CompletableDeferred<Unit>()
         val releaseHealthy = CompletableDeferred<Unit>()
@@ -99,6 +100,19 @@ class ReadingPositionSyncTest {
         }
         assertSame(error, pull.await().exceptionOrNull())
         assertEquals(4, peak.get())
+    }
+
+    @Test fun malformedHistoryCannotVerifyAReaderPosition() = runBlocking {
+        val server = ContentAddressedKv()
+        val (phone, root) = fixture("phone")
+        server.put("${READING_POSITION_PREFIX}example/tablet.json", "application/json", "{}".toByteArray())
+        val failure = runCatching {
+            ReadingPositionSync(phone).pullBook(server, "example", phone.loadBookEntries().single()) {
+                fail("An unreadable history must not move the reader")
+            }
+        }.exceptionOrNull()
+        assertTrue(failure is HttpSyncException)
+        assertEquals(100, phone.loadBookmark(root)?.chapterIndex)
     }
 
     @Test fun releasedMapOnlyClientStillSendsAndReceivesPositions() = runBlocking {

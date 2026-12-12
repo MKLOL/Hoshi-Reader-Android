@@ -342,7 +342,7 @@ private fun FailedBody(message: String, isMissingKey: Boolean, onRetry: () -> Un
  */
 @Composable
 internal fun AiChatHistoryView(
-    entries: List<AiChatEntry>,
+    log: AiChatLog,
     lookupOptions: LookupPopupOptions,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
@@ -361,6 +361,13 @@ internal fun AiChatHistoryView(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
+            if (log.incomplete) {
+                Text(
+                    text = stringResource(R.string.ai_chat_history_incomplete),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
             if (requests.isNotEmpty()) {
                 AiChatRequestRows(
                     requests = requests,
@@ -372,8 +379,8 @@ internal fun AiChatHistoryView(
                         .verticalScroll(rememberScrollState()),
                 )
             }
-            if (entries.isEmpty()) {
-                if (requests.isEmpty()) {
+            if (log.entries.isEmpty()) {
+                if (requests.isEmpty() && !log.incomplete) {
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center,
@@ -387,7 +394,7 @@ internal fun AiChatHistoryView(
                 }
             } else {
                 AiChatHistoryWebViewWithLookup(
-                    entries = entries,
+                    entries = log.entries,
                     lookupOptions = lookupOptions,
                     modifier = Modifier
                         .fillMaxWidth()

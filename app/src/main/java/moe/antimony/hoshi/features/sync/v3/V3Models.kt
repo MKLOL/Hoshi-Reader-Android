@@ -162,6 +162,7 @@ sealed interface V3Action {
         val payloadKeys: HttpSyncPayloadKeys = HttpSyncPayloadKeys.forFormat(manifest.format, syncId),
         val shelfName: String? = null,
         val shelfUpdatedAt: String? = null,
+        val importedAt: String? = null,
     ) : V3Action
     data class ReplaceRemotePayload(
         val root: File,

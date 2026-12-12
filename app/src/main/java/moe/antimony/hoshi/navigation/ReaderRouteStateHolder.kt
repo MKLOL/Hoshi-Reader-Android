@@ -22,6 +22,7 @@ internal class ReaderRouteStateHolder(
     /** `flush` is true when the reader is being left or backgrounded, so the push should not wait. */
     private val onStatisticsPersisted: suspend (File, String?, String?, Boolean) -> Unit = { _, _, _, _ -> },
     private val newsFeed: NewsFeedStore? = null,
+    private val saveRecovery: ReaderSaveRecovery = ReaderSaveRecovery(),
 ) {
     /**
      * @param beforeBookmarkLoad runs once the entry is known, before the EPUB is parsed (sync
@@ -88,41 +89,35 @@ internal class ReaderRouteStateHolder(
         /** The exact character when the caller knows it, rather than one floored from [progress]. */
         characterCount: Int? = null,
     ) {
-        val positionWritten = withContext(ioDispatcher) {
-            val bookmark = Bookmark(
-                chapterIndex = chapterIndex,
-                progress = progress,
-                characterCount = characterCount ?: state.book.characterCountAt(chapterIndex, progress),
-                lastModified = occurredAt,
-            )
-            val navigation = if (captureAlreadyDone) event else event ?: state.positionSession?.navigate(bookmark)
-            if (navigation != null) repository.recordReadingPosition(state.bookRoot, navigation)
-            else if (state.positionSession == null) repository.saveBookmark(state.bookRoot, bookmark)
-            if (statistics != null) {
-                repository.saveStatistics(state.bookRoot, statistics)
+        val root = state.bookRoot
+        val metadata = state.entry.metadata
+        val bookmark = Bookmark(
+            chapterIndex = chapterIndex,
+            progress = progress,
+            characterCount = characterCount ?: state.book.characterCountAt(chapterIndex, progress),
+            lastModified = occurredAt,
+        )
+        val navigation = if (captureAlreadyDone) event else event ?: state.positionSession?.navigate(bookmark)
+        // A retry must replay the captured event, never call navigate a second time.
+        val saved = if (navigation != null || state.positionSession == null) {
+            saveRecovery.save(root, metadata.id, ReaderSaveRecovery.Kind.Position) {
+                if (navigation != null) repository.recordReadingPosition(root, navigation)
+                else repository.saveBookmark(root, bookmark)
+                onBookmarkPersisted(root, metadata.title, metadata.syncId)
             }
-            navigation != null || state.positionSession == null
-        }
-        // A save that did not move (the statistics save after each page turn) queues no sync.
-        if (positionWritten) {
-            onBookmarkPersisted(
-                state.bookRoot,
-                state.entry.metadata.title,
-                state.entry.metadata.syncId,
-            )
-        }
-        if (statistics != null) {
-            onStatisticsPersisted(state.bookRoot, state.entry.metadata.title, state.entry.metadata.syncId, false)
-        }
-        onBookmarkSaved()
+        } else true
+        if (statistics != null) saveStatistics(state, statistics, flush = false)
+        if (saved) onBookmarkSaved()
     }
 
     /** Statistics only: the reader was left or backgrounded and must not write a new bookmark. */
     suspend fun saveStatistics(state: ReaderRouteLoadState.Ready, statistics: List<ReadingStatistics>, flush: Boolean = true) {
-        withContext(ioDispatcher) {
-            repository.saveStatistics(state.bookRoot, statistics)
+        val root = state.bookRoot
+        val metadata = state.entry.metadata
+        saveRecovery.save(root, metadata.id, ReaderSaveRecovery.Kind.Statistics) {
+            repository.saveStatistics(root, statistics)
+            onStatisticsPersisted(root, metadata.title, metadata.syncId, flush)
         }
-        onStatisticsPersisted(state.bookRoot, state.entry.metadata.title, state.entry.metadata.syncId, flush)
     }
 }
 

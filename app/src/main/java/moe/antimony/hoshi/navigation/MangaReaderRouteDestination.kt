@@ -139,6 +139,7 @@ internal fun MangaReaderRouteDestination(
                 book = state.book,
                 bookRoot = state.bookRoot,
                 initialPageIndex = state.initialPageIndex,
+                localBookId = bookId,
                 navigationAllowed = { !checking && sessionKey == bookmarkReloadKey },
                 positionSession = state.positionSession,
                 repository = appContainer.bookRepository,

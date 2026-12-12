@@ -40,9 +40,13 @@ internal class ArchiveBudget(
 
     companion object {
         private const val GIB = 1024L * 1024 * 1024
+        const val ENTRY_LIMIT = 8 * GIB
+        fun forBackupExport(entryLimit: Long = ENTRY_LIMIT, checkActive: () -> Unit = {}) =
+            ArchiveBudget(1_000_000, entryLimit, 256 * GIB, checkActive)
+
         fun forDirectory(root: File, backup: Boolean = false, checkActive: () -> Unit = {}): ArchiveBudget {
             val available = (root.usableSpace - 32L * 1024 * 1024).coerceAtLeast(0)
-            return ArchiveBudget(if (backup) 1_000_000 else 100_000, 8 * GIB,
+            return ArchiveBudget(if (backup) 1_000_000 else 100_000, ENTRY_LIMIT,
                 minOf(available, (if (backup) 256 else 16) * GIB), checkActive)
         }
     }

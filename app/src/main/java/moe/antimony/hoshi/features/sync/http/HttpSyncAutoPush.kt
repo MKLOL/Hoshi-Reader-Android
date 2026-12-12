@@ -86,6 +86,7 @@ class HttpSyncAutoPush(
             HttpSyncShelfPlacementRecord(shelfName = shelfName, updatedAt = now),
         )
         val localRev = revisionStore.bumpForLocalEdit(booksRoot, metadataKey(syncId))
+        LocalReconcileEdits.mark(booksRoot)
         val settings = activeSettings() ?: return
         launchPush("metadata") {
             pusher.pushMetadata(
@@ -120,6 +121,7 @@ class HttpSyncAutoPush(
         payloadCodec.ensurePayloadContentSha(bookRoot)
         payloadCodec.markPayloadContentDirty(bookRoot)
         val localRev = revisionStore.bumpForLocalEdit(booksRoot, metadataKey(syncId))
+        LocalReconcileEdits.mark(booksRoot)
         onBooksChanged()
         val settings = activeSettings() ?: return
         launchPush("metadata") {
@@ -151,6 +153,7 @@ class HttpSyncAutoPush(
         deletedAt: String,
     ) {
         val localRev = revisionStore.bumpForLocalEdit(booksRoot, metadataKey(syncId))
+        LocalReconcileEdits.mark(booksRoot)
         onBooksChanged()
         val settings = activeSettings() ?: return
         launchPush("tombstone") {
@@ -187,6 +190,8 @@ class HttpSyncAutoPush(
      */
     fun onAiSettingsChanged() {
         scope.launch(pushDispatcher) {
+            // A full disk may prevent the retry marker. Still try the direct publication.
+            try { LocalReconcileEdits.mark(booksRoot) } catch (_: java.io.IOException) { }
             val settings = activeSettings() ?: return@launch
             scheduleAiSettingsPush(settings)
         }

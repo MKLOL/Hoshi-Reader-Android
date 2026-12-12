@@ -503,13 +503,13 @@ class HttpSyncReconciler(
         val shelfSnapshotBeforeMetadata = loadShelfSnapshot()
         val updatedShelfState = shelfSnapshotBeforeMetadata.recordsBySyncId.toMutableMap()
         val deletedSyncIds = mutableSetOf<String>()
-        val remoteContentTypeBySyncId = mutableMapOf<String, HttpSyncContentType>()
+        val remoteMetadataBySyncId = mutableMapOf<String, HttpSyncMetadataBlob>()
         val placementMetadataKeys = mutableListOf<Pair<ParsedBookKey, HttpSyncKvKeyMeta>>()
         for ((parsed, meta) in metadataKeys) {
             runCatching {
                 val remote = fetchRemoteMetadata(transport, meta.key)
                     ?: throw HttpSyncException("Metadata at ${meta.key}: missing.")
-                remoteContentTypeBySyncId[parsed.syncId] = remote.blob.contentType
+                remoteMetadataBySyncId[parsed.syncId] = remote.blob
                 val remoteDeletedAt = remote.blob.deletedAt
                 if (remoteDeletedAt != null) {
                     val localImportedAt = localImportedAtBySyncId[parsed.syncId]
@@ -555,7 +555,7 @@ class HttpSyncReconciler(
         for ((syncId, candidates) in payloadManifests.groupBy { it.first.syncId }) {
             val canonical = candidates.firstOrNull { it.first.kind == BookKeyKind.EpubManifest }
             val legacy = candidates.firstOrNull { it.first.kind == BookKeyKind.PayloadManifest }
-            val selected = when (remoteContentTypeBySyncId[syncId]) {
+            val selected = when (remoteMetadataBySyncId[syncId]?.contentType) {
                 HttpSyncContentType.Epub -> canonical ?: legacy
                 HttpSyncContentType.Mokuro -> legacy
                 null -> when {
@@ -608,7 +608,7 @@ class HttpSyncReconciler(
                     val expectedFormat = if (parsed.kind == BookKeyKind.EpubManifest) {
                         HttpSyncContentType.Epub
                     } else {
-                        remoteContentTypeBySyncId[parsed.syncId]
+                        remoteMetadataBySyncId[parsed.syncId]?.contentType
                     }
                     if (refreshExistingBookPayload(
                             transport = transport,
@@ -636,11 +636,12 @@ class HttpSyncReconciler(
                 val expectedFormat = if (parsed.kind == BookKeyKind.EpubManifest) {
                     HttpSyncContentType.Epub
                 } else {
-                    remoteContentTypeBySyncId[parsed.syncId]
+                    remoteMetadataBySyncId[parsed.syncId]?.contentType
                 }
                 val imported = importRemoteOnlyBook(
                     transport = transport,
                     syncId = parsed.syncId,
+                    importedAt = remoteMetadataBySyncId[parsed.syncId]?.importedAt,
                     keys = keys,
                     expectedFormat = expectedFormat,
                     onProgress = onProgress,
@@ -1647,6 +1648,7 @@ class HttpSyncReconciler(
     private suspend fun importRemoteOnlyBook(
         transport: HttpSyncKvTransport,
         syncId: String,
+        importedAt: String?,
         keys: HttpSyncPayloadKeys = HttpSyncPayloadKeys.legacy(syncId),
         expectedFormat: HttpSyncContentType? = null,
         onProgress: suspend (HttpSyncProgress) -> Unit = {},
@@ -1692,7 +1694,7 @@ class HttpSyncReconciler(
                     folder = targetRoot.name,
                     lastAccess = 0.0,
                     syncId = syncId,
-                    importedAt = Instant.now().toString(),
+                    importedAt = importedAt,
                 ),
             )
             targetRoot

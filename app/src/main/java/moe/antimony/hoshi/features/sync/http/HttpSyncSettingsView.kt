@@ -25,7 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
@@ -39,6 +39,7 @@ import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.settings.SettingsDetailScaffold
 import moe.antimony.hoshi.ui.asString
+import moe.antimony.hoshi.network.HttpEndpoints
 
 /**
  * Settings screen for the Android-only HTTP sync — base URL, bearer token, and a manual
@@ -65,7 +66,7 @@ fun HttpSyncSettingsView(
             settings = loaded,
             status = status,
             innerPadding = innerPadding,
-            onCredentialsChange = { baseUrl, token ->
+            onSave = { baseUrl, token ->
                 scope.launch { repository.update { it.copy(baseUrl = baseUrl, bearerToken = token) } }
             },
             onSync = { baseUrl, token ->
@@ -80,20 +81,24 @@ fun HttpSyncSettingsView(
     }
 }
 
+internal fun tokenForEditedUrl(oldUrl: String, newUrl: String, token: String): String =
+    if (HttpEndpoints.sameOrigin(oldUrl.trim(), newUrl.trim())) token else ""
+
 @Composable
 internal fun HttpSyncSettingsContent(
     settings: HttpSyncSettings,
     status: SyncStatus,
-    onCredentialsChange: (String, String) -> Unit,
+    onSave: (String, String) -> Unit,
     onSync: (String, String) -> Unit,
     onStop: () -> Unit,
     innerPadding: PaddingValues = PaddingValues(),
 ) {
-    // Editing belongs to the UI. Feeding asynchronous DataStore echoes back into a text
-    // field drops keystrokes and moves its cursor while a previous edit is being saved.
-    var baseUrl by rememberSaveable { mutableStateOf(settings.baseUrl) }
-    var token by rememberSaveable { mutableStateOf(settings.bearerToken) }
-    var tokenVisible by rememberSaveable { mutableStateOf(false) }
+    // Keep both fields private to this screen until a deliberate Save or Sync now.
+    // In particular, never send an existing token to a newly typed origin.
+    var baseUrl by remember { mutableStateOf(settings.baseUrl) }
+    var token by remember { mutableStateOf(settings.bearerToken) }
+    var tokenVisible by remember { mutableStateOf(false) }
+    val configured = settings.copy(baseUrl = baseUrl, bearerToken = token).isConfigured
     Column(
         modifier = Modifier.fillMaxSize().padding(innerPadding).verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -106,8 +111,8 @@ internal fun HttpSyncSettingsContent(
         OutlinedTextField(
             value = baseUrl,
             onValueChange = { value ->
+                token = tokenForEditedUrl(baseUrl, value, token)
                 baseUrl = value
-                onCredentialsChange(value, token)
             },
             label = { Text(stringResource(R.string.http_sync_base_url)) },
             placeholder = { Text(HttpSyncSettings.DEFAULT_BASE_URL) },
@@ -117,10 +122,7 @@ internal fun HttpSyncSettingsContent(
         )
         OutlinedTextField(
             value = token,
-            onValueChange = { value ->
-                token = value
-                onCredentialsChange(baseUrl, value)
-            },
+            onValueChange = { token = it },
             label = { Text(stringResource(R.string.http_sync_bearer_token)) },
             singleLine = true,
             visualTransformation = if (tokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -137,8 +139,17 @@ internal fun HttpSyncSettingsContent(
             supportingText = { Text(stringResource(R.string.http_sync_token_hint)) },
             modifier = Modifier.fillMaxWidth(),
         )
+        if (baseUrl.trim().trimEnd('/') != settings.baseUrl || token.trim() != settings.bearerToken) {
+            OutlinedButton(
+                onClick = { onSave(baseUrl, token) },
+                enabled = configured || token.isBlank(),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.action_save))
+            }
+        }
         SyncNowButton(
-            enabled = baseUrl.isNotBlank() && token.isNotBlank() && status !is SyncStatus.Running,
+            enabled = configured && status !is SyncStatus.Running,
             running = status is SyncStatus.Running,
             onClick = { onSync(baseUrl, token) },
         )

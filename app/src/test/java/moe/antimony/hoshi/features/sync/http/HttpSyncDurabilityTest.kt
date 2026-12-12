@@ -1,0 +1,353 @@
+package moe.antimony.hoshi.features.sync.http
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.epub.BookMetadata
+import moe.antimony.hoshi.epub.BookRepository
+import moe.antimony.hoshi.epub.BookShelf
+import moe.antimony.hoshi.epub.BookSidecarDataSource
+import moe.antimony.hoshi.epub.Bookmark
+import moe.antimony.hoshi.epub.ContentType
+import moe.antimony.hoshi.features.ai.AiChatEntry
+import moe.antimony.hoshi.features.bookshelf.openBookshelfBook
+import moe.antimony.hoshi.features.bookshelf.writeMokuroSidecars
+import moe.antimony.hoshi.features.sync.v3.V3SyncEngine
+import moe.antimony.hoshi.mokuro.MokuroBookParser
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.UUID
+import java.util.zip.ZipInputStream
+
+class HttpSyncDurabilityTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val settings = HttpSyncSettings("https://example.invalid", "test")
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private suspend fun BookRepository.book(): File {
+        val root = createBookDirectory("Book")
+        saveMetadata(root, BookMetadata(
+            id = UUID.randomUUID().toString(), title = "Book", cover = null,
+            folder = root.name, lastAccess = 0.0, syncId = "book",
+        ))
+        return root
+    }
+
+    private suspend fun BookRepository.turn(root: File, page: Int) {
+        val bookmark = Bookmark(page - 1, 0.0, page, 800_000_000.0 + page)
+        recordReadingPosition(root, openReadingPosition(root).navigate(bookmark)!!)
+    }
+
+    private fun CoroutineScope.scheduler(state: HttpSyncBatchState, server: HttpSyncKvTransport) =
+        HttpSyncBookmarkScheduler(state, { settings }, { _, _, _ -> error("Unexpected full sync") },
+            HttpSyncFullCycleRunner(this), this, { server }, initiallyForeground = false)
+
+    @Test
+    fun oldAccountCannotUploadATurnMadeAfterDisconnectDuringListing() = runBlocking<Unit> {
+        val repo = BookRepository(tmp.newFolder())
+        val root = repo.book()
+        val server = ContentAddressedKv()
+        var current = true
+        val state = HttpSyncBatchState(repo, accountIsCurrent = { current })
+        state.publishMaps(server)
+        server.resetCounts()
+        val disconnected = object : HttpSyncKvTransport by server {
+            override suspend fun list(prefix: String?, since: String?, cursor: String?, limit: Int?): HttpSyncKvList {
+                val response = server.list(prefix, since, cursor, limit)
+                // The full scan writes an opaque server-time checkpoint before its first GET.
+                assertTrue(server.putKeys.all { it == SYNC_MAP_PREFIX + "checkpoint.json" })
+                server.resetCounts()
+                current = false
+                repo.turn(root, 36)
+                return response
+            }
+        }
+        assertTrue(runCatching { state.syncMaps(disconnected) }.isFailure)
+        assertFalse(current)
+        assertTrue(server.putKeys.isEmpty())
+        // A new pass with these obsolete credentials cannot even start its checkpoint.
+        assertTrue(runCatching { state.syncMaps(server) }.isFailure)
+        assertTrue(server.putKeys.isEmpty())
+        assertTrue(state.hasPendingBookmarks())
+    }
+
+    @Test
+    fun disconnectDuringMapPutCannotClearQueueOrProceedToJournal() = disconnectDuringPut(BOOKMARKS_MAP_PREFIX)
+
+    @Test
+    fun disconnectDuringJournalPutCannotAcknowledgePages() = disconnectDuringPut(READING_POSITION_PREFIX)
+
+    private fun disconnectDuringPut(prefix: String) = runBlocking<Unit> {
+        val files = tmp.newFolder()
+        val repo = BookRepository(files)
+        val root = repo.book()
+        val server = ContentAddressedKv()
+        var current = true
+        val state = HttpSyncBatchState(repo, accountIsCurrent = { current })
+        state.publishMaps(server)
+        repo.turn(root, 36)
+        state.queueBookmark(root, "Book", "book")
+        val switched = object : HttpSyncKvTransport by server {
+            override suspend fun put(key: String, contentType: String, body: ByteArray): HttpSyncKvWriteResponse =
+                server.put(key, contentType, body).also { if (key.startsWith(prefix)) current = false }
+        }
+        val pass = runCatching { state.syncMaps(switched) }
+        assertFalse(current)
+        assertTrue(pass.isFailure || pass.getOrThrow().positionErrors.isNotEmpty())
+        if (prefix == BOOKMARKS_MAP_PREFIX) {
+            assertTrue(state.hasPending())
+            assertFalse(server.keys().any { it.startsWith(READING_POSITION_PREFIX) })
+        }
+        assertTrue(HttpSyncBatchState(BookRepository(files)).hasPendingBookmarks())
+    }
+
+    @Test
+    fun journalSuccessAloneCannotLoseAMapRetryAfterProcessDeath() = runBlocking<Unit> {
+        val files = tmp.newFolder()
+        val repo = BookRepository(files)
+        val root = repo.book()
+        val server = ContentAddressedKv()
+        repo.turn(root, 29)
+        HttpSyncBatchState(repo).publishMaps(server)
+        repo.turn(root, 36)
+        // Simulate a crash between the journal commit and projection write.
+        BookSidecarDataSource().saveBookmark(root, Bookmark(28, 0.0, 29, 800_000_029.0))
+        server.failPuts = { it.startsWith(BOOKMARKS_MAP_PREFIX) }
+        assertTrue(runCatching { HttpSyncBatchState(BookRepository(files)).syncMaps(server) }.isFailure)
+        assertTrue(server.keys().any { it.startsWith(READING_POSITION_PREFIX) })
+        server.failPuts = { false }
+        val restarted = HttpSyncBatchState(BookRepository(files))
+        assertTrue(restarted.hasPendingBookmarks())
+        assertTrue(scheduler(restarted, server).recoverPendingBookmarks())
+        assertFalse(restarted.hasPendingBookmarks())
+        val map = server.keys().single { it.startsWith(BOOKMARKS_MAP_PREFIX) }
+        assertTrue(server.body(map).decodeToString().contains(""""chapterIndex":35"""))
+        assertEquals(35, BookRepository(files).loadBookmark(root)?.chapterIndex)
+    }
+
+    @Test
+    fun missingMapsKeepRecoveryScheduledUntilBootstrapPublishesTheMap() = runBlocking<Unit> {
+        val repo = BookRepository(tmp.newFolder())
+        repo.turn(repo.book(), 36)
+        val server = ContentAddressedKv()
+        val state = HttpSyncBatchState(repo)
+        val worker = scheduler(state, server)
+        assertFalse(worker.recoverPendingBookmarks())
+        assertTrue(server.keys().any { it.startsWith(READING_POSITION_PREFIX) })
+        state.publishMaps(server)
+        assertTrue(worker.recoverPendingBookmarks())
+        assertFalse(state.hasPendingBookmarks())
+    }
+
+    @Test
+    fun mapQueueIoFailureStillSchedulesCommittedJournalForRecovery() = runBlocking<Unit> {
+        val repo = BookRepository(tmp.newFolder())
+        val root = repo.book()
+        repo.turn(root, 36)
+        val state = HttpSyncBatchState(repo)
+        assertTrue(repo.booksDirectory.resolve(".http_sync_pending_bookmarks.json").mkdir())
+        val scope = CoroutineScope(SupervisorJob()).also { it.cancel() }
+        var requested = false
+        val hooks = HttpSyncBookmarkScheduler(state, { settings }, { _, _, _ -> error("Unexpected sync") },
+            HttpSyncFullCycleRunner(scope), scope, { ContentAddressedKv() },
+            scheduleBackgroundFlush = { requested = true })
+        hooks.onBookmarkChanged(root, "Book", "book")
+        assertTrue(requested)
+        assertTrue(state.hasPendingBookmarks())
+    }
+
+    @Test
+    fun brokenMapDoesNotVerifyEvenAfterPollingAndRecoversWhenFixed() = runBlocking<Unit> {
+        val repo = BookRepository(tmp.newFolder())
+        val id = repo.loadMetadata(repo.book())!!.id
+        val state = HttpSyncBatchState(repo)
+        val server = ContentAddressedKv()
+        state.publishMaps(server)
+        val reader = scheduler(state, server)
+        val key = BOOKMARKS_MAP_PREFIX + "tablet.json"
+        for (bad in listOf("{", """{"book":{"etag":"a","lastModified":"bad","value":{
+            "chapterIndex":35,"progress":0.0,"characterCount":36,"lastModified":"bad"}}}""")) {
+            server.put(key, "application/json", bad.toByteArray())
+            assertFalse(reader.refreshBeforeOpen(id, timeoutMillis = 5000))
+            state.syncMaps(server)
+            assertFalse(reader.refreshBeforeOpen(id, timeoutMillis = 5000))
+        }
+        server.put(key, "application/json", "{}".toByteArray())
+        assertTrue(reader.refreshBeforeOpen(id, timeoutMillis = 5000))
+    }
+
+    @Test
+    fun unreadableLegacyTimestampCannotVerifyBeforeBootstrap() = runBlocking<Unit> {
+        val repo = BookRepository(tmp.newFolder())
+        val id = repo.loadMetadata(repo.book())!!.id
+        val server = ContentAddressedKv()
+        val reader = scheduler(HttpSyncBatchState(repo), server)
+        val bad = HttpSyncBookmarkBlob(35, 0.0, 36, "invalid")
+        server.put(bookmarkKey("book"), "application/json",
+            json.encodeToString(HttpSyncBookmarkBlob.serializer(), bad).toByteArray())
+        assertFalse(reader.refreshBeforeOpen(id, timeoutMillis = 5000))
+    }
+
+    @Test
+    fun corruptJournalCannotFalselyVerifyAGoodMap() = runBlocking<Unit> {
+        val repo = BookRepository(tmp.newFolder())
+        val id = repo.loadMetadata(repo.book())!!.id
+        val state = HttpSyncBatchState(repo)
+        val server = ContentAddressedKv()
+        state.publishMaps(server)
+        val reader = scheduler(state, server)
+        val key = READING_POSITION_PREFIX + "book/tablet.json"
+        server.put(key, "application/json", "{".toByteArray())
+        assertFalse(reader.refreshBeforeOpen(id, timeoutMillis = 5000))
+        state.syncMaps(server)
+        assertFalse(reader.refreshBeforeOpen(id, timeoutMillis = 5000))
+        server.delete(key)
+        assertTrue(reader.refreshBeforeOpen(id, timeoutMillis = 5000))
+    }
+
+    private suspend fun ContentAddressedKv.metadata(blob: HttpSyncMetadataBlob) {
+        put(metadataKey("book"), "application/json", json.encodeToString(HttpSyncMetadataBlob.serializer(), blob).toByteArray())
+    }
+
+    private fun ContentAddressedKv.metadata(): HttpSyncMetadataBlob =
+        json.decodeFromString(HttpSyncMetadataBlob.serializer(), body(metadataKey("book")).decodeToString())
+
+    @Test
+    fun offlineShelfMoveRetriesAfterRestartWithoutRemoteChanges() = runBlocking<Unit> {
+        val files = tmp.newFolder()
+        val repo = BookRepository(files)
+        val root = repo.book()
+        val server = ContentAddressedKv()
+        root.resolve("content.html").writeText("Text")
+        HttpSyncPayloadCodec().uploadIfChanged(server, "book", root, "Book", HttpSyncContentType.Epub)
+        server.metadata(HttpSyncMetadataBlob("Book", HttpSyncContentType.Epub))
+        val state = HttpSyncBatchState(repo)
+        state.publishMaps(server, state.observeLegacyEtags(server))
+        repo.saveShelves(listOf(BookShelf("Reading", listOf(repo.loadMetadata(root)!!.id))))
+        server.resetCounts()
+        server.failPuts = { it == metadataKey("book") }
+        coroutineScope {
+            val hooks = HttpSyncAutoPush(repo, HttpSyncPusher(repo, transportFactory = { server }),
+                HttpSyncReconciler(repo), { settings }, this)
+            hooks.onShelfPlacementChanged("Book", ContentType.Epub, null, "Reading", "book")
+        }
+        assertTrue(metadataKey("book") in server.putKeys)
+        assertNull(server.metadata().shelfName)
+        server.failPuts = { false }
+        val restarted = BookRepository(files)
+        val fast = HttpSyncFastSync(HttpSyncBatchState(restarted), HttpSyncFullCycleRunner(this)) { server }
+        val result = fast.syncNow(settings) { options, transport, progress ->
+            HttpSyncEngineDispatcher.syncOnce(HttpSyncReconciler(restarted), V3SyncEngine(restarted),
+                options, transport, progress)
+        }
+        assertTrue(result.errors.toString(), result.errors.isEmpty())
+        assertEquals("Reading", server.metadata().shelfName)
+        fast.syncNow(settings) { _, _, _ -> error("The successful pass should have cleared the pending edit") }
+    }
+
+    @Test
+    fun offlineChatAndAiEditsSurviveAnOverlappingReconciliation() = runBlocking<Unit> {
+        val repo = BookRepository(tmp.newFolder())
+        val root = repo.book()
+        val state = HttpSyncBatchState(repo)
+        val server = ContentAddressedKv()
+        state.publishMaps(server)
+        assertFalse(state.syncMaps(server).otherChanged)
+        coroutineScope {
+            val hooks = HttpSyncReaderHooks(root, "Book", { _, _, _ -> }, { _, _, _ -> }, { null }, this,
+                markChatEdited = { LocalReconcileEdits.mark(repo.booksDirectory) })
+            hooks.onChatEntryPersisted(AiChatEntry("bubble", "p", "m", "r", 100.0))
+        }
+        val work = state.syncMaps(server)
+        assertTrue(work.otherChanged)
+        coroutineScope {
+            HttpSyncAutoPush(repo, HttpSyncPusher(repo), HttpSyncReconciler(repo), { null }, this)
+                .onAiSettingsChanged()
+        }
+        state.publishMaps(server, reconciledLocalGeneration = work.localGeneration)
+        assertTrue(state.syncMaps(server).otherChanged)
+        state.publishMaps(server)
+        assertFalse(state.syncMaps(server).otherChanged)
+    }
+
+    @Test
+    fun passiveDownloadCannotResurrectDeletedMangaV2() = passiveDownload(useV3 = false)
+
+    @Test
+    fun passiveDownloadCannotResurrectDeletedMangaV3() = passiveDownload(useV3 = true)
+
+    private fun passiveDownload(useV3: Boolean) = runBlocking<Unit> {
+        for (stamp in listOf(null, "2024-01-01T00:00:00Z")) {
+            val server = ContentAddressedKv()
+            val source = tmp.newFolder()
+            source.resolve("mokuro.json").writeText(
+                """{"version":"1.0","title":"Book","pages":[{"img_path":"p.jpg","img_width":1,"img_height":1,"blocks":[]}]}""",
+            )
+            source.resolve("p.jpg").writeBytes(byteArrayOf(1))
+            HttpSyncPayloadCodec().uploadIfChanged(server, "book", source, "Book", HttpSyncContentType.Mokuro)
+            val metadata = HttpSyncMetadataBlob("Book", HttpSyncContentType.Mokuro, importedAt = stamp)
+            server.metadata(metadata)
+            val repo = BookRepository(tmp.newFolder())
+            suspend fun reconcile() {
+                val result = HttpSyncEngineDispatcher.syncOnce(HttpSyncReconciler(repo), V3SyncEngine(repo),
+                    settings.copy(useV3Sync = useV3), server)
+                assertTrue(result.errors.toString(), result.errors.isEmpty())
+            }
+            reconcile()
+            val entry = repo.loadBookEntries().single()
+            assertEquals(stamp, entry.metadata.importedAt)
+            openBookshelfBook(repo, entry) { root ->
+                repo.writeMokuroSidecars(root, MokuroBookParser(), importing = false)
+            }
+            assertEquals(stamp, repo.loadMetadata(entry.root)?.importedAt)
+            assertEquals(1, repo.loadBookInfo(entry.root)?.characterCount)
+            val deletedAt = "2025-01-01T00:00:00Z"
+            server.metadata(metadata.copy(deletedAt = deletedAt, rev = 2))
+            reconcile()
+            assertTrue(repo.loadBookEntries().isEmpty())
+            assertEquals(deletedAt, server.metadata().deletedAt)
+        }
+    }
+
+    @Test
+    fun replacingAnEpubWhileUploadingCannotClearTheNewEdit() = runBlocking<Unit> {
+        val files = tmp.newFolder()
+        val repo = BookRepository(files)
+        val root = repo.book()
+        val codec = HttpSyncPayloadCodec()
+        val server = ContentAddressedKv()
+        root.resolve("content.html").writeText("first")
+        codec.markPayloadContentDirty(root)
+        val midUpload = object : HttpSyncKvTransport by server {
+            override suspend fun putFile(
+                key: String, contentType: String, file: File, onByteProgress: ((Long, Long) -> Unit)?,
+            ): HttpSyncKvWriteResponse {
+                val replacement = files.resolve("replacement").apply { mkdirs() }
+                replacement.resolve("content.html").writeText("second")
+                codec.markPayloadContentDirty(replacement)
+                codec.installReplacement(root, replacement, codec.computePayloadContentSha(replacement))
+                return server.putFile(key, contentType, file, onByteProgress)
+            }
+        }
+        codec.uploadIfChanged(midUpload, "book", root, "Book", HttpSyncContentType.Epub)
+        assertTrue(codec.hasPayloadContentDirty(root))
+        assertNull(codec.cachedZipSha(root))
+        assertTrue(codec.uploadIfChanged(server, "book", root, "Book", HttpSyncContentType.Epub))
+        val zip = server.keys().single { it.endsWith(".zip") }
+        val text = ZipInputStream(server.body(zip).inputStream()).use { input ->
+            while (requireNotNull(input.nextEntry).name.substringAfterLast('/') != "content.html") input.closeEntry()
+            input.readBytes().decodeToString()
+        }
+        assertEquals("second", text)
+        assertFalse(codec.hasPayloadContentDirty(root))
+    }
+}

@@ -34,11 +34,11 @@ class HoshiBackupRepositoryTest {
             val repository = HoshiBackupRepository(files, dictionariesRestored = {
                 if (++rebuilds == 1) error("Cannot read restored dictionary")
             })
-            val failure = runCatching { repository.restoreDictionaries(zipBytes("new.txt" to byteArrayOf(1)).inputStream()) }
+            val failure = runCatching { repository.restoreDictionaries(zipBytes("Term/new/index.json" to """{"title":"new","format":3,"revision":"1"}""".toByteArray()).inputStream()) }
             assertTrue(failure.isFailure)
             assertEquals(2, rebuilds)
             assertEquals("original", dictionaries.resolve("original.txt").readText())
-            assertFalse(dictionaries.resolve("new.txt").exists())
+            assertFalse(dictionaries.resolve("Term/new/index.json").exists())
         } finally {
             files.deleteRecursively()
         }
@@ -93,7 +93,7 @@ class HoshiBackupRepositoryTest {
         val booksDir = filesDir.resolve("Books")
         booksDir.resolve("book-a").mkdirs()
         booksDir.resolve("shelves.json").writeText("""[{"name":"Shelf","bookIds":["book-a"]}]""")
-        booksDir.resolve("book-a/metadata.json").writeText("""{"id":"book-a"}""")
+        booksDir.resolve("book-a/metadata.json").writeText("""{"id":"book-a","title":"book-a","folder":"book-a","lastAccess":1.0}""")
         val output = ByteArrayOutputStream()
 
         HoshiBackupRepository(filesDir).exportBooks(output)
@@ -108,7 +108,7 @@ class HoshiBackupRepositoryTest {
         val filesDir = Files.createTempDirectory("hoshi-books-backup-headers").toFile()
         val booksDir = filesDir.resolve("Books")
         booksDir.resolve("book-a").mkdirs()
-        booksDir.resolve("book-a/metadata.json").writeText("""{"id":"book-a"}""")
+        booksDir.resolve("book-a/metadata.json").writeText("""{"id":"book-a","title":"book-a","folder":"book-a","lastAccess":1.0}""")
         val output = ByteArrayOutputStream()
 
         HoshiBackupRepository(filesDir).exportBooks(output)
@@ -126,18 +126,18 @@ class HoshiBackupRepositoryTest {
         booksDir.mkdirs()
         booksDir.resolve("old/metadata.json").also { file ->
             file.parentFile?.mkdirs()
-            file.writeText("""{"id":"old"}""")
+            file.writeText("""{"id":"old","title":"old","folder":"old","lastAccess":1.0}""")
         }
         val archive = zipBytes(
             "shelves.json" to """[{"name":"Restored","bookIds":["new"]}]""".toByteArray(),
-            "new/metadata.json" to """{"id":"new"}""".toByteArray(),
+            "new/metadata.json" to """{"id":"new","title":"new","folder":"new","lastAccess":1.0}""".toByteArray(),
         )
 
         HoshiBackupRepository(filesDir).restoreBooks(ByteArrayInputStream(archive))
 
         assertFalse(booksDir.resolve("old/metadata.json").exists())
         assertEquals("""[{"name":"Restored","bookIds":["new"]}]""", booksDir.resolve("shelves.json").readText())
-        assertEquals("""{"id":"new"}""", booksDir.resolve("new/metadata.json").readText())
+        assertEquals("""{"id":"new","title":"new","folder":"new","lastAccess":1.0}""", booksDir.resolve("new/metadata.json").readText())
     }
 
     @Test
@@ -146,17 +146,17 @@ class HoshiBackupRepositoryTest {
         val booksDir = filesDir.resolve("Books").also { it.mkdirs() }
         booksDir.resolve("old/metadata.json").also { file ->
             file.parentFile?.mkdirs()
-            file.writeText("""{"id":"old"}""")
+            file.writeText("""{"id":"old","title":"old","folder":"old","lastAccess":1.0}""")
         }
         val archive = zipWithIosStyleZip64LocalHeader(
             "book-a/metadata.json",
-            """{"id":"book-a"}""".toByteArray(),
+            """{"id":"book-a","title":"book-a","folder":"book-a","lastAccess":1.0}""".toByteArray(),
         )
 
         HoshiBackupRepository(filesDir).restoreBooks(ByteArrayInputStream(archive))
 
         assertFalse(booksDir.resolve("old/metadata.json").exists())
-        assertEquals("""{"id":"book-a"}""", booksDir.resolve("book-a/metadata.json").readText())
+        assertEquals("""{"id":"book-a","title":"book-a","folder":"book-a","lastAccess":1.0}""", booksDir.resolve("book-a/metadata.json").readText())
     }
 
     @Test
@@ -169,7 +169,7 @@ class HoshiBackupRepositoryTest {
             """{"lastPosition":1.0,"audioFileName":"sasayaki_audio.m4b"}""",
         )
         val archive = zipBytes(
-            "book-a/metadata.json" to """{"id":"book-a"}""".toByteArray(),
+            "book-a/metadata.json" to """{"id":"book-a","title":"book-a","folder":"book-a","lastAccess":1.0}""".toByteArray(),
             "book-a/sasayaki_playback.json" to """{"lastPosition":2.0}""".toByteArray(),
         )
 
@@ -189,7 +189,7 @@ class HoshiBackupRepositoryTest {
             """{"lastPosition":1.0,"audioFileName":"sasayaki_audio.m4b"}""",
         )
         val archive = zipBytes(
-            "book-a/metadata.json" to """{"id":"book-a"}""".toByteArray(),
+            "book-a/metadata.json" to """{"id":"book-a","title":"book-a","folder":"book-a","lastAccess":1.0}""".toByteArray(),
             "book-a/sasayaki_playback.json" to
                 """{"lastPosition":2.0,"audioUri":"content://media/external/audio/media/1"}""".toByteArray(),
         )
@@ -259,6 +259,7 @@ class HoshiBackupRepositoryTest {
     fun exportBooksPreservesPlatformSpecificSasayakiAudioKeysWithoutCrossPlatformInterpretation() = runBlocking {
         val filesDir = Files.createTempDirectory("hoshi-books-backup-external-audio").toFile()
         val bookRoot = filesDir.resolve("Books/book-a").also { it.mkdirs() }
+        bookRoot.resolve("metadata.json").writeText("""{"id":"book-a","title":"book-a","folder":"book-a","lastAccess":1.0}""")
         val playback = """
             {
                 "lastPosition": 12.5,
@@ -287,6 +288,7 @@ class HoshiBackupRepositoryTest {
     fun exportBooksKeepsPortableCopiedSasayakiAudioFileInArchive() = runBlocking {
         val filesDir = Files.createTempDirectory("hoshi-books-backup-copied-audio").toFile()
         val bookRoot = filesDir.resolve("Books/book-a").also { it.mkdirs() }
+        bookRoot.resolve("metadata.json").writeText("""{"id":"book-a","title":"book-a","folder":"book-a","lastAccess":1.0}""")
         bookRoot.resolve("Sasayaki").mkdirs()
         bookRoot.resolve("Sasayaki/sasayaki_audio.m4b").writeBytes(byteArrayOf(1, 2, 3))
         bookRoot.resolve("sasayaki_playback.json").writeText(
@@ -326,20 +328,20 @@ class HoshiBackupRepositoryTest {
     fun exportAndRestoreDictionariesUseIosFolderArchiveShape() = runBlocking {
         val sourceDir = Files.createTempDirectory("hoshi-dictionaries-backup-source").toFile()
         sourceDir.resolve("Dictionaries/Term/JMdict").mkdirs()
-        sourceDir.resolve("Dictionaries/Term/JMdict/index.json").writeText("""{"title":"JMdict"}""")
+        sourceDir.resolve("Dictionaries/Term/JMdict/index.json").writeText("""{"title":"JMdict","format":3,"revision":"1"}""")
         sourceDir.resolve("Dictionaries/config.json").writeText("""{"termDictionaries":[]}""")
         val output = ByteArrayOutputStream()
         HoshiBackupRepository(sourceDir).exportDictionaries(output)
         val targetDir = Files.createTempDirectory("hoshi-dictionaries-backup-target").toFile()
         targetDir.resolve("Dictionaries/old/index.json").also { file ->
             file.parentFile?.mkdirs()
-            file.writeText("""{"title":"Old"}""")
+            file.writeText("""{"title":"Old","format":3,"revision":"1"}""")
         }
 
         HoshiBackupRepository(targetDir).restoreDictionaries(ByteArrayInputStream(output.toByteArray()))
 
         assertFalse(targetDir.resolve("Dictionaries/old/index.json").exists())
-        assertEquals("""{"title":"JMdict"}""", targetDir.resolve("Dictionaries/Term/JMdict/index.json").readText())
+        assertEquals("""{"title":"JMdict","format":3,"revision":"1"}""", targetDir.resolve("Dictionaries/Term/JMdict/index.json").readText())
         assertEquals("""{"termDictionaries":[]}""", targetDir.resolve("Dictionaries/config.json").readText())
         assertFalse(zipEntryNames(output.toByteArray()).any { it == "Dictionaries/" || it.startsWith("Dictionaries/") })
     }

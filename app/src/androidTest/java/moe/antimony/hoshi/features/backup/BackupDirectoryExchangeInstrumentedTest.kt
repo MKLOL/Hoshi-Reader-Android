@@ -24,6 +24,9 @@ class BackupDirectoryExchangeInstrumentedTest {
                 parentFile!!.mkdirs()
                 writeText("archived page")
             }
+            books.resolve("Manga/metadata.json").writeText(
+                """{"id":"manga","title":"Manga","folder":"Manga","lastAccess":1.0}""",
+            )
             val bytes = ByteArrayOutputStream()
             repository.exportBooks(bytes)
             page.writeText("current page")

@@ -52,7 +52,12 @@ internal class ReadingPositionSync(
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val failures = mutableMapOf<String, PositionKeyFailure>()
 
-    suspend fun exchange(transport: HttpSyncKvTransport, listing: List<HttpSyncKvKeyMeta>, entries: List<BookEntry>): ReadingPositionExchange {
+    suspend fun exchange(
+        transport: HttpSyncKvTransport,
+        listing: List<HttpSyncKvKeyMeta>,
+        entries: List<BookEntry>,
+        coveredByMap: Map<String, Set<String>>? = null,
+    ): ReadingPositionExchange {
         // An unreadable index only costs one re-read of each history.
         val (stored, generation) = store.loadSyncIndex()
         var index = indexForAccount(stored, transport)
@@ -69,6 +74,7 @@ internal class ReadingPositionSync(
         suspend fun checkpoint() {
             val text = json.encodeToString(index)
             if (text == savedText) return
+            requireCurrentAccount(transport)
             store.saveSyncIndex(text, generation)
             savedText = text
         }
@@ -153,18 +159,21 @@ internal class ReadingPositionSync(
                 val body = json.encodeToString(journal).toByteArray()
                 val digest = digest(body)
                 val acknowledged = (journal.events + journal.heads).mapTo(mutableSetOf()) { it.id }
+                if (coveredByMap != null) acknowledged.retainAll(coveredByMap[book].orEmpty())
+                requireCurrentAccount(transport)
                 // The server's ETag is the body's hash, which also spares re-uploads after a lost index.
                 if (meta != null && (meta.etag == "sha256:$digest" ||
                         (meta.etag == index.applied[key] && index.published[key] == digest))) {
                     index = index.copy(applied = index.applied + (key to meta.etag),
                         published = index.published + (key to digest), unusable = index.unusable - key)
-                    store.acknowledge(book, acknowledged)
+                    if (acknowledged.isNotEmpty()) store.acknowledge(book, acknowledged)
                     return@attempt
                 }
                 val response = transport.put(key, "application/json", body)
+                requireCurrentAccount(transport)
                 index = index.copy(applied = index.applied + (key to response.etag),
                     published = index.published + (key to digest), unusable = index.unusable - key)
-                store.acknowledge(book, acknowledged)
+                if (acknowledged.isNotEmpty()) store.acknowledge(book, acknowledged)
                 published += book
             }
         }
@@ -194,19 +203,15 @@ internal class ReadingPositionSync(
         val failures = coroutineScope {
             transport.listReaderKeys("$READING_POSITION_PREFIX$id/").mapNotNull { meta ->
                 val (book, writer) = parseKey(meta.key) ?: return@mapNotNull null
-                if (book != id || index.applied[meta.key] == meta.etag || index.unusable[meta.key] == meta.etag) {
+                if (book != id || index.applied[meta.key] == meta.etag) {
                     return@mapNotNull null
                 }
                 async {
                     try {
                         permits.withPermit {
-                            val journal = readJournal(transport, meta, id, writer).first ?: return@withPermit
-                            val changed = try {
-                                store.merge(journal, entry.root) { requireCurrentAccount(transport) }
-                            } catch (_: IllegalArgumentException) {
-                                false
-                            }
-                            if (changed) moved()
+                            val journal = readJournal(transport, meta, id, writer).first
+                                ?: throw HttpSyncException("Unreadable reading position history")
+                            if (store.merge(journal, entry.root) { requireCurrentAccount(transport) }) moved()
                         }
                         null
                     } catch (cancelled: CancellationException) {

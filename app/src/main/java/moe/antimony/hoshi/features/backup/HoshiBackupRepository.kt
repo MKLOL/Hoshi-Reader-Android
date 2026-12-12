@@ -8,7 +8,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.dictionary.DictionaryIndex
+import moe.antimony.hoshi.dictionary.DictionaryType
+import moe.antimony.hoshi.epub.BookMetadata
+import moe.antimony.hoshi.epub.RESTORED_POSITION_STORE
 import moe.antimony.hoshi.features.sync.http.HttpSyncCloudBooks
+import moe.antimony.hoshi.storage.ArchiveBudget
+import java.io.IOException
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -28,6 +35,7 @@ class HoshiBackupRepository(
     private val filesDir: File,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val dictionariesRestored: () -> Unit = {},
+    private val maxEntryBytes: Long = ArchiveBudget.ENTRY_LIMIT,
 ) {
     suspend fun exportBooks(contentResolver: ContentResolver, uri: Uri) {
         exportFolder(contentResolver, uri, BackupTarget.Books)
@@ -71,27 +79,84 @@ class HoshiBackupRepository(
 
     private suspend fun exportFolder(target: BackupTarget, output: OutputStream) {
         withContext(ioDispatcher) {
-            ZipOutputStream(output.buffered()).use { zip ->
-                val root = filesDir.resolve(target.folderName)
-                if (!root.isDirectory) return@use
+            val root = filesDir.resolve(target.folderName)
+            validateContents(root, target)
+            val job = currentCoroutineContext()
+            val budget = ArchiveBudget.forBackupExport(maxEntryBytes) { job.ensureActive() }
+            // zip.close() normally writes the central directory even if reading the source
+            // failed. Only finalize after every entry was read and the job is still active.
+            BackupZip(output.buffered()).use { zip ->
                 root.walkTopDown()
-                    // The cloud catalogue only mirrors the server, and the next sync rebuilds it.
-                    // Restored, its taps would start downloads on a fresh install.
-                    .onEnter { it == root || target != BackupTarget.Books || it.name != HttpSyncCloudBooks.DIRECTORY_NAME }
-                    .filter { it != root }
+                    .onFail { _, error -> throw error }
+                    .onEnter { it == root || it.parentFile != root || target != BackupTarget.Books ||
+                        !skipBookState(it.name) }
+                    .filter { it != root && !(target == BackupTarget.Books && it.parentFile == root && skipBookState(it.name)) }
                     .sortedBy { it.relativeTo(root).invariantSeparatorsPath }
                     .forEach { file ->
                         val relativePath = file.relativeTo(root).invariantSeparatorsPath
-                        val entryName = if (file.isDirectory) "$relativePath/" else relativePath
-                        currentCoroutineContext().ensureActive()
-                        zip.putNextEntry(ZipEntry(entryName))
-                        if (file.isFile) {
-                            file.inputStream().use { input -> input.copyRestoreDataTo(zip) }
+                        val directory = file.isDirectory
+                        val entry = ZipEntry(if (directory) "$relativePath/" else relativePath)
+                        budget.begin(entry)
+                        zip.putNextEntry(entry)
+                        if (!directory) {
+                            val length = file.length()
+                            val copied = file.inputStream().use { input -> budget.copy(input, zip) }
+                            if (copied != length) throw IOException("Backup source changed during copy")
                         }
                         zip.closeEntry()
                     }
+                job.ensureActive()
+                zip.complete = true
             }
         }
+    }
+
+    private class BackupZip(output: OutputStream) : ZipOutputStream(output) {
+        var complete = false
+        override fun finish() {
+            if (complete) super.finish()
+        }
+    }
+
+    // Portable archives contain book sidecars, never an installation's identity or pending writes.
+    private fun skipBookState(name: String) = name == RESTORED_POSITION_STORE ||
+        name == HttpSyncCloudBooks.DIRECTORY_NAME || name.startsWith(".http_sync_") && name != ".http_sync_shelf_state.json"
+
+    private val records = Json { ignoreUnknownKeys = true }
+
+    private inline fun <reified T> File.readRecord(): T {
+        if (!isFile || length() !in 1..(4L shl 20)) throw CorruptBackupException()
+        return try {
+            records.decodeFromString<T>(readText())
+        } catch (_: IllegalArgumentException) {
+            throw CorruptBackupException()
+        }
+    }
+
+    private fun validateContents(root: File, target: BackupTarget) {
+        val directories = root.listFiles()?.filter { dir ->
+            dir.isDirectory && (!dir.name.startsWith(".") ||
+                (target == BackupTarget.Books && !skipBookState(dir.name) && dir.resolve("metadata.json").isFile &&
+                    dir.resolve("metadata.json").readRecord<BookMetadata>().folder == dir.name))
+        }.orEmpty()
+        if (directories.isEmpty()) throw CorruptBackupException()
+        val matches = when (target) {
+            BackupTarget.Books -> directories.all { dir ->
+                dir.resolve("metadata.json").readRecord<BookMetadata>().id.isNotBlank()
+            }
+            BackupTarget.Dictionaries -> {
+                val dictionaries = directories.flatMap { dir ->
+                    if (DictionaryType.entries.none { it.directoryName == dir.name } || dir.resolve("metadata.json").exists()) {
+                        throw CorruptBackupException()
+                    }
+                    dir.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") } ?: throw CorruptBackupException()
+                }
+                dictionaries.isNotEmpty() && dictionaries.all { dir ->
+                    dir.resolve("index.json").readRecord<DictionaryIndex>().title.isNotBlank()
+                }
+            }
+        }
+        if (!matches) throw CorruptBackupException()
     }
 
     private suspend fun restoreFolder(contentResolver: ContentResolver, uri: Uri, target: BackupTarget) {
@@ -113,9 +178,18 @@ class HoshiBackupRepository(
             val cleanupLease = StorageCleanupWork.hold(tempRoot, archiveFile)
             try {
                 val job = currentCoroutineContext()
-                val budget = moe.antimony.hoshi.storage.ArchiveBudget(1, Long.MAX_VALUE, (filesDir.usableSpace - 32L * 1024 * 1024).coerceIn(0, 256L shl 30)) { job.ensureActive() }
+                val budget = ArchiveBudget(1, Long.MAX_VALUE, (filesDir.usableSpace - 32L * 1024 * 1024).coerceIn(0, 256L shl 30)) { job.ensureActive() }
                 archiveFile.outputStream().use { output -> budget.copy(input, output) }
                 unzipInto(archiveFile, tempRoot)
+                validateContents(tempRoot, target)
+                if (target == BackupTarget.Books) {
+                    // A fresh generation is part of the same atomic swap as the restored
+                    // bookmark files. A failed swap keeps the old journal and its outbox.
+                    tempRoot.listFiles().orEmpty().filter { skipBookState(it.name) }.forEach {
+                        if (!it.deleteRecursively()) throw CorruptBackupException()
+                    }
+                    tempRoot.resolve(RESTORED_POSITION_STORE).writeText(UUID.randomUUID().toString())
+                }
                 replaceDestinationWithRestoredFolder(target, tempRoot, destination)
             } finally {
                 tempRoot.deleteRecursively()
@@ -164,7 +238,7 @@ class HoshiBackupRepository(
     private suspend fun unzipInto(archiveFile: File, destinationRoot: File) {
         val destinationCanonical = destinationRoot.canonicalFile
         val coroutineContext = currentCoroutineContext()
-        val budget = moe.antimony.hoshi.storage.ArchiveBudget.forDirectory(destinationRoot, backup = true) { coroutineContext.ensureActive() }
+        val budget = ArchiveBudget.forDirectory(destinationRoot, backup = true) { coroutineContext.ensureActive() }
         ZipFile(archiveFile).use { zip ->
             val entries = zip.entries()
             while (entries.hasMoreElements()) {
@@ -188,21 +262,6 @@ class HoshiBackupRepository(
                     if (copied != entry.size || checksum.value != entry.crc) throw CorruptBackupException()
                 }
             }
-        }
-    }
-
-    private suspend fun InputStream.copyRestoreDataTo(output: OutputStream): Long {
-        val coroutineContext = currentCoroutineContext()
-        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-        var copied = 0L
-        while (true) {
-            coroutineContext.ensureActive()
-            val count = read(buffer)
-            // A content provider can finish a blocking read after its caller was cancelled.
-            coroutineContext.ensureActive()
-            if (count < 0) return copied
-            output.write(buffer, 0, count)
-            copied += count
         }
     }
 

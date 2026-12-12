@@ -626,7 +626,8 @@ class V3Executor(
                     folder = targetRoot.name,
                     lastAccess = 0.0,
                     syncId = action.syncId,
-                    importedAt = java.time.Instant.now().toString(),
+                    // Download completion is not a deliberate re-import after a deletion.
+                    importedAt = action.importedAt,
                 ),
             )
             targetRoot

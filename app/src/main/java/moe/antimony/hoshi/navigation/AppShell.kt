@@ -179,6 +179,10 @@ fun AppShell(
         )
     }
 
+    ReaderSaveNotice(appContainer.readerSaveRecovery) {
+        bookshelfRefreshKey += 1
+        appContainer.httpSyncBookmarkScheduler.refreshNow()
+    }
     NavDisplay(
         backStack = backStack,
         modifier = modifier,

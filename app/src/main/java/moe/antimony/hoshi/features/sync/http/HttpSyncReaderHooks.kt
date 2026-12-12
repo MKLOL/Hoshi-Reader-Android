@@ -62,6 +62,7 @@ class HttpSyncReaderHooks internal constructor(
     private val flushQueuedBookmarks: (() -> Unit)? = null,
     private val queueStatistics: ((File, String, String?) -> Unit)? = null,
     private val flushStatistics: ((File, String, String?) -> Unit)? = null,
+    private val markChatEdited: suspend () -> Unit = {},
 ) {
     private var unpushedPageTurns: Int = 0
     private var consecutiveFailures: Int = 0
@@ -110,11 +111,11 @@ class HttpSyncReaderHooks internal constructor(
 
     /** Call this once for every chat entry that gets appended to the local log. */
     fun onChatEntryPersisted(entry: AiChatEntry) {
-        if (!identityReady()) return
-        val settings = activeSettings() ?: return
-        if (breakerOpen()) return
+        val settings = activeSettings()?.takeIf { identityReady() && !breakerOpen() }
         persistenceScope.launch {
             runCatching {
+                markChatEdited()
+                if (settings == null) return@launch
                 pushChatEntryWithSyncId?.invoke(title, entry, settings, persistedSyncIdProvider())
                     ?: pushChatEntry(title, entry, settings)
             }
@@ -246,6 +247,11 @@ fun rememberHttpSyncReaderHooks(
             title = title,
             pushBookmark = pusher::pushBookmark,
             pushChatEntry = pusher::pushChatEntry,
+            markChatEdited = {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    LocalReconcileEdits.mark(appContainer.bookRepository.booksDirectory)
+                }
+            },
             currentSettings = { settingsRef.value },
             persistenceScope = persistenceScope,
             breakerResetSignal = { manualSyncSuccessAt.value },

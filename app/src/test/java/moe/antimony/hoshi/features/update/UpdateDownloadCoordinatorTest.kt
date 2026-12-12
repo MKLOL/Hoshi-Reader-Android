@@ -75,6 +75,47 @@ class UpdateDownloadCoordinatorTest {
         }
     }
 
+    @Test fun restartAdoptsVerifiedPrivateFileAfterPromotionEvenIfSystemRowDisappeared() = runBlocking {
+        for (systemRow in listOf(true, false)) {
+            fixture().use { f ->
+                val id = f.manager.enqueue(update)
+                if (systemRow) f.backend.rows[id] = UpdateTransferSnapshot(UpdateDownloadRecordStatus.Downloaded)
+                else f.backend.rows.remove(id)
+                val staging = f.backend.targets.getValue(id)
+                val verifiedDir = File(staging.parentFile!!.parentFile, "verified").apply { mkdirs() }
+                val target = File(verifiedDir, staging.name)
+                target.writeBytes(bytes)
+                assertFalse(f.backend.targets.getValue(id).exists())
+                assertEquals(UpdateDownloadRecordStatus.Downloaded, f.manager.refresh()?.status)
+                assertEquals(target, (f.manager.statusFor(update) as UpdateDownloadStatus.Downloaded).file)
+            }
+        }
+    }
+
+    @Test fun aDamagedPrivateFileIsRepairedFromAValidOriginalIfAvailable() = runBlocking {
+        fixture().use { f ->
+            val id = completeAndVerify(f)
+            val target = (f.manager.statusFor(update) as UpdateDownloadStatus.Downloaded).file
+            f.backend.targets.getValue(id).writeBytes(bytes)
+            target.writeBytes(bytes.reversedArray())
+            assertEquals(UpdateDownloadRecordStatus.Downloaded, f.manager.refresh()?.status)
+            assertArrayEquals(bytes, target.readBytes())
+            assertTrue(f.backend.removed.isEmpty())
+        }
+    }
+
+    @Test fun corruptedPrivateFileNoLongerBlocksRetry() = runBlocking {
+        fixture().use { f ->
+            val id = completeAndVerify(f)
+            val target = (f.manager.statusFor(update) as UpdateDownloadStatus.Downloaded).file
+            f.backend.targets.getValue(id).delete() // No original copy available for recovery.
+            target.writeBytes(bytes.reversedArray())
+            assertEquals(UpdateDownloadRecordStatus.Failed, f.manager.refresh()?.status)
+            assertEquals(UpdateDownloadStatus.None, f.manager.statusFor(update))
+            assertNotEquals(id, f.manager.retry(update))
+        }
+    }
+
     @Test fun completionIsReconciledAndVerifiedWithoutABroadcast() = runBlocking {
         fixture().use { f ->
             val id = f.manager.enqueue(update)

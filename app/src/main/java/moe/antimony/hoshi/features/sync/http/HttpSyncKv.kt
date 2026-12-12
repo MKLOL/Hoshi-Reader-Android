@@ -271,6 +271,7 @@ class HttpSyncKvClient(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val multipartPartSizeBytes: Long = DEFAULT_MULTIPART_PART_SIZE_BYTES,
     private val multipartThresholdBytes: Long = DEFAULT_MULTIPART_UPLOAD_THRESHOLD_BYTES,
+    private val requireCurrentAccount: suspend () -> Unit = {},
 ) : HttpSyncKvTransport {
     override val cacheIdentity: String by lazy { httpSyncCacheIdentity(baseUrl, bearerToken) }
 
@@ -308,7 +309,7 @@ class HttpSyncKvClient(
         } finally {
             connection.disconnect()
         }
-    }
+    }.also { requireCurrentAccount() }
 
     override suspend fun putFile(
         key: String,
@@ -320,7 +321,7 @@ class HttpSyncKvClient(
             return@withContext putFileMultipart(key, contentType, file, onByteProgress)
         }
         putFileSingleRequest(key, contentType, file, onByteProgress)
-    }
+    }.also { requireCurrentAccount() }
 
     private suspend fun putFileSingleRequest(
         key: String,
@@ -386,13 +387,13 @@ class HttpSyncKvClient(
             currentCoroutineContext().ensureActive()
             return completeMultipartUpload(uploadId, parts, fallbackContentType = contentType)
         } catch (e: CancellationException) {
-            uploadId?.let(::cancelMultipartUploadQuietly)
+            uploadId?.let { cancelMultipartUploadQuietly(it) }
             throw e
         } catch (e: HttpSyncException) {
-            uploadId?.let(::cancelMultipartUploadQuietly)
+            uploadId?.let { cancelMultipartUploadQuietly(it) }
             throw e
         } catch (e: Exception) {
-            uploadId?.let(::cancelMultipartUploadQuietly)
+            uploadId?.let { cancelMultipartUploadQuietly(it) }
             throw HttpSyncException(friendlyMessage(e))
         }
     }
@@ -537,7 +538,7 @@ class HttpSyncKvClient(
         }
     }
 
-    private fun cancelMultipartUploadQuietly(uploadId: String) {
+    private suspend fun cancelMultipartUploadQuietly(uploadId: String) {
         runCatching {
             val connection = openConnection(makeRequest("multipart-abort") { put("uploadId", uploadId) })
             try {
@@ -591,7 +592,7 @@ class HttpSyncKvClient(
         } finally {
             connection.disconnect()
         }
-    }
+    }.also { requireCurrentAccount() }
 
     override suspend fun downloadToFile(
         key: String,
@@ -613,7 +614,7 @@ class HttpSyncKvClient(
             } catch (error: Exception) {
                 throw HttpSyncException(friendlyMessage(error))
             }
-        }
+        }.also { requireCurrentAccount() }
 
     override suspend fun getRange(key: String, start: Long?, length: Int): HttpSyncKvRange? = withContext(ioDispatcher) {
         require(length > 0) { "Range length must be positive." }
@@ -661,7 +662,7 @@ class HttpSyncKvClient(
         } finally {
             connection.disconnect()
         }
-    }
+    }.also { requireCurrentAccount() }
 
     override suspend fun list(
         prefix: String?,
@@ -686,7 +687,7 @@ class HttpSyncKvClient(
         } finally {
             connection.disconnect()
         }
-    }
+    }.also { requireCurrentAccount() }
 
     override suspend fun delete(key: String) {
         withContext(ioDispatcher) {
@@ -707,6 +708,7 @@ class HttpSyncKvClient(
                 connection.disconnect()
             }
         }
+        requireCurrentAccount()
     }
 
     private data class Request(
@@ -761,7 +763,8 @@ class HttpSyncKvClient(
         throw HttpSyncException("Too many sync redirects")
     }
 
-    private fun openConnection(request: Request): HttpURLConnection {
+    private suspend fun openConnection(request: Request): HttpURLConnection {
+        requireCurrentAccount()
         val url = HttpEndpoints.configured(request.url) ?: throw IOException("Invalid sync endpoint")
         val connection = url.toURL().openConnection() as HttpURLConnection
         connection.instanceFollowRedirects = false

@@ -105,7 +105,6 @@ import moe.antimony.hoshi.features.reader.ReaderLifecycleAutoSyncEvent
 import moe.antimony.hoshi.features.reader.readerLifecycleAutoSyncPlan
 import moe.antimony.hoshi.features.settings.collectAsLoadedSettings
 import moe.antimony.hoshi.features.statistics.legacyStatisticsZone
-import moe.antimony.hoshi.features.sync.SyncDirection
 import moe.antimony.hoshi.navigation.ReaderAutoSyncExportController
 import moe.antimony.hoshi.navigation.ReaderForegroundImport
 import moe.antimony.hoshi.navigation.ReaderRouteAutoSyncState
@@ -292,7 +291,8 @@ internal fun SentenceReaderScreen(
             runCatching {
                 appContainer.syncManager.syncBook(
                     entry = state.readerState.entry,
-                    direction = SyncDirection.ExportToTtu,
+                    direction = null,
+                    exportOnly = true,
                     syncStats = readerSettings.statisticsSyncEnabled,
                     statsSyncMode = readerSettings.statisticsSyncMode,
                     syncAudioBook = autoSyncState.shouldSyncAudioBook,

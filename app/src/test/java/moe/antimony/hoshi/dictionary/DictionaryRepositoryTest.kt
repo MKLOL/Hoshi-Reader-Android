@@ -2,6 +2,7 @@ package moe.antimony.hoshi.dictionary
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -165,6 +166,67 @@ class DictionaryRepositoryTest {
             ),
             bridge.termPaths.toList(),
         )
+    }
+
+    @Test
+    fun updateRejectsOccupiedStagedNameEvenWhenRemoteIndexAdvertisesUnusedName() {
+        for (enabled in listOf(true, false)) {
+            val dir = temporaryFolder.newFolder()
+            val storage = DictionaryStorageDataSource(dir)
+            val installed = updatableTestDictionaryIndex()
+            val advertised = installed.copy(title = "Free", revision = "next")
+            val occupied = advertised.copy(title = "Other")
+            val bridge = ImportingDictionaryNativeBridge()
+            val repository = DictionaryRepository(
+                dir, storage, DictionaryImportDataSource(bridge), DictionaryLookupQueryService(bridge),
+                FakeDictionaryRemoteDataSource(
+                    mapOf(installed.indexUrl to advertised),
+                    mapOf(advertised.downloadUrl to dictionaryArchive(occupied)),
+                ),
+            )
+            val type = DictionaryType.Term
+            val root = storage.typeDirectory(type)
+            writeDictionary(root, installed.title, installed)
+            writeDictionary(root, occupied.title, occupied.title)
+            val marker = root.resolve("Other/original").apply { writeText("keep") }
+            repository.setDictionaryEnabled(type, installed.title, enabled)
+            val original = storage.currentConfig()
+            assertTrue(runCatching { repository.updateDictionaries() }.isFailure)
+            assertEquals("keep", marker.readText())
+            assertEquals(original, storage.currentConfig())
+            assertEquals(2, storage.loadDictionaries(type).size)
+            assertEquals(installed, storage.loadDictionaries(type).single { it.index.title == installed.title }.index)
+        }
+    }
+
+    @Test
+    fun failedActivationRestoresTheOriginalDirectoryAndLookupConfig() {
+        for (rename in listOf(true, false)) {
+            val dir = temporaryFolder.newFolder()
+            val storage = DictionaryStorageDataSource(dir)
+            val installed = updatableTestDictionaryIndex()
+            val updated = installed.copy(title = if (rename) "Renamed" else installed.title, revision = "next")
+            val root = storage.typeDirectory(DictionaryType.Term)
+            val bridge = object : ImportingDictionaryNativeBridge() {
+                override fun rebuildQuery(termPaths: Array<String>, freqPaths: Array<String>, pitchPaths: Array<String>) {
+                    if (termPaths.any { File(it, "index.json").readText().contains("next") }) error("broken query")
+                    super.rebuildQuery(termPaths, freqPaths, pitchPaths)
+                }
+            }
+            val repository = DictionaryRepository(
+                dir, storage, DictionaryImportDataSource(bridge), DictionaryLookupQueryService(bridge),
+                FakeDictionaryRemoteDataSource(
+                    mapOf(installed.indexUrl to updated),
+                    mapOf(updated.downloadUrl to dictionaryArchive(updated)),
+                ),
+            )
+            writeDictionary(root, installed.title, installed)
+            val original = storage.currentConfig()
+            assertTrue(runCatching { repository.updateDictionaries() }.isFailure)
+            assertEquals(original, storage.currentConfig())
+            assertEquals(installed, storage.loadDictionaries(DictionaryType.Term).single().index)
+            assertEquals(listOf(root.resolve(installed.title).absolutePath), bridge.termPaths.toList())
+        }
     }
 
     @Test
@@ -433,7 +495,7 @@ class DictionaryRepositoryTest {
         }
     }
 
-    private class ImportingDictionaryNativeBridge(
+    private open class ImportingDictionaryNativeBridge(
         private val result: NativeDictionaryImportResult = NativeDictionaryImportResult(
             success = true,
             title = "",

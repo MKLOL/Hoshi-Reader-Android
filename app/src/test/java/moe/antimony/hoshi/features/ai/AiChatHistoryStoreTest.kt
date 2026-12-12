@@ -57,6 +57,41 @@ class AiChatHistoryStoreTest {
     }
 
     @Test
+    fun malformedEntryIsArchivedAndDoesNotDiscardNeighboursOrTheNextReply() = runBlocking {
+        val root = tempFolder.newFolder("book")
+        val original = AiChatEntry("text", "p", "model", "valid", 1.0)
+        store.append(root, original)
+        val file = root.resolve("ai_chat_log.json")
+        val damaged = file.readText().replaceFirst("[", "[false,")
+        file.writeText(damaged)
+        assertTrue(store.load(root).incomplete)
+        assertEquals(listOf(original), store.load(root).entries)
+
+        val next = original.copy(response = "new", timestampSeconds = 2.0)
+        store.append(root, next)
+        assertTrue(AiChatHistoryStore().load(root).incomplete)
+        assertEquals(listOf(original, next), store.load(root).entries)
+        val copy = tempFolder.root.resolve(".ai-chat-recovery").listFiles()!!.single()
+        assertEquals(damaged, copy.readText())
+    }
+
+    @Test
+    fun truncatedFileIsPreservedOnAppendAndIoFailuresDoNotReplaceTheSource() = runBlocking {
+        val root = tempFolder.newFolder("book")
+        val file = root.resolve("ai_chat_log.json")
+        val entry = AiChatEntry("text", "p", "model", "valid", 1.0)
+        file.writeText("{")
+        store.append(root, entry)
+        assertEquals("{", tempFolder.root.resolve(".ai-chat-recovery").listFiles()!!.single().readText())
+        assertEquals(listOf(entry), store.load(root).entries)
+        file.delete()
+        file.mkdir()
+        assertTrue(runCatching { store.append(root, entry) }.isFailure)
+        assertTrue(file.isDirectory)
+        assertTrue(store.load(root).incomplete)
+    }
+
+    @Test
     fun loadIgnoresCorruptFile() = runBlocking {
         val bookRoot = tempFolder.newFolder("book")
         bookRoot.resolve("ai_chat_log.json").writeText("{ this is not valid json")

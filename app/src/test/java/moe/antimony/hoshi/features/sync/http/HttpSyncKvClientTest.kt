@@ -23,6 +23,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class HttpSyncKvClientTest {
 
@@ -39,6 +40,26 @@ class HttpSyncKvClientTest {
             json.encodeToString(HttpSyncKvList.serializer(), listed)).keys.single().size)
         assertEquals(bytes, json.decodeFromString(HttpSyncKvWriteResponse.serializer(),
             json.encodeToString(HttpSyncKvWriteResponse.serializer(), written)).size)
+    }
+
+    @Test
+    fun requestAlreadyOnTheWireCannotAcknowledgeOrApplyAfterDisconnect() = runBlocking<Unit> {
+        val connected = AtomicBoolean(true)
+        TestKvServer(
+            afterSinglePutBodyRead = { connected.set(false) },
+            beforeGetResponse = { connected.set(false) },
+        ).use { server ->
+            val client = HttpSyncKvClient(server.baseUrl, "test-token", requireCurrentAccount = {
+                check(connected.get()) { "Account changed" }
+            })
+            val key = "books/book/metadata"
+            val write = runCatching { client.put(key, "application/json", "{}".toByteArray()) }
+            assertTrue(server.singlePutBodies.containsKey(key))
+            assertEquals("Account changed", write.exceptionOrNull()?.message)
+            connected.set(true)
+            val read = runCatching { client.get(key) }
+            assertEquals("Account changed", read.exceptionOrNull()?.message)
+        }
     }
 
     @Test
@@ -323,6 +344,7 @@ class HttpSyncKvClientTest {
         private val failComplete: Boolean = false,
         private val failCancel: Boolean = false,
         private val afterSinglePutBodyRead: (() -> Unit)? = null,
+        private val beforeGetResponse: (() -> Unit)? = null,
         private val afterPartBodyRead: ((Int) -> Unit)? = null,
         private val afterCompleteBodyRead: (() -> Unit)? = null,
     ) : AutoCloseable {
@@ -356,6 +378,10 @@ class HttpSyncKvClientTest {
                     return@createContext
                 }
                 when {
+                    method == "GET" && beforeGetResponse != null -> {
+                        beforeGetResponse.invoke()
+                        exchange.respondJson(200, "{}")
+                    }
                     method == "PUT" && path.startsWith("$BASE_PATH/v1/kv/") -> {
                         val key = path.removePrefix("$BASE_PATH/v1/kv/")
                         singlePutBodies[key] = body

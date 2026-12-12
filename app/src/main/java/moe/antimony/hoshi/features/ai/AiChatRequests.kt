@@ -27,7 +27,12 @@ data class AiChatRequest(
     /** True while a popup shows it; false once it was closed and runs on in the background. */
     val visible: Boolean,
     val status: Status,
+    private val collectionGeneration: Long = BookCollectionAccess.generation,
+    private val bookOwner: Any? = AiChatHistoryStore.owner(bookRoot),
 ) {
+    fun belongsTo(root: File?): Boolean = bookRoot == root &&
+        collectionGeneration == BookCollectionAccess.generation && bookOwner === AiChatHistoryStore.owner(root)
+
     sealed interface Status {
         data object Running : Status
 
@@ -56,7 +61,7 @@ class AiChatRequests(
     private val onRunning: () -> Unit = {},
 ) {
     private class Work(
-        val collectionGeneration: Long,
+        val request: AiChatRequest,
         val run: suspend () -> AiChatEntry,
         val failureMessage: (Throwable) -> String,
         val onSaved: (AiChatEntry) -> Unit,
@@ -99,13 +104,13 @@ class AiChatRequests(
             }
         }
         val id = nextId.incrementAndGet()
-        work[id] = Work(BookCollectionAccess.generation, run, failureMessage, onSaved)
+        val request = AiChatRequest(id, bookRoot, key, bubbleText, onDevice, visible = true, AiChatRequest.Status.Running)
+        work[id] = Work(request, run, failureMessage, onSaved)
         // A failed or already-seen request about the same bubble is replaced.
         val replaced = if (key == null) emptySet() else _requests.value.filter { it.matches(bookRoot, key) }.toSet()
         replaced.forEach { work.remove(it.id) }
         _requests.update { current ->
-            current - replaced +
-                AiChatRequest(id, bookRoot, key, bubbleText, onDevice, visible = true, AiChatRequest.Status.Running)
+            current - replaced + request
         }
         launch(id, bookRoot)
         onRunning()
@@ -115,7 +120,7 @@ class AiChatRequests(
     /** Runs a failed request again, from the history. */
     fun retry(id: Long) {
         val request = _requests.value.firstOrNull { it.id == id } ?: return
-        if (request.status !is AiChatRequest.Status.Failed || work[id] == null) return
+        if (request.status !is AiChatRequest.Status.Failed || work[id] == null || !request.belongsTo(request.bookRoot)) return
         update(id) { it.copy(status = AiChatRequest.Status.Running) }
         launch(id, request.bookRoot)
         onRunning()
@@ -188,10 +193,9 @@ class AiChatRequests(
         // A remote model can still be answering when the user deliberately replaces
         // their library. Do not attach that reply to the new book at the same path.
         val saved = bookRoot != null && BookCollectionAccess.use {
-            job.collectionGeneration == BookCollectionAccess.generation && bookRoot.isDirectory &&
-                runCatching { historyStore.append(bookRoot, entry) }
-                    .onFailure { if (it is CancellationException) throw it }
-                    .isSuccess
+            runCatching { historyStore.appendIfCurrent(job.request, entry) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrDefault(false)
         }
         if (saved) {
             val path = bookRoot!!.path
@@ -238,7 +242,7 @@ class AiChatRequests(
     }
 
     private fun AiChatRequest.matches(bookRoot: File?, key: String) =
-        this.key == key && this.bookRoot?.path == bookRoot?.path
+        this.key == key && belongsTo(bookRoot)
 
     private companion object {
         const val MAX_OUT_OF_SIGHT_PER_BOOK = 20

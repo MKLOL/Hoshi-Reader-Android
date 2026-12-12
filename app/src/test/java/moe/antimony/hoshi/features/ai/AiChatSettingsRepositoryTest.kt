@@ -8,6 +8,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -27,6 +30,35 @@ import java.time.Instant
  * [moe.antimony.hoshi.features.sync.http.HttpSyncAppSettingsTest].
  */
 class AiChatSettingsRepositoryTest {
+
+    @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun modelOnlyEditsDebounceWhileOpenAndNotifyTheConfiguredRepositoryExactlyOnce() = runTest {
+        val repo = newRepo()
+        var changes = 0
+        repo.onSyncRelevantEdit = { changes++ }
+        val initial = repo.settings.first()
+        val editor = AiSettingsEditor(repo, this, initial)
+        editor.edit("intermediate", initial.promptText, initial.imagePromptText)
+        advanceTimeBy(300)
+        editor.edit("selected", initial.promptText, initial.imagePromptText)
+        advanceTimeBy(399)
+        assertEquals(initial, repo.settings.first())
+        advanceTimeBy(2)
+        assertEquals("selected", repo.settings.first().model)
+        assertEquals(1, changes)
+
+        editor.edit("selected", initial.promptText, initial.imagePromptText)
+        editor.flush()
+        advanceUntilIdle()
+        assertEquals(1, changes)
+        editor.edit("", "keep this change", initial.imagePromptText)
+        editor.flush()
+        advanceUntilIdle()
+        assertEquals("selected", repo.settings.first().model)
+        assertEquals("keep this change", repo.settings.first().promptText)
+        assertEquals(2, changes)
+    }
 
     @Test
     fun freshSettingsUseSuppliedDefaultWithoutStampingAnEdit() = runBlocking {

@@ -33,7 +33,6 @@ import kotlinx.coroutines.flow.first
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.features.settings.collectAsLoadedSettings
-import moe.antimony.hoshi.features.sync.SyncDirection
 import moe.antimony.hoshi.features.sync.SyncResult
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import moe.antimony.hoshi.features.sync.http.HttpSyncActiveBooks
@@ -181,7 +180,8 @@ internal fun ReaderRouteDestination(
         runCatching {
             appContainer.syncManager.syncBook(
                 entry = entry,
-                direction = SyncDirection.ExportToTtu,
+                direction = null,
+                exportOnly = true,
                 syncStats = readerSettings.statisticsSyncEnabled,
                 statsSyncMode = readerSettings.statisticsSyncMode,
                 syncAudioBook = autoSyncState.shouldSyncAudioBook,

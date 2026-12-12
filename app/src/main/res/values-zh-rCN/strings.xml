@@ -32,6 +32,7 @@
     <string name="action_sign_out">退出登录</string>
     <string name="action_copy_code">复制代码</string>
     <string name="action_scan">扫描</string>
+    <string name="reader_save_failed">无法保存阅读进度。请检查存储空间并在关闭应用前重试。</string>
     <string name="action_retry">重试</string>
     <string name="action_dismiss">关闭</string>
     <string name="loading">正在加载...</string>
@@ -66,6 +67,7 @@
         <item quantity="other">⚡ %1$.1f tok/s · %2$d 个 token</item>
     </plurals>
     <string name="ai_chat_history_title">ChatGPT 记录</string>
+    <string name="ai_chat_history_incomplete">部分聊天记录无法读取。原始文件已保留。</string>
     <string name="ai_chat_history_empty">这本漫画还没有 ChatGPT 对话。</string>
     <string name="ai_chat_history_in_progress">翻译进行中，打开 ChatGPT 记录</string>
     <string name="ai_chat_history_failed_badge">有翻译失败，打开 ChatGPT 记录</string>

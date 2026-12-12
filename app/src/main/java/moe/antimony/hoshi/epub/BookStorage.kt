@@ -27,9 +27,10 @@ data class BookInfo(
 @Serializable
 data class BookMetadata(
     val id: String,
-    val title: String?,
-    val cover: String?,
-    val folder: String?,
+    // Swift omits these keys entirely when a portable backup has no title or cover.
+    val title: String? = null,
+    val cover: String? = null,
+    val folder: String? = null,
     val lastAccess: Double,
     /** Stable HTTP-sync identity. New imports persist it; legacy records derive it on read. */
     val syncId: String? = null,

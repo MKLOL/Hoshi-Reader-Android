@@ -36,7 +36,6 @@ import moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookStateStore
 import moe.antimony.hoshi.features.sync.http.deriveSyncId
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import moe.antimony.hoshi.importing.importDisplayName
-import moe.antimony.hoshi.mokuro.MokuroBook
 import moe.antimony.hoshi.mokuro.MokuroBookParser
 import moe.antimony.hoshi.mokuro.MokuroImportException
 import java.io.File
@@ -114,7 +113,9 @@ internal class AndroidBookshelfRepository(
         BookTranslationAvailability.load(entries)
 
     override suspend fun openBook(entry: BookEntry): String = withContext(ioDispatcher) {
-        openBookshelfBook(bookRepository, entry, ::writeMokuroSidecars)
+        openBookshelfBook(bookRepository, entry) { root ->
+            bookRepository.writeMokuroSidecars(root, mokuroParser, importing = false)
+        }
     }
 
     override suspend fun importBook(uri: Uri): String = BookCollectionAccess.use(ioDispatcher) {
@@ -126,7 +127,7 @@ internal class AndroidBookshelfRepository(
                 saveMetadata(root, parsedBook, bookRepository.loadMetadata(root))
                 saveBookInfo(root, parsedBook)
             }
-            ContentType.Mokuro -> writeMokuroSidecars(root)
+            ContentType.Mokuro -> bookRepository.writeMokuroSidecars(root, mokuroParser, importing = true)
         }
         // Publish the new book's metadata immediately (payload still uploads on manual sync).
         notifyBookImported(root)
@@ -155,7 +156,7 @@ internal class AndroidBookshelfRepository(
         val tree = DocumentFile.fromTreeUri(context, treeUri)
             ?: throw MokuroImportException("Unable to open the selected folder.")
         val root = bookRepository.importMokuroFolder(tree, contentResolver::openInputStream)
-        writeMokuroSidecars(root)
+        bookRepository.writeMokuroSidecars(root, mokuroParser, importing = true)
         // Publish the new book's metadata immediately (payload still uploads on manual sync).
         notifyBookImported(root)
         readerBookId(root)
@@ -316,40 +317,6 @@ internal class AndroidBookshelfRepository(
         bookRepository.saveBookInfo(root, parsedBook.bookInfo)
     }
 
-    /**
-     * Writes the shared `metadata.json` / `bookinfo.json` sidecars for a mokuro book
-     * directory, parsing the on-disk `mokuro.json`. The content type itself is never
-     * persisted — it stays derivable from disk structure.
-     */
-    private suspend fun writeMokuroSidecars(root: File) {
-        val book = mokuroParser.parse(root)
-        saveMokuroMetadata(root, book, bookRepository.loadMetadata(root))
-        // For manga there are no chapters; characterCount carries the total page count so
-        // the bookshelf's progress fraction (bookmark.characterCount / total) still works.
-        bookRepository.saveBookInfo(
-            root,
-            BookInfo(characterCount = book.pages.size, chapterInfo = emptyMap()),
-        )
-    }
-
-    private suspend fun saveMokuroMetadata(root: File, book: MokuroBook, previous: BookMetadata?) {
-        val metadata = BookMetadata(
-            id = previous?.id?.takeIf { it.isUuidString() } ?: UUID.randomUUID().toString(),
-            title = book.title,
-            cover = bookRepository.metadataCoverPath(root, book.coverImagePath),
-            folder = root.name,
-            lastAccess = previous?.lastAccess ?: bookRepository.currentAppleReferenceDateSeconds(),
-            syncId = previous?.syncId ?: deriveSyncId(book.title, root.name),
-            // Same rule as the EPUB import path: preserve a prior stamp on re-save, otherwise
-            // record a fresh RFC 3339 import stamp so a stale remote tombstone cannot wipe
-            // this freshly-imported book on the next sync.
-            importedAt = previous?.importedAt ?: Instant.now().toString(),
-            renamedTitle = previous?.renamedTitle,
-            lastOpenedAt = previous?.lastOpenedAt,
-        )
-        bookRepository.saveMetadata(root, metadata)
-    }
-
     private suspend fun readerBookId(root: File): String =
         bookRepository.loadMetadata(root)?.id ?: root.name
 
@@ -429,6 +396,26 @@ internal class AndroidBookshelfRepository(
             Intent.FLAG_GRANT_READ_URI_PERMISSION,
         )
     }
+}
+
+/** Repairing book info on first open must not turn a passive download into a new import. */
+internal suspend fun BookRepository.writeMokuroSidecars(root: File, parser: MokuroBookParser, importing: Boolean) {
+    val book = parser.parse(root)
+    val previous = loadMetadata(root)
+    val metadata = BookMetadata(
+        id = previous?.id?.takeIf { it.isUuidString() } ?: UUID.randomUUID().toString(),
+        title = book.title,
+        cover = metadataCoverPath(root, book.coverImagePath),
+        folder = root.name,
+        lastAccess = previous?.lastAccess ?: currentAppleReferenceDateSeconds(),
+        syncId = previous?.syncId ?: deriveSyncId(book.title, root.name),
+        importedAt = previous?.importedAt ?: if (importing) Instant.now().toString() else null,
+        renamedTitle = previous?.renamedTitle,
+        lastOpenedAt = previous?.lastOpenedAt,
+    )
+    saveMetadata(root, metadata)
+    // Manga use page count as the denominator for bookshelf progress.
+    saveBookInfo(root, BookInfo(characterCount = book.pages.size, chapterInfo = emptyMap()))
 }
 
 /** Prepare navigation without reading EPUB chapter text before the reader loads it itself. */

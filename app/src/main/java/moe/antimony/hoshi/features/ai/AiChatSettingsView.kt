@@ -24,25 +24,21 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
@@ -61,9 +57,9 @@ fun AiChatSettingsScreen(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-    val repository = remember { context.applicationContext.aiChatSettingsRepository() }
-    val appScope = LocalHoshiAppContainer.current.appScope
+    val container = LocalHoshiAppContainer.current
+    val repository = container.aiChatSettingsRepository
+    val appScope = container.appScope
     val settings by repository.settings.collectAsStateWithLifecycle(initialValue = null)
 
     SettingsDetailScaffold(
@@ -85,7 +81,6 @@ fun AiChatSettingsScreen(
 
 private const val CUSTOM_MODEL_TAG = "__custom__"
 
-@OptIn(FlowPreview::class)
 @Composable
 internal fun AiChatSettingsContent(
     settings: AiChatSettings,
@@ -116,54 +111,11 @@ internal fun AiChatSettingsContent(
         if (provider.id !in keyDrafts) keyDrafts[provider.id] = stored
     }
 
-    // Debounce the SYNCED fields (model + prompts). API keys are written separately (below) so a
-    // per-keystroke key edit never triggers a sync push.
-    val syncedSeed = remember {
-        EditedSyncedFields(settings.model, settings.promptText, settings.imagePromptText)
-    }
-    var lastFlushedSynced by remember { mutableStateOf(syncedSeed) }
-    LaunchedEffect(Unit) {
-        snapshotFlow { EditedSyncedFields(effectiveModel, promptText, imagePromptText) }
-            .drop(1)
-            .debounce(400)
-            .distinctUntilChanged()
-            .collect { fields ->
-                // A blank model field must not veto the whole record: the prompts are written
-                // alongside it, and clearing the field to retype a model id would otherwise throw
-                // away an in-progress prompt edit. Fall back to the last persisted model instead.
-                val modelToPersist = fields.model.trim().ifBlank { settings.model }
-                if (modelToPersist.isBlank()) return@collect
-                writeScope.launch {
-                    repository.update {
-                        it.copy(
-                            model = modelToPersist,
-                            promptText = fields.promptText,
-                            imagePromptText = fields.imagePromptText,
-                        )
-                    }
-                }
-                lastFlushedSynced = fields
-            }
-    }
-    val currentSynced by rememberUpdatedState(EditedSyncedFields(effectiveModel, promptText, imagePromptText))
-    val latestFlushedSynced by rememberUpdatedState(lastFlushedSynced)
-    DisposableEffect(Unit) {
-        onDispose {
-            val current = currentSynced
-            val finalModel = current.model.trim().ifBlank { settings.model }
-            if (current != latestFlushedSynced && finalModel.isNotBlank()) {
-                writeScope.launch {
-                    repository.update {
-                        it.copy(
-                            model = finalModel,
-                            promptText = current.promptText,
-                            imagePromptText = current.imagePromptText,
-                        )
-                    }
-                }
-            }
-        }
-    }
+    // Submit every committed model/prompt draft, including a model-only selection.
+    // API keys are persisted separately and never enter this flow.
+    val editor = remember(repository, writeScope) { AiSettingsEditor(repository, writeScope, settings) }
+    SideEffect { editor.edit(effectiveModel, promptText, imagePromptText) }
+    DisposableEffect(editor) { onDispose { editor.flush() } }
 
     Column(
         modifier = modifier
@@ -325,3 +277,45 @@ private data class EditedSyncedFields(
     val promptText: String,
     val imagePromptText: String,
 )
+
+/** Confined to the UI scope. A newer draft cancels only the debounce, never a DataStore write. */
+internal class AiSettingsEditor(
+    private val repository: AiChatSettingsRepository,
+    private val scope: CoroutineScope,
+    initial: AiChatSettings,
+) {
+    private var submitted = EditedSyncedFields(initial.model, initial.promptText, initial.imagePromptText)
+    private var draft = submitted
+    private var pending: Job? = null
+
+    fun edit(model: String, promptText: String, imagePromptText: String) {
+        val next = EditedSyncedFields(model, promptText, imagePromptText)
+        if (draft == next) return
+        draft = next
+        pending?.cancel()
+        pending = scope.launch {
+            delay(400)
+            submit()
+        }
+    }
+
+    fun flush() {
+        pending?.cancel()
+        submit()
+    }
+
+    private fun submit() {
+        val fields = draft
+        if (fields == submitted) return
+        submitted = fields
+        scope.launch {
+            repository.update { current ->
+                current.copy(
+                    model = fields.model.trim().ifBlank { current.model },
+                    promptText = fields.promptText,
+                    imagePromptText = fields.imagePromptText,
+                )
+            }
+        }
+    }
+}

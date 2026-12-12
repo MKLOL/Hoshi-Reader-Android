@@ -80,11 +80,10 @@ internal class SasayakiPlaybackController(
     )
     private val tickRunnable = object : Runnable {
         override fun run() {
-            tick()
-            handler.postDelayed(this, 125L)
+            playbackLifecycle.runScheduledTick(::tick) { handler.postDelayed(this, 125L) }
         }
     }
-    private val playbackLifecycle = SasayakiPlaybackLifecycleController(
+    private val playbackLifecycle: SasayakiPlaybackLifecycleController = SasayakiPlaybackLifecycleController(
         playbackState = playbackState,
         tickScheduler = HandlerSasayakiTickScheduler(
             handler = handler,

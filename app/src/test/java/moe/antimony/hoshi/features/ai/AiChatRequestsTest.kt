@@ -1,6 +1,8 @@
 package moe.antimony.hoshi.features.ai
 
 import moe.antimony.hoshi.storage.BookCollectionAccess
+import moe.antimony.hoshi.epub.BookRepository
+import moe.antimony.hoshi.epub.BookMetadata
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -43,6 +45,37 @@ class AiChatRequestsTest {
         onSaved: (AiChatEntry) -> Unit = {},
         run: suspend () -> AiChatEntry,
     ) = start(book, key, text, onDevice = false, failureMessage = { it.message ?: "failed" }, onSaved = onSaved, run = run)
+
+    @Test
+    fun deletingAndReusingAPathRetiresOnlyThatBooksOutstandingRepliesAndKeys() = runTest {
+        val (requests, history) = requests()
+        val repo = BookRepository(tempFolder.root)
+        val original = repo.createBookDirectory("same-name")
+        val other = repo.createBookDirectory("untouched")
+        val metadata = BookMetadata("initial", "Original", null, original.name, 0.0)
+        repo.saveMetadata(original, metadata)
+        val reply = CompletableDeferred<AiChatEntry>()
+        val saved = mutableListOf<String>()
+        val oldRequest = requests.ask(original, "same", onSaved = { saved += it.bubbleText }) { reply.await() }
+        val screenshot = requests.ask(original, "shot", key = null) { reply.await() }
+        requests.ask(other, "other") { reply.await() }
+        advanceUntilIdle()
+        requests.hide(oldRequest)
+        requests.hide(screenshot)
+
+        repo.deleteBook(original)
+        val replacement = repo.createBookDirectory(original.name)
+        repo.saveMetadata(replacement, metadata.copy(id = "different"))
+        assertFalse(requests.request(oldRequest).belongsTo(replacement))
+        val fresh = requests.ask(replacement, "same") { entry("new") }
+        assertTrue(oldRequest != fresh)
+        reply.complete(entry("old"))
+        advanceUntilIdle()
+
+        assertTrue(saved.isEmpty())
+        assertEquals(listOf("new"), history.load(replacement).entries.map { it.bubbleText })
+        assertEquals(listOf("old"), history.load(other).entries.map { it.bubbleText })
+    }
 
     @Test
     fun lateReplyDoesNotWriteToTheRestoredBookAtTheSamePath() = runTest {

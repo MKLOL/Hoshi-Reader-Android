@@ -469,6 +469,74 @@ class SyncManagerTest {
     }
 
     @Test
+    fun readerExportPublishesReadingTimeWithoutRollingBackEqualOrFresherProgressOrAudio() = runBlocking {
+        for (remoteTime in listOf(30_000L, 60_000L)) {
+            val repository = BookRepository(tempFolder.newFolder())
+            val entry = repository.createEntry()
+            val local = Bookmark(0, 0.1, 10, TtuSyncRules.unixMillisToAppleReferenceSeconds(30_000))
+            repository.saveBookmark(entry.root, local)
+            repository.saveSasayakiPlayback(entry.root, SasayakiPlaybackData(lastPosition = 5.0))
+            repository.saveStatistics(entry.root, listOf(
+                ReadingStatistics("Title", "2026-09-01", readingTime = 30.0, lastStatisticModified = 3_000),
+            ))
+            val drive = FakeDriveSyncDataSource(
+                progress = TtuProgress(7, 150, 0.75, remoteTime),
+                audioBook = TtuAudioBook("Title", 90.0, remoteTime),
+            )
+            val manager = SyncManager(repository, drive)
+            for (syncStats in listOf(false, true)) {
+                manager.syncBook(entry, null, syncStats, StatisticsSyncMode.Merge, true, exportOnly = true)
+                assertEquals(null, drive.updatedProgress)
+                assertEquals(null, drive.updatedAudioBook)
+                assertEquals(local, repository.loadBookmark(entry.root))
+            }
+            assertEquals(30.0, drive.updatedStatistics.single().readingTime, 0.0)
+            // The explicit action remains available even for deliberately moving backwards.
+            manager.syncBook(entry, SyncDirection.ExportToTtu, false, StatisticsSyncMode.Merge, false)
+            assertEquals(10, drive.updatedProgress?.exploredCharCount)
+        }
+    }
+
+    @Test
+    fun readerExportChecksTheProgressBodyAfterListingAndPublishesRealNewerTurns() = runBlocking {
+        for (changed in listOf(false, true)) {
+            val repository = BookRepository(tempFolder.newFolder())
+            val entry = repository.createEntry()
+            repository.saveBookmark(entry.root, Bookmark(0, 0.1, 10, TtuSyncRules.unixMillisToAppleReferenceSeconds(30_000)))
+            val drive = FakeDriveSyncDataSource(
+                progress = TtuProgress(7, 125, 0.625, 10_000),
+                progressAfterList = if (changed) TtuProgress(7, 150, 0.75, 60_000) else null,
+            )
+            SyncManager(repository, drive).syncBook(entry, null, false, StatisticsSyncMode.Merge, false, exportOnly = true)
+            assertEquals(if (changed) null else 10, drive.updatedProgress?.exploredCharCount)
+        }
+    }
+
+    @Test
+    fun failedForegroundDownloadLeavesOriginalReaderPositionAndAudioUntouched() = runBlocking {
+        for (failAudio in listOf(true, false)) {
+            val repository = BookRepository(tempFolder.newFolder())
+            val entry = repository.createEntry()
+            val local = Bookmark(0, 0.1, 10, TtuSyncRules.unixMillisToAppleReferenceSeconds(30_000))
+            repository.saveBookmark(entry.root, local)
+            val drive = FakeDriveSyncDataSource(
+                progress = TtuProgress(7, 150, 0.75, 60_000),
+                audioBook = TtuAudioBook("Title", 90.0, 60_000),
+                statistics = listOf(ReadingStatistics("Title", "2026-09-01", readingTime = 30.0)),
+                beforeGetAudio = { if (failAudio) throw java.io.IOException("Audio offline") },
+                beforeGetStats = { if (!failAudio) throw java.io.IOException("Statistics offline") },
+            )
+            val failure = runCatching {
+                SyncManager(repository, drive).syncBook(entry, null, true, StatisticsSyncMode.Merge, true, importOnly = true)
+            }
+            assertTrue(failure.exceptionOrNull() is java.io.IOException)
+            assertEquals(local, repository.openReadingPosition(entry.root).initialBookmark)
+            assertEquals(null, repository.loadSasayakiPlayback(entry.root))
+            assertTrue(repository.loadStatistics(entry.root).isEmpty())
+        }
+    }
+
+    @Test
     fun exportToTtuUploadsIosCompatibleSidecarsAndRoundsLocalBookmarkTimestamp() = runBlocking {
         val repository = BookRepository(tempFolder.root)
         val entry = repository.createEntry()
@@ -703,6 +771,8 @@ private class FakeDriveSyncDataSource(
     private val beforeUpdateStats: suspend (List<ReadingStatistics>) -> Unit = {},
     private val beforeGetProgress: suspend () -> Unit = {},
     private val beforeGetStats: suspend () -> Unit = {},
+    private val beforeGetAudio: suspend () -> Unit = {},
+    private val progressAfterList: TtuProgress? = null,
 ) : DriveSyncDataSource {
     private val progressFile = progress?.let { DriveFile("progress", TtuSyncRules.progressFileName(it)) }
     private val statisticsFile = statistics?.let { DriveFile("statistics", TtuSyncRules.statisticsFileName(it)) }
@@ -748,7 +818,7 @@ private class FakeDriveSyncDataSource(
     override suspend fun getProgressFile(fileId: String): TtuProgress {
         beforeGetProgress()
         getProgressFileCalls += 1
-        return progressById.getValue(fileId)
+        return progressAfterList ?: progressById.getValue(fileId)
     }
 
     override suspend fun getStatsFile(fileId: String): List<ReadingStatistics> {
@@ -758,6 +828,7 @@ private class FakeDriveSyncDataSource(
     }
 
     override suspend fun getAudioBookFile(fileId: String): TtuAudioBook {
+        beforeGetAudio()
         getAudioBookFileCalls += 1
         return audioBookById.getValue(fileId)
     }

@@ -11,6 +11,45 @@ import org.junit.Test
 
 class ReaderWebViewStateHolderTest {
     @Test
+    fun sameChapterJumpAfterPagingGetsANewRestoreButATrueNoOpDoesNotBlockInput() {
+        val holder = stateHolder(initialIndex = 2)
+        val start = holder.readerPosition.loadPosition
+        fun loadKey() = readerWebViewLoadKey(
+            "chapter.xhtml", ReaderSettings().readerContentReloadKey(),
+            ReaderWebViewSetupReloadKey(holder.readerPosition.loadPosition.progress, null, false, null),
+            IntSize(720, 1280), holder.readerPosition.jumpRevision,
+        )
+        holder.markWebViewRestored()
+        val initial = loadKey()
+        assertNull(holder.jumpToWithHistory(start))
+        assertTrue(holder.canAcceptReaderNavigationInput())
+        holder.recordDisplayedProgress(0.42)
+        assertEquals(initial, loadKey())
+        assertEquals(start, holder.jumpToWithHistory(start))
+        assertTrue(loadKey() != initial)
+        val reloading = loadKey()
+        holder.markWebViewRestoring() // WebView starts a load. This must never trigger another one.
+        assertEquals(reloading, loadKey())
+        holder.markWebViewRestored()
+        assertTrue(holder.canAcceptReaderNavigationInput())
+    }
+
+    @Test
+    fun chapterDialogCannotChangePositionOrHistoryWhileResumeIsCheckingTheBookmark() {
+        val holder = stateHolder(initialIndex = 1)
+        holder.markWebViewRestored()
+        holder.recordDisplayedProgress(0.3)
+        val before = holder.readerPosition
+        val target = ReaderChapterPosition(index = 2, progress = 0.15)
+        assertNull(holder.jumpToWithHistory(target, navigationAllowed = false))
+        assertEquals(before, holder.readerPosition)
+        assertNull(holder.backTargetPosition)
+        assertTrue(holder.canAcceptReaderNavigationInput())
+        assertEquals(target, holder.jumpToWithHistory(target, navigationAllowed = true))
+        assertEquals(before.displayedPosition, holder.backTargetPosition)
+    }
+
+    @Test
     fun recordsDisplayedProgressWithoutChangingLoadTarget() {
         val holder = stateHolder(initialIndex = 2)
 

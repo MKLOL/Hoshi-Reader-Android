@@ -96,6 +96,8 @@ internal class DictionaryImportDataSource(
         typeDirectory: File,
         lowRamImport: Boolean = false,
         shouldSkip: (DictionaryIndex) -> Boolean = { false },
+        beforeCommit: (List<String>) -> Unit = {},
+        activate: (ImportedDictionary) -> Unit = {},
     ): List<ImportedDictionary> {
         typeDirectory.mkdirs()
         val importId = UUID.randomUUID()
@@ -111,7 +113,7 @@ internal class DictionaryImportDataSource(
             stagingRoot.mkdirs()
             val result = nativeBridge.importDictionary(tempZip.absolutePath, stagingRoot.absolutePath, lowRamImport)
             require(result.success) { "Failed to import dictionary." }
-            return commitStagedDictionaries(stagingRoot, typeDirectory)
+            return commitStagedDictionaries(stagingRoot, typeDirectory, beforeCommit, activate)
         } finally {
             tempZip.delete()
             stagingRoot.deleteRecursively()
@@ -129,15 +131,21 @@ internal class DictionaryImportDataSource(
         }
     }
 
-    private fun commitStagedDictionaries(stagingRoot: File, typeDirectory: File): List<ImportedDictionary> {
+    private fun commitStagedDictionaries(
+        stagingRoot: File,
+        typeDirectory: File,
+        beforeCommit: (List<String>) -> Unit,
+        activate: (ImportedDictionary) -> Unit,
+    ): List<ImportedDictionary> {
         val importedDictionaries = stagingRoot.listFiles()?.filter(File::isDirectory).orEmpty()
         require(importedDictionaries.isNotEmpty()) { "Failed to import dictionary." }
+        beforeCommit(importedDictionaries.map { it.name })
         return importedDictionaries.map { stagedDictionary ->
             val imported = ImportedDictionary(
                 fileName = stagedDictionary.name,
                 index = readDictionaryIndexFile(stagedDictionary.resolve("index.json")),
             )
-            commitStagedDictionary(stagedDictionary, typeDirectory.resolve(stagedDictionary.name))
+            commitStagedDictionary(stagedDictionary, typeDirectory.resolve(stagedDictionary.name)) { activate(imported) }
             imported
         }
     }
@@ -173,13 +181,15 @@ internal class DictionaryImportDataSource(
     private fun readDictionaryIndexFile(indexFile: File): DictionaryIndex =
         json.decodeFromString<DictionaryIndex>(indexFile.readText())
 
-    private fun commitStagedDictionary(stagedDictionary: File, target: File) {
+    private fun commitStagedDictionary(stagedDictionary: File, target: File, activate: () -> Unit = {}) {
         val replacementBackup = target.takeIf(File::exists)?.let { existing ->
-            requireNotNull(target.parentFile).resolve(".${target.name}-replace-${UUID.randomUUID()}")
+            requireNotNull(target.parentFile).resolve(".dictionary-replacement-${UUID.randomUUID()}")
                 .also { backup -> moveReplacing(existing, backup) }
         }
         try {
             moveReplacing(stagedDictionary, target)
+            // Keep the original recoverable until the native lookup engine accepts its replacement.
+            activate()
             replacementBackup?.deleteRecursively()
         } catch (error: Throwable) {
             target.deleteRecursively()

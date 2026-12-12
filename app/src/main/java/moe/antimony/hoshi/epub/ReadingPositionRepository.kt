@@ -223,10 +223,19 @@ class ReadingPositionSession internal constructor(
  * between the two. Every local/remote projection writer uses the same per-book mutex here.
  */
 class ReadingPositionRepository(
-    val directory: File,
+    directory: File,
     private val storage: BookSidecarDataSource,
     private val suppliedDevice: DeviceIdentity? = null,
+    booksDirectory: File? = null,
 ) {
+    // No file access during app construction. The ID is generated locally during restore,
+    // never trusted from the archive, and lives inside the atomically replaced Books folder.
+    val directory: File by lazy {
+        val marker = booksDirectory?.resolve(RESTORED_POSITION_STORE)
+        if (marker == null || !marker.isFile) directory
+        else directory.resolve(UUID.fromString(marker.readText()).toString())
+    }
+
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val locks = ConcurrentHashMap<String, Mutex>()
     private val identityLock = Mutex()
@@ -236,8 +245,45 @@ class ReadingPositionRepository(
     /** Per book with this device's history: its unsent event ids. Polls read this, not every journal. */
     private val outbox = ConcurrentHashMap<String, Set<String>>()
     private val scanLock = Mutex()
+
+    // Keep a mixed legacy journal available for manual recovery without attributing it to
+    // either title. The directory also records keys that cached map uploads must omit.
+    private val ambiguousDirectory get() = directory.resolve("ambiguous")
+    private val ambiguous by lazy {
+        ConcurrentHashMap.newKeySet<String>().apply {
+            ambiguousDirectory.listFiles().orEmpty().filter { it.extension == "json" }
+                .forEach { add(it.nameWithoutExtension) }
+        }
+    }
+
+    internal suspend fun quarantineCollision(id: String) = withContext(Dispatchers.IO) {
+        require(id.matches(Regex("[a-z0-9_]+")))
+        scanLock.withLock {
+            locks.getOrPut(id) { Mutex() }.withLock {
+                val original = fileFor(id)
+                ambiguousDirectory.mkdirs()
+                val target = ambiguousDirectory.resolve("$id.json")
+                if (original.exists()) {
+                    // A lone book may reuse a slug between two splits. Keep both histories.
+                    val backup = if (target.exists()) target.resolveSibling(target.name + "." + UUID.randomUUID()) else target
+                    java.nio.file.Files.move(original.toPath(), backup.toPath())
+                } else if (!target.exists()) {
+                    java.nio.file.Files.createFile(target.toPath())
+                }
+                ambiguous.add(id)
+                outbox.remove(id)
+                sessions.remove(id)
+            }
+        }
+    }
+
+    internal val quarantinedKeys: Set<String> get() = ambiguous
+
+    internal fun ambiguousMapKeys(entries: List<BookEntry>): Set<String> =
+        if (ambiguous.isEmpty()) emptySet() else ambiguous - entries.mapNotNull { syncIdForMetadata(it.metadata) }
+
     @Volatile private var scanned = false
-    private val syncIndexFile = directory.resolve("sync-index.json")
+    private val syncIndexFile get() = this.directory.resolve("sync-index.json")
     /** Readers' sessions, by book; dropped once a reader lets go of its session. */
     private val sessions = ConcurrentHashMap<String, MutableList<WeakReference<ReadingPositionSession>>>()
     private val syncIndexLock = Mutex()
@@ -432,7 +478,12 @@ class ReadingPositionRepository(
             if (state == null || state.bookId != bookId || state.pending.isEmpty()) return@withLock projected
             val winner = state.winner() ?: return@withLock projected
             if (projected == null || positionWireMillis(projected.lastModified ?: 0.0) <= positionWireMillis(winner.compatibilityAt)) {
-                winner.bookmark()
+                // A process may have died between the journal write and this projection.
+                // Repair it while still holding the journal lock, before a successful exchange
+                // can release the outbox entry and return to the cheap projection-only path.
+                val recovered = winner.bookmark()
+                if (projected != recovered && root.isDirectory) storage.saveBookmark(root, recovered)
+                recovered
             } else projected
         }
     }
@@ -508,7 +559,10 @@ class ReadingPositionRepository(
             if (storage.loadBookmark(root) != bookmark) {
                 try {
                     storage.saveBookmark(root, bookmark)
-                } catch (_: FileNotFoundException) {
+                } catch (error: FileNotFoundException) {
+                    // Opening a temporary file can also fail on a full disk. Only a
+                    // genuinely removed book makes the projection unnecessary.
+                    if (root.isDirectory) throw error
                 }
             }
         }
@@ -522,6 +576,7 @@ class ReadingPositionRepository(
 
 /** Far beyond any real clock, and far below where wire milliseconds would overflow a Long. */
 internal const val MAX_POSITION_SECONDS = 1e12
+internal const val RESTORED_POSITION_STORE = ".reading-positions-generation"
 
 /** Advance at least one representable wire millisecond, including after wall-clock correction. */
 internal fun nextCompatibilityTimestamp(actionTime: Double, previous: Double): Double {

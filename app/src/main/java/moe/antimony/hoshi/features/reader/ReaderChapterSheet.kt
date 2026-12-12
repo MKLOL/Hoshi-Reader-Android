@@ -56,6 +56,7 @@ import java.util.Locale
 internal fun ReaderChapterSheet(
     book: EpubBook,
     currentPosition: ReaderChapterPosition,
+    navigationAllowed: () -> Boolean = { true },
     onJump: (ReaderChapterPosition, String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -112,6 +113,7 @@ internal fun ReaderChapterSheet(
 
     if (showJumpDialog) {
         JumpToCharacterDialog(
+            navigationAllowed = navigationAllowed,
             totalCharacters = book.bookInfo.characterCount,
             onDismiss = { showJumpDialog = false },
             onConfirm = { count ->
@@ -261,6 +263,7 @@ private fun ReaderChapterListRow(
 
 @Composable
 private fun JumpToCharacterDialog(
+    navigationAllowed: () -> Boolean,
     totalCharacters: Int,
     onDismiss: () -> Unit,
     onConfirm: (Int) -> Unit,
@@ -288,8 +291,8 @@ private fun JumpToCharacterDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = parsed != null,
-                onClick = { onConfirm((parsed ?: 0).coerceIn(0, totalCharacters)) },
+                enabled = parsed != null && navigationAllowed(),
+                onClick = { if (navigationAllowed()) onConfirm((parsed ?: 0).coerceIn(0, totalCharacters)) },
             ) {
                 Text(stringResource(R.string.reader_jump))
             }
