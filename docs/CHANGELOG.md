@@ -7,6 +7,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [v1.1.8] - 2026-12-12
+
 ### Fixed
 - Japanese books with the same volume number keep separate bookmarks. Sync recognizes older copies so they do not appear twice or return after deletion. Restoring a backup also restores its saved pages, and the reader can retry a failed save.
 - Sync retries failed page uploads and shelf changes, checks bookmarks before resuming, and respects newer book replacements and deletions. Editing the server address keeps credentials private until you confirm. Automatic Google Drive exports preserve newer reading positions.
