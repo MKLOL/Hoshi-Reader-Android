@@ -262,6 +262,7 @@ class ReadingPositionRepository(
             locks.getOrPut(id) { Mutex() }.withLock {
                 val original = fileFor(id)
                 ambiguousDirectory.mkdirs()
+                ambiguousDirectory.resolve("$id.pending").createNewFile()
                 val target = ambiguousDirectory.resolve("$id.json")
                 if (original.exists()) {
                     // A lone book may reuse a slug between two splits. Keep both histories.
@@ -275,6 +276,16 @@ class ReadingPositionRepository(
                 sessions.remove(id)
             }
         }
+    }
+
+    // The journal stays quarantined permanently, but only an unfinished metadata rewrite
+    // should rekey a singleton. A new remote book may legitimately reuse this slug.
+    internal suspend fun splitPending(id: String) = withContext(Dispatchers.IO) {
+        ambiguousDirectory.resolve("$id.pending").isFile
+    }
+
+    internal suspend fun finishSplit(id: String) = withContext(Dispatchers.IO) {
+        java.nio.file.Files.deleteIfExists(ambiguousDirectory.resolve("$id.pending").toPath())
     }
 
     internal val quarantinedKeys: Set<String> get() = ambiguous

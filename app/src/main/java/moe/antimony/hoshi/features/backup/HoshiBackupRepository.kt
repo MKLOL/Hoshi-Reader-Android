@@ -89,8 +89,8 @@ class HoshiBackupRepository(
                 root.walkTopDown()
                     .onFail { _, error -> throw error }
                     .onEnter { it == root || it.parentFile != root || target != BackupTarget.Books ||
-                        !skipBookState(it.name) }
-                    .filter { it != root && !(target == BackupTarget.Books && it.parentFile == root && skipBookState(it.name)) }
+                        !skipBookState(it) }
+                    .filter { it != root && !(target == BackupTarget.Books && it.parentFile == root && skipBookState(it)) }
                     .sortedBy { it.relativeTo(root).invariantSeparatorsPath }
                     .forEach { file ->
                         val relativePath = file.relativeTo(root).invariantSeparatorsPath
@@ -119,8 +119,20 @@ class HoshiBackupRepository(
     }
 
     // Portable archives contain book sidecars, never an installation's identity or pending writes.
-    private fun skipBookState(name: String) = name == RESTORED_POSITION_STORE ||
-        name == HttpSyncCloudBooks.DIRECTORY_NAME || name.startsWith(".http_sync_") && name != ".http_sync_shelf_state.json"
+    private fun skipBookState(entry: File): Boolean {
+        val name = entry.name
+        if (name == RESTORED_POSITION_STORE) {
+            if (entry.isDirectory) throw CorruptBackupException()
+            return true
+        }
+        if (!name.startsWith(".http_sync_")) return false
+        if (!entry.isDirectory) return name != ".http_sync_shelf_state.json"
+        // Only the cloud catalogue is a directory. Older imports can have sync-prefixed
+        // titles. Refuse an ambiguous catalogue instead of silently dropping a book.
+        if (name != HttpSyncCloudBooks.DIRECTORY_NAME) return false
+        if (entry.resolve("metadata.json").exists()) throw CorruptBackupException()
+        return true
+    }
 
     private val records = Json { ignoreUnknownKeys = true }
 
@@ -136,7 +148,7 @@ class HoshiBackupRepository(
     private fun validateContents(root: File, target: BackupTarget) {
         val directories = root.listFiles()?.filter { dir ->
             dir.isDirectory && (!dir.name.startsWith(".") ||
-                (target == BackupTarget.Books && !skipBookState(dir.name) && dir.resolve("metadata.json").isFile &&
+                (target == BackupTarget.Books && !skipBookState(dir) && dir.resolve("metadata.json").isFile &&
                     dir.resolve("metadata.json").readRecord<BookMetadata>().folder == dir.name))
         }.orEmpty()
         if (directories.isEmpty()) throw CorruptBackupException()
@@ -185,7 +197,7 @@ class HoshiBackupRepository(
                 if (target == BackupTarget.Books) {
                     // A fresh generation is part of the same atomic swap as the restored
                     // bookmark files. A failed swap keeps the old journal and its outbox.
-                    tempRoot.listFiles().orEmpty().filter { skipBookState(it.name) }.forEach {
+                    tempRoot.listFiles().orEmpty().filter(::skipBookState).forEach {
                         if (!it.deleteRecursively()) throw CorruptBackupException()
                     }
                     tempRoot.resolve(RESTORED_POSITION_STORE).writeText(UUID.randomUUID().toString())

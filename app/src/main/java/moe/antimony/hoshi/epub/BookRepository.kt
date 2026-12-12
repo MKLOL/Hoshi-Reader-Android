@@ -125,14 +125,14 @@ class BookRepository(
         // be attributed to either title. Each new identity starts from its own bookmark.json.
         val counts = entries.mapNotNull { syncIdForMetadata(it.metadata) }.groupingBy { it }.eachCount()
         val duplicates = counts.filterValues { it > 1 }.keys.toMutableSet()
-        // A crash between metadata writes can leave only one alias. A quarantine marker
-        // and an already split sibling together distinguish this from an ordinary singleton.
+        // A crash between metadata writes can leave only one alias. After a completed
+        // split another book may legitimately hold the old slug.
         val retired = readingPositions.quarantinedKeys
         if (retired.any { it in counts }) {
             for ((root, metadata) in entries) {
                 val slug = deriveSyncId(metadata.title) ?: continue
                 if (slug in retired && slug in counts && metadata.syncId != slug &&
-                    metadata.syncId == deriveSyncId(metadata.title, root.name)
+                    metadata.syncId == deriveSyncId(metadata.title, root.name) && readingPositions.splitPending(slug)
                 ) duplicates.add(slug)
             }
         }
@@ -151,6 +151,7 @@ class BookRepository(
             for (i in entries.indices) {
                 if (entries[i] !== distinct[i]) saveMetadata(entries[i].root, distinct[i].metadata)
             }
+            for (key in unused) readingPositions.finishSplit(key)
         }
         return when (sortOption) {
             BookSortOption.Recent -> distinct.sortedByDescending { it.metadata.lastAccess }

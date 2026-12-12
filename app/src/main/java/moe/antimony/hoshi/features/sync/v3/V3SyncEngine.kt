@@ -10,6 +10,7 @@ import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.features.ai.AiChatHistoryStore
 import moe.antimony.hoshi.features.ai.AiChatSettingsRepository
 import moe.antimony.hoshi.features.sync.http.HttpSyncBookLocks
+import moe.antimony.hoshi.features.sync.http.resolveLegacyBookAliases
 import moe.antimony.hoshi.features.sync.http.HttpSyncCloudBooks
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvClient
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
@@ -33,7 +34,7 @@ class V3SyncEngine(
     aiHistoryStore: AiChatHistoryStore = AiChatHistoryStore(),
     aiSettingsRepository: AiChatSettingsRepository? = null,
     private val payloadCodec: HttpSyncPayloadCodec = HttpSyncPayloadCodec(),
-    bookLocks: HttpSyncBookLocks = HttpSyncBookLocks(),
+    private val bookLocks: HttpSyncBookLocks = HttpSyncBookLocks(),
     private val transportFactory: (HttpSyncSettings) -> HttpSyncKvTransport = { settings ->
         HttpSyncKvClient(settings.baseUrl, settings.bearerToken)
     },
@@ -102,8 +103,18 @@ class V3SyncEngine(
 
             onProgress(V3Progress(V3Phase.Planning, "Computing plan"))
             // Taps after this point are left for the next pass (see hasUnplannedRequests).
-            val planned = local.copy(cloudDownloadRequests = cloudBooks?.takeRequestsForPlan())
-            val plan = planner.compute(planned, remoteResult.snapshot, legacyBookmarks = settings.exchangeLegacyBookmarks)
+            val remote = remoteResult.snapshot
+            val roots = local.books.filter { it.pendingDeletion == null }.associate { it.syncId to it.root }
+            val aliases = bookRepository.resolveLegacyBookAliases(
+                roots,
+                remote.books.mapNotNull { (id, book) -> book.metadata?.let { id to it } }.toMap(),
+                remote.books.filterValues { it.manifest != null }.keys,
+                bookLocks,
+            ) { remote.books[it]?.manifest }
+            val updated = if (aliases.keys.any { it in roots }) localState.read() else local
+            val planned = updated.copy(cloudDownloadRequests = cloudBooks?.takeRequestsForPlan())
+            val filtered = if (aliases.isEmpty()) remote else remote.copy(books = remote.books - aliases.keys)
+            val plan = planner.compute(planned, filtered, legacyBookmarks = settings.exchangeLegacyBookmarks)
 
             // Per-key remote-listing errors (decoding failures, etc) and planner-level
             // conflicts (e.g. cross-content-type syncId collisions, Bug 6) accumulate

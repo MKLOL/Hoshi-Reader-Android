@@ -5,6 +5,7 @@ import java.io.File
 import java.io.OutputStream
 import java.util.UUID
 import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.job
@@ -79,6 +80,50 @@ class BackupIntegrityTest {
         val dest = temp.newFolder()
         HoshiBackupRepository(dest).restoreBooks(bytes.toByteArray().inputStream())
         assertEquals(".hack", BookRepository(dest).loadBookEntries().single().metadata.title)
+    }
+
+    @Test fun legacySyncPrefixedBookSurvivesWithoutExportingDeviceState() = runBlocking {
+        val files = temp.newFolder()
+        val repo = BookRepository(files)
+        repo.install()
+        repo.install(".http_sync_notes").resolve("page.jpg").writeText("page")
+        repo.booksDirectory.resolve(".http_sync_device_id").writeText("private")
+        repo.booksDirectory.resolve(".http_sync_cloud").apply { mkdirs() }.resolve("books.json").writeText("cache")
+        val bytes = ByteArrayOutputStream()
+        HoshiBackupRepository(files).exportBooks(bytes)
+        ZipInputStream(bytes.toByteArray().inputStream()).use { zip ->
+            val names = generateSequence { zip.nextEntry?.name }.toList()
+            assertFalse(names.any { it == ".http_sync_device_id" || it.startsWith(".http_sync_cloud/") })
+        }
+        val dest = temp.newFolder()
+        HoshiBackupRepository(dest).restoreBooks(bytes.toByteArray().inputStream())
+        val restored = BookRepository(dest)
+        assertEquals(setOf("Example", ".http_sync_notes"), restored.loadBookEntries().map { it.metadata.title }.toSet())
+        assertEquals("page", restored.booksDirectory.resolve(".http_sync_notes/page.jpg").readText())
+    }
+
+    @Test fun aBookConflictingWithAReservedPathCannotBeSilentlyDiscarded() = runBlocking {
+        for (name in listOf(".http_sync_cloud", ".reading-positions-generation")) {
+            val files = temp.newFolder()
+            val repo = BookRepository(files)
+            val regular = repo.install()
+            val conflicting = repo.install(name)
+            val error = runCatching { HoshiBackupRepository(files).exportBooks(ByteArrayOutputStream()) }.exceptionOrNull()
+            assertTrue(error is CorruptBackupException)
+            val legacy = ByteArrayOutputStream()
+            ZipOutputStream(legacy).use { zip ->
+                for (book in listOf(regular, conflicting)) {
+                    zip.putNextEntry(ZipEntry("${book.name}/metadata.json"))
+                    zip.write(book.resolve("metadata.json").readBytes())
+                    zip.closeEntry()
+                }
+            }
+            val dest = temp.newFolder()
+            val existing = BookRepository(dest).install("Keep")
+            val result = runCatching { HoshiBackupRepository(dest).restoreBooks(legacy.toByteArray().inputStream()) }
+            assertTrue(result.exceptionOrNull() is CorruptBackupException)
+            assertTrue(existing.resolve("metadata.json").isFile)
+        }
     }
 
     @Test fun cancellationCannotFinalizeARestorablePartialBook() = runBlocking {

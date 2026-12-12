@@ -5,6 +5,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
+import moe.antimony.hoshi.epub.Bookmark
 import moe.antimony.hoshi.features.ai.AiChatHistoryStore
 import moe.antimony.hoshi.features.ai.EPUB_TRANSLATIONS_FILENAME
 import moe.antimony.hoshi.features.ai.EpubTranslationStore
@@ -327,6 +328,150 @@ class HttpEpubSyncInteropTest {
 
         verify(useV3 = false)
         verify(useV3 = true)
+    }
+
+    @Test
+    fun aMalformedV2ManifestDoesNotStopAnotherBookImporting() = runBlocking<Unit> {
+        val server = ContentAddressedKv()
+        val repo = BookRepository(temp.newFolder())
+        server.put(epubManifestKey("broken"), "application/json", "{".toByteArray())
+        val good = temp.newFolder()
+        writeMinimalEpub(good)
+        HttpSyncPayloadCodec().uploadIfChanged(server, "valid", good, "Valid", HttpSyncContentType.Epub)
+        val result = HttpSyncEngineDispatcher.syncOnce(HttpSyncReconciler(repo), V3SyncEngine(repo), settings, server)
+        assertTrue(result.errors.toString(), result.errors.any { "broken" in it })
+        assertEquals("valid", repo.loadBookEntries().single().metadata.syncId)
+    }
+
+    @Test
+    fun splitLegacyBooksDoNotReimportTheirOldRemoteEpubV2() = verifySplitPayload(useV3 = false)
+
+    @Test
+    fun splitLegacyBooksDoNotReimportTheirOldRemoteEpubV3() = verifySplitPayload(useV3 = true)
+
+    @Test
+    fun splitLegacyMangaDoNotReappearAsCloudDownloads() = verifySplitPayload(useV3 = true, manga = true)
+
+    @Test
+    fun aDifferentTitleUnderAFormerlySharedKeyIsStillAvailableV2() =
+        verifySplitPayload(useV3 = false, unrelatedSlug = true)
+
+    @Test
+    fun aDifferentTitleUnderAFormerlySharedKeyIsStillAvailableV3() =
+        verifySplitPayload(useV3 = true, unrelatedSlug = true)
+
+    private fun verifySplitPayload(
+        useV3: Boolean,
+        manga: Boolean = false,
+        unrelatedSlug: Boolean = false,
+    ) = runBlocking<Unit> {
+        val files = temp.newFolder()
+        val library = BookRepository(files)
+        val server = ContentAddressedKv()
+        val format = if (manga) HttpSyncContentType.Mokuro else HttpSyncContentType.Epub
+        fun writePayload(root: File, title: String) {
+            if (!manga) return writeMinimalEpub(root)
+            root.resolve("mokuro.json").writeText(
+                """{"version":"1.0","title":"$title","pages":[{"img_path":"p.jpg","img_width":1,"img_height":1,"blocks":[]}]}""",
+            )
+            root.resolve("p.jpg").writeBytes(byteArrayOf(1))
+        }
+        suspend fun publish(root: File, title: String, id: String) {
+            HttpSyncPayloadCodec().uploadIfChanged(server, id, root, title, format)
+            val metadata = HttpSyncMetadataBlob(title, format)
+            server.put(metadataKey(id), "application/json",
+                json.encodeToString(HttpSyncMetadataBlob.serializer(), metadata).toByteArray())
+        }
+        suspend fun sync(repo: BookRepository, cloud: HttpSyncCloudBooks? = null) {
+            val result = HttpSyncEngineDispatcher.syncOnce(HttpSyncReconciler(repo),
+                V3SyncEngine(repo, cloudBooks = cloud), settings.copy(useV3Sync = useV3), server)
+            assertTrue(result.errors.toString(), result.errors.isEmpty())
+        }
+        // An older device already published a volume under this shared slug.
+        val titles = listOf("青い空 1", "赤い海 1")
+        for (title in titles) {
+            val root = library.createBookDirectoryForImportedTitle(title)
+            writePayload(root, title)
+            library.saveMetadata(root, BookMetadata(UUID.randomUUID().toString(), title, null,
+                root.name, 0.0, syncId = "1"))
+            if (!unrelatedSlug && title == titles.first()) publish(root, title, "1")
+        }
+        if (unrelatedSlug) {
+            val remote = temp.newFolder()
+            writePayload(remote, "白い雲 1")
+            publish(remote, "白い雲 1", "1")
+        }
+        // A peer downloaded only that old EPUB before the split. Its local folder has a
+        // generated name, not the original title, and it has its own unsynced page.
+        val peer = if (!manga && !unrelatedSlug) temp.newFolder() else null
+        val original = peer?.let {
+            val repo = BookRepository(it)
+            sync(repo)
+            val entry = repo.loadBookEntries().single()
+            assertEquals("1", entry.metadata.syncId)
+            repo.saveBookmark(entry.root, Bookmark(0, 0.5, 2, 800_000_000.0))
+            entry
+        }
+        // This second peer stays offline through both the split and the deletion.
+        val offlinePeer = peer?.let {
+            val repo = BookRepository(temp.newFolder())
+            sync(repo)
+            assertEquals("1", repo.loadBookEntries().single().metadata.syncId)
+            repo
+        }
+        val unrelated = temp.newFolder()
+        writePayload(unrelated, "Other")
+        publish(unrelated, "Other", "other")
+        val separated = titles.map { deriveSyncId(it, it) }.toSet()
+        assertEquals(separated, library.loadBookEntries().map { it.metadata.syncId }.toSet())
+
+        // Both the upgrading device and a clean install without a quarantine marker must
+        // see each title once. Do not hide a different title just because its slug matches.
+        val remoteOnly = if (unrelatedSlug) setOf("1", "other") else setOf("other")
+        val all = separated + remoteOnly
+        for (device in listOfNotNull(files, temp.newFolder(), peer)) {
+            val repo = BookRepository(device)
+            val cloud = if (manga) HttpSyncCloudBooks(repo.booksDirectory, coverThumbnail = { it }) else null
+            sync(repo, cloud)
+            val expectedLocal = when {
+                !manga -> all
+                device == files -> separated
+                else -> emptySet()
+            }
+            val entries = repo.loadBookEntries()
+            assertEquals(expectedLocal.size, entries.size)
+            assertEquals(expectedLocal, entries.map { it.metadata.syncId }.toSet())
+            if (cloud != null) assertEquals(all - expectedLocal, cloud.records().map { it.syncId }.toSet())
+            if (unrelatedSlug) assertEquals("白い雲 1", entries.single { it.metadata.syncId == "1" }.metadata.title)
+            if (device == peer && original != null) {
+                val matched = entries.single { it.metadata.title == titles.first() }
+                assertEquals(original.metadata.id, matched.metadata.id)
+                assertEquals(original.root, matched.root)
+                assertEquals(0.5, requireNotNull(repo.loadBookmark(matched.root)).progress, 0.0)
+            }
+            assertTrue("Keep the old remote archive intact", HttpSyncPayloadKeys.forFormat(format, "1").zip in server.keys())
+        }
+
+        if (offlinePeer != null) {
+            // A real delete leaves both archives in place and tombstones just the canonical ID.
+            val deleted = requireNotNull(deriveSyncId(titles.first(), titles.first()))
+            val stamp = "2029-01-01T00:00:00Z"
+            val tombstone = HttpSyncMetadataBlob(titles.first(), format, deletedAt = stamp, rev = 10)
+            server.put(metadataKey(deleted), "application/json",
+                json.encodeToString(HttpSyncMetadataBlob.serializer(), tombstone).toByteArray())
+            assertTrue(epubZipKey("1") in server.keys() && epubZipKey(deleted) in server.keys())
+            for (repo in listOf(BookRepository(temp.newFolder()), offlinePeer)) {
+                repeat(2) {
+                    sync(repo)
+                    val survivors = repo.loadBookEntries().map { it.metadata.syncId }
+                    assertEquals(all - deleted, survivors.toSet())
+                    assertEquals(all.size - 1, survivors.size)
+                    val remote = json.decodeFromString(HttpSyncMetadataBlob.serializer(),
+                        server.body(metadataKey(deleted)).decodeToString())
+                    assertEquals(stamp, remote.deletedAt)
+                }
+            }
+        }
     }
 
     private fun reconciler(repository: BookRepository, transport: FakeKvTransport) =

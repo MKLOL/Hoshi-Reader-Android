@@ -429,7 +429,7 @@ class HttpSyncReconciler(
         // local import stamps against remote `deletedAt`. A strictly-newer local stamp means
         // the user re-imported the book after the tombstone was published — we keep the
         // local copy and let the outbound pass push fresh `deletedAt = null` metadata.
-        val localImportedAtBySyncId: Map<String, String?> = buildMap {
+        val localImportedAtBySyncId = mutableMapOf<String, String?>().apply {
             for (entry in localBookEntries) {
                 val syncId = syncIdForMetadata(entry.metadata) ?: continue
                 put(syncId, entry.metadata.importedAt)
@@ -510,7 +510,72 @@ class HttpSyncReconciler(
                 val remote = fetchRemoteMetadata(transport, meta.key)
                     ?: throw HttpSyncException("Metadata at ${meta.key}: missing.")
                 remoteMetadataBySyncId[parsed.syncId] = remote.blob
-                val remoteDeletedAt = remote.blob.deletedAt
+            }.onFailure { e ->
+                errors += "metadata ${parsed.syncId}: ${e.message ?: e.javaClass.simpleName}"
+                markUnhandled(meta)
+            }
+        }
+
+        // Resolve the exact manifest family once per book. Metadata is authoritative; without it,
+        // two families are ambiguous and fail closed. EPUB prefers the canonical iOS pair and only
+        // falls back to Android 0.11's payload.* shape when epub.manifest is absent.
+        val selectedPayloadManifests = mutableListOf<Pair<ParsedBookKey, HttpSyncKvKeyMeta>>()
+        for ((syncId, candidates) in payloadManifests.groupBy { it.first.syncId }) {
+            val canonical = candidates.firstOrNull { it.first.kind == BookKeyKind.EpubManifest }
+            val legacy = candidates.firstOrNull { it.first.kind == BookKeyKind.PayloadManifest }
+            val selected = when (remoteMetadataBySyncId[syncId]?.contentType) {
+                HttpSyncContentType.Epub -> canonical ?: legacy
+                HttpSyncContentType.Mokuro -> legacy
+                null -> when {
+                    canonical != null && legacy != null -> {
+                        errors += "payload $syncId: both EPUB and payload manifest families exist without metadata"
+                        canonical.second.let(::markUnhandled)
+                        legacy.second.let(::markUnhandled)
+                        null
+                    }
+                    else -> canonical ?: legacy
+                }
+            }
+            if (selected != null) selectedPayloadManifests += selected
+            for (candidate in candidates) {
+                if (candidate != selected) markHandled(candidate.second)
+            }
+        }
+        val manifestsById = selectedPayloadManifests.associate { it.first.syncId to it.first.kind }
+        val aliases = bookRepository.resolveLegacyBookAliases(
+            rootsBySyncId, remoteMetadataBySyncId, manifestsById.keys, bookLocks,
+        ) { id ->
+            val kind = manifestsById[id] ?: return@resolveLegacyBookAliases null
+            val keys = if (kind == BookKeyKind.EpubManifest) {
+                HttpSyncPayloadKeys.forFormat(HttpSyncContentType.Epub, id)
+            } else {
+                HttpSyncPayloadKeys.legacy(id)
+            }
+            // This is an optional comparison. Let the per-book import below report an
+            // unreadable manifest without preventing unrelated downloads.
+            try {
+                payloadCodec.fetchManifest(transport, id, keys)
+            } catch (_: HttpSyncException) {
+                null
+            }
+        }
+        for ((old, current) in aliases) {
+            rootsBySyncId.remove(old)?.let {
+                rootsBySyncId[current] = it
+                localImportedAtBySyncId[current] = localImportedAtBySyncId.remove(old)
+            }
+            remoteSyncIds.remove(old)
+        }
+        // Apply deletions after identifying legacy aliases, while the old device's
+        // original import timestamp is still available to distinguish a re-import.
+        for ((parsed, meta) in metadataKeys) {
+            if (parsed.syncId in aliases) {
+                markHandled(meta)
+                continue
+            }
+            val blob = remoteMetadataBySyncId[parsed.syncId] ?: continue
+            runCatching {
+                val remoteDeletedAt = blob.deletedAt
                 if (remoteDeletedAt != null) {
                     val localImportedAt = localImportedAtBySyncId[parsed.syncId]
                     if (localImportedAtOverridesRemoteDeletion(localImportedAt, remoteDeletedAt)) {
@@ -545,34 +610,7 @@ class HttpSyncReconciler(
             }
         }
 
-        // ── Pass 3: import remote-only books by their payload manifests, BEFORE applying
-        //    bookmarks/chats. This is what fixes the ordering bug: once this pass runs,
-        //    every non-deleted syncId on the server has a local root in `rootsBySyncId`.
-        // Resolve the exact manifest family once per book. Metadata is authoritative; without it,
-        // two families are ambiguous and fail closed. EPUB prefers the canonical iOS pair and only
-        // falls back to Android 0.11's payload.* shape when epub.manifest is absent.
-        val selectedPayloadManifests = mutableListOf<Pair<ParsedBookKey, HttpSyncKvKeyMeta>>()
-        for ((syncId, candidates) in payloadManifests.groupBy { it.first.syncId }) {
-            val canonical = candidates.firstOrNull { it.first.kind == BookKeyKind.EpubManifest }
-            val legacy = candidates.firstOrNull { it.first.kind == BookKeyKind.PayloadManifest }
-            val selected = when (remoteMetadataBySyncId[syncId]?.contentType) {
-                HttpSyncContentType.Epub -> canonical ?: legacy
-                HttpSyncContentType.Mokuro -> legacy
-                null -> when {
-                    canonical != null && legacy != null -> {
-                        errors += "payload $syncId: both EPUB and payload manifest families exist without metadata"
-                        canonical.second.let(::markUnhandled)
-                        legacy.second.let(::markUnhandled)
-                        null
-                    }
-                    else -> canonical ?: legacy
-                }
-            }
-            if (selected != null) selectedPayloadManifests += selected
-            for (candidate in candidates) {
-                if (candidate != selected) markHandled(candidate.second)
-            }
-        }
+        // ── Pass 3: import remote-only payloads before applying bookmarks and chats.
         for ((index, pair) in selectedPayloadManifests.withIndex()) {
             val (parsed, meta) = pair
             onProgress(
@@ -583,7 +621,7 @@ class HttpSyncReconciler(
                     total = selectedPayloadManifests.size,
                 ),
             )
-            if (parsed.syncId in deletedSyncIds) {
+            if (parsed.syncId in deletedSyncIds || parsed.syncId in aliases) {
                 markHandled(meta)
                 continue
             }
@@ -706,7 +744,7 @@ class HttpSyncReconciler(
                 ),
             )
             val root = rootsBySyncId[parsed.syncId]
-            if (parsed.syncId in deletedSyncIds) {
+            if (parsed.syncId in deletedSyncIds || parsed.syncId in aliases) {
                 markHandled(meta)
                 continue
             }
