@@ -7,6 +7,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [v1.1.13] - 2026-12-17
+
 ### Fixed
 
 - Dictionary taps in books, manga and popups keep numbers like 2.5次元 and 1,000円 together across formatting changes. Text from a previous paragraph or speaker no longer affects the lookup.
