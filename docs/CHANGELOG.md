@@ -7,6 +7,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [v1.1.12] - 2026-12-17
+
 ### Fixed
 
 - Decimal numbers and numbers with thousands separators stay together in dictionary lookups. Highlights include the original Japanese voicing marks.
