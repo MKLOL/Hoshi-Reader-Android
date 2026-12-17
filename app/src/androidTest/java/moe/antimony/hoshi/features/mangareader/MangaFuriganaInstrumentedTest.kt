@@ -10,6 +10,9 @@ import androidx.activity.ComponentActivity
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import de.manhhao.hoshi.GlossaryEntry
+import de.manhhao.hoshi.LookupResult
+import de.manhhao.hoshi.TermResult
 import moe.antimony.hoshi.features.dictionary.LookupPopupOptions
 import moe.antimony.hoshi.features.dictionary.createLookupPopupItem
 import moe.antimony.hoshi.features.reader.ReaderSelectionBridgePayload
@@ -53,9 +56,19 @@ class MangaFuriganaInstrumentedTest {
             assertEquals("𠮷野はアーニャだ", selection.sentence)
             assertEquals("野は", selection.precedingContext())
             assertNull(selection.studySurface)
-            val (popup, count) = requireNotNull(
-                createLookupPopupItem(selection, LookupPopupOptions(isVertical = true), emptyMap()) { _, _, _ -> emptyList() },
+            val options = LookupPopupOptions(isVertical = vertical)
+            assertNull(createLookupPopupItem(selection, options, emptyMap()) { _, _, _ -> emptyList() })
+            val name = TermResult(
+                "アーニャ", "あーにゃ", "", arrayOf(GlossaryEntry("JMnedict", "[]", "given", "")),
+                emptyArray(), emptyArray(),
             )
+            val (popup, count) = requireNotNull(
+                createLookupPopupItem(selection, options, emptyMap()) { query, _, _ ->
+                    assertEquals("アーニャだ", query)
+                    listOf(LookupResult("アーニャ", "アーニャ", emptyArray(), name, 0))
+                },
+            )
+            assertEquals("JMnedict", popup.state.results.first().term.glossaries.single().dictName)
             assertEquals(4, count)
             assertEquals("アーニャ", popup.state.results.first().matched)
             assertEquals("あーにゃ", popup.state.results.first().term.reading)
