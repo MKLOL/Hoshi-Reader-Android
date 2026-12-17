@@ -69,7 +69,7 @@
 - Future reader fixes must start from `reference/Hoshi-Reader-iOS/Features/Reader/ReaderWebView/ReaderWebView.swift` plus the matching JS/CSS, and must keep WebView-based reading and lookup.
 
 ### Dictionary
-- Keep tap selection, name suffixes, popup inflections and mining spans aligned across printed manga lines with Study both enabled and disabled. Blank lines end scans. Check `MangaFuriganaInstrumentedTest`, `JapaneseBoundaryAssetTest`, `MangaTapKeyTest`, `TapLookupTest`, `MangaStudyWordTest` and `ReaderSelectionBridgeTest` when changing dictionary or OCR boundaries.
+- Keep tap selection, name suffixes, popup inflections and mining spans aligned across printed manga lines with Study both enabled and disabled. Blank lines end scans. Keep original offsets for decomposed kana and internal decimal punctuation. Check `MangaFuriganaInstrumentedTest`, `JapaneseBoundaryAssetTest`, `MangaTapKeyTest`, `TapLookupTest`, `MangaStudyWordTest` and `ReaderSelectionBridgeTest` when changing dictionary or OCR boundaries.
 
 - Device-validate recommended dictionary downloads from the Dictionaries screen, covering JMdict, JMnedict, Jiten, and Jitendex individual downloads and confirming each imported dictionary remains updatable.
 - Device-validate manual multi-dictionary import with one invalid archive, confirming later archives still import and the failed file list is reported at the end.

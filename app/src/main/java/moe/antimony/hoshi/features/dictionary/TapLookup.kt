@@ -10,7 +10,7 @@ import moe.sui.dictionary.JapaneseTap
 
 private val verbTag = Regex("""(?:^|\s)(?:v1\S*|v5\S*|vs-\S+|vk|vz)(?=\s|$)""")
 private val iAdjectiveTag = Regex("""(?:^|\s)adj-i(?:x)?(?=\s|$)""")
-private val nameTag = Regex("""(?:^|\s)(?:surname|given|person|fem|masc|name|unclass)(?=\s|$)""")
+private val nameTag = Regex("""(?:^|\s)(?:surname|given|person|name|unclass)(?=\s|$)""")
 
 /** All popup tap sources share this path. Explicit searches and dictionary redirects stay literal. */
 internal fun lookupTap(
@@ -29,8 +29,9 @@ internal fun lookupTap(
         val minimum = if (text.startsWith("しよう") || text.startsWith("したい")) 64 else 16
         return lookup(text, maxOf(minimum, settings.maxResults), settings.scanLength)
     }
-    val hits = probe(scan)
-    val hint = selection.studySurface?.takeIf { it.isNotEmpty() && scan.startsWith(it) }
+    val query = JapaneseTap.dictionaryQuery(scan)
+    val hits = probe(query)
+    val hint = selection.studySurface?.takeIf { it.isNotEmpty() && query.startsWith(JapaneseTap.dictionaryQuery(it)) }
     val rows = object : JapaneseTap.Rows<LookupResult> {
         override fun surface(row: LookupResult) = row.matched
         override fun term(row: LookupResult) = row.term.expression

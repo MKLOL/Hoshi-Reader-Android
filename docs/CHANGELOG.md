@@ -7,6 +7,11 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- Decimal numbers and numbers with thousands separators stay together in dictionary lookups. Highlights include the original Japanese voicing marks.
+- Dictionary taps preserve common readings around ちゃん and さん and explain more verb endings, including 食べなくって and 安心したんだ.
+
 ## [v1.1.11] - 2026-12-17
 
 ### Fixed

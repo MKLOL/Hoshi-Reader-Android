@@ -18,6 +18,35 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TapLookupTest {
+    @Test
+    fun speechRegistersAreNotNameTags() {
+        val common = hit("妹", "妹", "いもうと")
+        for (register in listOf("fem", "masc")) {
+            val speech = TermResult("妹", "いも", "", arrayOf(GlossaryEntry("JMdict", "[]", "n $register", "")),
+                emptyArray(), emptyArray())
+            val archaic = LookupResult("妹", "妹", emptyArray(), speech, 0)
+            val results = lookupTap(selection("妹ちゃん"), DictionarySettings(), null) { _, _, _ ->
+                listOf(common, archaic)
+            }
+            assertSame(common, results.first())
+            assertEquals("妹", results.first().matched)
+        }
+    }
+
+    @Test
+    fun decimalAndGroupingMarksDoNotSplitTheDictionaryQuery() {
+        for (form in listOf("2.5次元", "1,000円", "３．５")) {
+            val row = hit(form, form, "")
+            val queries = mutableListOf<String>()
+            val results = lookupTap(selection("$form。後"), DictionarySettings(), null) { query, _, _ ->
+                queries += query
+                listOf(row)
+            }
+            assertEquals(listOf(form), queries)
+            assertSame(row, results.single())
+        }
+    }
+
     private fun selection(text: String, hint: String? = null) = ReaderSelectionData(
         text = text,
         sentence = text,
@@ -25,6 +54,23 @@ class TapLookupTest {
         normalizedOffset = null,
         studySurface = hint,
     )
+
+    @Test
+    fun voicingMarksUseComposedQueriesAndHighlightTheOriginalSource() {
+        for (word in listOf("なんた\u3099よ", "なんたﾞよ")) {
+            val calls = mutableListOf<String>()
+            val (popup, count) = requireNotNull(createLookupPopupItem(
+                selection("$word。後"), LookupPopupOptions(isVertical = false), emptyMap(),
+            ) { query, _, _ ->
+                calls += query
+                listOf(hit("なんだ", "なんだ", "なんだ"))
+            })
+            assertEquals(listOf("なんだよ"), calls)
+            assertEquals(word.length, count)
+            assertEquals(word, popup.state.results.first().matched)
+            assertEquals("なんだ＋よ", popup.state.results.first().process.first().name)
+        }
+    }
 
     // Supply the native rows in dictionary order. Selection, grammar and popup serialization are real.
     private fun hit(matched: String, term: String, reading: String, vararg trace: String) = LookupResult(
