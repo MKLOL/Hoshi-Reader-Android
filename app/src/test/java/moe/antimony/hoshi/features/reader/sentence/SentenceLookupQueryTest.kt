@@ -46,4 +46,11 @@ class SentenceLookupQueryTest {
     fun emptySentenceHasNoQuery() {
         assertNull(sentenceLookupQuery("", tapOffset = 0))
     }
+    @Test fun sentenceAndPodcastQueriesKeepTheOffsetWhileEndingAtTheFirstDelimiter() {
+        for (boundary in listOf("？", "　", "\n", "。", "」")) {
+            val text = "𠮷行くのか" + boundary + "次"
+            assertEquals(SentenceLookupQuery(2, "行くのか"), sentenceLookupQuery(text, 2))
+            assertNull(sentenceLookupQuery(text, 6))
+        }
+    }
 }

@@ -161,10 +161,10 @@ class TapLookupTest {
             }.single()
 
         assertSame(noun, resolve(null, verb))
-        assertEquals(listOf(Triple(text, 4, 10)), queries)
+        assertEquals(listOf(Triple(text, 16, 10)), queries)
         queries.clear()
         val result = resolve("練習しました", verb)
-        assertEquals(listOf(Triple(text, 4, 10), Triple("しました", 4, 10)), queries)
+        assertEquals(listOf(Triple(text, 16, 10), Triple("しました", 16, 10)), queries)
         assertEquals("練習しました", result.matched)
         assertSame(noun.term, result.term)
         assertEquals(listOf("-た", "-ます", "〜する"), result.process.map { it.name })
@@ -185,26 +185,28 @@ class TapLookupTest {
     }
 
     @Test
-    fun namesWorkWithoutStudyAndKeepTheSuffixAndOriginalDictionaryAlternative() {
+    fun honorificsUseOnlyNativeNameHitsAndKeepTheOriginalDictionaryAlternative() {
         val prefix = hit("のび", "伸び", "のび")
-        var queries = 0
-        val hits = lookupTap(selection("のび太くん！"), DictionarySettings(), null) { _, _, _ ->
-            queries++
-            listOf(prefix)
+        val text = selection("のび太くん！")
+        fun lookup(vararg rows: LookupResult) = lookupTap(text, DictionarySettings(), null) { _, _, _ -> rows.toList() }
+        assertSame(prefix, lookup(prefix).single())
+        val plain = hit("のび太", "のび太", "のびた")
+        assertSame(plain, lookup(plain).single())
+        for (definition in listOf(
+            GlossaryEntry("jMneDict [2026]", "[]", "", ""),
+            GlossaryEntry("Local", "[]", "n given masc", ""),
+        )) {
+            val term = TermResult("のび太", "のびた", "", arrayOf(definition), emptyArray(), emptyArray())
+            val native = LookupResult("のび太", "のび太", emptyArray(), term, 0)
+            val results = lookup(plain, native, prefix)
+            assertEquals("のび太くん", results.first().matched)
+            assertSame(term, results.first().term)
+            assertEquals("〜くん", results.first().process.single().name)
+            assertSame(plain, results[1])
+            assertSame(prefix, results.last())
+            val full = hit("のび太くん", "のび太くん", "のびたくん")
+            assertSame(full, lookup(full, native).first())
         }
-        assertEquals(1, queries)
-        assertEquals("のび太くん", hits.first().matched)
-        assertEquals("のび太", hits.first().term.expression)
-        assertEquals("のびた", hits.first().term.reading)
-        assertEquals("HoshiNames", hits.first().term.glossaries.single().dictName)
-        assertEquals("〜くん", hits.first().process.single().name)
-        assertSame(prefix, hits.last())
-        val full = hit("のび太くん", "のび太くん", "のびたくん")
-        assertSame(full, lookupTap(selection("のび太くん"), DictionarySettings(), null) { _, _, _ -> listOf(full) }.first())
-        val partial = lookupTap(selection("のび太くん"), DictionarySettings(scanLength = 2), null) { _, _, _ ->
-            listOf(prefix)
-        }
-        assertSame(prefix, partial.first())
     }
 
     @Test
@@ -297,5 +299,72 @@ class TapLookupTest {
         assertSame(verb, resolve("やってるから", "because I am doing", verb))
         val drawn = resolve("やってるー", "doing", verb)
         assertEquals(listOf("〜ー", "-いる", "-て"), drawn.process.map { it.name })
+    }
+
+    @Test fun dictionaryScansStopAtPunctuationWhileTheMiningSentenceStaysIntact() {
+        val word = hit("やめて", "やめる", "やめる", "-て")
+        for (ending in listOf("。", "！？", "? next", " 閉じる", "\n次", "　後", "」")) {
+            val query = "やめてー" + ending
+            val input = selection(query).copy(sentence = "もう" + query, sentenceOffset = 2)
+            val calls = mutableListOf<String>()
+            val (popup, count) = requireNotNull(createLookupPopupItem(input, LookupPopupOptions(isVertical = false), emptyMap()) { text, _, _ ->
+                calls.add(text)
+                listOf(word)
+            })
+            assertEquals(listOf("やめてー"), calls)
+            assertEquals("やめてー", popup.state.results.single().matched)
+            assertEquals("やめてー".length, count)
+            assertEquals(input.sentence, popup.state.ankiContext.sentence)
+            assertEquals(2, popup.state.ankiContext.sentenceOffset)
+        }
+    }
+
+    @Test fun leadingBoundaryCannotSelectTheFollowingWord() {
+        for (query in listOf("。次", "\n次", "　次", "")) {
+            var calls = 0
+            val results = lookupTap(selection(query), DictionarySettings(), null) { _, _, _ ->
+                calls++
+                emptyList()
+            }
+            assertTrue(results.isEmpty())
+            assertEquals(0, calls)
+        }
+    }
+
+    @Test fun lookupCapsTheScanAndTheDisplayedRowsIndependently() {
+        val rows = List(40) { hit("𠮷野", "𠮷野", "よしの") }
+        for (limit in listOf(1, 4, 16, 30)) {
+            val settings = DictionarySettings(maxResults = limit, scanLength = 2)
+            val shown = lookupTap(selection("𠮷野です。"), settings, null) { query, depth, length ->
+                assertEquals("𠮷野", query)
+                assertEquals(2, length)
+                assertEquals(maxOf(limit, 16), depth)
+                rows.take(depth)
+            }
+            assertEquals(limit, shown.size)
+            assertSame(rows.first(), shown.first())
+        }
+    }
+
+    @Test fun oneDisplayedResultStillEnablesParticleRecovery() {
+        val truncated = List(16) { hit("はいろ", "廃炉", "はいろ") }
+        val queries = mutableListOf<String>()
+        val rows = lookupTap(selection("はいろいろ", "は"), DictionarySettings(maxResults = 1), "Study") { query, depth, _ ->
+            queries.add(query)
+            if (query == "は") listOf(hit("は", "は", "は")) else truncated.take(depth)
+        }
+        assertEquals(listOf("はいろいろ", "は"), queries)
+        assertEquals("は", rows.single().matched)
+    }
+
+    @Test fun onlyTheWinningAuxiliaryCanSupplyItsTraceDescription() {
+        val stem = hit("食べ", "食べる", "たべる", "continuative")
+        val other = hit("終わった", "始める", "はじめる", "-た")
+        val winning = hit("終わった", "終わる", "おわる", "-た")
+        val result = lookupTap(selection("食べ終わったね"), DictionarySettings(), null) { text, _, _ ->
+            if (text.startsWith("終わった")) listOf(other, winning) else listOf(stem)
+        }.first()
+        assertEquals("食べ終わった", result.matched)
+        assertSame(winning.process.single(), result.process.first())
     }
 }

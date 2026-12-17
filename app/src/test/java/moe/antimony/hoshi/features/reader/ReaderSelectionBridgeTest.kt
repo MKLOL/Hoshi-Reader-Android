@@ -29,15 +29,15 @@ class ReaderSelectionBridgeTest {
         assertEquals("𠮷野", tap.precedingContext())
     }
 
-    @Test fun sameLineStudyWordPreservesTheOriginalQueryAndContext() {
+    @Test fun sameLineStudyWordKeepsItsQueryAndTheEarlierPartOfTheSentence() {
         val message = mangaMessage.replace("アー\\nニャ", "アーニャ").replace("\"アー\"", "\"アーニャだ\"")
         val tap = requireNotNull(ReaderSelectionBridgePayload.fromJson(message) { _, _, _ ->
             MangaStudyWord("アーニャ", "あーにゃ", "given name")
         })
         assertEquals("アーニャ", tap.studySurface)
         assertEquals("アーニャだ", tap.text)
-        assertEquals("アーニャだ", tap.sentence)
-        assertEquals(0, tap.sentenceOffset)
+        assertEquals("𠮷野アーニャだ。", tap.sentence)
+        assertEquals(3, tap.sentenceOffset)
     }
 
     @Test fun offlineLookupCanUseVerifiedBubbleTextButNeverWebSuppliedGlosses() {
@@ -80,10 +80,10 @@ class ReaderSelectionBridgeTest {
         """))
         val ordinary = tap("新\\n聞\\nを読む。", 5)
         assertEquals("新聞を", ordinary.precedingContext())
-        assertEquals("を読む。", ordinary.sentence)
-        assertEquals(1, ordinary.sentenceOffset)
+        assertEquals("新聞を読む。", ordinary.sentence)
+        assertEquals(3, ordinary.sentenceOffset)
         assertNull(ordinary.studySurface)
-        assertEquals("を", tap("新聞。\\nを読む。", 5).precedingContext())
+        assertEquals("聞。を", tap("新聞。\\nを読む。", 5).precedingContext())
         assertEquals("を", tap("新聞\\n\\nを読む。", 5).precedingContext())
         assertEquals("を", tap("新聞\\nに読む。", 4).precedingContext())
         assertEquals("を", tap("新聞\\nを読む。", Int.MAX_VALUE).precedingContext())
@@ -108,6 +108,8 @@ class ReaderSelectionBridgeTest {
         assertEquals("野が", before("𠮷野が"))
         assertEquals("は𠮷", before("私は𠮷"))
         assertEquals("が ", before("が "))
+        assertEquals("本。を", before("本。を"))
+        assertEquals("！？を", before("前！？を"))
         assertEquals("", before("本\uD842"))
         assertEquals("", before("\uDFB7が"))
     }
@@ -153,5 +155,50 @@ class ReaderSelectionBridgeTest {
             ),
             ReaderSelectionBridgePayload.fromJson(payload),
         )
+    }
+
+    @Test fun joinedLookupUsesOnlyTheTappedSentenceEvenWhenAHintFitsOnOneLine() {
+        for (newline in listOf("\\n", "\\r\\n")) {
+            val text = """
+                {"text":"勉", "sentence":"𠮷勉", "sentenceOffset":2, "mangaBlockId":"b",
+                 "mangaBubbleText":"前。𠮷勉${newline}強しよう。次！", "mangaOffset":4,
+                 "mangaJoinedText":"勉強しよう","rect":{"x":1,"y":2,"width":1,"height":2}}
+            """
+            val joined = requireNotNull(ReaderSelectionBridgePayload.fromJson(text))
+            assertEquals("勉強しよう", joined.text)
+            val inline = requireNotNull(ReaderSelectionBridgePayload.fromJson(text) { _, _, _ ->
+                MangaStudyWord("勉", "べん", "diligence")
+            })
+            assertEquals("勉", inline.text)
+            for (selection in listOf(joined, inline)) {
+                assertEquals("𠮷勉強しよう。", selection.sentence)
+                assertEquals(2, selection.sentenceOffset)
+            }
+        }
+    }
+
+    @Test fun joinedSentenceRecoversEarlierPrintedLinesAfterTheTapMovesToTheNextWord() {
+        val text = """
+            {"text":"読む", "sentence":"を読む。", "sentenceOffset":1, "mangaBlockId":"b",
+             "mangaBubbleText":"前。新\n聞\nを読む。次", "mangaOffset":7,
+             "rect":{"x":1,"y":2,"width":1,"height":2}}
+        """
+        val tap = requireNotNull(ReaderSelectionBridgePayload.fromJson(text))
+        assertEquals("新聞を読む。", tap.sentence)
+        assertEquals(3, tap.sentenceOffset)
+        assertEquals("新聞を", tap.precedingContext())
+    }
+
+    @Test fun forgedOrCrossParagraphJoinCannotWidenTheMiningSentence() {
+        for (separator in listOf("\\r\\n\\r\\n", "\\n\\n")) {
+            val text = """
+                {"text":"勉", "sentence":"勉", "sentenceOffset":0, "mangaBlockId":"b",
+                 "mangaBubbleText":"前。勉${separator}強しよう。次！", "mangaOffset":2,
+                 "mangaJoinedText":"勉強しよう","rect":{"x":1,"y":2,"width":1,"height":2}}
+            """
+            val tap = requireNotNull(ReaderSelectionBridgePayload.fromJson(text))
+            assertEquals("勉", tap.text)
+            assertEquals("勉", tap.sentence)
+        }
     }
 }

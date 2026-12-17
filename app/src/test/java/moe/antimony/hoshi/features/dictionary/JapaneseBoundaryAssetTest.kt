@@ -20,7 +20,7 @@ class JapaneseBoundaryAssetTest {
         @BeforeClass
         fun loadBundledModel() {
             loadJapaneseBoundaryAsset(
-                open = { name -> File("src/main/assets", name).inputStream() },
+                open = { name -> File("../shared/sui-study-core/swift-dictionary", name).inputStream() },
                 warn = { throw it },
             )
         }
@@ -110,9 +110,7 @@ class JapaneseBoundaryAssetTest {
         val name = lookupTap(tap("エリー"), DictionarySettings(), null) { _, _, _ ->
             listOf(unrelated)
         }
-        assertEquals("エリー", name.first().term.expression)
-        assertTrue(name.first().process.isEmpty())
-        assertSame(unrelated, name.last())
+        assertSame(unrelated, name.single())
         // A long vowel alone must never turn an unrelated short hit into a longer word.
         val partial = row("アリ", "蟻")
         assertSame(partial, lookupTap(tap("アリー"), DictionarySettings(), null) { _, _, _ ->
@@ -135,5 +133,51 @@ class JapaneseBoundaryAssetTest {
         assertEquals("練習", result.term.expression)
         assertEquals(listOf("-た", "-ます", "〜する"), result.process.map { it.name })
         assertEquals(listOf("練習しましたよ", "しましたよ"), queries)
+    }
+
+    @Test fun suruHomophonesAllowDeeperSearchEvenWithFollowingParticles() {
+        val noun = row("勉強", tags = "n vs")
+        for (form in listOf("しよう", "したい")) {
+            val suru = row(form, "する", if (form == "しよう") "volitional" else "-たい")
+            val decoys = List(22) { row(form, "使用") }
+            val input = "勉強" + form + "と思う"
+            val limits = mutableListOf<Int>()
+            val results = lookupTap(tap(input), DictionarySettings(maxResults = 2), null) { query, depth, _ ->
+                limits += depth
+                if (query == input) listOf(noun) else (decoys + suru).take(depth)
+            }
+            assertEquals(listOf(16, 64), limits)
+            assertEquals("勉強$form", results.single().matched)
+            assertSame(suru.process.single(), results.single().process.first())
+        }
+    }
+    @Test fun directSuruProbeCanChooseADeepHitWithoutExceedingTheDisplayLimit() {
+        for ((form, trace) in listOf("しよう" to "volitional", "したい" to "-たい")) {
+            val suru = row(form, "する", trace)
+            val decoys = List(26) { row(form, if (form == "しよう") "使用" else "死体") }
+            val calls = mutableListOf<String>()
+            val results = lookupTap(tap(form + "と思う。"), DictionarySettings(maxResults = 1), null) { query, depth, _ ->
+                calls += query
+                (decoys + suru).take(depth)
+            }
+            assertEquals(listOf(form + "と思う"), calls)
+            assertSame(suru.term, results.single().term)
+            assertSame(suru.process.single(), results.single().process.single())
+        }
+    }
+
+    @Test fun finiteEndingsRequireAnActualVerbOrIAdjectiveTag() {
+        fun read(base: String, tags: String): String =
+            lookupTap(tap(base + "のか？"), DictionarySettings(), null) { _, _, _ ->
+                listOf(row(base, tags = tags))
+            }.single().matched
+        for ((base, tag) in listOf(
+            "食べる" to "v1", "去る" to "v5r", "信ずる" to "vz", "来る" to "vk",
+            "勉強する" to "vs-i", "悪い" to "adj-i", "良い" to "adj-ix",
+        )) {
+            assertEquals(base + "のか", read(base, "other $tag vt"))
+        }
+        assertEquals("仕事する", read("仕事する", "vs"))
+        assertEquals("出会い", read("出会い", "n"))
     }
 }

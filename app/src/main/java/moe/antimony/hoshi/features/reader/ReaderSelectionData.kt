@@ -1,5 +1,7 @@
 package moe.antimony.hoshi.features.reader
 
+import moe.sui.dictionary.JapaneseTap
+
 data class ReaderSelectionData(
     val text: String,
     val sentence: String,
@@ -26,27 +28,17 @@ data class ReaderSelectionData(
     }
 }
 
-internal fun String.contextBefore(end: Int, joinOcrLines: Boolean = false): String {
+internal fun String.contextBefore(end: Int): String {
     if (end !in 1..length) return ""
+    // A WebView can provide an invalid UTF-16 offset. Validate only the
+    // short model window, allowing the leftmost pair to straddle it.
     var start = end
-    var remaining = 3
-    while (start > 0 && remaining > 0) {
-        val last = this[start - 1]
-        if (joinOcrLines && last == '\n') {
-            if (start < 2 || this[start - 2] == '\n') break
-            start--
-            continue
-        }
-        if (last in "。！？.!?\n\r") break
+    while (start > 0 && end - start < 3) {
         val point = codePointBefore(start)
         if (point in 0xd800..0xdfff) return ""
-        val width = Character.charCount(point)
-        if (width > remaining) break
-        start -= width
-        remaining -= width
+        start -= Character.charCount(point)
     }
-    val context = substring(start, end)
-    return if (joinOcrLines) context.replace("\n", "") else context
+    return JapaneseTap.context(substring(start, end))
 }
 
 data class ReaderSelectionRect(

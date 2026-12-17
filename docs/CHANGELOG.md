@@ -7,6 +7,12 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- Word taps in Sentence Reader and podcast transcripts stop at spaces and punctuation. Small popup result limits still allow the dictionary to find particles and conjugated verbs.
+- Japanese names with honorifics use entries from your installed name dictionaries. Conjugation explanations follow the verb actually selected.
+- When a word wraps across manga columns, the sentence saved to Anki keeps the selected sentence together and excludes neighboring sentences.
+
 ## [v1.1.10] - 2026-12-17
 
 ### Fixed

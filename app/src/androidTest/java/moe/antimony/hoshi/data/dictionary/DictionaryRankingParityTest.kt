@@ -3,6 +3,13 @@ package moe.antimony.hoshi.data.dictionary
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import de.manhhao.hoshi.HoshiDicts
+import de.manhhao.hoshi.LookupResult
+import de.manhhao.hoshi.TermResult
+import moe.antimony.hoshi.features.dictionary.DictionarySettings
+import moe.antimony.hoshi.features.dictionary.loadJapaneseBoundaryAsset
+import moe.antimony.hoshi.features.dictionary.lookupTap
+import moe.antimony.hoshi.features.reader.ReaderSelectionData
+import moe.antimony.hoshi.features.reader.ReaderSelectionRect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -12,6 +19,28 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class DictionaryRankingParityTest {
+    @Test
+    fun installedModelSeparatesTheParticleOnlyWhenThereIsAPrecedingTopic() {
+        val assets = InstrumentationRegistry.getInstrumentation().targetContext.assets
+        loadJapaneseBoundaryAsset(open = { name -> assets.open(name) }, warn = { throw it })
+        fun row(word: String) = LookupResult(
+            word, word, emptyArray(),
+            TermResult(word, "", "", emptyArray(), emptyArray(), emptyArray()), 0,
+        )
+        val hits = listOf(row("はい"), row("は"))
+        fun winner(left: String): String {
+            val tap = ReaderSelectionData(
+                "はいい人。", left + "はいい人。", ReaderSelectionRect(0.0, 0.0, 1.0, 1.0), null, left.length,
+            )
+            return lookupTap(tap, DictionarySettings(maxResults = 1), null) { query, limit, _ ->
+                assertEquals("はいい人", query)
+                hits.take(limit)
+            }.single().matched
+        }
+        assertEquals("は", winner("彼"))
+        assertEquals("はい", winner(""))
+    }
+
     @Test
     fun equalMinimumFrequencyUsesNextDictionary() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()

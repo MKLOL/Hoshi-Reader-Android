@@ -141,7 +141,7 @@ class DictionarySearchViewModelTest {
 
         assertEquals(3, highlightCount)
         assertEquals(1, viewModel.uiState.value.popups.size)
-        assertEquals(listOf("食べる:4:12"), repository.lookupCalls)
+        assertEquals(listOf("食べる:16:12"), repository.lookupCalls)
 
         viewModel.recordLookupRedirected(2)
         viewModel.navigateBack()

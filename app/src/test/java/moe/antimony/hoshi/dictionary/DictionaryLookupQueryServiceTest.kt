@@ -32,7 +32,7 @@ class DictionaryLookupQueryServiceTest {
             service.rebuild(emptyList(), emptyList(), emptyList())
         }
         assertSame(missing, warnings.single())
-        assertEquals(listOf("japanese-boundary.bin", "rebuild", "rebuild"), events)
+        assertEquals(listOf("JapaneseBoundary.bin", "rebuild", "rebuild"), events)
     }
 
     @Test

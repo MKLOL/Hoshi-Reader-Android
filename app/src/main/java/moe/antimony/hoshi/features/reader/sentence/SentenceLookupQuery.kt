@@ -1,5 +1,7 @@
 package moe.antimony.hoshi.features.reader.sentence
 
+import moe.sui.dictionary.JapaneseTap
+
 internal data class SentenceLookupQuery(
     /** UTF-16 offset for Compose geometry, sentence context, and highlight ranges. */
     val startOffset: Int,
@@ -13,13 +15,11 @@ internal fun sentenceLookupQuery(text: String, tapOffset: Int): SentenceLookupQu
     if (start > 0 && text[start].isLowSurrogate() && text[start - 1].isHighSurrogate()) {
         start -= 1
     }
-    var end = start
-    var characterCount = 0
-    while (end < text.length && characterCount < MAX_TAP_QUERY_CHARACTERS) {
-        end += Character.charCount(text.codePointAt(end))
-        characterCount += 1
-    }
-    return SentenceLookupQuery(startOffset = start, text = text.substring(start, end))
+    // Never copy a whole transcript for a tap. Two UTF-16 units per code point
+    // are sufficient even if all 32 characters are supplementary.
+    val end = start + minOf(text.length - start, 2 * MAX_TAP_QUERY_CHARACTERS)
+    val scan = JapaneseTap.scan(text.substring(start, end), MAX_TAP_QUERY_CHARACTERS)
+    return if (scan.isEmpty()) null else SentenceLookupQuery(start, scan)
 }
 
 /** Longest query handed to the dictionary from a tap; the scan-length setting trims it further. */

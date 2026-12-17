@@ -33,7 +33,7 @@ internal object ReaderSelectionBridgePayload {
 
     fun fromJson(message: String, studyWordAt: MangaStudyWordAt? = null): ReaderSelectionData? {
         val payload = runCatching { json.decodeFromString<Payload>(message) }.getOrNull() ?: return null
-        var selection = ReaderSelectionData(
+        val selection = ReaderSelectionData(
             text = payload.text,
             sentence = payload.sentence,
             rect = payload.rect.toSelectionRect(),
@@ -50,35 +50,55 @@ internal object ReaderSelectionBridgePayload {
         val bubble = payload.mangaBubbleText ?: return selection
         val offset = payload.mangaOffset ?: return selection
         if (offset !in bubble.indices || payload.text.isEmpty() || !bubble.startsWith(payload.text, offset)) return selection
-        // JS resets the sentence at physical OCR line breaks. Keep the original
-        // sentence and highlight, but recover nearby context in the same bubble.
-        val local = payload.sentenceOffset
-        if (local != null && local in 0..2 && offset > local && bubble[offset - local - 1] == '\n' &&
-            bubble.regionMatches(offset - local, payload.sentence, 0, local)) {
-            selection = selection.copy(mangaContext = bubble.contextBefore(offset, joinOcrLines = true))
-        }
         val word = studyWordAt?.invoke(blockId, bubble, offset)
+        val fits = word != null && payload.text.startsWith(word.surface)
         val aligned = if (word == null) selection else {
             selection.copy(studySurface = word.surface, studyReading = word.reading, studyMeaning = word.meaning)
         }
-        if (word != null && payload.text.startsWith(word.surface)) return aligned
+        val original = if (fits) aligned else selection
+        if ('\n' !in bubble && '\r' !in bubble) return original
 
-        // A printed line can split a dictionary word even when there is no lesson.
-        // Give the normal resolver the same unbroken scan and ranges as on iOS.
-        // It chooses the matched span, so the next word remains independently tappable.
-        val joined = payload.mangaJoinedText ?: return selection
-        if (joined.length <= payload.text.length || !joined.startsWith(payload.text) ||
-            bubble.getOrNull(offset + payload.text.length) != '\n' ||
-            (word != null && !joined.startsWith(word.surface))) return selection
+        // Normalize printed lines only after resolving the lesson at its original
+        // UTF-16 offset. A blank line always ends a paragraph, including on CRLF.
+        val raw = bubble.replace("\r\n", "\n").replace('\r', '\n')
+        val tap = if (raw.length == bubble.length) offset else bubble.substring(0, offset).replace("\r\n", "\n").length
+        val local = payload.sentenceOffset ?: return original
+        if (local !in 0..tap || !payload.sentence.startsWith(payload.text, local) ||
+            !raw.regionMatches(tap - local, payload.sentence, 0, local)) return original
+        val start = raw.lastIndexOf("\n\n", tap - 2).let { if (it < 0) 0 else it + 2 }
+        val end = raw.indexOf("\n\n", tap).let { if (it < 0) raw.length else it }
+        val paragraph = raw.substring(start, end).replace("\n", "")
+        val position = raw.substring(start, tap).count { it != '\n' }
+        val context = paragraph.contextBefore(position)
 
-        // Never infer a continuation past a paragraph break or outside the tapped bubble.
-        val start = bubble.lastIndexOf("\n\n", offset - 2).let { if (it < 0) 0 else it + 2 }
-        val end = bubble.indexOf("\n\n", offset).let { if (it < 0) bubble.length else it }
-        val paragraph = bubble.substring(start, end).replace("\n", "")
-        val position = bubble.substring(start, offset).count { it != '\n' }
-        if (!paragraph.startsWith(joined, position)) return selection
-        return aligned.copy(text = joined, sentence = paragraph, sentenceOffset = position)
+        // Only extend the lookup through a line break when the supplied ranges
+        // match the text in this paragraph. The native lesson may end sooner.
+        val joined = payload.mangaJoinedText?.takeUnless { it == payload.text }
+        if (joined != null && (!joined.startsWith(payload.text) ||
+                raw.getOrNull(tap + payload.text.length) != '\n' || !paragraph.startsWith(joined, position))) {
+            return original.copy(mangaContext = context)
+        }
+        val query = if (fits || joined == null) payload.text else joined
+        if (word != null && !query.startsWith(word.surface)) return selection
+
+        // The lookup can cross a printed wrap, but Anki should receive just the
+        // sentence containing the tapped occurrence, not the surrounding bubble.
+        var first = paragraph.lastIndexOfAny(sentenceStops, position - 1) + 1
+        while (first < position && (paragraph[first].isWhitespace() || paragraph[first] in sentenceTails)) first++
+        var last = paragraph.indexOfAny(sentenceStops, position)
+        if (last < 0) last = paragraph.length
+        while (last < paragraph.length && paragraph[last] in sentenceTails) last++
+        if (query.length > last - position) return original
+        return aligned.copy(
+            text = query,
+            sentence = paragraph.substring(first, last),
+            sentenceOffset = position - first,
+            mangaContext = context,
+        )
     }
+
+    private val sentenceStops = "。！？.!?".toCharArray()
+    private const val sentenceTails = "。！？.!?、…‥」』）)】〉》〕｝}］]"
 
     fun rectsFromJavascriptResult(result: String?): List<ReaderSelectionRect> {
         val rectsJson = runCatching { json.decodeFromString<String>(result.orEmpty()) }.getOrNull()

@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -6,6 +8,23 @@ plugins {
 
 val rustProjectDir = file("src/main/rust/hoshiepub")
 val sharedRustDir = rootProject.file("shared/sui-study-core")
+val boundaryAssetsDir = layout.buildDirectory.dir("generated/assets/japaneseBoundary")
+val stageJapaneseBoundary by tasks.registering {
+    val source = sharedRustDir.resolve("swift-dictionary/JapaneseBoundary.bin")
+    val target = boundaryAssetsDir.map { it.file(source.name) }
+    inputs.file(source)
+    outputs.file(target)
+    doLast {
+        val bytes = source.readBytes()
+        val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        check(bytes.size == 65536 && hash == "814cb6135cce85b25899fb3d269759fd8729b423597e95f84b10007c09ed785c") {
+            "Unexpected Japanese boundary model. Check the shared/sui-study-core checkout."
+        }
+        val output = target.get().asFile
+        output.parentFile.mkdirs()
+        output.writeBytes(bytes)
+    }
+}
 val uniffiOutDir = layout.buildDirectory.dir("generated/source/uniffi/main/kotlin").get().asFile
 val rustDebugJniLibsDir = layout.buildDirectory.dir("jniLibs/debug").get().asFile
 val rustReleaseJniLibsDir = layout.buildDirectory.dir("jniLibs/release").get().asFile
@@ -187,6 +206,7 @@ android {
         }
     }
     sourceSets["main"].java.directories.add(sharedRustDir.resolve("android/java").absolutePath)
+    sourceSets["main"].assets.directories.add(boundaryAssetsDir.get().asFile.absolutePath)
     sourceSets["main"].java.directories.add(uniffiOutDir.absolutePath)
     sourceSets["debug"].jniLibs.directories.add(rustDebugJniLibsDir.absolutePath)
     sourceSets["release"].jniLibs.directories.add(rustReleaseJniLibsDir.absolutePath)
@@ -368,7 +388,7 @@ val buildRustAndroidRelease by tasks.registering(Exec::class) {
 }
 
 tasks.named("preBuild") {
-    dependsOn(generateUniffiKotlin)
+    dependsOn(generateUniffiKotlin, stageJapaneseBoundary)
 }
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {

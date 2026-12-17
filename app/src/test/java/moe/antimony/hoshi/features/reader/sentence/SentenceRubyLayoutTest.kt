@@ -11,7 +11,7 @@ class SentenceRubyLayoutTest {
         val groups = sentenceRubyGroups(text, listOf(RubyAnnotation(4, 3, "だいじょうぶ")))
 
         assertEquals(listOf(SentenceRubyGroup(4, 7, "大丈夫", "だいじょうぶ")), groups)
-        assertEquals("大丈夫だよ。", sentenceLookupQuery(text, sentenceRubyHitOffset(groups.single(), 0))?.text)
+        assertEquals("大丈夫だよ", sentenceLookupQuery(text, sentenceRubyHitOffset(groups.single(), 0))?.text)
         assertEquals(6, sentenceRubyHitOffset(groups.single(), 2))
     }
 
