@@ -7,6 +7,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [v1.1.11] - 2026-12-17
+
 ### Fixed
 
 - Word taps in Sentence Reader and podcast transcripts stop at spaces and punctuation. Small popup result limits still allow the dictionary to find particles and conjugated verbs.
