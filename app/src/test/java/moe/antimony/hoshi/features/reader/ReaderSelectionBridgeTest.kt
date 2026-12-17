@@ -40,16 +40,36 @@ class ReaderSelectionBridgeTest {
         assertEquals(0, tap.sentenceOffset)
     }
 
-    @Test fun missingOrMismatchedLessonKeepsTheOriginalLineAndIgnoresWebSuppliedGlosses() {
+    @Test fun offlineLookupCanUseVerifiedBubbleTextButNeverWebSuppliedGlosses() {
         val ordinary = requireNotNull(ReaderSelectionBridgePayload.fromJson(mangaMessage))
-        assertEquals("アー", ordinary.text)
+        assertEquals("アーニャだ", ordinary.text)
+        assertEquals("𠮷野アーニャだ。", ordinary.sentence)
+        assertEquals(3, ordinary.sentenceOffset)
+        assertNull(ordinary.studySurface)
         assertNull(ordinary.studyMeaning)
         assertEquals("𠮷野", ordinary.precedingContext())
         assertEquals(ordinary, ReaderSelectionBridgePayload.fromJson(mangaMessage) { _, _, _ -> null })
         val forged = mangaMessage.replace("アーニャだ", "アーニャね")
-        assertEquals(ordinary, ReaderSelectionBridgePayload.fromJson(forged) { _, _, _ ->
+        val originalLine = ordinary.copy(text = "アー", sentence = "アー", sentenceOffset = 0, mangaContext = "𠮷野")
+        assertEquals(originalLine, ReaderSelectionBridgePayload.fromJson(forged))
+        assertEquals(originalLine, ReaderSelectionBridgePayload.fromJson(forged) { _, _, _ ->
             MangaStudyWord("アーニャ", "あーにゃ", "given name")
         })
+    }
+
+    @Test fun lookupCanCrossPrintedLinesButStopsAtParagraphAndBubbleBoundaries() {
+        val split = mangaMessage.replace("アー\\nニャだ。", "アー\\nニ\\nャだ。\\n\\n別の段落")
+        val selection = requireNotNull(ReaderSelectionBridgePayload.fromJson(split))
+        assertEquals("アーニャだ", selection.text)
+        assertEquals("𠮷野アーニャだ。", selection.sentence)
+        val blank = mangaMessage.replace("アー\\nニャ", "アー\\n\\nニャ")
+        val noBlock = mangaMessage.replace("mangaBlockId", "ignored")
+        val shifted = mangaMessage.replace("Offset\":4", "Offset\":1")
+        val wrongEnd = mangaMessage.replace("アー\\nニャ", "アーニャ")
+        val missing = mangaMessage.replace("mangaJoinedText", "ignored")
+        for (message in listOf(blank, noBlock, shifted, wrongEnd, missing)) {
+            assertEquals("アー", ReaderSelectionBridgePayload.fromJson(message)?.text)
+        }
     }
 
     @Test fun mangaContextCanCrossVerifiedPrintedLinesWithoutUsingALesson() {

@@ -57,19 +57,27 @@ internal object ReaderSelectionBridgePayload {
             bubble.regionMatches(offset - local, payload.sentence, 0, local)) {
             selection = selection.copy(mangaContext = bubble.contextBefore(offset, joinOcrLines = true))
         }
-        val word = studyWordAt?.invoke(blockId, bubble, offset) ?: return selection
-        val aligned = selection.copy(studySurface = word.surface, studyReading = word.reading, studyMeaning = word.meaning)
-        if (payload.text.startsWith(word.surface)) return aligned
+        val word = studyWordAt?.invoke(blockId, bubble, offset)
+        val aligned = if (word == null) selection else {
+            selection.copy(studySurface = word.surface, studyReading = word.reading, studyMeaning = word.meaning)
+        }
+        if (word != null && payload.text.startsWith(word.surface)) return aligned
 
-        // Accept extra ranges only for a verified word crossing a printed line.
+        // A printed line can split a dictionary word even when there is no lesson.
+        // Give the normal resolver the same unbroken scan and ranges as on iOS.
+        // It chooses the matched span, so the next word remains independently tappable.
         val joined = payload.mangaJoinedText ?: return selection
-        if (bubble.getOrNull(offset + payload.text.length) != '\n' || !joined.startsWith(word.surface) ||
-            !bubble.substring(offset).replace("\n", "").startsWith(joined)) return selection
-        return aligned.copy(
-            text = joined,
-            sentence = bubble.replace("\n", ""),
-            sentenceOffset = bubble.take(offset).replace("\n", "").length,
-        )
+        if (joined.length <= payload.text.length || !joined.startsWith(payload.text) ||
+            bubble.getOrNull(offset + payload.text.length) != '\n' ||
+            (word != null && !joined.startsWith(word.surface))) return selection
+
+        // Never infer a continuation past a paragraph break or outside the tapped bubble.
+        val start = bubble.lastIndexOf("\n\n", offset - 2).let { if (it < 0) 0 else it + 2 }
+        val end = bubble.indexOf("\n\n", offset).let { if (it < 0) bubble.length else it }
+        val paragraph = bubble.substring(start, end).replace("\n", "")
+        val position = bubble.substring(start, offset).count { it != '\n' }
+        if (!paragraph.startsWith(joined, position)) return selection
+        return aligned.copy(text = joined, sentence = paragraph, sentenceOffset = position)
     }
 
     fun rectsFromJavascriptResult(result: String?): List<ReaderSelectionRect> {

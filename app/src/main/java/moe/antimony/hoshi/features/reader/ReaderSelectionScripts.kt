@@ -420,16 +420,18 @@ internal object ReaderSelectionScripts {
             var offset = hit.offset;
             var ranges = [];
             var mangaBox = window.hoshiManga && container.closest('.ocr-box');
-            var lineEnd = -1;
+            var lineEnd = -1, lastBreak = -1;
             walker.currentNode = node;
             while (characterCount < maxLength && node) {
               var content = node.textContent;
               var start = offset;
               while (offset < content.length && characterCount < maxLength) {
                 var char = String.fromCodePoint(content.codePointAt(offset));
-                // Keep an optional continuation for verified study words split across
-                // OCR lines. Exclude breaks from both the query and highlight ranges.
+                // Skip physical line wraps in both query and highlight ranges.
+                // A blank line ends the paragraph, even across ruby or text nodes.
                 if (mangaBox && char === '\n') {
+                  if (lastBreak === text.length) break;
+                  lastBreak = text.length;
                   if (lineEnd < 0) lineEnd = text.length;
                   if (offset > start) ranges.push({ node: node, start: start, end: offset });
                   start = ++offset;

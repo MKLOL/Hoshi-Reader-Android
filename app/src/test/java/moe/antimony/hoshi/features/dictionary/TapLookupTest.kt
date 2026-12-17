@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import moe.antimony.hoshi.features.reader.ReaderSelectionBridgePayload
 import moe.antimony.hoshi.features.reader.ReaderSelectionData
 import moe.antimony.hoshi.features.reader.ReaderSelectionRect
 import org.junit.Assert.assertEquals
@@ -34,6 +35,30 @@ class TapLookupTest {
         ),
         0,
     )
+
+    @Test
+    fun unannotatedColumnWrapKeepsTheVerbAndStopsBeforeTheNextParticleWithOneLookup() {
+        val selection = requireNotNull(ReaderSelectionBridgePayload.fromJson("""
+            {"text":"しない", "sentence":"しない", "sentenceOffset":0,
+             "mangaBlockId":"b1", "mangaBubbleText":"しない\nでくださいね。", "mangaOffset":0,
+             "mangaJoinedText":"しないでくださいね", "rect":{"x":1,"y":2,"width":3,"height":4}}
+        """))
+        val verb = hit("しない", "する", "する", "negative")
+        val calls = mutableListOf<String>()
+        val (popup, count) = requireNotNull(
+            createLookupPopupItem(selection, LookupPopupOptions(isVertical = true), emptyMap()) { query, _, _ ->
+                calls += query
+                listOf(verb)
+            },
+        )
+        assertEquals(listOf("しないでくださいね"), calls)
+        val result = popup.state.results.first()
+        assertEquals("しないでください".length, count)
+        assertEquals("しないでください", result.matched)
+        assertEquals("する", result.term.expression)
+        assertEquals(listOf("〜ないでください", "negative"), result.process.map { it.name })
+        assertEquals("しないでくださいね。", popup.state.ankiContext.sentence)
+    }
 
     @Test
     fun negativeRequestUsesTheVerbGlossAndHighlightsOnlyThroughTheRequest() {

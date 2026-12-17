@@ -10,6 +10,8 @@ import androidx.activity.ComponentActivity
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import moe.antimony.hoshi.features.dictionary.LookupPopupOptions
+import moe.antimony.hoshi.features.dictionary.createLookupPopupItem
 import moe.antimony.hoshi.features.reader.ReaderSelectionBridgePayload
 import moe.antimony.hoshi.features.reader.ReaderSelectionScripts
 import moe.antimony.hoshi.mokuro.MokuroPage
@@ -28,8 +30,8 @@ import java.io.File
 /** Real Chromium coverage: ruby layout and caret hit testing cannot be checked by HTML strings. */
 @RunWith(AndroidJUnit4::class)
 class MangaFuriganaInstrumentedTest {
-    @Test fun studyLocationAndRangesUseBaseCharactersAcrossRubyAndLineBreaks() {
-        val text = "𠮷野はアー\nニャだ。"
+    @Test fun offlineNameAndRangesUseBaseCharactersAcrossRubyAndLineBreaks() {
+        val text = "𠮷野はアー\nニャだ\n\n別"
         for (vertical in listOf(false, true)) {
             val state = evaluate(
                 singleTap = true,
@@ -48,8 +50,15 @@ class MangaFuriganaInstrumentedTest {
             assertEquals(text, payload.getString("mangaBubbleText"))
             assertEquals(4, payload.getInt("mangaOffset"))
             val selection = requireNotNull(ReaderSelectionBridgePayload.fromJson(payload.toString()))
+            assertEquals("𠮷野はアーニャだ", selection.sentence)
             assertEquals("野は", selection.precedingContext())
             assertNull(selection.studySurface)
+            val (popup, count) = requireNotNull(
+                createLookupPopupItem(selection, LookupPopupOptions(isVertical = true), emptyMap()) { _, _, _ -> emptyList() },
+            )
+            assertEquals(4, count)
+            assertEquals("アーニャ", popup.state.results.first().matched)
+            assertEquals("あーにゃ", popup.state.results.first().term.reading)
             assertEquals("アー", state.getString("query"))
             assertEquals("アー", payload.getString("text"))
             assertEquals("アーニャだ", payload.getString("mangaJoinedText"))

@@ -4,6 +4,7 @@ import de.manhhao.hoshi.GlossaryEntry
 import de.manhhao.hoshi.LookupResult
 import de.manhhao.hoshi.TermResult
 import de.manhhao.hoshi.TransformGroup
+import moe.antimony.hoshi.features.reader.ReaderSelectionBridgePayload
 import moe.antimony.hoshi.features.reader.ReaderSelectionData
 import moe.antimony.hoshi.features.reader.ReaderSelectionRect
 import org.junit.Assert.assertEquals
@@ -53,6 +54,21 @@ class JapaneseBoundaryAssetTest {
         assertSame(yes, lookup(tap("はいい人")).first())
         assertSame(yes, lookup(selection.copy(studySurface = "はい")).first())
         assertEquals(List(3) { "はいい人" }, calls)
+    }
+
+    @Test fun printedWrapLeavesTheNextWordAvailableForItsOwnTap() {
+        val selection = requireNotNull(ReaderSelectionBridgePayload.fromJson("""
+            {"text":"は", "sentence":"彼は", "sentenceOffset":1,
+             "mangaBlockId":"b1", "mangaBubbleText":"彼は\nいい人", "mangaOffset":1,
+             "mangaJoinedText":"はいい人", "rect":{"x":1,"y":2,"width":3,"height":4}}
+        """))
+        val particle = row("は")
+        val results = lookupTap(selection, DictionarySettings(), null) { query, _, _ ->
+            assertEquals("はいい人", query)
+            listOf(row("はい"), particle)
+        }
+        assertEquals("は", results.first().matched)
+        assertSame(particle.term, results.first().term)
     }
 
     @Test fun realSuruAnalysisWinsOverTheNounHomophoneAndKeepsItsTrace() {

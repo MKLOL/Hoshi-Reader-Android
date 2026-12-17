@@ -539,8 +539,8 @@ internal object MangaPageHtml {
         // delimiters. The `\n` is preserved by `.ocr-box`'s `white-space: pre` default
         // (and `pre-wrap` once wrap-fallback promotes the box), so it renders as a real
         // line break — `<br>` would render the same but produces a separate text node
-        // that the scanner's `TreeWalker(SHOW_TEXT)` skips. Only an aligned study
-        // word can extend a lookup beyond the end of the current OCR line.
+        // that the scanner's `TreeWalker(SHOW_TEXT)` skips. The selection bridge
+        // verifies continuations against this box before joining wrapped words.
         val canonicalText = box.lines.joinToString("\n")
         val text = rubyHtml(canonicalText, furigana)
         val furiganaClass = if (text.hasFurigana) " has-furigana" else ""

@@ -9,7 +9,7 @@ Semantic Versioning.
 
 ### Fixed
 
-- Japanese word taps use nearby text to separate particles from neighboring words, even without a translation. The dictionary recognizes more spoken endings, polite expressions and names, and explains the conjugations and name suffixes it highlights. Translated manga uses the word table to separate neighboring words, follow text across line breaks and show a labeled study entry for missing names.
+- Japanese word taps use nearby text to separate particles from neighboring words, even without a translation. The dictionary recognizes more spoken endings, polite expressions and names, and explains the conjugations and name suffixes it highlights. Manga lookups follow words across printed lines even when Study is unavailable. Translated manga also uses the word table to separate neighboring words and show a labeled study entry for missing names.
 
 ## [v1.1.9] - 2026-12-12
 
