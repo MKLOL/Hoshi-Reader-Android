@@ -26,6 +26,32 @@ import java.io.File
 /** Real Chromium coverage: ruby layout and caret hit testing cannot be checked by HTML strings. */
 @RunWith(AndroidJUnit4::class)
 class MangaFuriganaInstrumentedTest {
+    @Test fun studyLocationAndRangesUseBaseCharactersAcrossRubyAndLineBreaks() {
+        val text = "𠮷野はアー\nニャだ。"
+        for (vertical in listOf(false, true)) {
+            val state = evaluate(
+                singleTap = true,
+                boxes = listOf(box(text, vertical)),
+                furigana = mapOf(5 to listOf(MangaFuriganaSpan(0, 3, "よしの"))),
+                script = """
+                    var ruby = document.querySelector('.ocr-box ruby');
+                    var query = tapCharacter(ruby.nextSibling, 1);
+                    var highlights = window.hoshiSelection.selectionCharacterRanges(4);
+                    return {query:query, payload:testEvents.lookup,
+                        highlight:highlights.map(function(r) { return r.toString(); }).join('')};
+                """,
+            )
+            val payload = state.getJSONObject("payload")
+            assertEquals("p0b5", payload.getString("mangaBlockId"))
+            assertEquals(text, payload.getString("mangaBubbleText"))
+            assertEquals(4, payload.getInt("mangaOffset"))
+            assertEquals("アー", state.getString("query"))
+            assertEquals("アー", payload.getString("text"))
+            assertEquals("アーニャだ", payload.getString("mangaJoinedText"))
+            assertEquals("アーニャ", state.getString("highlight"))
+        }
+    }
+
     @Test fun readingsAreEscapedAndInvalidOffsetsNeverChangeBaseText() {
         val canonical = "𠮷野<食&\n明日"
         val state = evaluate(

@@ -30,6 +30,7 @@ internal data class LookupPopupOptions(
     val popupActionBar: Boolean = false,
     val documentTitle: String? = null,
     val coverPath: String? = null,
+    val studySource: String? = null,
 )
 
 internal data class LookupPopupItem(
@@ -85,12 +86,23 @@ internal fun createLookupPopupItem(
     selection: ReaderSelectionData,
     options: LookupPopupOptions,
     dictionaryStyles: Map<String, String>? = null,
-    lookup: (String, Int, Int) -> List<de.manhhao.hoshi.LookupResult> = LookupEngine::lookup,
+    lookup: (String, Int, Int) -> List<LookupResult> = LookupEngine::lookup,
 ): Pair<LookupPopupItem, Int>? {
     val settings = options.dictionarySettings.normalized()
     val results = runCatching {
-        lookup(selection.text, settings.maxResults, settings.scanLength)
+        lookupTap(selection, settings, options.studySource, lookup)
     }.getOrDefault(emptyList())
+    return popupFromResults(selection, options, dictionaryStyles, results)
+}
+
+// The synchronous manga path has already resolved this exact tap, including its grammar.
+internal fun popupFromResults(
+    selection: ReaderSelectionData,
+    options: LookupPopupOptions,
+    dictionaryStyles: Map<String, String>?,
+    results: List<LookupResult>,
+): Pair<LookupPopupItem, Int>? {
+    val settings = options.dictionarySettings.normalized()
     val first = results.firstOrNull() ?: return null
     return LookupPopupItem(
         state = LookupPopupState(

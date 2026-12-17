@@ -4,16 +4,18 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.features.ai.MangaStudyWordAt
 import org.json.JSONArray
 
 internal class ReaderSelectionBridge(
     private val webView: WebView,
     private val resolveAtTap: ((ReaderSelectionData) -> String?)? = null,
+    private val studyWordAt: MangaStudyWordAt? = null,
     private val onTextSelected: (ReaderSelectionData, selectionRects: (Int, (List<ReaderSelectionRect>) -> Unit) -> Unit) -> Unit,
 ) {
     @JavascriptInterface
     fun postMessage(message: String): String? {
-        val data = ReaderSelectionBridgePayload.fromJson(message) ?: return null
+        val data = ReaderSelectionBridgePayload.fromJson(message, studyWordAt) ?: return null
         val presentation = resolveAtTap?.invoke(data)
         webView.post {
             onTextSelected(data) { highlightCount, onRectsLoaded ->
@@ -29,9 +31,9 @@ internal class ReaderSelectionBridge(
 internal object ReaderSelectionBridgePayload {
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun fromJson(message: String): ReaderSelectionData? {
+    fun fromJson(message: String, studyWordAt: MangaStudyWordAt? = null): ReaderSelectionData? {
         val payload = runCatching { json.decodeFromString<Payload>(message) }.getOrNull() ?: return null
-        return ReaderSelectionData(
+        val selection = ReaderSelectionData(
             text = payload.text,
             sentence = payload.sentence,
             rect = payload.rect.toSelectionRect(),
@@ -41,6 +43,25 @@ internal object ReaderSelectionBridgePayload {
             mangaLookupGlyphRect = payload.mangaLookupGlyphRect?.toSelectionRect(),
             mangaLoadSequence = payload.mangaLoadSequence,
             mangaSelectionSequence = payload.mangaSelectionSequence,
+        )
+        // Only the native lesson cache can supply a definition. Web content supplies
+        // a position, never a word, reading or gloss to display.
+        val blockId = payload.mangaBlockId ?: return selection
+        val bubble = payload.mangaBubbleText ?: return selection
+        val offset = payload.mangaOffset ?: return selection
+        if (offset !in bubble.indices || payload.text.isEmpty() || !bubble.startsWith(payload.text, offset)) return selection
+        val word = studyWordAt?.invoke(blockId, bubble, offset) ?: return selection
+        val aligned = selection.copy(studySurface = word.surface, studyReading = word.reading, studyMeaning = word.meaning)
+        if (payload.text.startsWith(word.surface)) return aligned
+
+        // Accept extra ranges only for a verified word crossing a printed line.
+        val joined = payload.mangaJoinedText ?: return selection
+        if (bubble.getOrNull(offset + payload.text.length) != '\n' || !joined.startsWith(word.surface) ||
+            !bubble.substring(offset).replace("\n", "").startsWith(joined)) return selection
+        return aligned.copy(
+            text = joined,
+            sentence = bubble.replace("\n", ""),
+            sentenceOffset = bubble.take(offset).replace("\n", "").length,
         )
     }
 
@@ -74,6 +95,10 @@ internal object ReaderSelectionBridgePayload {
         val mangaLookupGlyphRect: Rect? = null,
         val mangaLoadSequence: Long? = null,
         val mangaSelectionSequence: Long? = null,
+        val mangaBlockId: String? = null,
+        val mangaBubbleText: String? = null,
+        val mangaOffset: Int? = null,
+        val mangaJoinedText: String? = null,
     )
 
     @Serializable

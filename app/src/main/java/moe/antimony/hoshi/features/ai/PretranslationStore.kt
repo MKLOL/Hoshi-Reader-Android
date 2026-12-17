@@ -1,5 +1,7 @@
 package moe.antimony.hoshi.features.ai
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.features.sync.http.MangaLayer
 import moe.antimony.hoshi.features.sync.http.PretranslationEntryBlob
@@ -55,6 +57,9 @@ object PretranslationStore {
         val removed: Set<String>,
     )
 
+    private val revision = MutableStateFlow(0L)
+    internal val studyRevisions = revision.asStateFlow()
+
     private val json = Json { ignoreUnknownKeys = true }
 
     /**
@@ -74,6 +79,7 @@ object PretranslationStore {
     @Synchronized
     fun invalidate(bookRoot: File) {
         cache.remove(keyFor(bookRoot))
+        revision.value++
     }
 
     /** Sync already runs on IO. Keep the old snapshot usable until the replacement is ready. */
@@ -85,7 +91,10 @@ object PretranslationStore {
         }
         val refreshed = readFromDisk(bookRoot)
         synchronized(this) {
-            if (cache.containsKey(key) && cache[key] === old) cache[key] = refreshed
+            if (cache.containsKey(key) && cache[key] === old) {
+                cache[key] = refreshed
+                revision.value++
+            }
         }
     }
 
@@ -93,6 +102,7 @@ object PretranslationStore {
     fun invalidateAll() {
         cache.clear()
         paths.clear()
+        revision.value++
     }
 
     /**
@@ -104,6 +114,21 @@ object PretranslationStore {
     @Synchronized
     fun preload(bookRoot: File) {
         load(bookRoot)
+    }
+
+    /** Prepare only the visible page on IO. Its callback reads immutable maps without taking the store lock. */
+    internal fun prepareStudyWords(bookRoot: File, blocks: Map<String, String>): MangaStudyWordAt? {
+        val version = revision.value
+        val entries = synchronized(this) { load(bookRoot)?.blob?.entries } ?: return null
+        val words = blocks.mapValues { (id, text) ->
+            // A translation may fall back to an older OCR string or an identical line elsewhere.
+            // A word boundary needs the current text at this exact address.
+            val entry = entries[id]?.takeIf { it.text == text } ?: return@mapValues emptyMap()
+            runCatching { mangaStudyWords(text, entry.explanation) }.getOrDefault(emptyMap())
+        }
+        return { id, text, offset ->
+            if (revision.value == version && blocks[id] == text) words[id]?.get(offset) else null
+        }
     }
 
     /** True when this book has any offline translations available. */

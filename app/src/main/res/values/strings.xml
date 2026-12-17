@@ -948,6 +948,7 @@
 
     <!-- Live card appearance editor -->
     <string name="settings_popup_cards">Popup Cards</string>
+    <string name="dictionary_study_source">Study</string>
     <string name="card_dictionary">Dictionary</string>
     <string name="card_translation">Translation</string>
     <string name="card_preview_label">Actual-size preview · scroll to inspect</string>

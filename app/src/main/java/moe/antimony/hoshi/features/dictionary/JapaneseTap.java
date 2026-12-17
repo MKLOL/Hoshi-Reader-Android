@@ -1,0 +1,460 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+package moe.antimony.hoshi.features.dictionary;
+
+import java.util.List;
+import java.util.regex.Pattern;
+
+/**
+ * Resolve a tap against actual HoshiDicts results. A Study row is only evidence at its
+ * exact start. It can separate 今日 + は, but cannot veto 読ん + で + いた → 読む.
+ * Trace steps, like native results, are ordered from the outside in.
+ */
+final class JapaneseTap {
+    private JapaneseTap() {}
+
+    interface Rows<T> {
+        String surface(T row);
+        String term(T row);
+        String trace(T row);
+        List<T> lookup(String text);
+        default boolean isNaAdjective(T row) { return false; }
+    }
+
+    static final class Choice<T> {
+        final T row;
+        final String surface, trace;
+
+        Choice(T row, String surface, String trace) {
+            this.row = row;
+            this.surface = surface;
+            this.trace = trace;
+        }
+    }
+
+    private static final Pattern NOMINAL = Pattern.compile("[\\p{IsHan}々ァ-ヺー]{2,16}|\\p{IsHan}");
+    private static final Pattern KANA = Pattern.compile("[ぁ-ゖァ-ヺー]{1,40}");
+    private static final Pattern WORD = Pattern.compile("[\\p{IsHan}々ぁ-ゖァ-ヺー・〜～]{1,12}");
+    private static final Pattern EXPRESSIVE = Pattern.compile("[っッーぁぃぅぇぉァィゥェォ〜～]{1,4}");
+    private static final Pattern NAME = Pattern.compile("[ァ-ヺー]{2,12}");
+    private static final Pattern HONORIFIC = Pattern.compile("[おご][\\p{IsHan}々]{2,6}");
+    private static final Pattern KANA_FORM = Pattern.compile("[ぁ-ゖァ-ヺー〜～]{1,9}");
+    private static final Pattern STUDY_ROLE = Pattern.compile(
+            "(?i)\\b(name|nickname|surname|sound|gasp|laughter|exclamation|interjection|sigh|stutter|drawn[- ]out|expressive|mimetic)\\b");
+    private static final Pattern PLACEHOLDER = Pattern.compile(
+            "(?i)(?:gloss unavailable|no (?:gloss|translation) available|text supplied by the current game event|game.supplied|[-—…?]+).*");
+    private static final Pattern VERBAL_NOUN = Pattern.compile("[一-龯々ァ-ヺー]{2,12}");
+    private static final Pattern VOLITIONAL = Pattern.compile(".*[一-龯].*[こごそとぼもろおよ]$");
+
+    // Study glosses are explicitly attributed, never assigned to a partial dictionary hit.
+    static boolean useStudy(String surface, String reading, String meaning, String top, String trace) {
+        if (surface == null || reading == null || meaning == null || meaning.trim().isEmpty()
+                || meaning.length() > 512 || PLACEHOLDER.matcher(meaning.trim()).matches()
+                || !KANA.matcher(reading).matches() || !surface.startsWith(top) || surface.length() <= top.length())
+            return false;
+        if (NOMINAL.matcher(surface).matches()) return true;
+        // A layout mark is not evidence for a longer word.
+        if (surface.endsWith("～") || surface.endsWith("〜")) return false;
+        if (!WORD.matcher(surface).matches()) return false;
+        // These have their own readings and meanings in the lesson. A prefix
+        // such as み in みうら or 賻 in ふぅ is an unrelated dictionary entry.
+        if (STUDY_ROLE.matcher(meaning).find() || surface.endsWith("さん") || surface.endsWith("くん")
+                || surface.endsWith("ちゃん") || surface.endsWith("さま") || surface.endsWith("先輩")
+                || surface.endsWith("先生") || HONORIFIC.matcher(surface).matches()) return true;
+        if (!trace.isEmpty()) return false;
+        // Don't replace a real verb with a lesson phrase. Use the lesson for
+        // kana speech, mixed-script names, short noun compounds and interjections.
+        if (KANA_FORM.matcher(surface).matches()) return true;
+        char last = surface.charAt(surface.length() - 1);
+        return Character.isIdeographic(last) || EXPRESSIVE.matcher(surface.substring(top.length())).matches()
+                || surface.endsWith("の") || surface.endsWith("と") || surface.endsWith("に")
+                || surface.endsWith("で") || surface.endsWith("は") || surface.endsWith("な");
+    }
+
+    private static boolean particle(String s) {
+        return s.length() == 1 && "はがをにもへのとでよねぞかや".indexOf(s.charAt(0)) >= 0;
+    }
+
+    static <T> Choice<T> select(String scan, String hint, List<T> hits, Rows<T> rows) {
+        if (hint != null && (hint.isEmpty() || !scan.startsWith(hint))) hint = null;
+        String top = hits.isEmpty() ? "" : rows.surface(hits.get(0));
+        int n = top.length();
+        if (!scan.startsWith(top)) return null;
+        if (scan.startsWith("でした") && n < 3 && !"で".equals(hint)) {
+            for (T r : rows.lookup("です")) {
+                if ("です".equals(rows.term(r)) && "です".equals(rows.surface(r)))
+                    return new Choice<>(r, "でした", "〜でした");
+            }
+        }
+        // A clipped volitional (帰ろ, 行こ). Do not expand arbitrary partial kana words.
+        if (hint != null && n < hint.length() && (hint.endsWith("ましょ") || VOLITIONAL.matcher(hint).matches())
+                && !scan.startsWith("う", hint.length())) {
+            String full = hint + "う";
+            for (T r : rows.lookup(full)) {
+                if (full.equals(rows.surface(r)) && rows.trace(r).startsWith("volitional"))
+                    return new Choice<>(r, hint, "〜う省略\n" + rows.trace(r));
+            }
+        }
+        // A polite prefix can hide the whole stem (お待ち -> 待つ). Require
+        // a native continuative, never a noun guessed from the initial お.
+        if (hint != null && n <= 1 && hint.length() >= 3 && hint.startsWith("お")
+                && Character.isIdeographic(hint.codePointAt(1))) {
+            String stem = hint.substring(1);
+            for (T hit : rows.lookup(stem)) {
+                if (stem.equals(rows.surface(hit)) && rows.trace(hit).equals("continuative"))
+                    return new Choice<>(hit, hint, "お〜\ncontinuative");
+            }
+        }
+        if (hits.isEmpty()) return null;
+
+        // The deinflector treats よ in 聞いてよかった as an imperative ending.
+        // Look up the actual connective again. The engine can drop shorter
+        // matches of the same headword during deduplication.
+        if ((top.endsWith("てよ") || top.endsWith("でよ")) && n < scan.length()
+                && (scan.startsWith("かった", n) || scan.startsWith("ければ", n) || scan.startsWith("く", n) || scan.startsWith("い", n))
+                && rows.trace(hits.get(0)).startsWith("imperative\n-いる\n-て")) {
+            String te = top.substring(0, n - 1);
+            for (T r : rows.lookup(te)) {
+                if (te.equals(rows.surface(r)) && rows.term(hits.get(0)).equals(rows.term(r))
+                        && rows.trace(r).startsWith("-て")) return new Choice<>(r, te, rows.trace(r));
+            }
+        }
+        if ("連れてって".equals(hint) && "連れて".equals(top)) {
+            for (T r : rows.lookup("連れて行って")) {
+                if ("連れて行って".equals(rows.surface(r)) && "連れて行く".equals(rows.term(r))
+                        && "-て".equals(rows.trace(r))) return new Choice<>(r, hint, "〜てって\n-て");
+            }
+        }
+        if (hint != null && hint.length() > n && n > 0) {
+            Choice<T> lessonForm = lessonForm(hint, top, hits, rows);
+            if (lessonForm != null) return lessonForm;
+        }
+        if (hint != null && hint.length() == n + 1 && hint.endsWith("な")) {
+            for (T r : hits) {
+                if (!top.equals(rows.surface(r))) break;
+                if (rows.trace(r).isEmpty() && rows.isNaAdjective(r))
+                    return new Choice<>(r, hint, "な形容詞＋な");
+            }
+        }
+        if (hint != null && hint.length() < n) {
+            // Only choose a real alternative. Preserve deinflections when a table separates
+            // the stem from auxiliaries. A particle cannot be the stem of the following word.
+            if (top.equals("だったん") && hint.equals("だっ")) {
+                for (T hit : hits) {
+                    if ("だった".equals(rows.surface(hit)) && "だった".equals(rows.term(hit)))
+                        return new Choice<>(hit, "だった", rows.trace(hit));
+                }
+            }
+            if (top.startsWith("したん") && (hint.equals("した") || hint.equals("し"))) {
+                for (T hit : hits) {
+                    if ("した".equals(rows.surface(hit)) && "する".equals(rows.term(hit)) && "-た".equals(rows.trace(hit)))
+                        return new Choice<>(hit, "した", "-た");
+                }
+            }
+            // Literal homonyms can outrank actual verbs (いない -> 以内).
+            // A verified stem with a matching verb analysis is stronger evidence.
+            if (!particle(hint) && rows.trace(hits.get(0)).isEmpty()) {
+                String lemma = stemVerb(hint);
+                if (lemma != null) for (T hit : hits) {
+                    if (!top.equals(rows.surface(hit))) break;
+                    if (!lemma.equals(rows.term(hit))) continue;
+                    String chain = rows.trace(hit);
+                    if (chain.isEmpty()) continue;
+                    Choice<T> form = n < scan.length() ? extend(top, scan.substring(n), hint, hit, chain) : null;
+                    return form != null ? form : new Choice<>(hit, top, chain);
+                }
+            }
+            boolean function = functionWord(hint, top, scan);
+            boolean separate = particle(hint) || rows.trace(hits.get(0)).isEmpty();
+            if (function || separate && !dictionaryEnding(top, hint)) {
+                T alternative = null;
+                for (T hit : hits) {
+                    if (!hint.equals(rows.surface(hit))) continue;
+                    if (hint.equals(rows.term(hit)) && rows.trace(hit).isEmpty())
+                        return new Choice<>(hit, hint, "");
+                    if (!function && alternative == null) alternative = hit;
+                }
+                if (alternative != null) return new Choice<>(alternative, hint, rows.trace(alternative));
+                // Capped result sets can lose the trailing one-kana particle entirely.
+                if (hits.size() >= 16 && (function || particle(hint))) {
+                    for (T hit : rows.lookup(hint)) {
+                        if (hint.equals(rows.surface(hit)) && hint.equals(rows.term(hit)) && rows.trace(hit).isEmpty())
+                            return new Choice<>(hit, hint, "");
+                    }
+                }
+            }
+        }
+        // Validate the morphology on the same native candidate as the displayed definition.
+        // しない can rank 市内 above する + negative. Some dictionaries also list
+        // 行かなくちゃ as a whole phrase, with the productive form just below it.
+        boolean contracted = top.endsWith("なくちゃ") || top.endsWith("なくっちゃ");
+        boolean suru = (top.equals("した") || top.equals("して") || top.equals("しない")
+                || top.equals("したい") || top.equals("しよう"))
+                && (top.equals(hint) || "し".equals(hint) || scan.startsWith("しないで")
+                    || scan.startsWith("しないと") || scan.startsWith("しないん"));
+        // Avoid decoding all homonyms on the normal tap path.
+        if (contracted || suru || (n > 0 && n < scan.length()
+                && "っちでとにもしはなやづいた".indexOf(scan.charAt(n)) >= 0)) {
+            T verb = null;
+            for (T hit : hits) {
+                String base = rows.surface(hit);
+                if (!base.equals(top) && !(contracted && base.endsWith("なく"))) break;
+                String trace = rows.trace(hit);
+                if (suru && verb == null && "する".equals(rows.term(hit)) && !trace.isEmpty()) verb = hit;
+                if (base.length() == scan.length()) continue;
+                if (trace.isEmpty()) continue;
+                Choice<T> form = extend(base, scan.substring(base.length()), hint, hit, trace);
+                if (form != null && form.surface.length() >= n) return form;
+            }
+            if (verb != null && verb != hits.get(0)) return new Choice<>(verb, top, rows.trace(verb));
+        }
+        if (n == scan.length() || n == 0) return null;
+        String rest = scan.substring(n);
+
+        // A suru noun and its verb may be separate vocabulary rows. Combine only if the
+        // source confirms the whole form AND the suffix actually deinflects to する.
+        if (hint != null && hint.length() > n && VERBAL_NOUN.matcher(top).matches()
+                && "しすさせ".indexOf(rest.charAt(0)) >= 0) {
+            String verb = hint.substring(n);
+            for (T v : rows.lookup(verb)) {
+                if (!verb.equals(rows.surface(v)) || !"する".equals(rows.term(v))) continue;
+                String trace = rows.trace(v);
+                return new Choice<>(hits.get(0), hint, (trace.isEmpty() ? "" : trace + "\n") + "〜する");
+            }
+        }
+        return null;
+    }
+
+    private static String stemVerb(String hint) {
+        switch (hint) {
+            case "し": case "すれ": case "しよ": case "さ": return "する";
+            case "い": case "くれ": return hint + "る";
+            default: return Character.isIdeographic(hint.codePointAt(0)) ? hint + "る" : null;
+        }
+    }
+
+    // A standalone table word can be homophonous with a much longer, unrelated
+    // inflection. Only split if we can also find the literal headword.
+    private static boolean functionWord(String h, String top, String scan) {
+        switch (h) {
+            case "こんな": case "そんな": case "あんな": case "どんな":
+            case "さん":
+                return true;
+            case "なんて": case "なんか": case "とか": case "もう": case "もっと":
+            case "なら": case "たら": case "ば": case "こと":
+                return scan.length() > top.length() && top.equals(h + "い");
+            case "ちゃ": return scan.startsWith("ちゃいけ");
+            case "ない": return scan.startsWith("ないだろ") || scan.startsWith("ないじゃ");
+            case "もん": return scan.startsWith("もんだ") || scan.startsWith("もんな") || scan.startsWith("もんね");
+            case "な": return top.equals("な気");
+            case "から": return "さいサ気ね".indexOf(top.charAt(h.length())) >= 0;
+            default:
+                return (scan.startsWith("さん", h.length()) || scan.startsWith("ちゃん", h.length())
+                        || scan.startsWith("くん", h.length()) || scan.startsWith("さま", h.length()))
+                        && NAME.matcher(h).matches();
+        }
+    }
+
+    private static <T> Choice<T> lessonForm(String hint, String top, List<T> hits, Rows<T> rows) {
+        T first = hits.get(0);
+        String trace = rows.trace(first);
+        String extra = hint.substring(top.length());
+        if (extra.equals("ー") || extra.equals("っ") || extra.equals("ーっ")) {
+            if (trace.startsWith("-た") || trace.startsWith("-ます") || trace.startsWith("-て")
+                    || trace.startsWith("negative") || trace.startsWith("imperative") || trace.startsWith("-いる")) {
+                String effect = extra.equals("ー") ? "〜ー" : "〜っ";
+                return new Choice<>(first, hint, effect + "\n" + trace);
+            }
+        }
+        if (top.length() > 1 && extra.length() <= 3 && trace.isEmpty() && rows.isNaAdjective(first)) {
+            switch (extra) {
+                case "に": case "だ": case "です": case "だった": case "なら": case "で":
+                    return new Choice<>(first, hint, "な形容詞＋" + extra);
+            }
+        }
+        if (trace.isEmpty() && top.equals(rows.term(first)) &&
+                (top.equals("だ") || top.equals("です") || top.equals("んだ") || top.equals("の")
+                    || top.equals("なんだ") || top.equals("そうだ") || top.equals("じゃない"))) {
+            switch (extra) {
+                case "ね": case "な": case "よ": case "ぞ": case "よね": case "よな": case "か":
+                    return new Choice<>(first, hint, "〜" + extra);
+            }
+        }
+        if (extra.equals("だ") && (top.endsWith("てん") || top.endsWith("でん"))) {
+            for (T hit : hits) {
+                if (!top.equals(rows.surface(hit))) break;
+                String chain = rows.trace(hit);
+                if (chain.startsWith("-ん\n-いる\n-て"))
+                    return new Choice<>(hit, hint, "〜んだ\n" + chain.substring(3));
+            }
+        }
+        if (trace.startsWith("-て")) {
+            switch (extra) {
+                case "から": case "ほしい": case "欲しい": case "もいい":
+                    return new Choice<>(first, hint, "〜て" + extra + "\n" + trace);
+            }
+        }
+        if (trace.startsWith("-ば") && extra.equals("いい"))
+            return new Choice<>(first, hint, "〜ばいい\n" + trace);
+        if (trace.startsWith("-く\n") || trace.equals("-く")) {
+            switch (extra) {
+                case "なる": case "なって": case "なった": case "なれば": case "なります":
+                    return new Choice<>(first, hint, "〜く" + extra + "\n" + trace);
+            }
+        }
+        if (trace.equals("continuative") && (extra.startsWith("終わ") || extra.startsWith("始め")
+                || extra.startsWith("続け"))) {
+            String verb = extra.startsWith("終わ") ? "終わる" : extra.startsWith("始め") ? "始める" : "続ける";
+            for (T suffix : rows.lookup(extra)) {
+                if (!extra.equals(rows.surface(suffix)) || !verb.equals(rows.term(suffix))) continue;
+                String inflection = rows.trace(suffix);
+                return new Choice<>(first, hint, (inflection.isEmpty() ? "" : inflection + "\n") + "〜" + verb + "\n" + trace);
+            }
+        }
+        return null;
+    }
+
+    private static boolean dictionaryEnding(String top, String hint) {
+        if (particle(hint)) return false;
+        String tail = top.substring(hint.length());
+        if ((hint.equals("なら") || hint.equals("いけ")) && "なぬんね".indexOf(tail.charAt(0)) >= 0) return true;
+        // A split stem like 見 + る or 楽し + い should never be preferred.
+        return hint.equals("し") && (tail.equals("て") || tail.equals("たい") || tail.equals("ない") || tail.equals("よう"))
+                || tail.equals("る") || tail.equals("い") || tail.equals("する") || tail.equals("した")
+                || tail.equals("して") || tail.equals("た") || tail.equals("だ") && hint.length() > 1 && hint.endsWith("ん");
+    }
+
+    private static <T> Choice<T> extend(String top, String rest, String hint, T hit, String trace) {
+        String extra = null, label = null;
+        if ((top.endsWith("なきゃ") || top.endsWith("なければ")) && trace.contains("negative")) {
+            String tail = obligation(rest);
+            return tail.isEmpty() ? null : new Choice<>(hit, top + tail, "〜" + tail + "\n" + trace);
+        }
+        if (top.endsWith("なく") && trace.startsWith("-く\nnegative")) {
+            if (rest.startsWith("たって")) {
+                return new Choice<>(hit, top + "たって", "〜なくたって\n" + trace.substring(3));
+            }
+            if (rest.startsWith("っちゃ")) extra = "っちゃ";
+            else if (rest.startsWith("ちゃ")) extra = "ちゃ";
+            if (extra != null) {
+                label = "〜なく" + extra;
+                trace = trace.substring(3);
+            }
+        } else if (top.endsWith("ない") && trace.startsWith("negative")) {
+            if (rest.startsWith("で") && !rest.startsWith("です") && !rest.startsWith("でした")
+                    && !rest.startsWith("でし") && !rest.startsWith("では") && !rest.startsWith("でも")) {
+                extra = rest.startsWith("でください") ? "でください" :
+                        rest.startsWith("でくれ") && (rest.length() == 3 || "よなっ。！？、」".indexOf(rest.charAt(3)) >= 0) ? "でくれ" : "で";
+                label = "〜ない" + extra;
+            } else if (rest.startsWith("と") && ((top + "と").equals(hint) || !obligation(rest.substring(1)).isEmpty())) {
+                extra = "と";
+                label = "〜ないと";
+            }
+        } else if (top.endsWith("く") && trace.startsWith("-く") && rest.startsWith("って")) {
+            extra = "って";
+            label = "〜くって";
+            trace = trace.length() > 2 ? trace.substring(3) : "";
+        } else if (top.endsWith("ず") && trace.startsWith("-ず") && rest.startsWith("に")) {
+            extra = "に";
+            label = "〜ずに";
+        } else if (trace.startsWith("-て") && (top.endsWith("て") || top.endsWith("で"))) {
+            if (rest.startsWith("も") && (top + "も").equals(hint)) {
+                extra = "も";
+                label = "〜ても／でも";
+            } else if (rest.startsWith("はいけない") || rest.startsWith("はいけません")) {
+                extra = rest.startsWith("はいけない") ? "はいけない" : "はいけません";
+                label = "〜てはいけない";
+            }
+        } else if (trace.startsWith("continuative")) {
+            String stem = rest.startsWith("やす") ? "やす" : rest.startsWith("にく") ? "にく" :
+                    rest.startsWith("づら") ? "づら" : null;
+            if (stem != null) {
+                for (String ending : ADJECTIVE_ENDINGS) {
+                    if (rest.startsWith(ending, stem.length())) {
+                        extra = stem + ending;
+                        label = "〜" + stem + "い";
+                        if (!ending.equals("い")) label = "〜" + ending + "\n" + label;
+                        break;
+                    }
+                }
+            }
+        }
+        if (extra == null) return null;
+        String full = top + extra;
+        if (label.startsWith("〜なく") || label.equals("〜ないと")) {
+            String tail = obligation(rest.substring(extra.length()));
+            if (!tail.isEmpty()) {
+                label = "〜" + tail + "\n" + label;
+                full += tail;
+            }
+        }
+        return new Choice<>(hit, full, trace.isEmpty() ? label : label + "\n" + trace);
+    }
+
+    static String description(String label) {
+        switch (label) {
+            case "お〜": return "Polite お before a verb stem";
+            case "〜てから": return "After doing";
+            case "〜てほしい": case "〜て欲しい": return "Want someone to do something";
+            case "〜てもいい": return "It is all right to do, or asking permission";
+            case "〜ばいい": return "It would be good if, or should do";
+            case "〜くなる": return "Become or get into this state";
+            case "〜くなって": return "Become, in the connective form";
+            case "〜くなった": return "Became, past change of state";
+            case "〜くなれば": return "If it becomes";
+            case "〜くなります": return "Become, polite form";
+            case "〜ー": return "The final sound is drawn out";
+            case "〜っ": return "Abrupt, emphatic stop";
+            case "〜よ": return "Sentence-final emphasis or assertion";
+            case "〜ね": return "Invites agreement or confirmation";
+            case "〜な": return "Reflective or emphatic sentence ending";
+            case "〜ぞ": return "Strong emphasis";
+            case "〜よね": case "〜よな": return "Emphasis with a request for agreement";
+            case "〜か": return "Question or uncertainty";
+            case "〜んだ": return "Spoken explanatory のだ, with いる shortened before ん";
+            case "〜終わる": return "Finish doing";
+            case "〜始める": return "Begin doing";
+            case "〜続ける": return "Continue doing";
+            case "〜なくたって": return "Informal なくても (even without doing)";
+            case "な形容詞＋に": return "Adverbial form of a な-adjective";
+            case "な形容詞＋だ": return "Plain predicative form of a な-adjective";
+            case "な形容詞＋です": return "Polite predicative form of a な-adjective";
+            case "な形容詞＋だった": return "Past form of a な-adjective";
+            case "な形容詞＋なら": return "Conditional form of a な-adjective";
+            case "な形容詞＋で": return "Connective form of a な-adjective";
+            case "な形容詞＋な": return "Links a な-adjective to the noun it describes";
+            case "〜てって": return "Spoken contraction of 連れて行って (take along)";
+            case "〜でした": return "Polite past of です (was, were)";
+            case "〜う省略": return "The final う of the volitional is shortened in speech";
+            case "〜する": return "Adds する (to do) to a noun to form a verb";
+            case "〜なくちゃ": case "〜なくっちゃ": return "Casual なくては (if one does not), often implying an obligation";
+            case "〜ないで": return "Without doing, or a request not to do something";
+            case "〜ないでください": return "Polite request not to do something";
+            case "〜ないでくれ": return "Direct request not to do something";
+            case "〜ないと": return "If one does not, sometimes implying an obligation";
+            case "〜くって": return "Emphatic spoken form of the adjective connective くて";
+            case "〜ずに": return "Without doing";
+            case "〜ても／でも": return "Even if, even though";
+            case "〜てはいけない": return "Must not do, not allowed";
+            case "〜やすい": return "Easy to do, prone to";
+            case "〜にくい": return "Difficult to do";
+            case "〜づらい": return "Hard or uncomfortable to do";
+            case "〜くなかった": return "Negative past of the adjective";
+            case "〜かった": return "Past of the adjective";
+            case "〜くない": return "Negative of the adjective";
+            case "〜くて": return "Connective form of the adjective";
+            case "〜ければ": return "Conditional form of the adjective";
+            case "〜く": return "Adverbial form of the adjective";
+            case "〜いけない": case "〜ならない": return "With the negative condition, expresses obligation (must)";
+            case "〜いけません": case "〜なりません": return "Polite obligation (must)";
+            default: return label;
+        }
+    }
+
+    private static final String[] ADJECTIVE_ENDINGS = {"くなかった", "かった", "くない", "くて", "ければ", "い", "く"};
+    private static final String[] OBLIGATION = {"ならない", "いけない", "いけません", "なりません"};
+
+    private static String obligation(String s) {
+        for (String form : OBLIGATION) if (s.startsWith(form)) return form;
+        return "";
+    }
+}

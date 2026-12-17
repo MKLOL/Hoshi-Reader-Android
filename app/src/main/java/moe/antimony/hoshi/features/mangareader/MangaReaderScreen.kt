@@ -810,6 +810,7 @@ internal fun MangaReaderScreen(
 
     val dictionaryRepository = LocalHoshiAppContainer.current.dictionaryRepository
     val lookupOptions = mangaLookupPopupOptions(readerSettings, dictionarySettings, systemDark, book.title)
+        .copy(studySource = androidx.compose.ui.res.stringResource(moe.antimony.hoshi.R.string.dictionary_study_source))
 
     fun lookupPopupFor(selection: ReaderSelectionData): Pair<LookupPopupItem, Int>? =
         createLookupPopupItem(selection = selection, options = lookupOptions, lookup = dictionaryRepository::lookup)

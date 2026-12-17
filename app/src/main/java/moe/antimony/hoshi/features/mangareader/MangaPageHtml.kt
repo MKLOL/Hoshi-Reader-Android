@@ -217,6 +217,20 @@ internal object MangaPageHtml {
                         data.rect = manga ? manga.hostRectFromViewportRect(extent) : extent;
                         if (manga) {
                           var text = box.querySelector('p');
+                          // Keep the exact location in base OCR text. The sentence offset
+                          // resets at each line and cannot distinguish repeated phrases.
+                          if (text && window.hoshiSelection.createWalker) {
+                            var walker = window.hoshiSelection.createWalker(text);
+                            var offset = sel.startOffset, current;
+                            while ((current = walker.nextNode()) && current !== node) {
+                              offset += current.textContent.length;
+                            }
+                            if (current === node) {
+                              data.mangaBlockId = box.dataset.hoshiBlock;
+                              data.mangaBubbleText = manga.bubbleText(box);
+                              data.mangaOffset = offset;
+                            }
+                          }
                           manga.lookupAnchor = {
                             box: box, rect: data.rect, scrollLeft: text.scrollLeft, scrollTop: text.scrollTop
                           };
@@ -525,8 +539,8 @@ internal object MangaPageHtml {
         // delimiters. The `\n` is preserved by `.ocr-box`'s `white-space: pre` default
         // (and `pre-wrap` once wrap-fallback promotes the box), so it renders as a real
         // line break — `<br>` would render the same but produces a separate text node
-        // that the scanner's `TreeWalker(SHOW_TEXT)` skips, which would let it scan
-        // tokens *across* mokuro line boundaries.
+        // that the scanner's `TreeWalker(SHOW_TEXT)` skips. Only an aligned study
+        // word can extend a lookup beyond the end of the current OCR line.
         val canonicalText = box.lines.joinToString("\n")
         val text = rubyHtml(canonicalText, furigana)
         val furiganaClass = if (text.hasFurigana) " has-furigana" else ""

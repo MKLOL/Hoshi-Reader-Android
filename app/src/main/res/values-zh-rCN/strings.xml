@@ -946,6 +946,7 @@
 
     <!-- Live card appearance editor -->
     <string name="settings_popup_cards">弹出卡片</string>
+    <string name="dictionary_study_source">学习笔记</string>
     <string name="card_dictionary">辞典</string>
     <string name="card_translation">翻译</string>
     <string name="card_preview_label">实际大小预览 · 滚动查看</string>

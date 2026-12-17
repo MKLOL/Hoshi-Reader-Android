@@ -21,7 +21,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.Insets
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
+import moe.antimony.hoshi.features.ai.MangaStudyWordAt
+import moe.antimony.hoshi.features.ai.PretranslationStore
 import moe.antimony.hoshi.features.dictionary.MangaPopupBridge
 import moe.antimony.hoshi.features.dictionary.MangaPopupPage
 import moe.antimony.hoshi.features.reader.ReaderNavigationDirection
@@ -34,6 +37,7 @@ import moe.antimony.hoshi.features.reader.ReaderSwipeGestureTracker
 import moe.antimony.hoshi.mokuro.MokuroBook
 import moe.antimony.hoshi.webview.applyHoshiWebViewSecurityDefaults
 import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 
 private const val MANGA_SWIPE_MIN_DISTANCE = 72f
@@ -99,6 +103,20 @@ internal fun MangaReaderWebView(
     val resourceBridge = remember(book, bookRoot, imageLoader) { MangaWebResourceBridge(bookRoot, book, imageLoader) }
 
     val page = book.pages[pageIndex.coerceIn(0, book.pages.lastIndex)]
+    val studyWordAt = remember(bookRoot) { AtomicReference<MangaStudyWordAt?>() }
+    LaunchedEffect(bookRoot, page, renderConfig.textSizePreview) {
+        studyWordAt.set(null)
+        if (renderConfig.textSizePreview) return@LaunchedEffect
+        PretranslationStore.studyRevisions.collectLatest {
+            val lookup = withContext(Dispatchers.IO) {
+                val blocks = page.textBoxes.associate { box ->
+                    "p${page.index}b${box.blockIndex}" to box.lines.joinToString("\n")
+                }
+                PretranslationStore.prepareStudyWords(bookRoot, blocks)
+            }
+            studyWordAt.set(lookup)
+        }
+    }
     // Re-keyed on the viewport size so a real viewport change (rotation) reloads the page
     // with fresh dimensions baked in — see MangaPageHtml's frame-sizing script.
     // The image URL carries the file's version, and file metadata is never read on the main
@@ -149,7 +167,9 @@ internal fun MangaReaderWebView(
                         // not use that — it highlights the matched word with the in-page CSS
                         // Custom Highlight (see MangaPageHtml's `::highlight(hoshi-selection)`),
                         // so it ignores `selectionRects` and applies the highlight here.
-                        ReaderSelectionBridge(this, popupBridge?.let { it::resolveWord }) { selection, _ ->
+                        ReaderSelectionBridge(this, popupBridge?.let { it::resolveWord },
+                            studyWordAt = { id, text, offset -> studyWordAt.get()?.invoke(id, text, offset) },
+                        ) { selection, _ ->
                             val current = tag as? MangaPageLoadToken
                             if (current != null && selection.mangaLoadSequence == current.sequence) {
                                 currentOnTextSelected.value(selection, this)

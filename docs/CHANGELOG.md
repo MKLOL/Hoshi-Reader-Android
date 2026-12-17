@@ -7,6 +7,10 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- Japanese word taps now recognize more conjugations and show their forms in the dictionary. Translated manga uses the word table to separate neighboring words, follow text across line breaks and show a labeled study entry for missing names.
+
 ## [v1.1.9] - 2026-12-12
 
 ### Added

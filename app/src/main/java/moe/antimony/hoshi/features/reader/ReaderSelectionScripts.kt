@@ -419,12 +419,22 @@ internal object ReaderSelectionScripts {
             var node = hit.node;
             var offset = hit.offset;
             var ranges = [];
+            var mangaBox = window.hoshiManga && container.closest('.ocr-box');
+            var lineEnd = -1;
             walker.currentNode = node;
             while (characterCount < maxLength && node) {
               var content = node.textContent;
               var start = offset;
               while (offset < content.length && characterCount < maxLength) {
                 var char = String.fromCodePoint(content.codePointAt(offset));
+                // Keep an optional continuation for verified study words split across
+                // OCR lines. Exclude breaks from both the query and highlight ranges.
+                if (mangaBox && char === '\n') {
+                  if (lineEnd < 0) lineEnd = text.length;
+                  if (offset > start) ranges.push({ node: node, start: start, end: offset });
+                  start = ++offset;
+                  continue;
+                }
                 if (this.isScanBoundary(char)) break;
                 text += char;
                 offset += char.length;
@@ -435,12 +445,15 @@ internal object ReaderSelectionScripts {
               node = walker.nextNode();
               offset = 0;
             }
+            var joinedText = lineEnd >= 0 ? text : null;
+            if (lineEnd >= 0) text = text.slice(0, lineEnd);
             if (!text) return null;
             this.selection = { startNode: hit.node, startOffset: hit.offset, ranges: ranges, text: text };
             var sentenceContext = this.getSentenceContext(hit.node, hit.offset);
             var normalizedOffset = window.hoshiReader ? this.getNormalizedOffset(hit.node, hit.offset) : null;
             HoshiTextSelection.postMessage(JSON.stringify({
               text: text,
+              mangaJoinedText: joinedText,
               sentence: sentenceContext.sentence,
               rect: this.getSelectionRect(x, y),
               normalizedOffset: normalizedOffset,

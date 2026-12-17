@@ -10,6 +10,10 @@ data class ReaderSelectionData(
     val mangaLookupGlyphRect: ReaderSelectionRect? = null,
     val mangaLoadSequence: Long? = null,
     val mangaSelectionSequence: Long? = null,
+    /** Exact word at a verified lesson boundary. [text] remains the forward lookup query. */
+    val studySurface: String? = null,
+    val studyReading: String? = null,
+    val studyMeaning: String? = null,
 )
 
 data class ReaderSelectionRect(
