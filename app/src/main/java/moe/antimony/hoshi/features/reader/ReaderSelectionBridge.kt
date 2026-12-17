@@ -33,7 +33,7 @@ internal object ReaderSelectionBridgePayload {
 
     fun fromJson(message: String, studyWordAt: MangaStudyWordAt? = null): ReaderSelectionData? {
         val payload = runCatching { json.decodeFromString<Payload>(message) }.getOrNull() ?: return null
-        val selection = ReaderSelectionData(
+        var selection = ReaderSelectionData(
             text = payload.text,
             sentence = payload.sentence,
             rect = payload.rect.toSelectionRect(),
@@ -50,6 +50,13 @@ internal object ReaderSelectionBridgePayload {
         val bubble = payload.mangaBubbleText ?: return selection
         val offset = payload.mangaOffset ?: return selection
         if (offset !in bubble.indices || payload.text.isEmpty() || !bubble.startsWith(payload.text, offset)) return selection
+        // JS resets the sentence at physical OCR line breaks. Keep the original
+        // sentence and highlight, but recover nearby context in the same bubble.
+        val local = payload.sentenceOffset
+        if (local != null && local in 0..2 && offset > local && bubble[offset - local - 1] == '\n' &&
+            bubble.regionMatches(offset - local, payload.sentence, 0, local)) {
+            selection = selection.copy(mangaContext = bubble.contextBefore(offset, joinOcrLines = true))
+        }
         val word = studyWordAt?.invoke(blockId, bubble, offset) ?: return selection
         val aligned = selection.copy(studySurface = word.surface, studyReading = word.reading, studyMeaning = word.meaning)
         if (payload.text.startsWith(word.surface)) return aligned

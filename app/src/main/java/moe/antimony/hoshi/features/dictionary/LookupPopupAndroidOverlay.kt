@@ -498,6 +498,20 @@ internal class PopupTouchStreamTracker {
     }
 }
 
+/** Only the parts of a selection that can change the dictionary result belong in the cache. */
+internal data class MangaTapKey(
+    val text: String,
+    val precedingContext: String,
+    val studySurface: String?,
+    val studyReading: String?,
+    val studyMeaning: String?,
+) {
+    constructor(selection: ReaderSelectionData) : this(
+        selection.text, selection.precedingContext(),
+        selection.studySurface, selection.studyReading, selection.studyMeaning,
+    )
+}
+
 @SuppressLint("ViewConstructor")
 private class LookupPopupHostView(
     context: Context,
@@ -527,10 +541,7 @@ private class LookupPopupHostView(
     // Keep two fully serialized first entries per manga shell. A repeat tap can advance its
     // selection and card together even when the native worker is servicing another query.
     private class PreparedWord(
-        val text: String,
-        val studySurface: String?,
-        val studyReading: String?,
-        val studyMeaning: String?,
+        val key: MangaTapKey,
         val studySource: String?,
         val maxResults: Int,
         val scanLength: Int,
@@ -538,11 +549,7 @@ private class LookupPopupHostView(
         val results: List<LookupResult>,
         val styles: Map<String, String>,
         val firstEntry: String,
-    ) {
-        fun matches(selection: ReaderSelectionData): Boolean = text == selection.text &&
-            studySurface == selection.studySurface && studyReading == selection.studyReading &&
-            studyMeaning == selection.studyMeaning
-    }
+    )
     @Volatile private var recentWords = emptyList<PreparedWord>()
     @Volatile private var sentStyles: Map<String, String>? = null
     private var loadedState: LookupPopupState? = null
@@ -827,9 +834,10 @@ private class LookupPopupHostView(
         }
         page.bridge.installTapLookups(cached = cached@{ selection ->
             if (selection.mangaLoadSequence != page.sequence || selection.mangaSelectionSequence == null) return@cached null
+            val key = MangaTapKey(selection)
             val word = recentWords.firstOrNull {
-                it.matches(selection) && it.studySource == options.studySource && it.maxResults == settings.maxResults && it.scanLength == settings.scanLength &&
-                    it.revision == LookupEngine.queryRevision
+                it.key == key && it.studySource == options.studySource && it.maxResults == settings.maxResults &&
+                    it.scanLength == settings.scanLength && it.revision == LookupEngine.queryRevision
             } ?: return@cached null
             val popup = popupFromResults(selection, options, word.styles, word.results) ?: return@cached null
             present(popup.first, word.firstEntry)
@@ -841,10 +849,10 @@ private class LookupPopupHostView(
             val state = popup.state
             val entry = LookupPopupHtml.entryJsonString(state.results.first())
             if (state.results.size <= 32 && entry.length <= 64 * 1024 && revision == LookupEngine.queryRevision) {
-                val word = PreparedWord(selection.text, selection.studySurface, selection.studyReading,
-                    selection.studyMeaning, options.studySource, settings.maxResults, settings.scanLength, revision,
+                val word = PreparedWord(MangaTapKey(selection), options.studySource,
+                    settings.maxResults, settings.scanLength, revision,
                     state.results, state.dictionaryStyles, entry)
-                recentWords = listOf(word) + recentWords.filterNot { it.matches(selection) }.take(1)
+                recentWords = listOf(word) + recentWords.filterNot { it.key == word.key }.take(1)
             }
             present(popup, entry)
         })

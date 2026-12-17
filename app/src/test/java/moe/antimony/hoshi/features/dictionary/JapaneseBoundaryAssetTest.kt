@@ -1,0 +1,115 @@
+package moe.antimony.hoshi.features.dictionary
+
+import de.manhhao.hoshi.GlossaryEntry
+import de.manhhao.hoshi.LookupResult
+import de.manhhao.hoshi.TermResult
+import de.manhhao.hoshi.TransformGroup
+import moe.antimony.hoshi.features.reader.ReaderSelectionData
+import moe.antimony.hoshi.features.reader.ReaderSelectionRect
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.BeforeClass
+import org.junit.Test
+import java.io.File
+
+class JapaneseBoundaryAssetTest {
+    companion object {
+        @JvmStatic
+        @BeforeClass
+        fun loadBundledModel() {
+            loadJapaneseBoundaryAsset(
+                open = { name -> File("src/main/assets", name).inputStream() },
+                warn = { throw it },
+            )
+        }
+    }
+
+    private fun tap(text: String, left: String = "") = ReaderSelectionData(
+        text, left + text, ReaderSelectionRect(0.0, 0.0, 1.0, 1.0), null, left.length,
+    )
+
+    private fun row(surface: String, term: String = surface, vararg steps: String, tags: String = "") =
+        LookupResult(
+            surface, term, steps.map { TransformGroup(it, "Native $it") }.toTypedArray(),
+            TermResult(term, "", "", arrayOf(GlossaryEntry("Dictionary", "[]", tags, "")), emptyArray(), emptyArray()),
+            0,
+        )
+
+    @Test fun sameSuffixCanStartWithAParticleOrACompleteWord() {
+        val yes = row("はい")
+        val particle = row("は")
+        val rows = listOf(yes, particle)
+        val calls = mutableListOf<String>()
+        fun lookup(selection: ReaderSelectionData) =
+            lookupTap(selection, DictionarySettings(), "Study") { text, _, _ ->
+                calls.add(text)
+                rows
+            }
+        val selection = tap("はいい人", "彼")
+        val result = lookup(selection)
+        assertSame(particle.term, result.first().term)
+        assertSame(yes, result.last())
+        assertSame(yes, lookup(tap("はいい人")).first())
+        assertSame(yes, lookup(selection.copy(studySurface = "はい")).first())
+        assertEquals(List(3) { "はいい人" }, calls)
+    }
+
+    @Test fun realSuruAnalysisWinsOverTheNounHomophoneAndKeepsItsTrace() {
+        val noun = row("して", "仕手")
+        val verb = row("して", "する", "-て")
+        val result = lookupTap(tap("してくれる"), DictionarySettings(), null) { _, _, _ ->
+            listOf(noun, verb, row("し"))
+        }
+        assertSame(verb.term, result.first().term)
+        assertEquals("して", result.first().matched)
+        assertSame(verb.process.single(), result.first().process.single())
+        assertSame(noun, result[1])
+    }
+
+    @Test fun auxiliaryUsesTheSameLemmaAsTheExtendedHighlight() {
+        val rare = row("行って", "行る", "-て")
+        val common = row("行って", "行く", "-て")
+        val hits = listOf(rare, common)
+        val choices = lookupTap(tap("行ってもいいかな"), DictionarySettings(), null) { _, _, _ -> hits }
+        assertSame(common.term, choices.first().term)
+        assertEquals("行ってもいい", choices.first().matched)
+        assertEquals(listOf("〜てもいい", "-て"), choices.first().process.map { it.name })
+        assertSame(rare, choices[1])
+        assertSame(rare, hits[0])
+    }
+
+    @Test fun emphasisRetainsTheNativeVerbAndStopsAtTheScanLimit() {
+        val verb = row("やめて", "やめる", "-て")
+        fun lookup(limit: Int) = lookupTap(tap("やめてーっ"), DictionarySettings(scanLength = limit), null) { _, _, _ ->
+            listOf(verb)
+        }.single()
+        val extended = lookup(16)
+        assertEquals("やめてーっ", extended.matched)
+        assertSame(verb.term, extended.term)
+        assertEquals(listOf("〜ーっ", "-て"), extended.process.map { it.name })
+        assertTrue(extended.process.first().description.contains("emphatic"))
+        assertSame(verb, lookup(5))
+        val unrelated = row("エリ", "領")
+        assertSame(unrelated, lookupTap(tap("エリー"), DictionarySettings(), null) { _, _, _ ->
+            listOf(unrelated)
+        }.single())
+    }
+
+    @Test fun onlyAVerbalNounCanTriggerAnExtraSuruLookup() {
+        val queries = mutableListOf<String>()
+        fun lookup(tags: String) = lookupTap(tap("練習しましたよ"), DictionarySettings(), null) { query, _, _ ->
+            queries.add(query)
+            if (query == "練習しましたよ") listOf(row("練習", tags = tags))
+            else listOf(row("しました", "する", "-た", "-ます"))
+        }.first()
+        assertEquals("練習", lookup("n").matched)
+        assertEquals(listOf("練習しましたよ"), queries)
+        queries.clear()
+        val result = lookup("n vs")
+        assertEquals("練習しました", result.matched)
+        assertEquals("練習", result.term.expression)
+        assertEquals(listOf("-た", "-ます", "〜する"), result.process.map { it.name })
+        assertEquals(listOf("練習しましたよ", "しましたよ"), queries)
+    }
+}

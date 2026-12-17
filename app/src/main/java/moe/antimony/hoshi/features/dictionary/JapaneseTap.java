@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package moe.antimony.hoshi.features.dictionary;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
 
@@ -18,6 +19,9 @@ final class JapaneseTap {
         String trace(T row);
         List<T> lookup(String text);
         default boolean isNaAdjective(T row) { return false; }
+        default boolean isVerbalNoun(T row) { return false; }
+        default boolean hasTrace(T row) { return !trace(row).isEmpty(); }
+        default int scanLimit() { return 16; }
     }
 
     static final class Choice<T> {
@@ -75,7 +79,98 @@ final class JapaneseTap {
     }
 
     static <T> Choice<T> select(String scan, String hint, List<T> hits, Rows<T> rows) {
+        return select(scan, "", hint, hits, rows);
+    }
+
+    static <T> Choice<T> select(String scan, String left, String hint, List<T> hits, Rows<T> rows) {
         if (hint != null && (hint.isEmpty() || !scan.startsWith(hint))) hint = null;
+        // Choose between equal native analyses before extending a request
+        // or compound, so 行ってもいい inherits 行く rather than rare 行る.
+        if (hits.size() > 1 && (scan.startsWith("行っ") || scan.startsWith("くれば"))) {
+            T first = hits.get(0);
+            boolean go = scan.startsWith("行っ");
+            String word = rows.surface(first);
+            if (rows.term(first).equals(go ? "行る" : "繰る") && rows.hasTrace(first)) {
+                for (int i = 1; i < hits.size(); ++i) {
+                    T row = hits.get(i);
+                    if (!word.equals(rows.surface(row))) break;
+                    if (rows.term(row).equals(go ? "行く" : "来る") && rows.trace(row).equals(rows.trace(first))) {
+                        List<T> ordered = new ArrayList<>(hits);
+                        ordered.set(i, first);
+                        ordered.set(0, row);
+                        Choice<T> form = selectForm(scan, left, hint, ordered, rows);
+                        return form != null ? form : new Choice<>(row, word, rows.trace(row));
+                    }
+                }
+            }
+        }
+        return selectForm(scan, left, hint, hits, rows);
+    }
+
+    private static <T> Choice<T> selectForm(String scan, String left, String hint, List<T> hits, Rows<T> rows) {
+        Choice<T> choice = resolve(scan, hint, hits, rows);
+        if (choice != null || hint != null) return choice;
+        choice = JapaneseSpokenForms.select(scan, hits, rows);
+        if (choice != null) return choice;
+        choice = preferredForm(scan, hits, rows);
+        if (choice != null) return choice;
+        return JapaneseBoundary.select(scan, left, hits, rows);
+    }
+
+    // A literal homophone (した → 下 or いた → 板) can hide the verb.
+    // Require an actual analysis at the same length before promoting it.
+    private static <T> Choice<T> preferredForm(String scan, List<T> hits, Rows<T> rows) {
+        if (hits.isEmpty()) return null;
+        String top = rows.surface(hits.get(0));
+        if (!scan.startsWith(top)) return null;
+        String lemma;
+        String form = top;
+        switch (top) {
+            // These are contracted grammatical expressions in their own right.
+            // Keep the actual expression's dictionary entry and explain the change.
+            case "んだ": case "んです": case "じゃない":
+                for (T row : hits) {
+                    if (!top.equals(rows.surface(row))) break;
+                    if (top.equals(rows.term(row)) && !rows.hasTrace(row))
+                        return new Choice<>(row, top, "〜" + top);
+                }
+                return null;
+            case "したん": case "したんで":
+                form = "した";
+                // fall through
+            case "した": case "して": case "したい": case "したら": case "したり":
+            case "しない": case "しよう": case "すれば": case "します":
+                lemma = "する"; break;
+            case "いた": case "いて": case "いない": case "いれば": case "います":
+                lemma = "いる"; break;
+            case "きた": case "きて": case "きてる": case "こない":
+                lemma = "来る"; break;
+            case "できた": case "できて": case "できれば":
+                lemma = "出来る"; break;
+            case "行った": case "行って": case "行ってた": case "行ってる": case "行っている":
+                lemma = "行く"; break;
+            case "やった": case "やって": lemma = "やる"; break;
+            case "だった": case "だったら": case "だろう":
+                for (T row : hits) {
+                    if ("だ".equals(rows.surface(row)) && "だ".equals(rows.term(row)) && !rows.hasTrace(row))
+                        return new Choice<>(row, top, "〜" + top);
+                }
+                return null;
+            default: return null;
+        }
+        for (T row : hits) {
+            String surface = rows.surface(row);
+            if (surface.length() < form.length()) break;
+            if (!form.equals(surface) || !lemma.equals(rows.term(row)) || !rows.hasTrace(row)) continue;
+            String trace = rows.trace(row);
+            if (trace.equals("continuative")) continue;
+            Choice<T> longer = extend(form, scan.substring(form.length()), null, row, trace);
+            return longer != null ? longer : new Choice<>(row, form, trace);
+        }
+        return null;
+    }
+
+    private static <T> Choice<T> resolve(String scan, String hint, List<T> hits, Rows<T> rows) {
         String top = hits.isEmpty() ? "" : rows.surface(hits.get(0));
         int n = top.length();
         if (!scan.startsWith(top)) return null;
@@ -193,7 +288,7 @@ final class JapaneseTap {
                     || scan.startsWith("しないと") || scan.startsWith("しないん"));
         // Avoid decoding all homonyms on the normal tap path.
         if (contracted || suru || (n > 0 && n < scan.length()
-                && "っちでとにもしはなやづいた".indexOf(scan.charAt(n)) >= 0)) {
+                && "っちでとにもしはなやづいたほ欲".indexOf(scan.charAt(n)) >= 0)) {
             T verb = null;
             for (T hit : hits) {
                 String base = rows.surface(hit);
@@ -323,7 +418,7 @@ final class JapaneseTap {
                 || tail.equals("して") || tail.equals("た") || tail.equals("だ") && hint.length() > 1 && hint.endsWith("ん");
     }
 
-    private static <T> Choice<T> extend(String top, String rest, String hint, T hit, String trace) {
+    static <T> Choice<T> extend(String top, String rest, String hint, T hit, String trace) {
         String extra = null, label = null;
         if ((top.endsWith("なきゃ") || top.endsWith("なければ")) && trace.contains("negative")) {
             String tail = obligation(rest);
@@ -357,13 +452,19 @@ final class JapaneseTap {
             extra = "に";
             label = "〜ずに";
         } else if (trace.startsWith("-て") && (top.endsWith("て") || top.endsWith("で"))) {
-            if (rest.startsWith("も") && (top + "も").equals(hint)) {
+            if (hint == null && (rest.startsWith("もいい") || rest.startsWith("ほしい") || rest.startsWith("欲しい"))) {
+                extra = rest.substring(0, 3);
+                label = "〜て" + extra;
+            } else if (rest.startsWith("も") && (top + "も").equals(hint)) {
                 extra = "も";
                 label = "〜ても／でも";
             } else if (rest.startsWith("はいけない") || rest.startsWith("はいけません")) {
                 extra = rest.startsWith("はいけない") ? "はいけない" : "はいけません";
                 label = "〜てはいけない";
             }
+        } else if (hint == null && trace.startsWith("-ば") && top.endsWith("ば") && rest.startsWith("いい")) {
+            extra = "いい";
+            label = "〜ばいい";
         } else if (trace.startsWith("continuative")) {
             String stem = rest.startsWith("やす") ? "やす" : rest.startsWith("にく") ? "にく" :
                     rest.startsWith("づら") ? "づら" : null;
@@ -410,7 +511,7 @@ final class JapaneseTap {
             case "〜ぞ": return "Strong emphasis";
             case "〜よね": case "〜よな": return "Emphasis with a request for agreement";
             case "〜か": return "Question or uncertainty";
-            case "〜んだ": return "Spoken explanatory のだ, with いる shortened before ん";
+            case "〜んだ": return "Spoken explanation, with のだ shortened to んだ";
             case "〜終わる": return "Finish doing";
             case "〜始める": return "Begin doing";
             case "〜続ける": return "Continue doing";
@@ -423,6 +524,11 @@ final class JapaneseTap {
             case "な形容詞＋で": return "Connective form of a な-adjective";
             case "な形容詞＋な": return "Links a な-adjective to the noun it describes";
             case "〜てって": return "Spoken contraction of 連れて行って (take along)";
+            case "〜んです": return "Polite explanation, with のです shortened to んです";
+            case "〜じゃない": return "Conversational negative, with ではない shortened to じゃない";
+            case "〜だった": return "Plain past of だ (was, were)";
+            case "〜だったら": return "Conditional form of だ (if it is or was)";
+            case "〜だろう": return "Tentative form of だ (probably, I wonder)";
             case "〜でした": return "Polite past of です (was, were)";
             case "〜う省略": return "The final う of the volitional is shortened in speech";
             case "〜する": return "Adds する (to do) to a noun to form a verb";
@@ -446,7 +552,7 @@ final class JapaneseTap {
             case "〜く": return "Adverbial form of the adjective";
             case "〜いけない": case "〜ならない": return "With the negative condition, expresses obligation (must)";
             case "〜いけません": case "〜なりません": return "Polite obligation (must)";
-            default: return label;
+            default: return JapaneseSpokenForms.description(label);
         }
     }
 

@@ -10,12 +10,14 @@ import androidx.activity.ComponentActivity
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import moe.antimony.hoshi.features.reader.ReaderSelectionBridgePayload
 import moe.antimony.hoshi.features.reader.ReaderSelectionScripts
 import moe.antimony.hoshi.mokuro.MokuroPage
 import moe.antimony.hoshi.mokuro.MokuroTextBox
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,6 +47,9 @@ class MangaFuriganaInstrumentedTest {
             assertEquals("p0b5", payload.getString("mangaBlockId"))
             assertEquals(text, payload.getString("mangaBubbleText"))
             assertEquals(4, payload.getInt("mangaOffset"))
+            val selection = requireNotNull(ReaderSelectionBridgePayload.fromJson(payload.toString()))
+            assertEquals("野は", selection.precedingContext())
+            assertNull(selection.studySurface)
             assertEquals("アー", state.getString("query"))
             assertEquals("アー", payload.getString("text"))
             assertEquals("アーニャだ", payload.getString("mangaJoinedText"))

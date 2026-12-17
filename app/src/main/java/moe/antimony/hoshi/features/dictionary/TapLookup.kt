@@ -25,13 +25,17 @@ internal fun lookupTap(
         override fun surface(row: LookupResult) = row.matched
         override fun term(row: LookupResult) = row.term.expression
         override fun trace(row: LookupResult) = row.process.joinToString("\n") { it.name }
+        override fun hasTrace(row: LookupResult) = row.process.isNotEmpty()
+        override fun scanLimit() = settings.scanLength
+        override fun isVerbalNoun(row: LookupResult) =
+            row.term.glossaries.any { " vs " in " ${it.definitionTags} " }
         override fun isNaAdjective(row: LookupResult) =
             row.term.glossaries.any { " adj-na " in " ${it.definitionTags} " }
         override fun lookup(text: String): List<LookupResult> =
             runCatching { lookup(text, settings.maxResults, settings.scanLength) }.getOrDefault(emptyList())
                 .also { auxiliary = it }
     }
-    val choice = JapaneseTap.select(scan, hint, hits, rows)
+    val choice = JapaneseTap.select(scan, if (hint == null) selection.precedingContext() else "", hint, hits, rows)
     if (choice != null) {
         val base = choice.row
         val steps = choice.trace.split('\n').filter { it.isNotEmpty() }.map { name ->

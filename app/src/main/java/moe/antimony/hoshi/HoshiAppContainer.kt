@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.features.sync.http.MangaUpdateNotices
+import moe.antimony.hoshi.dictionary.DictionaryLookupQueryService
 import moe.antimony.hoshi.dictionary.DictionaryRepository
 import moe.antimony.hoshi.dictionary.DictionaryType
 import moe.antimony.hoshi.epub.BookRepository
@@ -54,6 +55,7 @@ import moe.antimony.hoshi.features.dictionary.DictionarySettingsRepository
 import moe.antimony.hoshi.features.dictionary.DictionarySearchRepository
 import moe.antimony.hoshi.features.dictionary.DictionaryViewModelRepository
 import moe.antimony.hoshi.features.dictionary.dictionarySettingsRepository
+import moe.antimony.hoshi.features.dictionary.loadJapaneseBoundaryAsset
 import moe.antimony.hoshi.features.reader.ReaderFontManager
 import moe.antimony.hoshi.features.reader.ReaderSettings
 import moe.antimony.hoshi.features.reader.ReadingStatisticsOverviewCache
@@ -121,7 +123,12 @@ internal class HoshiAppContainer(context: Context) {
         deviceIdentity = deviceIdentity,
         positionDirectory = appContext.noBackupFilesDir.resolve("reading_positions"),
     )
-    val dictionaryRepository: DictionaryRepository = DictionaryRepository(appContext.filesDir)
+    val dictionaryRepository: DictionaryRepository = DictionaryRepository(
+        appContext.filesDir,
+        lookupQueryService = DictionaryLookupQueryService {
+            loadJapaneseBoundaryAsset(appContext.assets::open)
+        },
+    )
     // Shared between the bookshelf's metadata-sidecar write and the manga reader's load
     // path so opening a book parses mokuro.json once instead of twice. See MokuroBookParser.
     val mokuroParser: MokuroBookParser = MokuroBookParser()
