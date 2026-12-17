@@ -35,19 +35,33 @@ final class JapaneseSpokenForms {
         if (n == 0) return null;
 
         T first = hits.get(0);
-        if (isMark(next) && kana(top.charAt(n - 1)) && marksOnly(scan, n)
-                && scan.codePointCount(0, scan.length()) < rows.scanLimit()) {
-            // A katakana name may need the vowel for its ordinary spelling.
-            // Do not promote an unrelated homonym (エリ → 領 or 撰る) for エリー.
-            if (marksOnly(top, 0) || (next == 'ー' && KATAKANA.matcher(top).matches())) return null;
-            String trace = rows.trace(first);
-            String term = rows.term(first);
-            if (term.isEmpty() || (trace.isEmpty() ? !sameSpelling(top, term) : !emphaticForm(trace))) return null;
-            String mark = "〜" + scan.substring(n);
-            return new JapaneseTap.Choice<>(first, scan, trace.isEmpty() ? mark : mark + "\n" + trace);
+        if (next == 'も' && (top.endsWith("て") || top.endsWith("で"))
+                && (n + 1 == scan.length() ? scan.codePointCount(0, scan.length()) < rows.scanLimit()
+                        : concessive(scan, n + 1))
+                && starts(rows.trace(first), "-て"))
+            return append(first, top + "も", "〜ても／でも", rows);
+
+        // Kana often maps directly to a kanji headword (だめ → 駄目).
+        // Require the tag on the winning, uninflected entry itself.
+        if ((next == 'な' || next == 'に') && (n >= 2 || next == 'な')
+                && adjectiveBoundary(scan, n, rows.scanLimit())
+                && !rows.hasTrace(first) && rows.isNaAdjective(first)
+                && literalOrKana(top, rows.term(first)))
+            return new JapaneseTap.Choice<>(first, top + next, "な形容詞＋" + next);
+
+        // One prefix-stripped query, only if the dictionary stopped at お/ご.
+        if (n == 1 && (top.equals("お") || top.equals("ご")) && Character.isIdeographic(next)
+                && !rows.hasTrace(first))
+            return honorific(top, scan.substring(1), rows);
+
+        if ((isMark(next) || smallVowel(next)) && kana(top.charAt(n - 1))) {
+            JapaneseTap.Choice<T> result = emphasis(top, next, scan, first, rows);
+            if (result != null) return result;
         }
+
         if (n >= 2 && "しすさせ".indexOf(next) >= 0 && n + 1 < scan.length()
-                && suruStart(next, scan.charAt(n + 1)) && NOUN.matcher(top).matches())
+                && suruStart(next, scan.charAt(n + 1))
+                && (NOUN.matcher(top).matches() || (n >= 3 && n <= 12 && rows.isVerbalNoun(first))))
             return verbalNoun(top, scan.substring(n), hits, rows);
 
         // Keep the ordinary path free of probes and decoding of homonyms.
@@ -118,6 +132,91 @@ final class JapaneseSpokenForms {
     private static final Pattern HIRAGANA = Pattern.compile("[ぁ-ゖ]{2,}");
     private static final Pattern KATAKANA = Pattern.compile("[ァ-ヺー]+");
 
+    private static <T> JapaneseTap.Choice<T> honorific(String prefix, String rest, JapaneseTap.Rows<T> rows) {
+        List<T> hits = rows.lookup(rest);
+        if (hits.isEmpty()) return null;
+        T first = hits.get(0);
+        String base = rows.surface(first);
+        if (base.isEmpty() || !rest.startsWith(base)) return null;
+        // The dictionary can include に and its verb, e.g. 力になれる.
+        // Only split this when a literal noun also exists in these hits.
+        if (base.length() > 2 && base.startsWith("にな", 1)) {
+            for (T row : hits) {
+                String noun = rows.surface(row);
+                if (noun.length() == 1 && rest.startsWith(noun) && !rows.hasTrace(row)
+                        && noun.equals(rows.term(row))) {
+                    first = row;
+                    base = noun;
+                    break;
+                }
+            }
+        }
+        int n = base.length();
+        String tail = rest.substring(n);
+        if (prefix.equals("お") && n >= 2 && kana(base.charAt(n - 1))) {
+            // Never interpret the start of したい or したくない as past した.
+            String aux = "";
+            if (tail.startsWith("しました")) aux = "しました";
+            else if (tail.startsWith("したい")) aux = "したい";
+            else if (tail.startsWith("した") && (tail.length() == 2 || "くかけがりら".indexOf(tail.charAt(2)) < 0))
+                aux = "した";
+            else if (tail.startsWith("する")) aux = "する";
+            boolean request = tail.startsWith("ください") || tail.startsWith("下さい");
+            if (!aux.isEmpty() || request || tail.startsWith("した") || tail.startsWith("です") || tail.startsWith("にな")
+                    || tail.startsWith("いたし") || tail.startsWith("しま") || tail.startsWith("して")
+                    || tail.startsWith("願") || tail.startsWith("致し") || tail.startsWith("の")) {
+                for (T row : hits) {
+                    if (!base.equals(rows.surface(row))) break;
+                    if (!"continuative".equals(rows.trace(row))) continue;
+                    String term = rows.term(row);
+                    if (term.length() >= 2 && term.charAt(0) == base.charAt(0))
+                        return new JapaneseTap.Choice<>(row, prefix + base + aux, "お〜" + aux + "\ncontinuative");
+                }
+                if (request) return null;
+            }
+        }
+        // Refuse an unrelated homophone, a conjugated verb or half a compound.
+        if (rows.hasTrace(first) || !base.equals(rows.term(first)) || (n == 1 && prefix.equals("ご"))) return null;
+        boolean adjective = rows.isNaAdjective(first);
+        if (n > 1 && kana(base.charAt(n - 1)) && !adjective && !base.endsWith("い")
+                && !rows.isVerbalNoun(first)) return null;
+        if (!tail.isEmpty() && Character.isIdeographic(tail.charAt(0))
+                && !base.endsWith("い") && !tail.startsWith("下さい")) return null;
+        String label = prefix + "＋語";
+        if (adjective && tail.startsWith("な") && tail.length() > 1 && nounStart(tail.charAt(1)))
+            return new JapaneseTap.Choice<>(first, prefix + base + "な", "な形容詞＋な\n" + label);
+        return new JapaneseTap.Choice<>(first, prefix + base, label);
+    }
+
+    private static boolean literalOrKana(String surface, String term) {
+        return !term.isEmpty() && (term.equals(surface) || HIRAGANA.matcher(surface).matches());
+    }
+
+    private static boolean adjectiveBoundary(String scan, int n, int limit) {
+        if (n + 1 == scan.length())
+            return scan.charAt(n) == 'に' && scan.codePointCount(0, n + 1) < limit;
+        char after = scan.charAt(n + 1);
+        if (scan.charAt(n) == 'に') {
+            // A noun also tagged adj-na can precede a case particle.
+            if ("対関比沿".indexOf(after) >= 0 || scan.startsWith("つい", n + 1)
+                    || scan.startsWith("つき", n + 1) || scan.startsWith("よる", n + 1)
+                    || scan.startsWith("よっ", n + 1)) return false;
+            return nounStart(after) || after >= 'あ' && after <= 'ん' && "はもゃへとてのをがぎ".indexOf(after) < 0;
+        }
+        if (nounStart(after)) return true;
+        // Avoid なら, なんだ, なった, ない and other forms beginning in な.
+        return scan.startsWith("もの", n + 1) || scan.startsWith("こと", n + 1)
+                || scan.startsWith("ひと", n + 1) || scan.startsWith("やつ", n + 1)
+                || scan.startsWith("まま", n + 1) || scan.startsWith("ところ", n + 1);
+    }
+
+    private static boolean concessive(String scan, int after) {
+        // Leave もらう, もっと, もの, もう and もーた to the next tap.
+        return "らっのうーんしとどち".indexOf(scan.charAt(after)) < 0
+                && !scan.startsWith("いな", after) && !scan.startsWith("いま", after)
+                && !scan.startsWith("よか", after);
+    }
+
     private static boolean suruStart(char first, char second) {
         switch (first) {
             case 'し': return "たてますよろなちと".indexOf(second) >= 0;
@@ -132,22 +231,35 @@ final class JapaneseSpokenForms {
         T noun = null;
         for (T hit : hits) {
             if (!base.equals(rows.surface(hit))) break;
-            if (base.equals(rows.term(hit)) && rows.trace(hit).isEmpty() && rows.isVerbalNoun(hit)) {
+            String term = rows.term(hit);
+            if ((base.equals(term) || (hit == hits.get(0) && literalOrKana(base, term)))
+                    && !rows.hasTrace(hit) && rows.isVerbalNoun(hit)) {
                 noun = hit;
                 break;
             }
         }
         if (noun == null) return null;
-        // A single probe after finding the actual vs sense. A する reading
-        // below a longer unrelated result is not sufficient evidence.
-        List<T> verbs = rows.lookup(rest);
+        // Probe only after verifying the vs sense. Some fixed continuations
+        // hide the verb under e.g. すると or したば (下端). In those cases
+        // still require the exact shorter native する analysis in this batch.
+        // Native してよ is often labelled an imperative of している.
+        // Probe して directly when the following particle is unambiguous.
+        List<T> verbs = rows.lookup(rest.equals("してよ") || rest.startsWith("してもいい") ? "して" : rest);
         if (verbs.isEmpty()) return null;
         String form = rows.surface(verbs.get(0));
         if (!rest.startsWith(form) || !HIRAGANA.matcher(form).matches()) return null;
+        if (form.equals("すると")) form = "する";
+        else if (form.equals("したば") && rest.startsWith("したばかり")) form = "した";
+        else if (form.startsWith("しようと")) form = "しよう";
         for (T verb : verbs) {
-            if (!form.equals(rows.surface(verb))) break;
+            String found = rows.surface(verb);
+            if (found.length() > form.length()) continue;
+            if (!form.equals(found)) break;
             if (!"する".equals(rows.term(verb))) continue;
             String trace = rows.trace(verb);
+            if (form.equals("してん") && rest.startsWith("してんだ") && trace.equals("-ん\n-いる\n-て")
+                    && (rest.length() == 4 || "よなねぞ".indexOf(rest.charAt(4)) >= 0))
+                return new JapaneseTap.Choice<>(noun, base + "してんだ", "〜んだ\n" + trace.substring(3) + "\n〜する");
             if (trace.isEmpty() != form.equals("する") || starts(trace, "continuative")
                     || starts(trace, "-げ") || starts(trace, "-ん\n-いる\n-て")) continue;
             if (!trace.isEmpty() && rest.length() > form.length()) {
@@ -161,6 +273,51 @@ final class JapaneseSpokenForms {
         return null;
     }
 
+    private static <T> JapaneseTap.Choice<T> emphasis(String top, char next, String scan,
+                                                        T first, JapaneseTap.Rows<T> rows) {
+        int n = top.length();
+        // Manga can join balloons with no punctuation. A script change
+        // after ー is enough to stop, but never split another kana word.
+        int stop = scan.length();
+        if (next == 'ー' && n >= 2 && top.charAt(n - 1) <= 'ゖ') {
+            int at = n + 1;
+            while (at < stop && at - n < 4 && scan.charAt(at) == 'ー') at++;
+            if (at < stop && scan.charAt(at) != 'ッ' && nounStart(scan.charAt(at))) stop = at;
+        }
+        if (stop == scan.length() && scan.codePointCount(0, stop) >= rows.scanLimit()) return null;
+        String spoken = scan.substring(0, stop);
+        if (!marksOnly(spoken, n)) return null;
+        // A katakana name may need the vowel for its ordinary spelling.
+        // Do not promote an unrelated homonym (エリ → 領 or 撰る) for エリー.
+        if (marksOnly(top, 0) || (next == 'ー' && KATAKANA.matcher(top).matches())
+                || (smallVowel(next) && !lengthens(top.charAt(n - 1), next))) return null;
+        String trace = rows.trace(first);
+        String term = rows.term(first);
+        if (term.isEmpty()) return null;
+        if (trace.isEmpty()) {
+            // A kana spelling may still have okurigana in common with
+            // its written form (おやすみ → お休み). Exclude short homophones.
+            if (!sameSpelling(top, term) && !spokenAlias(top, term) && !(next == 'ー' && n >= 3 && top.charAt(n - 1) <= 'ゖ'
+                    && term.charAt(term.length() - 1) == top.charAt(n - 1))) return null;
+        } else if (!emphaticForm(trace)) return null;
+        String mark = "〜" + spoken.substring(n);
+        return new JapaneseTap.Choice<>(first, spoken, trace.isEmpty() ? mark : mark + "\n" + trace);
+    }
+
+    private static boolean spokenAlias(String word, String term) {
+        switch (word) {
+            case "みんな": case "みな": return "皆".equals(term);
+            case "あなた": return "貴方".equals(term) || "貴女".equals(term);
+            case "あんた": return "貴方".equals(term);
+            case "やつ": return "奴".equals(term);
+            case "ぼく": return "僕".equals(term);
+            case "だめ": return "駄目".equals(term);
+            case "ほんと": case "ほんとう": return "本当".equals(term);
+            case "ばか": return "馬鹿".equals(term) || "莫迦".equals(term);
+            default: return false;
+        }
+    }
+
     private static boolean kana(char c) {
         return c >= 'ぁ' && c <= 'ゖ' || c >= 'ァ' && c <= 'ヺ' || c == 'ー';
     }
@@ -168,7 +325,8 @@ final class JapaneseSpokenForms {
     private static boolean emphaticForm(String trace) {
         return starts(trace, "-た") || starts(trace, "-て") || starts(trace, "-ます")
                 || starts(trace, "negative") || starts(trace, "imperative") || starts(trace, "volitional")
-                || starts(trace, "-いる") || starts(trace, "-たい") || starts(trace, "-ください");
+                || starts(trace, "-いる") || starts(trace, "-たい") || starts(trace, "-ください")
+                || starts(trace, "-え");
     }
 
     private static char fold(char c) {
@@ -181,13 +339,38 @@ final class JapaneseSpokenForms {
         return true;
     }
 
+    private static boolean nounStart(char c) {
+        return Character.isIdeographic(c) || c >= 'ァ' && c <= 'ヺ';
+    }
+
+    private static boolean smallVowel(char c) {
+        return "ぁぃぅぇぉ".indexOf(c) >= 0;
+    }
+
+    private static boolean lengthens(char previous, char vowel) {
+        switch (vowel) {
+            case 'ぁ': return "ぁあかがさざただなはばぱまゃやらわ".indexOf(previous) >= 0;
+            case 'ぃ': return "ぃいきぎしじちぢにひびぴみり".indexOf(previous) >= 0;
+            case 'ぅ': return "ぅうくぐすずつづぬふぶぷむゅゆる".indexOf(previous) >= 0;
+            case 'ぇ': return "ぇえけげせぜてでねへべぺめれ".indexOf(previous) >= 0;
+            case 'ぉ': return "ぉおこごそぞとどのほぼぽもょよろを".indexOf(previous) >= 0;
+            default: return false;
+        }
+    }
+
     private static boolean isMark(char c) {
         return c == 'ー' || c == 'っ' || c == 'ッ';
     }
 
     private static boolean marksOnly(String text, int start) {
         if (text.length() - start > 4 || start >= text.length()) return false;
-        for (int i = start; i < text.length(); i++) if (!isMark(text.charAt(i))) return false;
+        char first = text.charAt(start);
+        int i = start;
+        if (smallVowel(first)) {
+            while (i < text.length() && text.charAt(i) == first) i++;
+            while (i < text.length() && (text.charAt(i) == '～' || text.charAt(i) == '〜')) i++;
+        }
+        for (; i < text.length(); i++) if (!isMark(text.charAt(i))) return false;
         return true;
     }
 
@@ -206,11 +389,16 @@ final class JapaneseSpokenForms {
 
     static String description(String name) {
         if (name.startsWith("〜") && marksOnly(name, 1)) {
-            if (name.indexOf('ー') < 0) return "Abrupt, emphatic stop";
+            if (name.indexOf('ー') < 0 && !smallVowel(name.charAt(1))) return "Abrupt, emphatic stop";
             return name.indexOf('っ') >= 0 || name.indexOf('ッ') >= 0
                     ? "A drawn-out sound with an emphatic stop" : "The final sound is drawn out";
         }
         switch (name) {
+            case "お＋語": case "ご＋語": return "Polite prefix before a noun or adjective";
+            case "お〜する": return "Humble form using お, a verb stem and する";
+            case "お〜したい": return "Want to do something, using the humble お〜する form";
+            case "お〜した": return "Past humble form using お, a verb stem and した";
+            case "お〜しました": return "Polite past humble form using お, a verb stem and しました";
             case "〜ちゃダメ": case "〜ちゃだめ": case "〜ちゃ駄目":
             case "〜ちゃいけない": case "〜ちゃいけません":
             case "〜じゃダメ": case "〜じゃだめ": case "〜じゃ駄目":

@@ -35,6 +35,16 @@ internal fun lookupTap(
             runCatching { lookup(text, settings.maxResults, settings.scanLength) }.getOrDefault(emptyList())
                 .also { auxiliary = it }
     }
+    val name = if (hint == null) JapaneseNames.match(scan, hits, rows) else null
+    if (name != null) {
+        val definition = GlossaryEntry("HoshiNames", JsonPrimitive(name.gloss).toString(), "", "")
+        val term = TermResult(name.term, name.reading, "", arrayOf(definition), emptyArray(), emptyArray())
+        val steps = if (name.trace.isEmpty()) emptyArray() else {
+            arrayOf(TransformGroup(name.trace, JapaneseTap.description(name.trace)))
+        }
+        val entry = LookupResult(name.surface, name.term, steps, term, 0)
+        return (listOf(entry) + hits).take(settings.maxResults)
+    }
     val choice = JapaneseTap.select(scan, if (hint == null) selection.precedingContext() else "", hint, hits, rows)
     if (choice != null) {
         val base = choice.row

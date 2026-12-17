@@ -31,6 +31,19 @@ final class JapaneseBoundary {
         String top = rows.surface(first);
         int n = top.length();
         if (n < 2 || !scan.startsWith(top) || symbol(top, 0) >= 93) return null;
+        // HoshiDicts folds katakana. はオレたち can otherwise start with
+        // 羽織る and にエレベーター with 煮える. Require a separate, literal
+        // particle already present among the results, and keep all alternatives.
+        if (!left.isEmpty() && scan.length() >= 3 && "はをのがにも".indexOf(top.charAt(0)) >= 0
+                && symbol(scan, 1) == 91 && (symbol(scan, 2) == 91 || symbol(scan, 2) == 90)
+                && !top.equals(rows.term(first))) {
+            for (int i = 1; i < hits.size(); ++i) {
+                T row = hits.get(i);
+                String part = rows.surface(row);
+                if (part.length() == 1 && top.startsWith(part) && part.equals(rows.term(row)) && !rows.hasTrace(row))
+                    return new JapaneseTap.Choice<>(row, part, "");
+            }
+        }
         // Ambiguity between two real conjugations belongs to the morphology
         // rules. Statistical splitting must never remove the native trace.
         if (rows.hasTrace(first)) return null;
@@ -38,7 +51,12 @@ final class JapaneseBoundary {
         int previous = n;
         // Cutting an exact written entry needs stronger evidence than
         // rejecting an unrelated homophone (e.g. はいい → 廃位).
-        int best = literal ? 50 : 28;
+        // Sentence-initial はい is usually an acknowledgement. Do not
+        // infer a topic marker when there is no preceding topic.
+        if (top.equals("はい") && (left.isEmpty() || symbol(left, left.length() - 1) == 93)) return null;
+        if (top.equals("である") && (scan.length() == n || "ぞよなねか。！？!?、…」".indexOf(scan.charAt(n)) >= 0))
+            return null;
+        int best = literal ? 22 : 16;
         T winner = null;
         int[] keys = null;
         for (int i = 1; i < hits.size(); i++) {
@@ -73,6 +91,12 @@ final class JapaneseBoundary {
             }
         }
         if (winner == null) return null;
+        // In the uncertain band, keep a verified grammar construction intact.
+        // Its breakdown lets the reader advance without losing a particle.
+        if (best <= (literal ? 66 : 50)) {
+            JapaneseTap.Choice<T> grammar = JapaneseGrammarForms.select(scan, hits, rows);
+            if (grammar != null) return grammar;
+        }
         return new JapaneseTap.Choice<>(winner, rows.surface(winner), rows.trace(winner));
     }
 

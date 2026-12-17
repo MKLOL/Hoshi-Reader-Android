@@ -160,6 +160,44 @@ class TapLookupTest {
     }
 
     @Test
+    fun namesWorkWithoutStudyAndKeepTheSuffixAndOriginalDictionaryAlternative() {
+        val prefix = hit("のび", "伸び", "のび")
+        var queries = 0
+        val hits = lookupTap(selection("のび太くん！"), DictionarySettings(), null) { _, _, _ ->
+            queries++
+            listOf(prefix)
+        }
+        assertEquals(1, queries)
+        assertEquals("のび太くん", hits.first().matched)
+        assertEquals("のび太", hits.first().term.expression)
+        assertEquals("のびた", hits.first().term.reading)
+        assertEquals("HoshiNames", hits.first().term.glossaries.single().dictName)
+        assertEquals("〜くん", hits.first().process.single().name)
+        assertSame(prefix, hits.last())
+        val full = hit("のび太くん", "のび太くん", "のびたくん")
+        assertSame(full, lookupTap(selection("のび太くん"), DictionarySettings(), null) { _, _, _ -> listOf(full) }.first())
+        val partial = lookupTap(selection("のび太くん"), DictionarySettings(scanLength = 2), null) { _, _, _ ->
+            listOf(prefix)
+        }
+        assertSame(prefix, partial.first())
+    }
+
+    @Test
+    fun noLessonExtensionsUseTheRealLemmaAndKeepTheDictionaryTrace() {
+        val verb = hit("読んだ", "読む", "よむ", "-た")
+        val result = lookupTap(selection("読んだことがある"), DictionarySettings(), null) { _, _, _ -> listOf(verb) }.first()
+        assertSame(verb.term, result.term)
+        assertEquals("読んだこと", result.matched)
+        assertEquals(listOf("〜こと", "-た"), result.process.map { it.name })
+        assertSame(verb.process.single(), result.process.last())
+        assertSame(verb, lookupTap(selection("読んだことば"), DictionarySettings(), null) { _, _, _ -> listOf(verb) }.first())
+        val word = hit("んだ", "んだ", "んだ")
+        val tentative = lookupTap(selection("んだろう"), DictionarySettings(), null) { _, _, _ -> listOf(word) }.first()
+        assertEquals("んだろう", tentative.matched)
+        assertTrue(tentative.process.isNotEmpty())
+    }
+
+    @Test
     fun studyNameKeepsTheWholePlainTextMeaningAndTheDictionaryAlternative() {
         val partial = hit("順", "順", "じゅん")
         val meaning = """[{"tag":"span","content":"Junpei"}]"""

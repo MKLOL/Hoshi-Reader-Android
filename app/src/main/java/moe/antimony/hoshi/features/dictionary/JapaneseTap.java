@@ -112,9 +112,15 @@ final class JapaneseTap {
         if (choice != null || hint != null) return choice;
         choice = JapaneseSpokenForms.select(scan, hits, rows);
         if (choice != null) return choice;
+        choice = JapaneseEndings.select(scan, hits, rows);
+        if (choice != null) return choice;
+        choice = JapaneseGrammarForms.ending(scan, left, hits, rows);
+        if (choice != null) return choice;
         choice = preferredForm(scan, hits, rows);
         if (choice != null) return choice;
-        return JapaneseBoundary.select(scan, left, hits, rows);
+        choice = JapaneseBoundary.select(scan, left, hits, rows);
+        if (choice != null) return choice;
+        return JapaneseGrammarForms.select(scan, hits, rows);
     }
 
     // A literal homophone (した → 下 or いた → 板) can hide the verb.
@@ -422,7 +428,7 @@ final class JapaneseTap {
         String extra = null, label = null;
         if ((top.endsWith("なきゃ") || top.endsWith("なければ")) && trace.contains("negative")) {
             String tail = obligation(rest);
-            return tail.isEmpty() ? null : new Choice<>(hit, top + tail, "〜" + tail + "\n" + trace);
+            if (!tail.isEmpty()) return new Choice<>(hit, top + tail, "〜" + tail + "\n" + trace);
         }
         if (top.endsWith("なく") && trace.startsWith("-く\nnegative")) {
             if (rest.startsWith("たって")) {
@@ -552,7 +558,7 @@ final class JapaneseTap {
             case "〜く": return "Adverbial form of the adjective";
             case "〜いけない": case "〜ならない": return "With the negative condition, expresses obligation (must)";
             case "〜いけません": case "〜なりません": return "Polite obligation (must)";
-            default: return JapaneseSpokenForms.description(label);
+            default: return JapaneseGrammarForms.description(JapaneseSpokenForms.description(JapaneseEndings.description(label)));
         }
     }
 

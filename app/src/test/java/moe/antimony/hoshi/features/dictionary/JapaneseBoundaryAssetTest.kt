@@ -91,8 +91,16 @@ class JapaneseBoundaryAssetTest {
         assertTrue(extended.process.first().description.contains("emphatic"))
         assertSame(verb, lookup(5))
         val unrelated = row("エリ", "領")
-        assertSame(unrelated, lookupTap(tap("エリー"), DictionarySettings(), null) { _, _, _ ->
+        val name = lookupTap(tap("エリー"), DictionarySettings(), null) { _, _, _ ->
             listOf(unrelated)
+        }
+        assertEquals("エリー", name.first().term.expression)
+        assertTrue(name.first().process.isEmpty())
+        assertSame(unrelated, name.last())
+        // A long vowel alone must never turn an unrelated short hit into a longer word.
+        val partial = row("アリ", "蟻")
+        assertSame(partial, lookupTap(tap("アリー"), DictionarySettings(), null) { _, _, _ ->
+            listOf(partial)
         }.single())
     }
 
