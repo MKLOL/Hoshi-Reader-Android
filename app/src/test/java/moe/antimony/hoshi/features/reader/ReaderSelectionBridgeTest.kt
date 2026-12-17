@@ -105,6 +105,7 @@ class ReaderSelectionBridgeTest {
             "読む", prefix + "読む。", ReaderSelectionRect(0.0, 0.0, 1.0, 1.0), null, prefix.length,
         ).precedingContext()
         assertEquals("𠮷が", before("昨日𠮷が"))
+        assertEquals("ガギグ", before("ｶﾞｷﾞｸﾞ"))
         assertEquals("野が", before("𠮷野が"))
         assertEquals("は𠮷", before("私は𠮷"))
         assertEquals("が ", before("が "))
@@ -200,5 +201,56 @@ class ReaderSelectionBridgeTest {
             assertEquals("勉", tap.text)
             assertEquals("勉", tap.sentence)
         }
+    }
+
+    @Test fun decimalsStayInTheTappedMangaSentenceAcrossColumns() {
+        fun tap(text: String, bubble: String, offset: Int, joined: String = text) =
+            requireNotNull(ReaderSelectionBridgePayload.fromJson("""
+                {"text":"$text", "sentence":"$text", "sentenceOffset":0,
+                 "mangaBlockId":"p4b7", "mangaBubbleText":"$bubble", "mangaOffset":$offset,
+                 "mangaJoinedText":"$joined", "rect":{"x":12,"y":30,"width":24,"height":24}}
+            """))
+        val left = tap("2.5次元", "前。2.5次元\\nだよ。後。", 2, "2.5次元だよ")
+        assertEquals("2.5次元だよ。", left.sentence)
+        assertEquals("2.5次元だよ", left.text)
+        for (digits in listOf("3.5", "３．５")) {
+            val right = tap("次元", "前。$digits\\n次元。後。", 6)
+            assertEquals("${digits}次元。", right.sentence)
+            assertEquals(3, right.sentenceOffset)
+        }
+    }
+
+    @Test fun fallbackPreservesVerifiedContextWhenLessonOrSentenceDoesNotFit() {
+        val mismatch = requireNotNull(ReaderSelectionBridgePayload.fromJson(mangaMessage) { _, _, _ ->
+            MangaStudyWord("関係ない", "かんけいない", "unrelated")
+        })
+        assertEquals("𠮷野", mismatch.precedingContext())
+        assertNull(mismatch.studySurface)
+        val longQuery = mangaMessage.replace("ニャだ", "ニ。だ")
+        val fallback = requireNotNull(ReaderSelectionBridgePayload.fromJson(longQuery))
+        assertEquals("𠮷野", fallback.precedingContext())
+        assertEquals("アー", fallback.text)
+    }
+
+    @Test fun plainSelectionsDoNotInheritSpeakerLabelsOrOtherLines() {
+        for (prefix in listOf("太郎\r", "太郎\n", "名\u0085", "名\u2028", "名\u2029", "— ", "－", "- ")) {
+            val tap = ReaderSelectionData("なのか", prefix + "なのか", ReaderSelectionRect(0.0, 0.0, 1.0, 1.0),
+                null, prefix.length)
+            assertEquals("", tap.precedingContext())
+        }
+    }
+
+    @Test fun joinedColumnsPreserveSourceWhenVerifiedLessonHasNormalizedKana() {
+        val message = """
+            {"text":"ﾀｲ", "sentence":"ﾀｲ", "sentenceOffset":0,
+             "mangaBlockId":"b1", "mangaBubbleText":"ﾀｲ\r\nﾌﾟは", "mangaOffset":0, "mangaJoinedText":"ﾀｲﾌﾟは",
+             "rect":{"x":12,"y":30,"width":24,"height":24}}
+        """
+        val tap = requireNotNull(ReaderSelectionBridgePayload.fromJson(message) { _, _, _ ->
+            MangaStudyWord("タイプ", "たいぷ", "type")
+        })
+        assertEquals("タイプ", tap.studySurface)
+        assertEquals("ﾀｲﾌﾟは", tap.text)
+        assertEquals("ﾀｲﾌﾟは", tap.sentence)
     }
 }

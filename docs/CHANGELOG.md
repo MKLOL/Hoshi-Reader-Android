@@ -7,6 +7,12 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- Dictionary taps in books, manga and popups keep numbers like 2.5次元 and 1,000円 together across formatting changes. Text from a previous paragraph or speaker no longer affects the lookup.
+- Tapping half-width kana such as ﾀｲﾌﾟ highlights the full word even when the study glossary uses タイプ. Manga lookups preserve the tapped sentence across wrapped lines.
+- Name dictionaries use personal names for honorifics and keep unrelated words like 東京さんぽ separate.
+
 ## [v1.1.12] - 2026-12-17
 
 ### Fixed

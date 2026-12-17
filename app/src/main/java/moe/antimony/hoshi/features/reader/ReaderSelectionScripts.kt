@@ -182,15 +182,15 @@ internal object ReaderSelectionScripts {
         };
         window.hoshiSelection = {
           selection: null,
-          scanDelimiters: '。、！？…‥「」『』（）()【】〈〉《》〔〕｛｝{}［］[]・：；:;，,.─\n\r',
-          sentenceDelimiters: '。！？.!?\n\r',
+          scanDelimiters: '。！？!?、，,「」『』…（）()【】．.：:；;“”〝〟〈〉《》',
+          sentenceDelimiters: '。！？.．!?\n\r\u0085\u2028\u2029',
           trailingSentenceChars: '。、！？…‥」』）)】〉》〕｝}］]',
           brackets: {'「':'」', '『': '』', '（':'）', '(':')', '【':'】', '〈':'〉', '《':'》', '〔':'〕', '｛':'｝', '{':'}', '［':'］', '[':']'},
           isCodePointJapanese: function(codePoint) {
             return JAPANESE_RANGES.some(function(range) { return codePoint >= range[0] && codePoint <= range[1]; });
           },
           isScanBoundary: function(char) {
-            return /^[\s\u3000]$/.test(char) ||
+            return /^[\p{White_Space}\u001C-\u001F]$/u.test(char) ||
               this.scanDelimiters.includes(char) ||
               (window.scanNonJapaneseText === false && !this.isCodePointJapanese(char.codePointAt(0)));
           },
@@ -260,15 +260,41 @@ internal object ReaderSelectionScripts {
               return { x: group.left, y: rect.y, width: group.right - group.left, height: rect.height };
             });
           },
-          findParagraph: function(node) {
-            var el = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
-            return (el && el.closest('p, .glossary-content')) || null;
+          blockSelector: 'p, div, li, ul, ol, dt, dd, td, th, tr, blockquote, pre, caption, summary, h1, h2, h3, h4, h5, h6, .glossary-content',
+          findParagraph(node) {
+            const el = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+            return el?.closest(this.blockSelector) || null;
           },
-          createWalker: function(rootNode) {
-            var root = rootNode || document.body;
-            return document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-              acceptNode: (n) => this.isFurigana(n) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+          createWalker(rootNode, includeBreaks = false) {
+            const mask = NodeFilter.SHOW_TEXT | (includeBreaks ? NodeFilter.SHOW_ELEMENT : 0);
+            return document.createTreeWalker(rootNode || document.body, mask, {
+              acceptNode: n => {
+                if (this.isFurigana(n) || n.parentElement?.closest('.hoshi-tl')) return NodeFilter.FILTER_REJECT;
+                if (n.nodeType === Node.TEXT_NODE || n.matches('br, hr, ' + this.blockSelector))
+                  return NodeFilter.FILTER_ACCEPT;
+                return NodeFilter.FILTER_SKIP;
+              }
             });
+          },
+          // Backwards traversal can enter another block's text before its element.
+          adjacentText(walker, forward) {
+            let node;
+            while ((node = forward ? walker.nextNode() : walker.previousNode())) {
+              if (node.nodeType !== Node.TEXT_NODE || (this.findParagraph(node) || document.body) !== walker.root) return null;
+              if (node.length) return node;
+            }
+            return null;
+          },
+          // Digits may live in different inline elements. Restore the walker after peeking.
+          numericSeparator(walker, node, offset) {
+            const text = node.data;
+            if (!'.,．，'.includes(text[offset])) return false;
+            const before = offset ? text.slice(0, offset) : this.adjacentText(walker, false)?.data;
+            walker.currentNode = node;
+            if (!before || !/\p{Nd}$/u.test(before)) return false;
+            const after = text.slice(offset + 1) || this.adjacentText(walker, true)?.data;
+            walker.currentNode = node;
+            return !!after && /^\p{Nd}/u.test(after);
           },
           inCharRange: function(charRange, x, y) {
             var rects = charRange.getClientRects();
@@ -336,7 +362,7 @@ internal object ReaderSelectionScripts {
           },
           getSentenceContext: function(startNode, startOffset) {
             var container = this.findParagraph(startNode) || document.body;
-            var walker = this.createWalker(container);
+            var walker = this.createWalker(container, true);
             walker.currentNode = startNode;
             var partsBefore = [];
             var node = startNode;
@@ -345,7 +371,7 @@ internal object ReaderSelectionScripts {
               var text = node.textContent;
               var foundStart = false;
               for (var i = limit - 1; i >= 0; i--) {
-                if (this.sentenceDelimiters.includes(text[i])) {
+                if (this.sentenceDelimiters.includes(text[i]) && !this.numericSeparator(walker, node, i)) {
                   partsBefore.push(text.slice(i + 1, limit));
                   foundStart = true;
                   break;
@@ -353,7 +379,7 @@ internal object ReaderSelectionScripts {
               }
               if (foundStart) break;
               partsBefore.push(text.slice(0, limit));
-              node = walker.previousNode();
+              node = this.adjacentText(walker, false);
               if (node) limit = node.textContent.length;
             }
             walker.currentNode = startNode;
@@ -364,7 +390,7 @@ internal object ReaderSelectionScripts {
               var afterText = node.textContent;
               var foundEnd = false;
               for (var j = start; j < afterText.length; j++) {
-                if (this.sentenceDelimiters.includes(afterText[j])) {
+                if (this.sentenceDelimiters.includes(afterText[j]) && !this.numericSeparator(walker, node, j)) {
                   var end = j + 1;
                   while (end < afterText.length && this.trailingSentenceChars.includes(afterText[end])) end++;
                   partsAfter.push(afterText.slice(start, end));
@@ -374,7 +400,7 @@ internal object ReaderSelectionScripts {
               }
               if (foundEnd) break;
               partsAfter.push(afterText.slice(start));
-              node = walker.nextNode();
+              node = this.adjacentText(walker, true);
               start = 0;
             }
             var beforeText = partsBefore.reverse().join('');
@@ -413,7 +439,7 @@ internal object ReaderSelectionScripts {
             }
             this.clearSelection();
             var container = this.findParagraph(hit.node) || document.body;
-            var walker = this.createWalker(container);
+            var walker = this.createWalker(container, true);
             var text = '';
             var characterCount = 0;
             var node = hit.node;
@@ -429,22 +455,24 @@ internal object ReaderSelectionScripts {
                 var char = String.fromCodePoint(content.codePointAt(offset));
                 // Skip physical line wraps in both query and highlight ranges.
                 // A blank line ends the paragraph, even across ruby or text nodes.
-                if (mangaBox && char === '\n') {
+                if (mangaBox && (char === '\n' || char === '\r')) {
                   if (lastBreak === text.length) break;
                   lastBreak = text.length;
                   if (lineEnd < 0) lineEnd = text.length;
                   if (offset > start) ranges.push({ node: node, start: start, end: offset });
-                  start = ++offset;
+                  offset += char === '\r' && content[offset + 1] === '\n' ? 2 : 1;
+                  start = offset;
                   continue;
                 }
-                if (this.isScanBoundary(char)) break;
+                if (this.isScanBoundary(char) && (!characterCount || characterCount + 1 >= maxLength ||
+                    !this.numericSeparator(walker, node, offset))) break;
                 text += char;
                 offset += char.length;
                 characterCount++;
               }
               if (offset > start) ranges.push({ node: node, start: start, end: offset });
               if (offset < content.length || characterCount >= maxLength) break;
-              node = walker.nextNode();
+              node = this.adjacentText(walker, true);
               offset = 0;
             }
             var joinedText = lineEnd >= 0 ? text : null;

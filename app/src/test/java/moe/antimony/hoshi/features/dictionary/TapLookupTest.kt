@@ -239,7 +239,7 @@ class TapLookupTest {
         val plain = hit("のび太", "のび太", "のびた")
         assertSame(plain, lookup(plain).single())
         for (definition in listOf(
-            GlossaryEntry("jMneDict [2026]", "[]", "", ""),
+            GlossaryEntry("jMneDict [2026]", "[]", "masc", ""),
             GlossaryEntry("Local", "[]", "n given masc", ""),
         )) {
             val term = TermResult("のび太", "のびた", "", arrayOf(definition), emptyArray(), emptyArray())
@@ -412,5 +412,34 @@ class TapLookupTest {
         }.first()
         assertEquals("食べ終わった", result.matched)
         assertSame(winning.process.single(), result.process.first())
+    }
+
+    @Test fun onlyPersonalNameTagsCanExtendNamesBeforeHonorifics() {
+        val common = hit("東京", "東京", "とうきょう")
+        for (tag in listOf("place", "company", "station", "work", "product", "organization", "unclass", "")) {
+            val term = TermResult("東京", "とうきょう", "",
+                arrayOf(GlossaryEntry("JMnedict [fixture]", "[]", tag, "")), emptyArray(), emptyArray())
+            val row = LookupResult("東京", "東京", emptyArray(), term, 0)
+            val result = lookupTap(selection("東京さん"), DictionarySettings(), null) { _, _, _ -> listOf(common, row) }
+            assertSame(common, result.first())
+        }
+        val person = TermResult("太郎", "たろう", "",
+            arrayOf(GlossaryEntry("JMnedict", "[]", "masc", "")), emptyArray(), emptyArray())
+        val row = LookupResult("太郎", "太郎", emptyArray(), person, 0)
+        fun tap(text: String) = lookupTap(selection(text), DictionarySettings(), null) { _, _, _ -> listOf(row) }.first()
+        assertEquals("太郎さん", tap("太郎さんは").matched)
+        assertEquals("太郎", tap("太郎さんぽ").matched)
+    }
+
+    @Test fun fallbackRetainsTheExactSourceSpanWhenTheLessonUsesNormalizedKana() {
+        for ((source, surface) in listOf("ﾀｲﾌﾟ" to "タイプ", "か\u3099っ" to "がっ")) {
+            val tap = selection(source + "を", surface).copy(studyReading = surface, studyMeaning = "test word")
+            for (hits in listOf(emptyList(), listOf(hit(surface.take(1), "別", "べつ")))) {
+                val first = lookupTap(tap, DictionarySettings(), "Lesson") { _, _, _ -> hits }.first()
+                assertEquals(source, first.matched)
+                assertEquals(surface, first.term.expression)
+                assertEquals("Lesson", first.term.glossaries.single().dictName)
+            }
+        }
     }
 }

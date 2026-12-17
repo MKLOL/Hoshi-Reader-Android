@@ -31,9 +31,9 @@ data class ReaderSelectionData(
 internal fun String.contextBefore(end: Int): String {
     if (end !in 1..length) return ""
     // A WebView can provide an invalid UTF-16 offset. Validate only the
-    // short model window, allowing the leftmost pair to straddle it.
+    // source window. Three voiced kana can use six units before folding.
     var start = end
-    while (start > 0 && end - start < 3) {
+    while (start > 0 && end - start < 6) {
         val point = codePointBefore(start)
         if (point in 0xd800..0xdfff) return ""
         start -= Character.charCount(point)

@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.ai
 
+import moe.sui.dictionary.JapaneseTap
 import org.commonmark.ext.gfm.tables.TableBlock
 import org.commonmark.ext.gfm.tables.TableBody
 import org.commonmark.ext.gfm.tables.TableHead
@@ -99,9 +100,21 @@ internal fun mangaStudyWords(text: String, explanation: String): Map<Int, MangaS
     for (word in parseMarkdown(explanation).studyRows()) {
         if (!text.startsWith(word.surface, cursor)) cursor += gap.matchAt(text, cursor)?.value?.length ?: 0
         val start = cursor
-        for (unit in word.surface) {
+        // Keep the original offsets when the lesson uses composed or full-width kana.
+        // Look only within this word's possible span, even for a long OCR block.
+        val source = if (text.startsWith(word.surface, cursor) || word.surface.length > 64) word.surface else {
+            val scan = buildString {
+                // One folded kana can occupy two original UTF-16 units.
+                for (index in cursor until text.length) {
+                    if (text[index] != '\n' && text[index] != '\r') append(text[index])
+                    if (length >= 2 * word.surface.length) break
+                }
+            }
+            JapaneseTap.originalPrefix(scan, word.surface)
+        }
+        for (unit in source) {
             // A printed word can continue in another OCR line or vertical column.
-            while (text.getOrNull(cursor) == '\n') cursor++
+            while (text.getOrNull(cursor) == '\n' || text.getOrNull(cursor) == '\r') cursor++
             if (text.getOrNull(cursor) != unit) return emptyMap()
             cursor++
         }

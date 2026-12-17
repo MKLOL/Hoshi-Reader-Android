@@ -95,4 +95,21 @@ class MangaStudyWordTest {
             PretranslationStore.invalidate(root)
         }
     }
+
+    @Test fun wrappedWordsKeepTheirOriginalOffsetsWithCrLfOrCr() {
+        for (wrap in listOf("\r\n", "\r", "\n")) {
+            val wrapped = text.replace("\n", wrap)
+            val words = mangaStudyWords(wrapped, explanation)
+            assertEquals("アーニャ", words[5]?.surface)
+            assertEquals("the other name", words[wrapped.lastIndexOf("アーニャ")]?.meaning)
+        }
+    }
+
+    @Test fun normalizedKanaDoNotMoveTheFollowingWordOrAcceptDifferentText() {
+        val lesson = "Words: タイプ【たいぷ】: type; は: topic"
+        val words = mangaStudyWords("ﾀｲ\r\nﾌﾟは", lesson)
+        assertEquals("タイプ", words[0]?.surface)
+        assertEquals("は", words[6]?.surface)
+        assertTrue(mangaStudyWords("ﾀｲﾌは", lesson).isEmpty())
+    }
 }

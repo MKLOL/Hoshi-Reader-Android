@@ -52,6 +52,18 @@ class ReaderSelectionUnicodeWebViewTest {
         assertEquals(3, japaneseOnly.getInt("endOffset"))
 
         assertEquals("食べる", result.getJSONObject("delimiter").getString("text"))
+        for ((key, expected) in mapOf(
+            "decimal" to "2.5次元", "grouping" to "1,000円", "wide" to "３．５",
+            "line" to "にわ", "block" to "はなし", "unicodeLine" to "のこと",
+            "middleDot" to "パーソナル・コンピュータ",
+        )) {
+            val message = result.getJSONObject(key)
+            assertEquals(expected, message.getString("text"))
+            assertEquals(expected, message.getString("sentence"))
+            assertEquals(0, message.getInt("sentenceOffset"))
+        }
+        assertEquals("高さ3.5mです。", result.getJSONObject("afterDecimal").getString("sentence"))
+        assertEquals(4, result.getJSONObject("afterDecimal").getInt("sentenceOffset"))
     }
 
     private fun runInWebView(source: String): JSONObject {
@@ -125,11 +137,33 @@ class ReaderSelectionUnicodeWebViewTest {
                             result.sameCharacterClearsSelection = selection.selectText(x, y, maxLength) === null && selection.selection === null;
                             return result;
                           }
+                          function markup(html) {
+                            const paragraph = document.getElementById('target');
+                            paragraph.innerHTML = html;
+                            const start = paragraph.querySelector('#start');
+                            start.after(document.createTextNode(''));
+                            const selection = window.hoshiSelection;
+                            selection.clearSelection();
+                            window.scanNonJapaneseText = true;
+                            window.hoshiReader = null;
+                            message = null;
+                            selection.getCharacterAtPoint = () => ({node:start.firstChild, offset:0});
+                            selection.selectText(1, 1, 16);
+                            return message;
+                          }
                           return {
                             boundary: select('食べる' + 'あ'.repeat(12) + '𠮷野', 0, 0, 16, true),
                             secondHalf: select('あ𠮷野', 2, 1, 16, true),
                             japaneseOnly: select('𠮷野A', 1, 0, 16, false),
-                            delimiter: select('食べる。飲む', 0, 0, 16, true)
+                            delimiter: select('食べる。飲む', 0, 0, 16, true),
+                            decimal: markup('<span id="start">2.</span><b>5</b>次元'),
+                            afterDecimal: markup('高さ3<span>.</span><b id="start">5m</b>です。'),
+                            grouping: markup('<span id="start">1</span>,<ruby>000円<rt>えん</rt></ruby>'),
+                            wide: markup('<span id="start">３．５</span>'),
+                            line: markup('太郎<br><span id="start">にわ</span><br>次'),
+                            block: markup('<ul><li>太郎</li><li id="start">はなし</li><li>次</li></ul>'),
+                            unicodeLine: markup('太郎\u0085<span id="start">のこと</span>\u2028次'),
+                            middleDot: markup('<span id="start">パーソナル・コンピュータ</span>')
                           };
                         })()
                         """.trimIndent(),

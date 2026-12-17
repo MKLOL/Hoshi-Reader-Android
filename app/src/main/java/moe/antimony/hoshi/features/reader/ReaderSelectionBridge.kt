@@ -5,6 +5,7 @@ import android.webkit.WebView
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.features.ai.MangaStudyWordAt
+import moe.sui.dictionary.JapaneseTap
 import org.json.JSONArray
 
 internal class ReaderSelectionBridge(
@@ -51,7 +52,7 @@ internal object ReaderSelectionBridgePayload {
         val offset = payload.mangaOffset ?: return selection
         if (offset !in bubble.indices || payload.text.isEmpty() || !bubble.startsWith(payload.text, offset)) return selection
         val word = studyWordAt?.invoke(blockId, bubble, offset)
-        val fits = word != null && payload.text.startsWith(word.surface)
+        val fits = word != null && payload.text.hasStudyPrefix(word.surface)
         val aligned = if (word == null) selection else {
             selection.copy(studySurface = word.surface, studyReading = word.reading, studyMeaning = word.meaning)
         }
@@ -79,16 +80,17 @@ internal object ReaderSelectionBridgePayload {
             return original.copy(mangaContext = context)
         }
         val query = if (fits || joined == null) payload.text else joined
-        if (word != null && !query.startsWith(word.surface)) return selection
+        if (word != null && !query.hasStudyPrefix(word.surface)) return selection.copy(mangaContext = context)
 
         // The lookup can cross a printed wrap, but Anki should receive just the
         // sentence containing the tapped occurrence, not the surrounding bubble.
-        var first = paragraph.lastIndexOfAny(sentenceStops, position - 1) + 1
+        var first = position
+        while (first > 0 && !paragraph.isSentenceStop(first - 1)) first--
         while (first < position && (paragraph[first].isWhitespace() || paragraph[first] in sentenceTails)) first++
-        var last = paragraph.indexOfAny(sentenceStops, position)
-        if (last < 0) last = paragraph.length
+        var last = position
+        while (last < paragraph.length && !paragraph.isSentenceStop(last)) last++
         while (last < paragraph.length && paragraph[last] in sentenceTails) last++
-        if (query.length > last - position) return original
+        if (query.length > last - position) return original.copy(mangaContext = context)
         return aligned.copy(
             text = query,
             sentence = paragraph.substring(first, last),
@@ -97,8 +99,16 @@ internal object ReaderSelectionBridgePayload {
         )
     }
 
-    private val sentenceStops = "。！？.!?".toCharArray()
-    private const val sentenceTails = "。！？.!?、…‥」』）)】〉》〕｝}］]"
+    private fun String.hasStudyPrefix(surface: String): Boolean =
+        startsWith(surface) || JapaneseTap.dictionaryQuery(this).startsWith(JapaneseTap.dictionaryQuery(surface))
+
+    private fun String.isSentenceStop(index: Int): Boolean = when (this[index]) {
+        '.', '．' -> index == 0 || index == lastIndex || !Character.isDigit(codePointBefore(index)) ||
+            !Character.isDigit(codePointAt(index + 1))
+        else -> this[index] in "。！？!?"
+    }
+
+    private const val sentenceTails = "。！？.．!?、…‥」』）)】〉》〕｝}］]"
 
     fun rectsFromJavascriptResult(result: String?): List<ReaderSelectionRect> {
         val rectsJson = runCatching { json.decodeFromString<String>(result.orEmpty()) }.getOrNull()

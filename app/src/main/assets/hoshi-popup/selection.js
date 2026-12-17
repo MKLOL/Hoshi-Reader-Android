@@ -60,8 +60,8 @@ const JAPANESE_RANGES = [
 
 window.hoshiSelection = {
     selection: null,
-    scanDelimiters: '。、！？…‥「」『』（）()【】〈〉《》〔〕｛｝{}［］[]・：；:;，,.─\n\r',
-    sentenceDelimiters: '。！？.!?\n\r',
+    scanDelimiters: '。！？!?、，,「」『』…（）()【】．.：:；;“”〝〟〈〉《》',
+    sentenceDelimiters: '。！？.．!?\n\r\u0085\u2028\u2029',
     trailingSentenceChars: '。、！？…‥」』）)】〉》〕｝}］]',
     brackets: {'「':'」', '『': '』', '（':'）', '(':')', '【':'】', '〈':'〉', '《':'》', '〔':'〕', '｛':'｝', '{':'}', '［':'］', '[':']'},
 
@@ -75,7 +75,7 @@ window.hoshiSelection = {
     },
 
     isScanBoundary(char) {
-        return /^[\s\u3000]$/.test(char) ||
+        return /^[\p{White_Space}\u001C-\u001F]$/u.test(char) ||
             this.scanDelimiters.includes(char) ||
             (window.scanNonJapaneseText === false && !this.isCodePointJapanese(char.codePointAt(0)));
     },
@@ -93,19 +93,42 @@ window.hoshiSelection = {
         return !!el?.closest('rt, rp');
     },
 
+    blockSelector: 'p, div, li, ul, ol, dt, dd, td, th, tr, blockquote, pre, caption, summary, h1, h2, h3, h4, h5, h6, .glossary-content',
     findParagraph(node) {
-        let el = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
-        return el?.closest('p, .glossary-content') || null;
+        const el = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+        return el?.closest(this.blockSelector) || null;
     },
-
-    createWalker(rootNode) {
-        const root = rootNode || document.body;
-
-        return document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-            acceptNode: (n) => this.isFurigana(n) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+    createWalker(rootNode, includeBreaks = false) {
+        const mask = NodeFilter.SHOW_TEXT | (includeBreaks ? NodeFilter.SHOW_ELEMENT : 0);
+        return document.createTreeWalker(rootNode || document.body, mask, {
+            acceptNode: n => {
+                if (this.isFurigana(n) || n.parentElement?.closest('.hoshi-tl')) return NodeFilter.FILTER_REJECT;
+                if (n.nodeType === Node.TEXT_NODE || n.matches('br, hr, ' + this.blockSelector))
+                    return NodeFilter.FILTER_ACCEPT;
+                return NodeFilter.FILTER_SKIP;
+            }
         });
     },
-
+    // Backwards traversal can enter another block's text before its element.
+    adjacentText(walker, forward) {
+        let node;
+        while ((node = forward ? walker.nextNode() : walker.previousNode())) {
+            if (node.nodeType !== Node.TEXT_NODE || (this.findParagraph(node) || document.body) !== walker.root) return null;
+            if (node.length) return node;
+        }
+        return null;
+    },
+    // Digits may live in different inline elements. Restore the walker after peeking.
+    numericSeparator(walker, node, offset) {
+        const text = node.data;
+        if (!'.,．，'.includes(text[offset])) return false;
+        const before = offset ? text.slice(0, offset) : this.adjacentText(walker, false)?.data;
+        walker.currentNode = node;
+        if (!before || !/\p{Nd}$/u.test(before)) return false;
+        const after = text.slice(offset + 1) || this.adjacentText(walker, true)?.data;
+        walker.currentNode = node;
+        return !!after && /^\p{Nd}/u.test(after);
+    },
     inCharRange(charRange, x, y) {
         const rects = charRange.getClientRects();
         if (rects.length) {
@@ -199,7 +222,7 @@ window.hoshiSelection = {
 
     getSentenceContext(startNode, startOffset) {
         const container = this.findParagraph(startNode) || document.body;
-        const walker = this.createWalker(container);
+        const walker = this.createWalker(container, true);
 
         walker.currentNode = startNode;
         const partsBefore = [];
@@ -210,7 +233,7 @@ window.hoshiSelection = {
             const text = node.textContent;
             let foundStart = false;
             for (let i = limit - 1; i >= 0; i--) {
-                if (this.sentenceDelimiters.includes(text[i])) {
+                if (this.sentenceDelimiters.includes(text[i]) && !this.numericSeparator(walker, node, i)) {
                     partsBefore.push(text.slice(i + 1, limit));
                     foundStart = true;
                     break;
@@ -222,7 +245,7 @@ window.hoshiSelection = {
             }
 
             partsBefore.push(text.slice(0, limit));
-            node = walker.previousNode();
+            node = this.adjacentText(walker, false);
             if (node) limit = node.textContent.length;
         }
 
@@ -236,7 +259,7 @@ window.hoshiSelection = {
             let foundEnd = false;
 
             for (let i = start; i < text.length; i++) {
-                if (this.sentenceDelimiters.includes(text[i])) {
+                if (this.sentenceDelimiters.includes(text[i]) && !this.numericSeparator(walker, node, i)) {
                     let end = i + 1;
 
                     while (end < text.length) {
@@ -255,7 +278,7 @@ window.hoshiSelection = {
 
             partsAfter.push(text.slice(start));
 
-            node = walker.nextNode();
+            node = this.adjacentText(walker, true);
             start = 0;
         }
 
@@ -336,7 +359,7 @@ window.hoshiSelection = {
         this.clearSelection();
 
         const container = this.findParagraph(hit.node) || document.body;
-        const walker = this.createWalker(container);
+        const walker = this.createWalker(container, true);
 
         let text = '';
         let characterCount = 0;
@@ -351,7 +374,8 @@ window.hoshiSelection = {
 
             while (offset < content.length && characterCount < maxLength) {
                 const char = String.fromCodePoint(content.codePointAt(offset));
-                if (this.isScanBoundary(char)) {
+                if (this.isScanBoundary(char) && (!characterCount || characterCount + 1 >= maxLength ||
+                    !this.numericSeparator(walker, node, offset))) {
                     break;
                 }
                 text += char;
@@ -367,7 +391,7 @@ window.hoshiSelection = {
                 break;
             }
 
-            node = walker.nextNode();
+            node = this.adjacentText(walker, true);
             offset = 0;
         }
 

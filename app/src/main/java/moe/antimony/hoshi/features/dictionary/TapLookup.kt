@@ -10,7 +10,6 @@ import moe.sui.dictionary.JapaneseTap
 
 private val verbTag = Regex("""(?:^|\s)(?:v1\S*|v5\S*|vs-\S+|vk|vz)(?=\s|$)""")
 private val iAdjectiveTag = Regex("""(?:^|\s)adj-i(?:x)?(?=\s|$)""")
-private val nameTag = Regex("""(?:^|\s)(?:surname|given|person|name|unclass)(?=\s|$)""")
 
 /** All popup tap sources share this path. Explicit searches and dictionary redirects stay literal. */
 internal fun lookupTap(
@@ -25,10 +24,8 @@ internal fun lookupTap(
 
     // Ranking needs the particle alternatives even with a one-row popup. Only
     // the two crowded する forms need a deeper probe, including before particles.
-    fun probe(text: String): List<LookupResult> {
-        val minimum = if (text.startsWith("しよう") || text.startsWith("したい")) 64 else 16
-        return lookup(text, maxOf(minimum, settings.maxResults), settings.scanLength)
-    }
+    fun probe(text: String): List<LookupResult> =
+        lookup(text, JapaneseTap.searchDepth(text, settings.maxResults), settings.scanLength)
     val query = JapaneseTap.dictionaryQuery(scan)
     val hits = probe(query)
     val hint = selection.studySurface?.takeIf { it.isNotEmpty() && query.startsWith(JapaneseTap.dictionaryQuery(it)) }
@@ -48,11 +45,25 @@ internal fun lookupTap(
             row.term.glossaries.any { iAdjectiveTag.containsMatchIn(it.definitionTags) }
         override fun isName(row: LookupResult) =
             row.term.glossaries.any {
-                it.dictName.startsWith("JMnedict", ignoreCase = true) || nameTag.containsMatchIn(it.definitionTags)
+                JapaneseTap.isPersonName(it.dictName, it.definitionTags)
             }
         override fun lookup(text: String): List<LookupResult> = runCatching { probe(text) }.getOrDefault(emptyList())
     }
     val choice = JapaneseTap.select(scan, if (hint == null) selection.precedingContext() else "", hint, hits, rows)
+    val reading = selection.studyReading
+    val gloss = selection.studyMeaning
+    // Mapping a partial dictionary hit back to the original kana is not a ranking decision.
+    if ((choice == null || choice.originalOnly) && hint != null && studySource != null &&
+        reading != null && gloss != null && JapaneseTap.useStudy(
+            hint, reading, gloss, hits.firstOrNull()?.matched.orEmpty(), hits.firstOrNull()?.let(rows::trace).orEmpty(),
+        )
+    ) {
+        // The popup interprets JSON as structured Yomitan content. A lesson is always plain text.
+        val definition = GlossaryEntry(studySource, JsonPrimitive(gloss).toString(), "", "")
+        val term = TermResult(hint, reading, "", arrayOf(definition), emptyArray(), emptyArray())
+        val matched = JapaneseTap.originalPrefix(scan, hint)
+        return (listOf(LookupResult(matched, hint, emptyArray(), term, 0)) + hits).take(settings.maxResults)
+    }
     if (choice != null) {
         val base = choice.row
         val steps = choice.trace.split('\n').filter { it.isNotEmpty() }.map { name ->
@@ -62,18 +73,6 @@ internal fun lookupTap(
         }
         val winner = LookupResult(choice.surface, base.deinflected, steps.toTypedArray(), base.term, base.preprocessorSteps)
         return (listOf(winner) + hits.filterNot { it === base }).take(settings.maxResults)
-    }
-    val reading = selection.studyReading
-    val gloss = selection.studyMeaning
-    if (hint != null && studySource != null && reading != null && gloss != null &&
-        hint.length > (hits.firstOrNull()?.matched?.length ?: 0) && JapaneseTap.useStudy(
-            hint, reading, gloss, hits.firstOrNull()?.matched.orEmpty(), hits.firstOrNull()?.let(rows::trace).orEmpty(),
-        )
-    ) {
-        // The popup interprets JSON as structured Yomitan content. A lesson is always plain text.
-        val definition = GlossaryEntry(studySource, JsonPrimitive(gloss).toString(), "", "")
-        val term = TermResult(hint, reading, "", arrayOf(definition), emptyArray(), emptyArray())
-        return (listOf(LookupResult(hint, hint, emptyArray(), term, 0)) + hits).take(settings.maxResults)
     }
     return if (hits.size <= settings.maxResults) hits else hits.take(settings.maxResults)
 }
