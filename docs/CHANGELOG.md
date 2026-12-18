@@ -7,6 +7,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [v1.1.14] - 2026-12-18
+
 ### Fixed
 
 - Fixed a hidden dictionary overlay that could block pen taps on manga bubbles after the dictionary loaded.
