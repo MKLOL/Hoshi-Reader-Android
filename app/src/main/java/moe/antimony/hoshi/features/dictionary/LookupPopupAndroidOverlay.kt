@@ -176,7 +176,6 @@ private class LookupPopupOverlayController(
             view.post(resizeUpdate)
         }
         view.onOutsideStylusTouch = ::dismissFromOverlay
-        view.onNativeControlsChanged = ::updateNativeVisibility
         view.onPopupBoundsChanged = { lastUpdate?.onPopupBoundsChanged?.invoke(it) }
         view.addView(
             rootHighlightView,
@@ -255,7 +254,6 @@ private class LookupPopupOverlayController(
         view.removeCallbacks(resizeUpdate)
         view.onOverlaySizeChanged = {}
         view.onOutsideStylusTouch = {}
-        view.onNativeControlsChanged = {}
         view.readerTouchTarget = null
         view.onPopupBoundsChanged = {}
         // Destroy every remaining popup WebView when the overlay leaves composition so no native
@@ -288,8 +286,13 @@ private class LookupPopupOverlayController(
             }
         } else null
         view.readerTouchTarget = page?.webView
-        if (reusable == null) view.visibility = lookupPopupOverlayVisibility(hasPopups = update.popups.isNotEmpty())
-        else updateNativeVisibility()
+        // An INVISIBLE full-screen AndroidView can intercept a hovering pen's next
+        // press without dispatching it. Keep the host in the input path so it forwards
+        // touches to the manga WebView. park() hides the card itself.
+        view.visibility = lookupPopupOverlayVisibility(
+            hasPopups = update.popups.isNotEmpty(),
+            hasMangaRoot = reusable != null,
+        )
         if (update.popups.isEmpty()) reusable?.park()
 
         if (update.popups.isEmpty()) update.onPopupBoundsChanged(emptyList())
@@ -338,19 +341,10 @@ private class LookupPopupOverlayController(
             host.bringToFront()
         }
     }
-
-    private fun updateNativeVisibility() {
-        val root = warmRoot ?: return
-        val update = lastUpdate ?: return
-        // A visible, full-size AndroidView participates in Compose's hit test before
-        // the reader. Leave its input path completely for ordinary inline cards.
-        val nativeDecoration = root.hasNativeControls || update.rootHighlightRects.isNotEmpty()
-        view.visibility = if (update.popups.size > 1 || update.popups.isNotEmpty() && nativeDecoration) View.VISIBLE else View.INVISIBLE
-    }
 }
 
-internal fun lookupPopupOverlayVisibility(hasPopups: Boolean): Int =
-    if (hasPopups) View.VISIBLE else View.GONE
+internal fun lookupPopupOverlayVisibility(hasPopups: Boolean, hasMangaRoot: Boolean): Int =
+    if (hasPopups || hasMangaRoot) View.VISIBLE else View.GONE
 
 private data class OverlayUpdate(
     val popups: List<LookupPopupItem>,
@@ -381,7 +375,6 @@ private class LookupPopupOverlayLayout(context: Context) : FrameLayout(context) 
     var onOutsideStylusTouch: () -> Unit = {}
     var onPopupBoundsChanged: (List<ReaderSelectionRect>) -> Unit = {}
     var dismissOnOutsideStylusTouch = true
-    var onNativeControlsChanged: () -> Unit = {}
     var readerTouchTarget: WebView? = null
         set(value) {
             if (field !== value) readerTouchStream = null
@@ -429,8 +422,7 @@ private class LookupPopupOverlayLayout(context: Context) : FrameLayout(context) 
 
         // The root iframe belongs to the manga WebView beneath this native overlay.
         val nativeHit = hitHost?.handlesNativeTouch(event.y) == true
-        // With native controls or a child card visible, this AndroidView remains above
-        // the manga. Route the rest of each gesture to the actual reader surface.
+        // Keep the whole gesture on the surface that received the initial press.
         val reader = if (event.actionMasked == MotionEvent.ACTION_DOWN && !nativeHit) readerTouchTarget else readerTouchStream
         if (reader != null && reader.isAttachedToWindow) {
             getLocationOnScreen(overlayLocation)
@@ -556,7 +548,6 @@ private class LookupPopupHostView(
     private var loadedAnkiSettings: AnkiPopupSettings? = null
     private var contentReady = false
     val isPresented: Boolean get() = contentReady && visibility == VISIBLE && alpha != 0f
-    val hasNativeControls: Boolean get() = actionBar.visibility == VISIBLE || sasayakiBar.visibility == VISIBLE
     private var pendingDocumentLoad: (() -> Unit)? = null
     private var clearSelectionSignal = 0
     private var popupScale = 1.0
@@ -1099,7 +1090,6 @@ private class LookupPopupHostView(
         actionBar.visibility = if (show) VISIBLE else GONE
         if (warmOptions != null) {
             actionBar.background = if (show) state.popupBackground() else null
-            (parent as? LookupPopupOverlayLayout)?.onNativeControlsChanged?.invoke()
             updateWebFrame()
         }
         if (!show) return

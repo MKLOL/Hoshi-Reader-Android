@@ -42,7 +42,7 @@ abstract class MangaReaderTestHost {
         return output
     }
 
-    protected fun tapMangaBox(reader: WebView, selector: String, word: String? = null): Long {
+    protected fun tapMangaBox(reader: WebView, selector: String, word: String? = null, stylus: Boolean = false): Long {
         val expression = if (word != null) {
             """const walk = document.createTreeWalker(box.querySelector('p'), NodeFilter.SHOW_TEXT);
                 let node;
@@ -63,7 +63,7 @@ abstract class MangaReaderTestHost {
                 return [(rect.left+rect.width/2)/innerWidth,(rect.top+rect.height/2)/innerHeight];
             })()
         """.trimIndent()))
-        return tapWindowAt(reader, point.getDouble(0), point.getDouble(1))
+        return tapWindowAt(reader, point.getDouble(0), point.getDouble(1), stylus)
     }
 
     protected fun mountReader(

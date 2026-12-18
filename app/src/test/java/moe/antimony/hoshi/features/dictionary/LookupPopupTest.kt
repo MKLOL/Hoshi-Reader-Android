@@ -685,9 +685,11 @@ class LookupPopupTest {
     }
 
     @Test
-    fun overlayLeavesInputPathWhenThereAreNoPopups() {
-        assertEquals(View.GONE, lookupPopupOverlayVisibility(hasPopups = false))
-        assertEquals(View.VISIBLE, lookupPopupOverlayVisibility(hasPopups = true))
+    fun overlayForwardsInputForMangaEvenWhenTheCardIsHidden() {
+        assertEquals(View.GONE, lookupPopupOverlayVisibility(hasPopups = false, hasMangaRoot = false))
+        assertEquals(View.VISIBLE, lookupPopupOverlayVisibility(hasPopups = true, hasMangaRoot = false))
+        assertEquals(View.VISIBLE, lookupPopupOverlayVisibility(hasPopups = false, hasMangaRoot = true))
+        assertEquals(View.VISIBLE, lookupPopupOverlayVisibility(hasPopups = true, hasMangaRoot = true))
     }
 
     @Test

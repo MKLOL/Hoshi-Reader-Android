@@ -8,16 +8,38 @@ import android.view.View
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertTrue
 
-/** A touchscreen tap through the window, including any overlay above the target. */
-internal fun tapWindowAt(surface: View, fractionX: Double, fractionY: Double): Long {
+/** A finger or pen tap through the window, including any overlay above the target. */
+internal fun tapWindowAt(surface: View, fractionX: Double, fractionY: Double, stylus: Boolean = false): Long {
     val instrumentation = InstrumentationRegistry.getInstrumentation()
     val point = windowPoint(surface, fractionX, fractionY)
     val automation = instrumentation.uiAutomation
-    val down = SystemClock.uptimeMillis()
+    var down = 0L
     var downElapsedNs = 0L
-    for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, point.x, point.y, 0)
-        event.source = InputDevice.SOURCE_TOUCHSCREEN
+    val actions = if (stylus) {
+        listOf(
+            MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE, MotionEvent.ACTION_HOVER_EXIT,
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP,
+        )
+    } else {
+        listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)
+    }
+    val pointer = MotionEvent.PointerProperties().apply {
+        id = 0
+        toolType = if (stylus) MotionEvent.TOOL_TYPE_STYLUS else MotionEvent.TOOL_TYPE_FINGER
+    }
+    val source = if (stylus) InputDevice.SOURCE_STYLUS else InputDevice.SOURCE_TOUCHSCREEN
+    for (action in actions) {
+        val coords = MotionEvent.PointerCoords().apply {
+            x = point.x
+            y = point.y
+            pressure = if (action == MotionEvent.ACTION_DOWN) 1f else 0f
+        }
+        val now = SystemClock.uptimeMillis()
+        if (action == MotionEvent.ACTION_DOWN) down = now
+        val event = MotionEvent.obtain(
+            down, now, action, 1, arrayOf(pointer), arrayOf(coords),
+            0, 0, 1f, 1f, 0, 0, source, 0,
+        )
         try {
             if (action == MotionEvent.ACTION_DOWN) downElapsedNs = SystemClock.elapsedRealtimeNanos()
             val accepted = automation.injectInputEvent(event, true)

@@ -43,6 +43,8 @@ import moe.antimony.hoshi.R
 import moe.antimony.hoshi.dictionary.DictionaryType
 import moe.antimony.hoshi.mokuro.MokuroPage
 import moe.antimony.hoshi.mokuro.MokuroTextBox
+import moe.antimony.hoshi.swipeWindowAcross
+import moe.antimony.hoshi.tapWindowAt
 import org.json.JSONArray
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -111,7 +113,12 @@ class MangaReaderFullscreenInstrumentedTest : MangaReaderTestHost() {
     }
 
     @Test
-    fun rapidDictionaryTapsKeepThePaintedDefinitionAndHighlightTogether() {
+    fun rapidDictionaryTapsKeepThePaintedDefinitionAndHighlightTogether() = verifyDictionaryTaps(stylus = false)
+
+    @Test
+    fun penRevealsBubbleAndChangesWordsAfterDictionaryPrewarms() = verifyDictionaryTaps(stylus = true)
+
+    private fun verifyDictionaryTaps(stylus: Boolean) {
         val dictionary = (compose.activity.application as HoshiApplication).appContainer.dictionaryRepository
         val title = "Popup handoff ${UUID.randomUUID()}"
         val archive = ByteArrayOutputStream().apply {
@@ -136,9 +143,19 @@ class MangaReaderFullscreenInstrumentedTest : MangaReaderTestHost() {
             val reader = compose.runOnUiThread { requireNotNull(findWebView(compose.activity.window.decorView)) }
             compose.waitUntil(10_000) { compose.runOnUiThread { reader.isMangaPageReady() } }
             val selector = "[data-hoshi-block='p0b0']"
-            tapMangaBox(reader, selector)
+            if (stylus) {
+                // Early taps can bypass the overlay entirely. Wait for the hidden card to be attached.
+                compose.waitUntil(5_000) {
+                    evaluate(reader, "!!document.getElementById('hoshi-manga-dictionary')") == "true"
+                }
+                evaluate(reader, """
+                    window.contacts = [];
+                    document.addEventListener('pointerdown', e => contacts.push(e.pointerType), true);
+                """.trimIndent())
+            }
+            tapMangaBox(reader, selector, stylus = stylus)
             compose.waitUntil(3_000) { evaluate(reader, "!!document.querySelector('.ocr-box.revealed')") == "true" }
-            SystemClock.sleep(ViewConfiguration.getDoubleTapTimeout().toLong() + 50)
+            if (!stylus) SystemClock.sleep(ViewConfiguration.getDoubleTapTimeout().toLong() + 50)
             evaluate(reader, """
                 window.popupFrame = () => {
                     const surface = document.getElementById('hoshi-manga-dictionary');
@@ -155,7 +172,7 @@ class MangaReaderFullscreenInstrumentedTest : MangaReaderTestHost() {
                 };
             """.trimIndent())
             fun tapAndWait(word: String) {
-                tapMangaBox(reader, selector, word.take(1))
+                tapMangaBox(reader, selector, word.take(1), stylus)
                 try {
                     compose.waitUntil(5_000) { evaluate(reader, "showsWord('$word')") == "true" }
                 } catch (e: ComposeTimeoutException) {
@@ -165,6 +182,27 @@ class MangaReaderFullscreenInstrumentedTest : MangaReaderTestHost() {
             // Open the surface first, then prepare both words through its persistent tap bridge.
             tapAndWait("猫甲")
             tapAndWait("犬乙")
+            if (stylus) {
+                tapWindowAt(reader, 0.25, 0.4, stylus = true)
+                compose.waitUntil(3_000) {
+                    evaluate(reader, "!document.querySelector('.ocr-box.revealed') && !popupFrame()[0] && !popupFrame()[3]") == "true"
+                }
+                tapMangaBox(reader, selector)
+                compose.waitUntil(3_000) { evaluate(reader, "!!document.querySelector('.ocr-box.revealed')") == "true" }
+                assertEquals(
+                    "Each tip or finger contact should reach the page once, including with the card open",
+                    "pen,pen,pen,pen,touch",
+                    evaluate(reader, "contacts.join(',')").trim('"'),
+                )
+                swipeWindowAcross(reader, right = true)
+                compose.waitUntil(10_000) { compose.runOnUiThread { reader.readyMangaPageIndex() == 1 } }
+                compose.waitForIdle()
+                tapMangaBox(reader, "[data-hoshi-block='p1b0']", stylus = true)
+                compose.waitUntil(3_000) {
+                    evaluate(reader, """!!document.querySelector('[data-hoshi-block="p1b0"].revealed')""") == "true"
+                }
+                return
+            }
             tapAndWait("猫甲")
             evaluate(reader, """
                 window.tapFrames = [];
