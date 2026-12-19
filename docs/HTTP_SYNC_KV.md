@@ -351,18 +351,23 @@ On app resume, reader open, manual sync, and every five seconds while the app is
 
 `HttpSyncReaderSettings` runs through the shared fast-sync wrapper for both V2 and V3.
 It runs on manual sync and alongside the foreground metadata poll, independently of book
-archive transfers. Persisting a local reader preference schedules a coalesced refresh after
+archive transfers. Changing a synced reader preference schedules a coalesced refresh after
 one second; failed or interrupted exchanges retain the local journal and retry on a later
 poll or manual sync. A settings-key change never triggers a full book reconcile.
 
 The allowlist covers Manga recognized-text/bubble/page-turn options (including generated
-furigana), EPUB typography, reading aids, layout, display and controls, shared themes/e-ink
+furigana), EPUB typography, reading aids, layout, display and controls, shared themes
 and volume-button controls, and dictionary/translation Popup Card overrides. Sasayaki reader
 controls, cue-following, auto-pause and highlight colors use `sasayaki.*` field names in the
 same document. The selected font family syncs by name; custom font files must be imported
 on each device, and a missing font uses the reader's existing fallback. Credentials, HTTP
 connection details/cursors, private file paths, and Sasayaki sync/private-copy choices stay
 local. Streak goals, reset time and time zone retain their existing statistics lane.
+
+E-ink Mode stays on each device. Upgrades keep the current local value. Android ignores
+legacy `eInkMode` records in the sync journal and server responses and omits them from
+uploads. If Android restores preferences from another known installation, E-ink Mode
+starts off on the new device.
 
 For example:
 

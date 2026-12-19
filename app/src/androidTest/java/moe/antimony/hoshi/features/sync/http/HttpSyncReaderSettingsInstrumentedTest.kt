@@ -72,7 +72,7 @@ class HttpSyncReaderSettingsInstrumentedTest {
                     val received = b.sync(client)
                     assertTrue(received.downloaded)
                     assertTrue(received.uploaded)
-                    assertEquals(chosenReader, b.reader.settings.first())
+                    assertEquals(chosenReader.copy(eInkMode = false), b.reader.settings.first())
                     assertEquals(chosenAudio, b.audio.settings.first())
                     assertTrue("Device-local audio transfer choices must remain local", a.audio.settings.first().syncEnabled)
                     assertFalse(b.audio.settings.first().syncEnabled)
@@ -82,7 +82,7 @@ class HttpSyncReaderSettingsInstrumentedTest {
 
                 device("device-b", bDirectory).use { restarted ->
                     assertEquals(saved, restarted.store.snapshot())
-                    assertEquals(chosenReader, restarted.reader.settings.first())
+                    assertEquals(chosenReader.copy(eInkMode = false), restarted.reader.settings.first())
                     assertEquals(chosenAudio, restarted.audio.settings.first())
                     val putsBefore = server.requests().count { it.method == "PUT" }
                     assertFalse(restarted.sync(client).uploaded)
@@ -114,7 +114,8 @@ class HttpSyncReaderSettingsInstrumentedTest {
                         readerSkipButtonAction = SasayakiReaderSkipButtonAction.Seconds5,
                     )
                     assertEquals(resetReader, a.reader.settings.first())
-                    assertEquals(resetReader, restarted.reader.settings.first())
+                    assertEquals(resetReader.copy(eInkMode = false), restarted.reader.settings.first())
+                    assertFalse("eInkMode" in a.store.snapshot().records)
                     assertEquals(resetAudio, restarted.audio.settings.first())
                     assertEquals(resetAudio.copy(syncEnabled = true, copyAudiobookToPrivateStorage = true), a.audio.settings.first())
                     assertEquals(a.store.snapshot().records, restarted.store.snapshot().records)

@@ -15,6 +15,17 @@ class ReaderSettingsEditTest {
     }
 
     @Test
+    fun eInkToggleSurvivesDelayedEditsAndDoesNotRevertOtherPreferences() {
+        val displayed = ReaderSettings()
+        val current = displayed.copy(fontSize = 30)
+        val enabled = applyReaderSettingsEdit(current, displayed, displayed.copy(eInkMode = true))
+        assertEquals(current.copy(eInkMode = true), enabled)
+        val later = applyReaderSettingsEdit(enabled, displayed, displayed.copy(mangaShowFurigana = false))
+        assertEquals(enabled.copy(mangaShowFurigana = false), later)
+        assertEquals(later.copy(eInkMode = false), applyReaderSettingsEdit(later, enabled, current))
+    }
+
+    @Test
     fun cardEditPreservesRemoteMangaAndIndependentCardField() {
         val entry = ReaderSettings(dictionaryCard = PopupCardStyle(width = 420.0))
         val remote = entry.copy(

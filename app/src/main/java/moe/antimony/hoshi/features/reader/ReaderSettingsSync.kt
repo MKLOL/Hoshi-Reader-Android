@@ -50,7 +50,6 @@ internal object ReaderSettingsSyncCodec {
     )
 
     private val fields = listOf(
-        boolean("eInkMode", { it.eInkMode }) { settings, value -> settings.copy(eInkMode = value) },
         boolean("disablePageTurnAnimation", { it.disablePageTurnAnimation }) { settings, value -> settings.copy(disablePageTurnAnimation = value) },
         boolean("systemLightSepia", { it.systemLightSepia }) { settings, value -> settings.copy(systemLightSepia = value) },
         boolean("sepiaInvertInDark", { it.sepiaInvertInDark }) { settings, value -> settings.copy(sepiaInvertInDark = value) },
@@ -139,16 +138,21 @@ internal object ReaderSettingsSyncCodec {
     fun areValidRecords(records: Map<String, ReaderSettingRecord>): Boolean =
         validation(records) == "valid"
 
+    // Older builds journaled E-ink mode. Retain unknown fields for other clients, but
+    // never let this retired field participate in merges, clocks or outgoing mirrors.
+    fun withoutLegacyDeviceSettings(records: Map<String, ReaderSettingRecord>): Map<String, ReaderSettingRecord> =
+        records - "eInkMode"
+
     fun validatedRecords(records: Map<String, ReaderSettingRecord>): Map<String, ReaderSettingRecord> {
         require(areValidRecords(records)) { "Invalid reader settings sync records" }
-        return records.toMap()
+        return withoutLegacyDeviceSettings(records)
     }
 
     fun validateIncomingRecords(records: Map<String, ReaderSettingRecord>, nowMillis: Long): Map<String, ReaderSettingRecord> {
         val status = validation(records, nowMillis = nowMillis)
         require(status != "invalid") { "Invalid reader settings sync records" }
         require(status == "valid") { "Reader settings sync clock is too far ahead" }
-        return records.toMap()
+        return withoutLegacyDeviceSettings(records)
     }
 
     fun nextTimestamp(nowMillis: Long, records: Map<String, ReaderSettingRecord>): Long =

@@ -56,6 +56,26 @@ class HttpSyncReaderSettingsTest {
     }
 
     @Test
+    fun oldEInkFieldsAreIgnoredBeforeMergingAndNeverMirrored() = runBlocking {
+        val server = Transport()
+        val legacy = mapOf("eInkMode" to record(true, 50, "old"))
+        server.stage("old", legacy)
+        val store = Store("phone")
+        val sync = HttpSyncReaderSettings(store)
+        assertEquals(ReaderSettingsSyncResult(), sync.sync(server))
+        assertTrue(store.snapshot().records.isEmpty())
+        assertTrue(server.writes.isEmpty())
+
+        val shared = mapOf("fontSize" to record(30, 20, "phone"))
+        server.stage("phone", shared + legacy)
+        assertTrue(sync.sync(server).downloaded)
+        assertEquals(shared, server.blob("phone").records)
+        assertEquals(legacy, server.blob("old").records)
+        assertEquals(ReaderSettingsSyncResult(), sync.sync(server))
+        assertEquals(listOf(key("phone")), server.writes)
+    }
+
+    @Test
     fun freshDevicePullsThenMirrorsChoicesWithOriginalClocks() = runBlocking {
         val server = Transport()
         val remote = mapOf("mangaShowFurigana" to record(false, 5, "phone"))

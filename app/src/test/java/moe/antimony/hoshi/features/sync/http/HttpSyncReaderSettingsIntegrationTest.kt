@@ -47,9 +47,10 @@ class HttpSyncReaderSettingsIntegrationTest {
                 val ios = ReaderSettingRecord(JsonObject(mapOf("enabled" to JsonPrimitive(false),
                     "amount" to JsonPrimitive(25), "threshold" to JsonPrimitive(24))), 100, "ios")
                 server.stage("ios", mapOf("mangaTextEnlargement.ios" to ios))
+                server.stage("other", mapOf("eInkMode" to record(true)))
                 phone.reader.update { it.copy(mangaShowFurigana = false, dictionaryCard = PopupCardStyle(width = 550.0),
                     mangaSmallTextAmount = 75, mangaSmallTextThreshold = 40) }
-                tablet.reader.update { it.copy(fontSize = 30) }
+                tablet.reader.update { it.copy(fontSize = 30, eInkMode = true) }
                 tablet.audio.update { it.copy(showReaderToggle = false) }
                 val phoneSync = HttpSyncFastSync(phone.state, HttpSyncFullCycleRunner(this)) { server }
                 val tabletSync = HttpSyncFastSync(tablet.state, HttpSyncFullCycleRunner(this)) { server }
@@ -69,6 +70,11 @@ class HttpSyncReaderSettingsIntegrationTest {
                 assertTrue(exchange.downloadedReaderSettings)
                 assertTrue(pull.downloadedReaderSettings)
                 assertFalse(upload.hasErrors || exchange.hasErrors || pull.hasErrors)
+                assertFalse(phone.reader.settings.first().eInkMode)
+                assertTrue(tablet.reader.settings.first().eInkMode)
+                assertFalse("eInkMode" in server.blob(phone.id).records)
+                assertFalse("eInkMode" in server.blob(tablet.id).records)
+                assertEquals(record(true), server.blob("other").records["eInkMode"])
                 assertFalse(phone.reader.settings.first().mangaShowFurigana)
                 assertFalse(tablet.reader.settings.first().mangaShowFurigana)
                 assertEquals(75, tablet.reader.settings.first().mangaSmallTextAmount)

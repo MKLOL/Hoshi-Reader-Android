@@ -113,7 +113,7 @@ class HttpSyncReaderSettings(
         }
 
         var own: HttpSyncReaderSettingsBlob? = null
-        val supported = mutableListOf<HttpSyncReaderSettingsBlob>()
+        val supported = mutableListOf<Map<String, ReaderSettingRecord>>()
         // Own first is not required for ordering (the store resolves every field), but makes
         // the read-before-write rule explicit and independent of the listing's ordering.
         for (key in listOf(ownKey) + (keys - ownKey).sorted()) {
@@ -139,7 +139,8 @@ class HttpSyncReaderSettings(
                     canPublish = false
                     continue
                 }
-                supported += blob
+                val records = ReaderSettingsSyncCodec.withoutLegacyDeviceSettings(blob.records)
+                if (records.isNotEmpty()) supported += records
                 if (key == ownKey) own = blob
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -152,14 +153,14 @@ class HttpSyncReaderSettings(
         }
 
         if (!isCurrentTransport(transport)) return@withLock ReaderSettingsSyncResult()
-        val names = initial.records.keys + supported.flatMap { it.records.keys }
+        val names = initial.records.keys + supported.flatMap { it.keys }
         if (names.size > ReaderSettingsSyncCodec.MAX_RECORDS) {
             return@withLock ReaderSettingsSyncResult(errors = errors + ReaderSettingsSyncError.FieldLimit)
         }
-        for (blob in supported) {
+        for (records in supported) {
             try {
                 if (!isCurrentTransport(transport)) return@withLock ReaderSettingsSyncResult()
-                downloaded = store.merge(blob.records) { isCurrentTransport(transport) } || downloaded
+                downloaded = store.merge(records) { isCurrentTransport(transport) } || downloaded
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

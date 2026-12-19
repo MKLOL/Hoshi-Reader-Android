@@ -14,8 +14,9 @@ internal fun applyReaderSettingsEdit(
     ReaderSettingsSyncCodec.values(edited).forEach { (name, value) ->
         if (value != before[name]) result = ReaderSettingsSyncCodec.apply(result, name, value)
     }
-    // These preferences belong to the separate statistics lane, but remain locally editable.
+    // Device-local choices and statistics settings are outside the reader sync allowlist.
     return result.copy(
+        eInkMode = if (previous.eInkMode != edited.eInkMode) edited.eInkMode else result.eInkMode,
         statisticsSyncEnabled = if (previous.statisticsSyncEnabled != edited.statisticsSyncEnabled) edited.statisticsSyncEnabled else result.statisticsSyncEnabled,
         statisticsSyncMode = if (previous.statisticsSyncMode != edited.statisticsSyncMode) edited.statisticsSyncMode else result.statisticsSyncMode,
         statisticsStreakMinimumMinutes = if (previous.statisticsStreakMinimumMinutes != edited.statisticsStreakMinimumMinutes) edited.statisticsStreakMinimumMinutes else result.statisticsStreakMinimumMinutes,

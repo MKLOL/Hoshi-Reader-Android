@@ -61,13 +61,66 @@ class ReaderSettingsSyncRepositoryTest {
         repository("legacy", legacy = object : ReaderSettingsLegacySource {
             override fun load(): ReaderSettings {
                 loads++
-                return ReaderSettings(theme = ReaderTheme.Dark, mangaShowFurigana = false)
+                return ReaderSettings(theme = ReaderTheme.Dark, mangaShowFurigana = false, eInkMode = true)
             }
         }).use { legacy ->
             assertEquals(setOf("theme", "mangaShowFurigana"), legacy.repo.snapshot().records.keys)
+            assertTrue(legacy.repo.settings.first().eInkMode)
             legacy.repo.update { it.copy(fontSize = 25) }
             legacy.repo.snapshot()
             assertEquals(1, loads)
+        }
+    }
+
+    @Test
+    fun eInkEditsPersistWithoutSchedulingSyncAndStayOnTheOriginalDevice() = runBlocking {
+        val file = File(temp.newFolder(), "reader.preferences_pb")
+        repository("tablet", file = file).use { tablet ->
+            var callbacks = 0
+            tablet.repo.onSyncRelevantEdit = { callbacks++ }
+            tablet.repo.update { it.copy(eInkMode = true) }
+            assertTrue(tablet.repo.snapshot().records.isEmpty())
+            assertEquals(0, callbacks)
+        }
+        repository("tablet", file = file).use { restarted ->
+            assertTrue(restarted.repo.settings.first().eInkMode)
+            restarted.repo.update { it.copy(fontSize = 30) }
+            assertEquals(setOf("fontSize"), restarted.repo.snapshot().records.keys)
+        }
+        // A device transfer restores the DataStore, but the new display may be different.
+        repository("phone", file = file).use { restored ->
+            assertFalse(restored.repo.settings.first().eInkMode)
+            assertEquals(30, restored.repo.settings.first().fontSize)
+            assertEquals(setOf("fontSize"), restored.repo.snapshot().records.keys)
+            restored.repo.update { it.copy(eInkMode = true) }
+        }
+        repository("phone", file = file).use { restarted ->
+            assertTrue(restarted.repo.settings.first().eInkMode)
+            assertEquals(setOf("fontSize"), restarted.repo.snapshot().records.keys)
+        }
+    }
+
+    @Test
+    fun oldEInkRevisionsCannotChangeTheLocalChoiceOrAdvanceTheSyncClock() = runBlocking {
+        repository("tablet", initial = mutablePreferencesOf(
+            booleanPreferencesKey("readerSettingsMigratedFromSharedPreferences") to true,
+            booleanPreferencesKey("eInkMode") to true,
+            stringPreferencesKey("readerSettingsSyncDeviceIdV1") to "tablet",
+            stringPreferencesKey("readerSettingsSyncJournalV1") to ReaderSettingsSyncCodec.encode(
+                mapOf("eInkMode" to record(true, 500), "futureField" to record(1, 25)),
+            ),
+        )).use { tablet ->
+            val repo = tablet.repo
+            assertEquals(setOf("futureField"), repo.snapshot().records.keys)
+            assertFalse(repo.merge(mapOf("eInkMode" to record(false, 600))))
+            assertTrue(repo.settings.first().eInkMode)
+            repo.update { it.copy(eInkMode = false, fontSize = 28) }
+            assertTrue(repo.merge(mapOf("eInkMode" to record(true, 700), "mangaShowFurigana" to record(false))))
+            assertFalse(repo.settings.first().eInkMode)
+            assertFalse(repo.settings.first().mangaShowFurigana)
+            val records = repo.snapshot().records
+            assertEquals(setOf("futureField", "fontSize", "mangaShowFurigana"), records.keys)
+            assertEquals(100L, records.getValue("fontSize").editedAt)
         }
     }
 
@@ -162,7 +215,7 @@ class ReaderSettingsSyncRepositoryTest {
                 volumeKeysSeekSasayaki = true, keepScreenOnWhileReading = true,
             ) }
             b.repo.merge(a.repo.snapshot().records)
-            assertEquals(a.repo.settings.first(), b.repo.settings.first())
+            assertEquals(a.repo.settings.first().copy(eInkMode = false), b.repo.settings.first())
             val before = b.repo.snapshot().records
             b.repo.update { it.copy(lineHeight = 1.9, popupScale = 1.2, paragraphSpacing = 1.7) }
             assertEquals(before, b.repo.snapshot().records)

@@ -501,7 +501,14 @@ class ReaderSettingsRepository(
                 preferences[KEY_MIGRATED_FROM_SHARED_PREFERENCES] = true
             }
             val suppliedId = syncDeviceId.takeIf(ReaderSettingsSyncCodec::isValidDeviceId)
-            if (suppliedId != null) preferences[KEY_SYNC_DEVICE_ID] = suppliedId
+            if (suppliedId != null) {
+                val previousId = preferences[KEY_SYNC_DEVICE_ID]
+                // Android can restore the entire DataStore onto a different display.
+                if (previousId != null && previousId != suppliedId && ReaderSettingsSyncCodec.isValidDeviceId(previousId)) {
+                    preferences.remove(KEY_E_INK_MODE)
+                }
+                preferences[KEY_SYNC_DEVICE_ID] = suppliedId
+            }
             if (!ReaderSettingsSyncCodec.isValidDeviceId(preferences[KEY_SYNC_DEVICE_ID].orEmpty())) {
                 preferences[KEY_SYNC_DEVICE_ID] = UUID.randomUUID().toString()
             }

@@ -7,6 +7,10 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- E-ink Mode now stays on each device. Turning it on for an e-reader leaves your phone and tablet unchanged.
+
 ## [v1.1.14] - 2026-12-18
 
 ### Fixed
