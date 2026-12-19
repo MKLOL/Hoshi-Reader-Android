@@ -11,11 +11,13 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.runBlocking
+import moe.antimony.hoshi.BuildConfig
 import moe.antimony.hoshi.HoshiAppContainer
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
@@ -28,6 +30,20 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class AboutUpdateLinkInstrumentedTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun launcherUsesTheShortNameAndAboutShowsTheFullTitle() {
+        val context = compose.activity
+        val label = context.packageManager.getApplicationLabel(context.applicationInfo)
+        assertEquals(if (BuildConfig.DEBUG) "Seiun Debug" else "Seiun", label.toString())
+        val container = HoshiAppContainer(context)
+        compose.setContent {
+            CompositionLocalProvider(LocalHoshiAppContainer provides container) {
+                MaterialTheme { AboutScreen(onClose = {}) }
+            }
+        }
+        val title = compose.onAllNodesWithText("Seiun – Japanese Immersion")
+        compose.waitUntil(5_000) { title.fetchSemanticsNodes().size == 1 }
+    }
 
     @Test fun latestReleaseLinkRemainsUsableWhenPersistedDownloadHasDisappeared() {
         val context = compose.activity

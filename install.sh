@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# install.sh — build Sui Manga Reader and install it straight onto your Android
+# install.sh — build Seiun and install it straight onto your Android
 # phone, no GitHub release needed. The Android answer to the iOS install.sh.
 #
 # Usage:

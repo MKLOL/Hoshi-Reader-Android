@@ -67,9 +67,9 @@ class ReleaseArtifactTest(unittest.TestCase):
 
     def interrupted_draft(self, api=None, **changes):
         self.releases.append({"tagName": "v0.11.23", "isDraft": True, "isPrerelease": False,
-                              "publishedAt": None, "name": "Sui Manga Reader v0.11.23"})
+                              "publishedAt": None, "name": "Seiun – Japanese Immersion v0.11.23"})
         self.draft_view = {"databaseId": 7, "tagName": "v0.11.23", "isDraft": True,
-                           "name": "Sui Manga Reader v0.11.23",
+                           "name": "Seiun – Japanese Immersion v0.11.23",
                            "body": f"release notes\n\n{artifacts.DRAFT_MARKER}\n",
                            "assets": [{"name": "Hoshi-Manga-v0.11.23.apk"}, {"name": "LICENSE"}], **changes}
         view = self.draft_view
@@ -78,7 +78,7 @@ class ReleaseArtifactTest(unittest.TestCase):
 
     def published(self, asset):
         self.releases.append({"tagName": "v0.11.23", "isDraft": False, "isPrerelease": False,
-                              "publishedAt": "2026-10-01T00:00:00Z", "name": "Sui Manga Reader v0.11.23"})
+                              "publishedAt": "2026-10-01T00:00:00Z", "name": "Seiun – Japanese Immersion v0.11.23"})
         self.published_asset = asset
 
     def test_verified_draft_is_marked_downloaded_and_then_becomes_latest(self):
@@ -89,6 +89,9 @@ class ReleaseArtifactTest(unittest.TestCase):
         self.assertEqual(["list", "download", "create", "download", "edit"], operations)
         self.assertIn("--draft", self.calls[2])
         self.assertIn("--verify-tag", self.calls[2])
+        create = self.calls[2]
+        self.assertEqual("Seiun – Japanese Immersion v0.11.23", create[create.index("--title") + 1])
+        self.assertEqual("Hoshi-Manga-v0.11.23.apk", Path(create[4]).name)
         self.assertIn("--draft=false", self.calls[-1])
         self.assertIn("--latest", self.calls[-1])
         self.assertFalse(any("--clobber" in args for args in self.calls))

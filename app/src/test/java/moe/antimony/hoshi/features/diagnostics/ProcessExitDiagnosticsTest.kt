@@ -43,7 +43,7 @@ class ProcessExitDiagnosticsTest {
 
         val text = report.toShareText()
 
-        assertTrue(text.contains("Sui Manga Reader Diagnostics"))
+        assertTrue(text.contains("Seiun Diagnostics"))
         assertTrue(text.contains("Package: moe.antimony.hoshi.debug"))
         assertTrue(text.contains("Version: 0.1.5 (105)"))
         assertTrue(text.contains("Android SDK: 35"))
@@ -165,7 +165,7 @@ class ProcessExitDiagnosticsTest {
     @Test
     fun exportFileNameIsStableAndSafeForAndroidDocumentPicker() {
         assertEquals(
-            "hoshi-diagnostics-20231114-221320.txt",
+            "seiun-diagnostics-20231114-221320.txt",
             diagnosticsExportFileName(1_700_000_000_000),
         )
     }

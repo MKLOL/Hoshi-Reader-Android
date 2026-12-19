@@ -23,5 +23,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Sui Manga Reader"
+rootProject.name = "Seiun"
 include(":app")

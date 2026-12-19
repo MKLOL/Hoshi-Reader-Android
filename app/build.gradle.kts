@@ -141,7 +141,7 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
-            manifestPlaceholders["appLabel"] = "Sui Manga Reader Debug"
+            manifestPlaceholders["appLabel"] = "Seiun Debug"
             ndk {
                 abiFilters += listOf("arm64-v8a", "x86_64")
             }
@@ -149,7 +149,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            manifestPlaceholders["appLabel"] = "Sui Manga Reader"
+            manifestPlaceholders["appLabel"] = "Seiun"
             ndk {
                 abiFilters += listOf("arm64-v8a")
             }

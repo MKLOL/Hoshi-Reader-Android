@@ -251,7 +251,7 @@ fun AboutScreen(
                 }
             }
             // ---- Attribution / credits card ----
-            // Sui Manga Reader is a fork of HuangAntimony's Android EPUB reader, which is
+            // Seiun is a fork of HuangAntimony's Android EPUB reader, which is
             // itself a recreation of Manhhao's web/iOS Hoshi Reader. Per GPLv3's
             // conspicuous-notice requirement, surface both upstreams + the license +
             // a short list of the open-source libraries the manga reading flow leans

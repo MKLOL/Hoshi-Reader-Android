@@ -333,12 +333,12 @@ private suspend fun copyReaderImage(context: Context, image: ReaderFullscreenIma
 }
 
 private fun saveReaderImage(context: Context, image: ReaderFullscreenImage) {
-    val name = "hoshi_reader_${UUID.randomUUID()}.${readerImageExtension(image.sourceUrl, image.resource.mediaType)}"
+    val name = "seiun_${UUID.randomUUID()}.${readerImageExtension(image.sourceUrl, image.resource.mediaType)}"
     val values = ContentValues().apply {
         put(MediaStore.Images.Media.DISPLAY_NAME, name)
         put(MediaStore.Images.Media.MIME_TYPE, image.resource.mediaType)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Sui Manga Reader")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Seiun")
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
     }
@@ -370,7 +370,7 @@ private fun saveReaderImage(context: Context, image: ReaderFullscreenImage) {
 private fun readerImageShareFile(context: Context, image: ReaderFullscreenImage): File {
     val dir = File(context.cacheDir, "reader-images").also { it.mkdirs() }
     val extension = readerImageExtension(image.sourceUrl, image.resource.mediaType)
-    return File(dir, "hoshi_reader_${UUID.randomUUID()}.$extension")
+    return File(dir, "seiun_${UUID.randomUUID()}.$extension")
 }
 
 internal fun shouldShowReaderImageCopyToast(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =

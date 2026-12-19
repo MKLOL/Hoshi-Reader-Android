@@ -53,7 +53,7 @@ data class ProcessExitDiagnosticsReport(
     val records: List<ProcessExitRecord>,
 ) {
     fun toShareText(): String = buildString {
-        appendLine("Sui Manga Reader Diagnostics")
+        appendLine("Seiun Diagnostics")
         appendLine("Package: $packageName")
         appendLine("Version: $versionName ($versionCode)")
         appendLine("Android SDK: $sdkInt")
@@ -138,7 +138,7 @@ fun loadProcessExitDiagnosticsReport(context: Context, maxRecords: Int = 10): Pr
 }
 
 fun diagnosticsExportFileName(nowMillis: Long = System.currentTimeMillis()): String =
-    "hoshi-diagnostics-${DiagnosticsFileNameFormatter.format(Instant.ofEpochMilli(nowMillis))}.txt"
+    "seiun-diagnostics-${DiagnosticsFileNameFormatter.format(Instant.ofEpochMilli(nowMillis))}.txt"
 
 fun installCrashDiagnostics(context: Context) {
     val appContext = context.applicationContext
@@ -186,7 +186,7 @@ internal fun saveCapturedCrashDiagnostic(
     val file = File.createTempFile("crash-$timestampMillis-", ".txt", diagnosticsDir)
     file.writeText(
         buildString {
-            appendLine("Captured Sui Manga Reader crash")
+            appendLine("Captured Seiun crash")
             appendLine("Time: ${Instant.ofEpochMilli(timestampMillis)}")
             appendLine("Package: $packageName")
             appendLine("Version: $versionName ($versionCode)")

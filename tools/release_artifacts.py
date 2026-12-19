@@ -60,7 +60,7 @@ def verify_upgrade(apk: Path, repo: str, tag: str, releases: list[dict]) -> None
 
 
 def release_title(tag: str) -> str:
-    return f"Sui Manga Reader {tag}"
+    return f"Seiun – Japanese Immersion {tag}"
 
 
 # Hidden in the rendered notes. Only drafts carrying it were created by this tool and may be

@@ -1,13 +1,13 @@
 <div align="center">
 
-# Sui Manga Reader
+# Seiun – Japanese Immersion
 
 ![Platform](https://img.shields.io/badge/platform-Android-lightgrey)
 ![License](https://img.shields.io/badge/license-GPLv3-blue)
 [![Download](https://img.shields.io/github/downloads/MKLOL/Hoshi-Reader-Android/total?label=download)](https://github.com/MKLOL/Hoshi-Reader-Android/releases)
 [![Latest download](https://img.shields.io/github/downloads/MKLOL/Hoshi-Reader-Android/latest/total?label=latest%20download)](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest)
 
-A native Android **EPUB and mokuro manga reader** for Japanese learners, with text and
+Seiun (星雲, Japanese for “nebula”) is a native Android **EPUB and mokuro manga reader** for Japanese learners, with text and
 OCR dictionary lookup, AnkiDroid card mining, manga translation, audiobook read-along,
 sync, and an e-ink reading mode.
 
@@ -17,7 +17,7 @@ sync, and an e-ink reading mode.
 
 ## Fork &amp; attribution
 
-**Sui Manga Reader is a fork** of [HuangAntimony / Hoshi-Reader-Android](https://github.com/HuangAntimony/Hoshi-Reader-Android),
+**Seiun is a fork** of [HuangAntimony / Hoshi-Reader-Android](https://github.com/HuangAntimony/Hoshi-Reader-Android),
 which is itself a native Android recreation of [Manhhao / Hoshi-Reader](https://github.com/Manhhao/Hoshi-Reader)
 (the original Hoshi Reader web + iOS project).
 
@@ -105,7 +105,7 @@ your own signing key, set `ANDROID_KEYSTORE_FILE`, `ANDROID_KEYSTORE_PASSWORD`,
 
 ## Privacy
 
-Sui Manga Reader stores imported EPUBs and manga, dictionaries, fonts, reading progress,
+Seiun stores imported EPUBs and manga, dictionaries, fonts, reading progress,
 ChatGPT history, and settings **locally in app storage**. The only analytics is an anonymous
 usage report you can turn off (below).
 
@@ -133,7 +133,7 @@ usage report you can turn off (below).
 
 Distributed under the **GNU General Public License v3.0**. See [LICENSE](LICENSE).
 
-Sui Manga Reader, like the upstream Hoshi Reader projects it forks from, is free software.
+Seiun, like the upstream Hoshi Reader projects it forks from, is free software.
 Source code, license terms, and full third-party attribution are available in this repo
 and in **Settings → About** inside the app.
 

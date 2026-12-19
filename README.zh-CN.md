@@ -1,6 +1,6 @@
 <div align="center">
 
-# Sui Manga Reader
+# Seiun – Japanese Immersion
 
 ![Platform](https://img.shields.io/badge/platform-Android-lightgrey)
 ![License](https://img.shields.io/badge/license-GPLv3-blue)
@@ -9,7 +9,7 @@
 
 [English](README.md) | **简体中文**
 
-Sui Manga Reader 是一款面向 Android 日语沉浸学习的 EPUB 与 mokuro 漫画阅读器 App，支持 Yomitan 辞典查词、Anki 制卡、有声书跟读、漫画翻译、同步，以及墨水屏专用的模式选项。
+Seiun（星雲）是一款面向 Android 日语沉浸学习的 EPUB 与 mokuro 漫画阅读器 App，支持 Yomitan 辞典查词、Anki 制卡、有声书跟读、漫画翻译、同步，以及墨水屏专用的模式选项。
 
 本项目派生自 [HuangAntimony 的 Hoshi Reader Android](https://github.com/HuangAntimony/Hoshi-Reader-Android)，其上游是 [Manhhao 的 Hoshi Reader](https://github.com/Manhhao/Hoshi-Reader)。
 
@@ -80,11 +80,11 @@ Sui Manga Reader 是一款面向 Android 日语沉浸学习的 EPUB 与 mokuro �
 - 通过可选的自托管 HTTP 服务同步书籍、阅读进度、书架和阅读器数据。
 - 使用 `.hoshi` 归档备份或恢复书籍和辞典，兼容 Hoshi Reader iOS。
 
-## 下载 Sui Manga Reader APK
+## 下载 Seiun APK
 
-请从 [GitHub Releases](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest) 下载最新的 Sui Manga Reader APK。
+请从 [GitHub Releases](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest) 下载最新的 Seiun APK。
 
-Sui Manga Reader 需要 Android 9 或更高版本。
+Seiun 需要 Android 9 或更高版本。
 
 ## 使用指南
 
@@ -106,7 +106,7 @@ App 交互指南可以参考这篇 Hoshi Reader iOS 使用文档：[Hoshi Reader
 
 ## 隐私与数据
 
-Sui Manga Reader 会把导入的书籍、辞典、字体、有声书数据、阅读进度、高亮、统计和设置保存在 App 本地存储中。
+Seiun 会把导入的书籍、辞典、字体、有声书数据、阅读进度、高亮、统计和设置保存在 App 本地存储中。
 
 Google Drive 同步使用由用户配置的 Google Cloud OAuth 设备代码流程。Anki 制卡会与 AnkiDroid 或已配置的 AnkiConnect 地址通信。更新检查会读取 GitHub Release 元数据。
 
@@ -114,7 +114,7 @@ Google Drive 同步使用由用户配置的 Google Cloud OAuth 设备代码流�
 
 ## 鸣谢
 
-Sui Manga Reader 基于以下生态：
+Seiun 基于以下生态：
 
 - [Hoshi Reader iOS](https://github.com/Manhhao/Hoshi-Reader)：参考实现。
 - [hoshidicts](https://github.com/Manhhao/hoshidicts) 及 [hoshidicts-kotlin-bridge](https://github.com/Manhhao/hoshidicts-kotlin-bridge)：Yomitan 辞典支持。

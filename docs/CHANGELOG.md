@@ -1,11 +1,15 @@
 # Changelog
 
-All notable user-visible changes to Sui Manga Reader (an EPUB and manga fork of
+All notable user-visible changes to Seiun (an EPUB and manga fork of
 [HuangAntimony / Hoshi-Reader-Android](https://github.com/HuangAntimony/Hoshi-Reader-Android))
 are documented here. The format follows Keep a Changelog and release sections use
 Semantic Versioning.
 
 ## [Unreleased]
+
+### Changed
+
+- Sui Manga Reader is now **Seiun – Japanese Immersion**. Look for **Seiun** and the 星雲 icon on your home screen. Your library, progress, settings and backups stay in place.
 
 ### Fixed
 

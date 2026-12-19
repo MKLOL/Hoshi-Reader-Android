@@ -90,7 +90,7 @@ Where the failure happens decides the fix. `release.py` prints the matching inst
   - If the tag is missing, resume recreates it on the recorded commit. It then pushes
     missing refs (already-pushed refs are no-ops).
   - It deletes only a single unpublished draft that this tooling created. Drafts it creates
-    carry a hidden `<!-- sui-release-tool -->` marker; the title must be `Sui Manga Reader
+    carry a hidden `<!-- sui-release-tool -->` marker; the title must be `Seiun – Japanese Immersion
     <tag>` and the assets only the APK and `LICENSE`. It re-reads the draft by id and deletes
     that id, so a release published meanwhile is never removed. The tag stays.
   - It then uploads the same snapshot (checked against the receipt's SHA-256), checks its
