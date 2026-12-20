@@ -22,14 +22,9 @@ def record_smoke(root: Path, apk: Path, sha256: str | None = None) -> None:
 
 
 class ReleaseEntryPointTest(unittest.TestCase):
-    def test_exact_release_uses_the_requested_version(self):
-        self.assertEqual("1.3.0", release.bump("1.1.14", "1.3.0"))
-        self.assertEqual(10300, release.version_code("1.3.0"))
+    def test_minor_release_advances_one_minor_and_resets_patch(self):
         self.assertEqual("1.2.0", release.bump("1.1.14", "minor"))
         self.assertEqual("1.1.15", release.bump("1.1.14", "patch"))
-        for invalid in ("1.1.14", "1.0.0", "1.03.0", "1.3", "1.3.100", "1.100.0", "210000.1.0", "other"):
-            with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
-                release.bump("1.1.14", invalid)
 
     def test_build_output_replaced_during_push_cannot_change_verified_release(self):
         from tools import release_artifacts

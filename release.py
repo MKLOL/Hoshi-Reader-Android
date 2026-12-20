@@ -9,7 +9,6 @@ Usage:
     ./release.py            bump the patch number   (x.y.Z)
     ./release.py minor      bump the minor number   (x.Y.0)
     ./release.py major      bump the major number   (X.0.0)
-    ./release.py 1.3.0      select a specific higher x.y.z version
     ./release.py --resume   finish a release whose push or publication failed after
                             its commit, reusing the same verified APK snapshot
 
@@ -182,13 +181,6 @@ def bump(name: str, part: str) -> str:
     if not match:
         die(f"versionName '{name}' is not in x.y.z form")
     major, minor, patch = (int(x) for x in match.groups())  # type: ignore[union-attr]
-    if part not in ("patch", "minor", "major"):
-        # versionCode reserves two digits each for the minor and patch components.
-        if not re.fullmatch(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)", part):
-            die(f"invalid release '{part}' — use patch, minor, major or a version like 1.3.0")
-        if not version_code(name) < version_code(part) <= 2_100_000_000:
-            die(f"choose a higher version than {name} within the Android version code range")
-        return part
     if part == "major":
         return f"{major + 1}.0.0"
     if part == "minor":
@@ -362,8 +354,8 @@ def main() -> None:
     if part == "--resume":
         resume()
         return
-    if len(sys.argv) > 2:
-        die("specify a single release version or increment")
+    if part not in ("patch", "minor", "major"):
+        die(f"unknown argument '{part}' — use patch, minor, major, --resume, or --help")
 
     step("Checking preconditions")
     if not BUILD_GRADLE.exists():

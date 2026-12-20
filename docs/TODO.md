@@ -5,6 +5,8 @@
 - Keep this file under 150 lines; record only current state, next actionable work, active blockers, and durable validation requirements. Update the smallest relevant line in the same commit.
 - Put user-visible shipped changes in `docs/CHANGELOG.md`; keep `[Unreleased]` free of fixup notes for unreleased features by folding them into the original entry. Keep architecture-refactor slice state in the local `.codex/skills/hoshi-refactoring-workflow` skill. Put detailed reproduction/verification evidence, emulator transcripts, adb details, screenshots, and commit history in an issue, PR, commit message, or focused doc, not here.
 
+- Use `./release.py minor` for the next minor release. Keep the Android version code increasing independently of the display version.
+
 ## Open Alignment Work
 ### Video
 
