@@ -1,0 +1,206 @@
+package moe.antimony.hoshi.features.video
+
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.features.sync.http.ContentAddressedKv
+import moe.antimony.hoshi.features.sync.http.HttpSyncException
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class VideoBookSyncTest {
+    @get:Rule val temp = TemporaryFolder()
+    private val server = ContentAddressedKv()
+    private val cache by lazy { temp.newFolder("cache") }
+    private val store by lazy { VideoBookSyncStore(server, cache) }
+    private val movie by lazy {
+        VideoMovie(
+            ID, "食べる", temp.newFile("lesson.mkv").apply { writeText("movie") },
+            temp.newFile("lesson.ja.srt").apply { writeText(JAPANESE) },
+            temp.newFile("lesson.translated.srt").apply { writeText(TRANSLATED) },
+        )
+    }
+
+    @Test fun catalogueUsesIosKeysAndOnlyDownloadsMetadata() = runBlocking {
+        val progress = mutableListOf<Float>()
+        store.upload(movie) { progress += it }
+        assertEquals(
+            listOf(
+                "videos/v1/files/$ID/$VIDEO/0.part",
+                "videos/v1/files/$ID/$SOURCE/source.ja.srt",
+                "videos/v1/files/$ID/$TRANSLATION/translation.translated.srt",
+                KEY,
+            ),
+            server.putKeys,
+        )
+        assertEquals(Json.parseToJsonElement(ENTRY), Json.parseToJsonElement(server.body(KEY).decodeToString()))
+        assertEquals(1f, progress.last())
+        assertTrue(progress.zipWithNext().all { (a, b) -> a <= b })
+        assertEquals(0, server.gets)
+        val item = store.list().single()
+        assertEquals(1, server.gets)
+        assertEquals(ID, item.id)
+        assertEquals("食べる", item.title)
+        assertTrue(cache.listFiles()!!.isEmpty())
+    }
+
+    @Test fun acceptsIosRecordAndRestoresAllThreeFilesTogether() = runBlocking {
+        server.put(KEY, "application/json", ENTRY.encodeToByteArray())
+        server.put("videos/v1/files/$ID/$SOURCE/source.ja.srt", "application/x-subrip", JAPANESE.encodeToByteArray())
+        server.put("videos/v1/files/$ID/$TRANSLATION/translation.translated.srt", "application/x-subrip", TRANSLATED.encodeToByteArray())
+        server.put("videos/v1/files/$ID/$VIDEO/0.part", "application/octet-stream", "movie".encodeToByteArray())
+        val progress = mutableListOf<Float>()
+        val installed = store.download(store.list().single(), { progress += it }) { video, source, translation ->
+            assertEquals("mkv", video.extension)
+            assertEquals("movie", video.readText())
+            assertEquals(JAPANESE, source.readText())
+            assertEquals(TRANSLATED, translation.readText())
+            true
+        }
+        assertTrue(installed)
+        assertEquals(1f, progress.last())
+        assertTrue(cache.listFiles()!!.isEmpty())
+    }
+
+    @Test fun invalidIndexRecordsAreSkippedWithoutDereferencingTheirPaths() = runBlocking {
+        server.put(KEY, "application/json", ENTRY.encodeToByteArray())
+        val invalid = listOf(
+            ENTRY, // id does not match the key
+            ENTRY.replace("mkv", "../mkv"),
+            ENTRY.replace(SOURCE, "not-a-hash"),
+            ENTRY.replace("食べる", "unsafe\\u0000title"),
+            ENTRY.replace("\"bytes\":5", "\"bytes\":-1"),
+            "{",
+            "x".repeat(16 * 1024 + 1),
+        )
+        invalid.forEachIndexed { index, body ->
+            val id = index.toString().repeat(64)
+            val json = if (index == 0) body else body.replace(ID, id)
+            server.put(KEY.replace(ID, id), "application/json", json.encodeToByteArray())
+        }
+        server.put("videos/v1/index/unrelated", "text/plain", byteArrayOf(1))
+        assertEquals(listOf(ID), store.list().map { it.id })
+        assertEquals(invalid.size, server.gets)
+    }
+
+    @Test fun failureBeforePublishingKeepsThePreviousCopyAndRetryReusesThePart() = runBlocking {
+        store.upload(movie) {}
+        val old = server.body(KEY)
+        server.resetCounts()
+        movie.translation!!.writeText(TRANSLATED.replace("Eat", "To eat"))
+        server.failPuts = { it.endsWith(".translated.srt") }
+        val failure = runCatching { store.upload(movie) {} }.exceptionOrNull()
+        assertTrue(failure is HttpSyncException)
+        assertArrayEquals(old, server.body(KEY))
+        assertFalse(server.putKeys.any { it.endsWith(".part") || it == KEY })
+        store.download(store.list().single(), {}) { _, _, translated -> assertEquals(TRANSLATED, translated.readText()) }
+        server.failPuts = { false }
+        store.upload(movie) {}
+        assertFalse(server.putKeys.any { it.endsWith(".part") })
+        assertFalse(old.contentEquals(server.body(KEY)))
+        assertTrue(cache.listFiles()!!.isEmpty())
+    }
+
+    @Test fun invalidOrMissingSubtitleNeverWritesAnything() = runBlocking {
+        val missing = runCatching { store.upload(movie.copy(translation = null)) {} }.exceptionOrNull()
+        assertEquals(VideoProblem.TRANSLATION, (missing as VideoException).problem)
+        movie.translation!!.writeText(TRANSLATED.replace("02,000", "02,001"))
+        val shifted = runCatching { store.upload(movie) {} }.exceptionOrNull()
+        assertEquals(VideoProblem.TRANSLATION, (shifted as VideoException).problem)
+        assertEquals(0, server.puts)
+        assertTrue(cache.listFiles()!!.isEmpty())
+    }
+
+    @Test fun wrongRemoteHashesOrChangedAccountCannotInstall() = runBlocking {
+        store.upload(movie) {}
+        val item = store.list().single()
+        for (key in listOf(item.translationKey, item.sourceKey, item.partKey(0))) {
+            val original = server.body(key)
+            server.put(key, "application/octet-stream", original.copyOf().apply { this[0] = 0 })
+            val failure = runCatching {
+                store.download(item, {}) { _, _, _ -> error("Corrupt payload installed") }
+            }.exceptionOrNull()
+            assertTrue(failure is IOException)
+            server.put(key, "application/octet-stream", original)
+        }
+        val another = ContentAddressedKv(cacheIdentity = "other")
+        val failure = runCatching {
+            VideoBookSyncStore(another, cache).download(item, {}) { _, _, _ -> error("Wrong account") }
+        }.exceptionOrNull()
+        assertTrue(failure is IOException)
+        assertEquals(0, another.gets)
+        assertTrue(cache.listFiles()!!.isEmpty())
+    }
+
+    @Test fun cancellationAfterVideoUploadCannotPublishTheEntry() = runBlocking {
+        val failure = runCatching {
+            coroutineScope {
+                store.upload(movie) { if (it > 0.9f) cancel() }
+            }
+        }.exceptionOrNull()
+        assertTrue(failure is CancellationException)
+        assertFalse(KEY in server.keys())
+        assertTrue(cache.listFiles()!!.isEmpty())
+    }
+
+    @Test fun webVttRubyAndPartialTranslationRoundTripThroughSrt() = runBlocking {
+        val source = File(temp.root, "lesson.vtt").apply {
+            writeText("WEBVTT\n\n00:00.000 --> 00:01.000\n<ruby>食<rt>た</rt></ruby>べる\n\n00:01.000 --> 00:02.000\n飲む\n")
+        }
+        val translated = File(temp.root, "english.srt").apply {
+            writeText("2\n00:00:01,000 --> 00:00:02,000\nDrink\n")
+        }
+        store.upload(movie.copy(source = source, translation = translated)) {}
+        store.download(store.list().single(), {}) { _, japanese, english ->
+            assertEquals("srt", japanese.extension)
+            assertEquals(VideoSubtitles.read(source, translated), VideoSubtitles.read(japanese, english))
+            assertEquals(translated.readText(), english.readText())
+        }
+        assertTrue(cache.listFiles()!!.isEmpty())
+    }
+
+    @Test fun anEditBetweenPassesCannotOverwriteAPublishedPart() = runBlocking {
+        val failure = runCatching {
+            store.upload(movie) { if (it >= 0.1f) movie.file.writeText("other") }
+        }.exceptionOrNull()
+        assertTrue(failure is IOException)
+        assertEquals(0, server.puts)
+        assertTrue(cache.listFiles()!!.isEmpty())
+    }
+
+    @Test fun streamingHandlesASecondPartWithAShortTail() = runBlocking {
+        val first = 32L * 1024 * 1024
+        RandomAccessFile(movie.file, "rw").use { it.seek(first); it.write("tail".encodeToByteArray()) }
+        store.upload(movie.copy(id = VideoFormats.movieId(movie.file))) {}
+        val item = store.list().single()
+        assertEquals(first + 4, item.bytes)
+        assertEquals(first, server.body(item.partKey(0)).size.toLong())
+        assertEquals("tail", server.body(item.partKey(1)).decodeToString())
+        store.download(item, {}) { video, _, _ ->
+            assertEquals(movie.file.length(), video.length())
+            RandomAccessFile(video, "r").use { it.seek(first); assertEquals("tail", it.readLine()) }
+        }
+        assertTrue(cache.listFiles()!!.isEmpty())
+    }
+
+    private companion object {
+        const val JAPANESE = "1\n00:00:00,000 --> 00:00:02,000\n食べる\n"
+        const val TRANSLATED = "1\n00:00:00,000 --> 00:00:02,000\nEat\n"
+        const val ID = "646eb2ce2840da096ffa3acf014e56194cb0d6ed79e44badd5fa0d3223485aa5"
+        const val VIDEO = "8a6ba32c9bed6ce703f999f9af6ec23686d44e144e4da572d94c8daca4a9cbab"
+        const val SOURCE = "a8dd2ac4259615a50150f9859f086fdd4855a9382fd34267dc4ca417a35a4e0e"
+        const val TRANSLATION = "1b4a558ca69b0a2b4b54ef0f0ae8262a8aaba411c036e898ec2edd855fb9dbee"
+        const val KEY = "videos/v1/index/$ID/entry.json"
+        const val ENTRY = """{"id":"$ID","title":"食べる","container":"mkv","bytes":5,"digest":"$VIDEO","japanese":"$SOURCE","translated":"$TRANSLATION"}"""
+    }
+}

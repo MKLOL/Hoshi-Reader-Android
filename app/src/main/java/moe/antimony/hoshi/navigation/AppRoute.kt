@@ -22,6 +22,12 @@ sealed interface AppRoute : NavKey {
     data object PodcastsRoute : AppRoute
 
     @Serializable
+    data object VideosRoute : AppRoute
+
+    @Serializable
+    data class VideoPlayerRoute(val movieId: String) : AppRoute
+
+    @Serializable
     data object SettingsRoute : AppRoute
 
     @Serializable

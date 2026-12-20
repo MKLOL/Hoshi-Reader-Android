@@ -65,6 +65,7 @@ import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Podcasts
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Newspaper
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.AlertDialog
@@ -117,6 +118,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -719,7 +721,11 @@ private fun HoshiCompactBottomNavigation(
                         label = {
                             Text(
                                 text = stringResource(tab.labelRes),
+                                maxLines = 1,
                                 style = MaterialTheme.typography.labelMedium,
+                                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(
+                                    minFontSize = 8.sp, maxFontSize = 12.sp,
+                                ),
                             )
                         },
                     )
@@ -2027,6 +2033,7 @@ private fun BottomTabGlyph(tab: MainTab, modifier: Modifier = Modifier) {
         MainTab.Books -> Icons.AutoMirrored.Rounded.MenuBook
         MainTab.News -> Icons.Rounded.Newspaper
         MainTab.Podcasts -> Icons.Rounded.Podcasts
+        MainTab.Video -> Icons.Rounded.VideoLibrary
         MainTab.Dictionary -> Icons.Rounded.Translate
         MainTab.Settings -> Icons.Rounded.Settings
     }

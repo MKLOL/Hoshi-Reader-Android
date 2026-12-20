@@ -13,6 +13,7 @@ enum class MainTab(@param:StringRes val labelRes: Int) {
     News(R.string.main_tab_news),
     Podcasts(R.string.main_tab_podcasts),
     Dictionary(R.string.main_tab_dictionary),
+    Video(R.string.main_tab_video),
     Settings(R.string.main_tab_settings),
 }
 

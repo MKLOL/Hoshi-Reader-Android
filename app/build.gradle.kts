@@ -236,6 +236,7 @@ dependencies {
     implementation(libs.androidx.webkit)
     implementation(libs.androidx.media3.datasource)
     implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.videolan.libvlc)
     implementation(libs.okhttp)
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.media3.session)

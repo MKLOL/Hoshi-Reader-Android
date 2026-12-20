@@ -60,6 +60,8 @@ internal fun SentenceText(
     screenOrigin: () -> Offset,
     onTapOutside: () -> Unit,
     onWordTap: (ReaderSelectionData) -> Unit,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+    textAlign: TextAlign = TextAlign.Start,
 ) {
     val density = LocalDensity.current
     val selectionDensity by rememberUpdatedState(LocalPlatformDensity.current ?: density)
@@ -79,7 +81,7 @@ internal fun SentenceText(
     )
     val readingStyle = plainStyle.copy(fontSize = (fontSizeSp * 0.5f).sp)
 
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+    BoxWithConstraints {
         val availableWidth = with(density) { maxWidth.toPx() }
         val measuredGroups = remember(groups, plainStyle, readingStyle, highlight, showFurigana, availableWidth, textMeasurer, density) {
             fun measure(group: SentenceRubyGroup): MeasuredSentenceRuby {
@@ -204,10 +206,9 @@ internal fun SentenceText(
         Text(
             text = annotated,
             inlineContent = inlineContent,
-            style = plainStyle.copy(lineHeight = lineHeight),
+            style = plainStyle.copy(lineHeight = lineHeight, textAlign = textAlign),
             onTextLayout = { layout = it },
-            modifier = Modifier
-                .fillMaxWidth()
+            modifier = modifier
                 .testTag("sentence-text")
                 .onGloballyPositioned { origin = it.positionInRoot() }
                 .pointerInput(sentence) {

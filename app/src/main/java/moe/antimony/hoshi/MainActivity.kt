@@ -31,6 +31,7 @@ import moe.antimony.hoshi.features.podcasts.PodcastKeys
 import moe.antimony.hoshi.features.sync.http.HttpSyncOnboarding
 
 class MainActivity : ComponentActivity() {
+    private var pendingVideoUri by mutableStateOf<Uri?>(null)
     private var pendingImportUri by mutableStateOf<Uri?>(null)
     private var pendingPodcasts by mutableStateOf(false)
     private var pendingNewsUrl by mutableStateOf<String?>(null)
@@ -39,10 +40,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
-            pendingImportUri = intent.importUri()
+            handleFileIntent(intent)
             pendingNewsUrl = intent.sharedNewsUrl()
             pendingPodcasts = intent.getBooleanExtra(PodcastKeys.OPEN_EXTRA, false)
         } else {
+            pendingVideoUri = savedInstanceState.getString("pendingVideoUri")?.let(Uri::parse)
             pendingImportUri = savedInstanceState.getString("pendingImportUri")?.let(Uri::parse)
             pendingNewsUrl = savedInstanceState.getString("pendingNewsUrl")
             pendingPodcasts = savedInstanceState.getBoolean("pendingPodcasts")
@@ -75,6 +77,8 @@ class MainActivity : ComponentActivity() {
                     AppShell(
                         pendingPodcasts = pendingPodcasts,
                         onPendingPodcastsConsumed = { pendingPodcasts = false },
+                        pendingVideoUri = pendingVideoUri,
+                        onPendingVideoConsumed = { pendingVideoUri = null },
                         pendingImportUri = pendingImportUri,
                         onPendingImportConsumed = { pendingImportUri = null },
                         pendingNewsUrl = pendingNewsUrl,
@@ -113,6 +117,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putString("pendingVideoUri", pendingVideoUri?.toString())
         outState.putString("pendingImportUri", pendingImportUri?.toString())
         outState.putString("pendingNewsUrl", pendingNewsUrl)
         outState.putBoolean("pendingPodcasts", pendingPodcasts)
@@ -122,12 +127,18 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.getBooleanExtra(PodcastKeys.OPEN_EXTRA, false)) pendingPodcasts = true
-        intent.importUri()?.let { pendingImportUri = it }
+        handleFileIntent(intent)
         intent.sharedNewsUrl()?.let { pendingNewsUrl = it }
     }
 
-    private fun Intent?.importUri(): Uri? =
-        this?.data?.takeIf { action == Intent.ACTION_VIEW }
+    private fun handleFileIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        val video = intent.type?.startsWith("video/") == true || intent.component?.className == "$packageName.OpenVideo"
+        if (video) {
+            if (uri.scheme == "content") pendingVideoUri = uri
+        } else pendingImportUri = uri
+    }
 
     /** A link shared from a browser ("Save as article" share target). */
     private fun Intent?.sharedNewsUrl(): String? =

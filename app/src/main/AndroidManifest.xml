@@ -121,6 +121,17 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+        <!-- Providers can supply the MIME type during resolution without setting Intent.type. -->
+        <activity-alias
+            android:name="${applicationId}.OpenVideo"
+            android:exported="true"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" android:mimeType="video/*" />
+            </intent-filter>
+        </activity-alias>
         <activity
             android:name=".features.dictionary.ProcessTextLookupActivity"
             android:excludeFromRecents="true"

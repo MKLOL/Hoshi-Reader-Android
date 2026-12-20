@@ -7,6 +7,10 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- Open **Video** to watch your own videos with Japanese subtitles and a translated SRT. Select the files together or from different folders. Tap a word for a dictionary entry, read translation notes, jump to a subtitle and resume where you left off. Book Sync can transfer the video and both subtitle files together.
+
 ### Changed
 
 - Sui Manga Reader is now **Seiun – Japanese Immersion**. Look for **Seiun** and the 星雲 icon on your home screen. Your library, progress, settings and backups stay in place.

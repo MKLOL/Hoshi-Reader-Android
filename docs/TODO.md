@@ -6,6 +6,11 @@
 - Put user-visible shipped changes in `docs/CHANGELOG.md`; keep `[Unreleased]` free of fixup notes for unreleased features by folding them into the original entry. Keep architecture-refactor slice state in the local `.codex/skills/hoshi-refactoring-workflow` skill. Put detailed reproduction/verification evidence, emulator transcripts, adb details, screenshots, and commit history in an issue, PR, commit message, or focused doc, not here.
 
 ## Open Alignment Work
+### Video
+
+- The Video tab imports a private copy and optional Japanese and translated subtitles. Playback uses Media3 with a software fallback. Run the `features.video` JVM suite and `VideoCaptionInstrumentedTest` on a disposable emulator.
+- Before release, exercise long high-bitrate playback, audio focus, HDR and low storage on physical hardware. Check three-file Book Sync against an iOS device. External-drive links, folder batches and automatic speech transcription remain separate work.
+
 ### Podcasts
 
 - Implemented, including transcripts of the original recording with dictionary lookup (`PodcastTranscriptScreen`); see `docs/PODCASTS.md`. Shows come from the server; downloaded lessons retain their metadata and show names when a show is archived. Catalogue access is serialized, and stale/background/cached progress falls back to a plain wait. Non-retryable failures direct the administrator to Book Sync. Unknown durations remain under "All lengths", with an explanation when a length filter empties a show. Production worker activation remains a deployment step in game-collection `docs/podcasts.md`. Regression entries: `PodcastApiTest`, `PodcastModelsTest`, `PodcastFilesTest`, `PodcastTranscriptTest`, `PodcastUiStateTest`, `PodcastScreenSessionTest`, `AppRouteTest`, `MainShellUiTest`. Verified on a disposable Android 16 emulator: download a lesson, archive its show, reopen offline and play the retained audio; stale progress falls back to waiting, and administrator-only failures hide Prepare. Existing device data was untouched. Known limits: no per-episode delete or storage cap (files go only when another account validates); playback speed not persisted; `pendingPodcasts` is consumed only once access is confirmed.

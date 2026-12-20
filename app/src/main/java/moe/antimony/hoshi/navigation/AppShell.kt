@@ -40,6 +40,8 @@ import moe.antimony.hoshi.features.diagnostics.DiagnosticsView
 import moe.antimony.hoshi.features.dictionary.DictionarySearchView
 import moe.antimony.hoshi.features.podcasts.PodcastTranscriptScreen
 import moe.antimony.hoshi.features.podcasts.PodcastsView
+import moe.antimony.hoshi.features.video.VideoLibrary
+import moe.antimony.hoshi.features.video.VideoPlayerScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import moe.antimony.hoshi.features.news.NewsFeedView
 import moe.antimony.hoshi.features.dictionary.DictionaryView
@@ -75,6 +77,8 @@ private val NoPredictiveNavContentTransition:
 fun AppShell(
     pendingPodcasts: Boolean = false,
     onPendingPodcastsConsumed: () -> Unit = {},
+    pendingVideoUri: Uri? = null,
+    onPendingVideoConsumed: () -> Unit = {},
     pendingImportUri: Uri? = null,
     onPendingImportConsumed: () -> Unit = {},
     pendingNewsUrl: String? = null,
@@ -168,6 +172,10 @@ fun AppShell(
         backStack.openSasayakiMatchRoute(request.bookId)
     }
 
+    LaunchedEffect(pendingVideoUri) {
+        if (pendingVideoUri != null) backStack.selectTopLevelRoute(AppRoute.VideosRoute)
+    }
+
     LaunchedEffect(pendingNewsUrl) {
         if (pendingNewsUrl != null) backStack.selectTopLevelRoute(AppRoute.NewsRoute)
     }
@@ -207,8 +215,15 @@ fun AppShell(
                         onOpenStatistics = { backStack.openStatisticsRoute() },
                         onSelectedTabChange = { selectTopLevelRoute(it.toRoute()) },
                     )
-                    AppRoute.NewsRoute, AppRoute.PodcastsRoute -> TopLevelRouteContent(
-                        selectedTab = if (route == AppRoute.PodcastsRoute) MainTab.Podcasts else MainTab.News,
+                    AppRoute.NewsRoute, AppRoute.PodcastsRoute, AppRoute.VideosRoute -> TopLevelRouteContent(
+                        selectedTab = when (route) {
+                            AppRoute.VideosRoute -> MainTab.Video
+                            AppRoute.PodcastsRoute -> MainTab.Podcasts
+                            else -> MainTab.News
+                        },
+                        pendingVideoUri = pendingVideoUri,
+                        onPendingVideoConsumed = onPendingVideoConsumed,
+                        onOpenVideo = { backStack.add(AppRoute.VideoPlayerRoute(it)) },
                         pendingImportUri = pendingImportUri,
                         onPendingImportConsumed = onPendingImportConsumed,
                         pendingNewsUrl = pendingNewsUrl,
@@ -291,6 +306,7 @@ fun AppShell(
                         onClose = ::popRoute,
                         modifier = Modifier.fillMaxSize(),
                     )
+                    is AppRoute.VideoPlayerRoute -> VideoPlayerScreen(route.movieId, ::popRoute)
                     is AppRoute.PodcastTranscriptRoute -> PodcastTranscriptScreen(
                         episodeId = route.episodeId,
                         readerSettings = currentReaderSettings,
@@ -388,6 +404,9 @@ private fun TopLevelRouteContent(
     pendingNewsUrl: String? = null,
     onPendingNewsUrlConsumed: () -> Unit = {},
     onOpenPodcastTranscript: (String) -> Unit = {},
+    pendingVideoUri: Uri? = null,
+    onPendingVideoConsumed: () -> Unit = {},
+    onOpenVideo: (String) -> Unit = {},
 ) {
     val podcastAccess by LocalHoshiAppContainer.current.podcastRepository.access.collectAsStateWithLifecycle()
     LaunchedEffect(podcastAccess, selectedTab) {
@@ -416,6 +435,7 @@ private fun TopLevelRouteContent(
                 onPendingSharedUrlConsumed = onPendingNewsUrlConsumed,
                 modifier = contentModifier,
             )
+            MainTab.Video -> VideoLibrary(contentModifier, pendingVideoUri, onPendingVideoConsumed, onOpenVideo)
             MainTab.Podcasts -> if (podcastAccess) PodcastsView(modifier = contentModifier, onOpenTranscript = onOpenPodcastTranscript)
             MainTab.Dictionary -> DictionarySearchView(
                 readerSettings = readerSettings,
@@ -513,6 +533,7 @@ private fun MainTab.toRoute(): AppRoute = when (this) {
     MainTab.Books -> AppRoute.BooksRoute
     MainTab.News -> AppRoute.NewsRoute
     MainTab.Podcasts -> AppRoute.PodcastsRoute
+    MainTab.Video -> AppRoute.VideosRoute
     MainTab.Dictionary -> AppRoute.DictionaryRoute
     MainTab.Settings -> AppRoute.SettingsRoute
 }

@@ -1,0 +1,61 @@
+package moe.antimony.hoshi.features.video
+
+import java.io.File
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+
+internal data class VideoMovie(
+    val id: String,
+    val title: String,
+    val file: File,
+    val source: File? = null,
+    val translation: File? = null,
+    val positionMs: Long = 0,
+    val durationMs: Long = 0,
+    val delayMs: Long = 0,
+)
+
+internal data class VideoReading(val offset: Int, val surface: String, val reading: String)
+
+internal data class VideoCue(
+    val startMs: Long,
+    val endMs: Long,
+    val text: String,
+    val translation: String? = null,
+    val readings: List<VideoReading> = emptyList(),
+)
+
+internal enum class VideoProblem { VIDEO, SOURCE, TRANSLATION, STORAGE, DUPLICATE }
+
+internal class VideoException(val problem: VideoProblem, cause: Throwable? = null) : Exception(cause)
+
+internal object VideoFormats {
+    private val containers = setOf(
+        "mkv", "webm", "flv", "wmv", "ogv", "avi", "ts", "m2ts", "mp4", "mov", "m4v", "3gp", "3g2", "mpg", "mpeg",
+    )
+    private val subtitles = setOf("srt", "ass", "ssa", "vtt")
+    private val translated = Regex("""(?:^|[._ -])translated$""", RegexOption.IGNORE_CASE)
+
+    fun isVideo(name: String) = name.substringAfterLast('.', "").lowercase() in containers
+    fun isSubtitle(name: String) = name.substringAfterLast('.', "").lowercase() in subtitles
+    fun isTranslation(name: String) =
+        isSubtitle(name) && translated.containsMatchIn(name.substringBeforeLast('.'))
+
+    // iOS ContentHash.movie v1 samples up to three distinct 1 MiB ranges. This is a
+    // library identifier only. Transfers additionally verify a complete file digest.
+    fun movieId(file: File): String = RandomAccessFile(file, "r").use { reader ->
+        val size = reader.length()
+        if (size <= 0L) throw VideoException(VideoProblem.VIDEO)
+        val hash = MessageDigest.getInstance("SHA-256")
+        hash.update("hoshi-video-v1:$size:".toByteArray())
+        val buffer = ByteArray(minOf(size, 1_048_576L).toInt())
+        val last = size - buffer.size
+        for (offset in listOf(0L, last / 2, last).distinct()) {
+            hash.update("$offset:".toByteArray())
+            reader.seek(offset)
+            reader.readFully(buffer)
+            hash.update(buffer)
+        }
+        hash.digest().joinToString("") { "%02x".format(it) }
+    }
+}
