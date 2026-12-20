@@ -46,3 +46,7 @@
 # Kuromoji resolves its packaged dictionary resources relative to Builder.class.
 # Renaming/repackaging this class changes getResourceAsStream's lookup directory.
 -keep class com.atilika.kuromoji.ipadic.Tokenizer$Builder { *; }
+
+# libvlcjni resolves classes, factory methods, and callbacks by JVM name at load time.
+# The Android AAR has no consumer rules. Keep its small Java bridge intact under R8.
+-keep class org.videolan.libvlc.** { *; }
