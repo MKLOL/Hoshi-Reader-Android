@@ -1,11 +1,11 @@
 package moe.antimony.hoshi.features.video
 
-import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.os.Handler
 import android.os.Looper
 import android.view.PixelCopy
 import android.view.SurfaceView
+import androidx.core.graphics.createBitmap
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
@@ -84,7 +84,7 @@ private const val SAMPLE_HEIGHT = 270
 internal suspend fun VideoBarDetection.sample(view: SurfaceView): Boolean {
     if (!view.isAttachedToWindow || !view.holder.surface.isValid) return false
     val pixels = suspendCancellableCoroutine<IntArray?> { continuation ->
-        val bitmap = Bitmap.createBitmap(SAMPLE_WIDTH, SAMPLE_HEIGHT, Bitmap.Config.ARGB_8888)
+        val bitmap = createBitmap(SAMPLE_WIDTH, SAMPLE_HEIGHT)
         try {
             PixelCopy.request(view, bitmap, { result ->
                 // PixelCopy owns the bitmap until this callback, even after a route change.
