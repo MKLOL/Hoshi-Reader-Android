@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.video
 
 import android.content.Context
+import android.view.SurfaceView
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
@@ -17,6 +18,7 @@ import androidx.core.content.edit
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 import moe.antimony.hoshi.R
 import kotlin.math.roundToInt
 
@@ -34,6 +36,7 @@ internal class VideoPicturePreferences(context: Context, private val id: String)
     var zoom by mutableFloatStateOf(fraction("zoom", 1f, 1.5f))
     var mode by mutableStateOf(prefs.getString("crop.$id", null))
         private set
+    var frameAspect by mutableFloatStateOf(0f)
     var request by mutableStateOf<Long?>(null)
     var status by mutableIntStateOf(0)
     var showNotice by mutableStateOf(false)
@@ -51,7 +54,12 @@ internal class VideoPicturePreferences(context: Context, private val id: String)
         save()
     }
 
-    fun crop(frame: Float) = when (mode) {
+    fun selected(key: String): Boolean {
+        if (mode != DETECTED) return key == (mode ?: ENCODED)
+        return frameAspect > 0f && detected == crop(frameAspect, key)
+    }
+
+    fun crop(frame: Float, preset: String? = mode) = when (preset) {
         FOUR -> VideoCrop.aspect(frame, 4f / 3)
         WIDE -> VideoCrop.aspect(frame, 16f / 9)
         DETECTED -> detected
@@ -79,7 +87,7 @@ internal fun VideoPictureOptions(session: VideoPlayback) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf(ENCODED to R.string.video_original, FOUR to R.string.video_ratio_four, WIDE to R.string.video_ratio_wide)
             .forEach { (key, label) ->
-                FilterChip(selected = (p.mode ?: ENCODED) == key, onClick = { p.select(key) }, enabled = ready,
+                FilterChip(selected = p.selected(key), onClick = { p.select(key) }, enabled = ready,
                     label = { Text(stringResource(label)) })
             }
     }
@@ -106,15 +114,46 @@ internal fun VideoPictureOptions(session: VideoPlayback) {
         color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
+/** Do not seek the playing decoder or count the same paused frame as several scenes. */
+private suspend fun scanPlayback(session: VideoPlayback, surface: SurfaceView, manual: Boolean): VideoCrop? {
+    val bars = VideoBarDetection()
+    if (manual) {
+        bars.sample(surface)
+        return bars.crop(manual = true)
+    }
+    var previous: Long? = null
+    repeat(6) {
+        delay(2000)
+        val last = previous
+        val position = session.position
+        if (!session.playing || (last != null && abs(position - last) < 1000L)) return@repeat
+        if (bars.sample(surface)) previous = position
+        if (bars.complete) return bars.crop(manual = false)
+    }
+    return bars.crop(manual = false)
+}
+
 @Composable
-private fun PictureScan(session: VideoPlayback, p: VideoPicturePreferences) {
+private fun PictureScan(session: VideoPlayback, surface: SurfaceView?, p: VideoPicturePreferences) {
     val ready = !session.failed && !session.waiting && (session.player != null || session.software != null)
     val request = p.request
     val auto = request == null && p.automatic && p.mode == null
-    LaunchedEffect(session, ready, request, auto) {
+    val software = session.software
+    LaunchedEffect(session, session.player, software, surface, ready, request, auto) {
         if (!ready || (!auto && request == null)) return@LaunchedEffect
-        if (auto) delay(1500)
-        val result = scanVideoPicture(session.movie.file, request)
+        // VLC is already decoding a format the platform could not play. Reusing its
+        // output avoids asking the same system codec to open the file six more times.
+        val uhd = session.player?.videoSize?.let { it.width.toLong() * it.height > 1920L * 1088 } == true
+        val result = when {
+            !auto -> surface?.let { scanPlayback(session, it, manual = true) }
+                ?: scanVideoPicture(session.movie.file, request)
+            surface != null && (software != null || uhd) -> scanPlayback(session, surface, manual = false)
+            else -> {
+                delay(1500)
+                scanVideoPicture(session.movie.file, null)
+                    ?: surface?.let { scanPlayback(session, it, manual = false) }
+            }
+        }
         // A manual action always wins, even if a decoder finished after the tap.
         if (p.request != request || (auto && (!p.automatic || p.mode != null))) return@LaunchedEffect
         when {
@@ -151,16 +190,15 @@ internal fun VideoCropNotice(picture: VideoPicturePreferences, modifier: Modifie
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-internal fun VideoPictureFrame(session: VideoPlayback, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+internal fun VideoPictureFrame(session: VideoPlayback, surface: SurfaceView?, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val p = session.options.picture
-    PictureScan(session, p)
+    PictureScan(session, surface, p)
     val engine = session.player
-    var frame by remember(session, engine) { mutableFloatStateOf(0f) }
     DisposableEffect(engine) {
         val listener = object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
-                    frame = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                    p.frameAspect = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
                 }
             }
         }
@@ -169,10 +207,10 @@ internal fun VideoPictureFrame(session: VideoPlayback, modifier: Modifier = Modi
         onDispose { engine?.removeListener(listener) }
     }
     LaunchedEffect(session, session.software) {
-        if (session.software != null) frame = videoPictureAspect(session.movie.file) ?: 0f
+        if (session.software != null) p.frameAspect = videoPictureAspect(session.movie.file) ?: 0f
     }
     BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        val ratio = frame.takeIf { it in 0.1f..10f } ?: (maxWidth.value / maxHeight.value).takeIf { it.isFinite() && it > 0f } ?: 1f
+        val ratio = p.frameAspect.takeIf { it in 0.1f..10f } ?: (maxWidth.value / maxHeight.value).takeIf { it.isFinite() && it > 0f } ?: 1f
         val size = p.crop(ratio).layout(ratio, maxWidth.value, maxHeight.value, p.zoom)
         Box(Modifier.size(size.width.dp, size.height.dp).clipToBounds(), contentAlignment = Alignment.Center) {
             Box(Modifier.requiredSize(size.canvasWidth.dp, size.canvasHeight.dp), contentAlignment = Alignment.Center) {

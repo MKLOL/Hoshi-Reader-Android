@@ -9,7 +9,7 @@ Semantic Versioning.
 
 ### Added
 
-- Open **Video** to watch your own videos with Japanese subtitles and a translated SRT. Select the files together or from different folders. Tap Japanese words to look them up. Use the translation button to pause and see the current line and study notes. Jump to a subtitle or resume where you left off. Book Sync can transfer the video and both subtitle files together. Removing the local copy keeps your place. Adjust subtitle timing, speed, crop and zoom for each video.
+- Open **Video** to watch your own videos with Japanese subtitles and a translated SRT. Select the files together or from different folders. Tap Japanese words to look them up. Use the translation button to pause and see the current line and study notes. Jump to a subtitle or resume where you left off. Book Sync can transfer the video and both subtitle files together. Removing the local copy keeps your place. Adjust subtitle timing, speed, crop and zoom for each video. First-play detection trims embedded black bars even when a video needs software decoding.
 
 ### Changed
 

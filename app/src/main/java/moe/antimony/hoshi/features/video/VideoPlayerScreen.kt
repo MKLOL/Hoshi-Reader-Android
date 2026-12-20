@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.video
 
 import android.view.KeyEvent
+import android.view.SurfaceView
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -195,17 +196,24 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
         LaunchedEffect(compact) { controls = !compact }
         val buttonTop = if (controls) 56.dp else 10.dp
         val bottom = if (!controls) 0.dp else if (compact) 80.dp else 102.dp
-        VideoPictureFrame(session, Modifier.fillMaxSize().padding(top = if (controls) 48.dp else 0.dp, bottom = bottom)) {
+        var surface by remember(session.software) { mutableStateOf<SurfaceView?>(null) }
+        VideoPictureFrame(session, surface, Modifier.fillMaxSize().padding(top = if (controls) 48.dp else 0.dp, bottom = bottom)) {
             val software = session.software
             if (software != null) key(software) {
                 AndroidView(
-                    factory = { ctx -> VLCVideoLayout(ctx).also(software::bind) },
+                    factory = { ctx ->
+                        VLCVideoLayout(ctx).apply {
+                            software.bind(this)
+                            surface = findViewById<SurfaceView>(org.videolan.R.id.surface_video)
+                        }
+                    },
                     modifier = Modifier.fillMaxSize(),
                     update = { it.keepScreenOn = session.playing },
                 )
             } else AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
+                        surface = videoSurfaceView as? SurfaceView
                         useController = false
                         isFocusable = false
                         setEnableComposeSurfaceSyncWorkaround(true)
@@ -236,8 +244,12 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
                 )
             })
             if (options.picture.showNotice && !blocked) {
-                VideoCropNotice(options.picture, Modifier.align(Alignment.TopCenter)
-                    .padding(top = buttonTop + 50.dp, start = 12.dp, end = 12.dp)) {
+                // Keep all notice actions clear of both corner buttons and the camera cutout.
+                val besideButtons = maxWidth >= 560.dp
+                VideoCropNotice(options.picture, Modifier.align(if (besideButtons) Alignment.TopStart else Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(top = if (besideButtons) buttonTop else buttonTop + 54.dp,
+                        start = 12.dp, end = if (besideButtons) 124.dp else 12.dp)) {
                     panel = VideoPanel.Options
                 }
             }

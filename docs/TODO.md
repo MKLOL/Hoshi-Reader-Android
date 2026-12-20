@@ -8,7 +8,7 @@
 ## Open Alignment Work
 ### Video
 
-- The Video tab imports a private copy and optional Japanese and translated subtitles. Playback uses Media3 with a software fallback. Only Japanese captions are live. The translation button freezes the current cue, and closing the sheet restores prior playback intent. Run the `features.video` JVM suite and `VideoCaptionInstrumentedTest` on a disposable emulator.
+- The Video tab imports a private copy and optional Japanese and translated subtitles. Playback uses Media3 with a software fallback. Check first-play cropping on a pillarboxed 10-bit MKV and verify a saved crop survives reopening. The software player samples its decoded surface directly. Only Japanese captions are live. The translation button freezes the current cue, and closing the sheet restores prior playback intent. Run the `features.video` JVM suite and `VideoCaptionInstrumentedTest` on a disposable emulator.
 - Before release, exercise long high-bitrate playback, audio focus, HDR and low storage on physical hardware. Check three-file Book Sync against an iOS device. External-drive links, folder batches and automatic speech transcription remain separate work.
 
 ### Podcasts

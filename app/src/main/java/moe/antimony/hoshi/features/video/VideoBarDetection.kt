@@ -1,6 +1,13 @@
 package moe.antimony.hoshi.features.video
 
+import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
+import android.view.SurfaceView
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -67,6 +74,41 @@ internal suspend fun scanVideoPicture(file: File, positionMs: Long?): VideoCrop?
         }
     }
     bars.crop(manual)
+}
+
+// Read only the decoder output, never the window, its letterboxing, or the study overlay.
+// A fixed sampling grid keeps normalized bounds comparable across display resizes.
+private const val SAMPLE_WIDTH = 480
+private const val SAMPLE_HEIGHT = 270
+
+internal suspend fun VideoBarDetection.sample(view: SurfaceView): Boolean {
+    if (!view.isAttachedToWindow || !view.holder.surface.isValid) return false
+    val pixels = suspendCancellableCoroutine<IntArray?> { continuation ->
+        val bitmap = Bitmap.createBitmap(SAMPLE_WIDTH, SAMPLE_HEIGHT, Bitmap.Config.ARGB_8888)
+        try {
+            PixelCopy.request(view, bitmap, { result ->
+                // PixelCopy owns the bitmap until this callback, even after a route change.
+                try {
+                    if (continuation.isActive) {
+                        val data = if (result == PixelCopy.SUCCESS) {
+                            IntArray(SAMPLE_WIDTH * SAMPLE_HEIGHT).also {
+                                bitmap.getPixels(it, 0, SAMPLE_WIDTH, 0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT)
+                            }
+                        } else null
+                        continuation.resume(data)
+                    }
+                } finally {
+                    bitmap.recycle()
+                }
+            }, Handler(Looper.getMainLooper()))
+        } catch (_: IllegalArgumentException) {
+            // The surface can be detached between the validity check and the request.
+            bitmap.recycle()
+            continuation.resume(null)
+        }
+    } ?: return false
+    withContext(Dispatchers.Default) { add(SAMPLE_WIDTH, SAMPLE_HEIGHT, pixels) }
+    return true
 }
 
 /** Fractions of the original frame retained around the center. Independent of screen rotation. */
@@ -138,9 +180,10 @@ internal class VideoBarDetection {
         if (left == 0 && right == width - 1 && top == 0 && bottom == height - 1) return VideoCrop()
         if (!manual && litFrames < 3) return null
         if (right - left + 1 < width * 0.4f || bottom - top + 1 < height * 0.4f) return null
-        // Keep a pixel at each edge for thumbnail rounding. Only trim padding present on both sides.
+        // Matched edges give exact borders. Allow a pixel of rounding for asymmetric samples.
         fun visible(start: Int, end: Int, size: Int): Float {
-            val padding = minOf(start, size - end - 1) - 1
+            val trailing = size - end - 1
+            val padding = if (start == trailing) start else minOf(start, trailing) - 1
             return if (padding < size * 0.01f) 1f else 1f - 2f * padding / size
         }
         return VideoCrop(visible(left, right, width), visible(top, bottom, height))
