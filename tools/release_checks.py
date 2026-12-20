@@ -39,6 +39,12 @@ REQUIRED_JVM_CLASSES = {
         "features.anki.AnkiConnectBackendTest",
         "navigation.ReaderRoutePayloadStabilityTest",
         "storage.AtomicSidecarTest",
+        "features.video.VideoBarDetectionTest",
+        "features.video.VideoBookSyncTest",
+        "features.video.VideoCaptionTextTest",
+        "features.video.VideoPlaybackTest",
+        "features.video.VideoRepositoryTest",
+        "features.video.VideoSubtitlesTest",
     )
 }
 # These are optional tests of an external deployment, not the mandatory local simulator.
@@ -84,6 +90,9 @@ ANDROID_CLASSES = tuple(PREFIX + name for name in (
     "features.mangareader.MangaPageZoomInstrumentedTest",
     "features.dictionary.AdaptiveLookupPopupInstrumentedTest",
     "features.dictionary.PopupActionButtonWebViewTest",
+    "features.video.VideoCaptionInstrumentedTest",
+    "features.video.VideoSurfaceCropInstrumentedTest",
+    "features.reader.sentence.SentenceTextTest",
 ))
 
 

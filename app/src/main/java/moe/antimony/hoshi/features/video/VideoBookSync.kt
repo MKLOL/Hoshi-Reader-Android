@@ -7,6 +7,7 @@ import java.io.IOException
 import java.io.OutputStream
 import java.nio.charset.CharacterCodingException
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.security.MessageDigest
 import java.text.Collator
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +31,35 @@ private val digestPattern = Regex("[0-9a-f]{64}")
 private val indexKey = Regex("${INDEX}[0-9a-f]{64}/entry\\.json")
 private val invalidTitle = Regex("[\\p{Cc}\\p{Cf}]")
 private val catalogueJson = Json { ignoreUnknownKeys = true }
+
+// A killed process cannot run staged's finally block. Sweep once per cache before
+// the first transfer, while other store instances are still waiting to create theirs.
+private object VideoTransferCache {
+    private val swept = mutableSetOf<File>()
+    private val directory = Regex("video-transfer-[0-9]{1,20}")
+    private val sidecars = setOf("source.ja.srt", "translation.translated.srt", "segment")
+
+    @Synchronized
+    fun create(cache: File): File {
+        if (!Files.isDirectory(cache.toPath(), NOFOLLOW_LINKS)) throw IOException()
+        val root = cache.canonicalFile
+        if (swept.add(root)) {
+            root.listFiles()?.forEach { if (directory.matches(it.name)) clean(it) }
+        }
+        return Files.createTempDirectory(root.toPath(), "video-transfer-").toFile()
+    }
+
+    fun clean(dir: File) {
+        if (!Files.isDirectory(dir.toPath(), NOFOLLOW_LINKS)) return
+        dir.listFiles()?.forEach { file ->
+            val name = file.name
+            val owned = name.removeSuffix(".resume") in sidecars ||
+                (name.substringBeforeLast('.') == "episode" && VideoFormats.isVideo(name))
+            if (owned && Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS)) file.delete()
+        }
+        dir.delete() // Only succeeds for an empty directory. Never recurse into unknown entries.
+    }
+}
 
 // The transport reports every 64 KiB. A large movie should not queue tens of thousands of UI updates.
 private fun transferProgress(report: (Float) -> Unit): (Float) -> Unit {
@@ -127,11 +157,11 @@ internal class VideoBookSyncStore(private val transport: HttpSyncKvTransport, pr
     }
 
     private suspend fun <T> staged(block: suspend (File) -> T): T {
-        val dir = Files.createTempDirectory(cache.toPath(), "video-transfer-").toFile()
+        val dir = VideoTransferCache.create(cache)
         return try {
             block(dir)
         } finally {
-            dir.deleteRecursively()
+            VideoTransferCache.clean(dir)
         }
     }
 

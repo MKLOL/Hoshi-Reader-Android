@@ -7,13 +7,16 @@ Semantic Versioning.
 
 ## [Unreleased]
 
-### Added
-
-- Open **Video** to watch your own videos with Japanese subtitles and a translated SRT. Select the files together or from different folders. Tap Japanese words to look them up. Use the translation button to pause and see the current line and study notes. Jump to a subtitle or resume where you left off. Book Sync can transfer the video and both subtitle files together. Removing the local copy keeps your place. Adjust subtitle timing, speed, crop and zoom for each video. First-play detection trims embedded black bars even when a video needs software decoding.
-
 ### Changed
 
-- Sui Manga Reader is now **Seiun – Japanese Immersion**. Look for **Seiun** and the 星雲 icon on your home screen. Your library, progress, settings and backups stay in place.
+- **Sui Manga Reader is now Seiun – Japanese Immersion.** Look for Seiun and the 星雲 icon on your home screen. Your library, progress, settings and backups stay in place.
+
+### Added
+
+- Open **Video** to watch an episode with Japanese subtitles. Select the video, Japanese subtitles and translated SRT together or pick them from separate folders.
+- Tap a word to look it up. Tap **Show translation** to pause and read the current line’s translation and study notes. Closing the sheet resumes playback only if you were already playing.
+- Jump to a line in the subtitle list. Adjust furigana, timing, speed, crop and zoom. Seiun detects embedded black bars on first play and remembers your picture settings.
+- Use **Book Sync** to transfer a video and both subtitle tracks together. Removing the local copy keeps your place.
 
 ### Fixed
 

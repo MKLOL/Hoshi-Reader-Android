@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.video
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.nio.file.Files
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
@@ -29,6 +30,30 @@ class VideoBookSyncTest {
             temp.newFile("lesson.ja.srt").apply { writeText(JAPANESE) },
             temp.newFile("lesson.translated.srt").apply { writeText(TRANSLATED) },
         )
+    }
+
+    @Test fun firstTransferCleansOnlyAbandonedVideoFilesAndPreservesConcurrentStores() = runBlocking {
+        val stale = Files.createTempDirectory(cache.toPath(), "video-transfer-").toFile()
+        for (name in listOf("episode.mkv", "segment", "segment.resume", "source.ja.srt", "translation.translated.srt")) {
+            File(stale, name).writeText("partial")
+        }
+        val other = temp.newFolder("outside")
+        val original = File(other, "episode.mkv").apply { writeText("original") }
+        Files.createSymbolicLink(File(cache, "video-transfer-123").toPath(), other.toPath())
+        val mixed = File(cache, "video-transfer-456").apply { mkdir() }
+        val keep = File(mixed, "notes.txt").apply { writeText("keep") }
+        Files.createSymbolicLink(File(mixed, "segment").toPath(), original.toPath())
+        store.upload(movie) {}
+        assertFalse(stale.exists())
+        assertEquals("original", original.readText())
+        assertEquals("keep", keep.readText())
+        assertTrue(Files.isSymbolicLink(File(mixed, "segment").toPath()))
+        store.download(store.list().single(), {}) { video, source, translation ->
+            VideoBookSyncStore(server, cache).upload(movie) {}
+            assertEquals("movie", video.readText())
+            assertEquals(JAPANESE, source.readText())
+            assertEquals(TRANSLATED, translation.readText())
+        }
     }
 
     @Test fun catalogueUsesIosKeysAndOnlyDownloadsMetadata() = runBlocking {
