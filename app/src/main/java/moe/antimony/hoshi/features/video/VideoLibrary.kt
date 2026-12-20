@@ -18,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -210,6 +211,15 @@ internal fun VideoMessages(state: VideoLibraryState, model: VideoLibraryModel) {
     state.operation?.let { label ->
         AlertDialog(onDismissRequest = {}, title = { Text(stringResource(label)) },
             text = {
+                // Scope this to the visible transfer dialog, including during fingerprinting.
+                if (label == R.string.video_uploading || label == R.string.video_downloading) {
+                    val view = LocalView.current
+                    DisposableEffect(view) {
+                        val previous = view.keepScreenOn
+                        view.keepScreenOn = true
+                        onDispose { view.keepScreenOn = previous }
+                    }
+                }
                 val progress = state.progress
                 if (progress != null) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
                 else LinearProgressIndicator(Modifier.fillMaxWidth())

@@ -5,6 +5,7 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -53,7 +54,9 @@ internal fun VideoPlayerScreen(movieId: String, exit: () -> Unit, model: VideoLi
     val state by model.state.collectAsStateWithLifecycle()
     val movie = state.movies.find { it.id == movieId }
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-        if (movie != null) key(movieId) { MoviePlayer(movie, state, model, exit) }
+        if (movie != null) key(movieId) {
+            MaterialTheme(colorScheme = darkColorScheme()) { MoviePlayer(movie, state, model, exit) }
+        }
         else if (state.ready) TextButton(onClick = exit) { Text(stringResource(R.string.video_missing)) }
         else CircularProgressIndicator()
     }
@@ -70,7 +73,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     val options = remember { VideoPreferences(context.applicationContext, movie.id) }
     val session = remember { VideoPlayback(movie, options, model::save) }
     var panel by remember { mutableStateOf<VideoPanel?>(null) }
-    var frozen by remember { mutableStateOf<VideoCue?>(null) }
+    var frozen by remember { mutableStateOf<VideoCaptionFrame?>(null) }
     val lookup = frozen != null
     var prepared by remember { mutableStateOf(movie.source == null) }
     var picking by rememberSaveable { mutableStateOf(false) }
@@ -79,7 +82,16 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     var subtitleError by remember { mutableStateOf<Int?>(null) }
     var controls by remember { mutableStateOf(true) }
     var lastTouch by remember { mutableIntStateOf(0) }
-    var dragging by remember { mutableStateOf(false) }
+    var captionEpoch by remember { mutableIntStateOf(0) }
+    fun clearSelection() {
+        if (frozen == null) return
+        frozen = null
+        captionEpoch++
+    }
+    fun discardLookup() {
+        if (frozen != null) session.cancelPanelResume()
+        clearSelection()
+    }
     var feedback by remember { mutableStateOf<Int?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         picking = false
@@ -124,7 +136,6 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
                 }
             }
         }
-        session.setExternalTrack(cues.isNotEmpty())
         prepared = true
     }
     LaunchedEffect(session.player, session.software) {
@@ -140,19 +151,12 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
             }
         }
     }
-    val blocked = panel != null || lookup || picking || state.operation != null || state.message != null || subtitleError != null
-    LaunchedEffect(blocked) {
-        session.panel(blocked)
-        if (!blocked) options.save()
-    }
-    LaunchedEffect(session.playing, lastTouch, dragging, blocked) {
-        if (blocked || dragging || !session.playing) {
-            controls = true
-        } else {
-            delay(3000)
-            controls = false
-        }
-    }
+    // Picture and timing adjustments remain live. Study sheets own a temporary pause.
+    val shouldPause = panel == VideoPanel.Transcript || lookup || picking ||
+        state.operation != null || state.message != null || subtitleError != null
+    val blocked = shouldPause || panel != null
+    LaunchedEffect(shouldPause) { session.panel(shouldPause) }
+    LaunchedEffect(blocked) { if (!blocked) options.save() }
     LaunchedEffect(lastTouch) { delay(670); feedback = null }
 
     fun jump(amount: Int) {
@@ -161,6 +165,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
         feedback = amount
     }
     fun step(forward: Boolean) {
+        discardLookup()
         adjacentPosition(cues, session.position, session.delayMs, forward)?.let(session::seek)
         lastTouch++
     }
@@ -171,6 +176,14 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
         val event = key.nativeKeyEvent
         if (blocked || !focused || event.action != KeyEvent.ACTION_DOWN) false else when (event.keyCode) {
             KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { session.toggle(); true }
+            KeyEvent.KEYCODE_B -> if (!event.hasNoModifiers()) false else {
+                val index = VideoSubtitles.previousIndex(cues, session.position - session.delayMs)
+                cues.getOrNull(index)?.let {
+                    session.seek(it.startMs + session.delayMs)
+                    if (!session.playing) session.toggle()
+                }
+                true
+            }
             KeyEvent.KEYCODE_DPAD_LEFT -> { jump(-options.seek); true }
             KeyEvent.KEYCODE_DPAD_RIGHT -> { jump(options.seek); true }
             KeyEvent.KEYCODE_DPAD_UP -> { step(false); true }
@@ -178,45 +191,35 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
             else -> false
         }
     }.focusable()) {
-        val ratio = maxWidth.value / maxHeight.value
-        val canScan = session.player != null && !session.failed && !session.waiting
-        LaunchedEffect(ratio, options.automatic, options.fill, options.zoom == 1f, canScan) {
-            options.detected = 1f
-            if (canScan && options.automatic && !options.fill && options.zoom == 1f) {
-                delay(1500)
-                options.detected = detectVideoZoom(movie.file, ratio)
-            }
-        }
-        val software = session.software
-        if (software != null) key(software) {
-            AndroidView(
-                factory = { ctx -> VLCVideoLayout(ctx).also(software::bind) },
+        val compact = maxHeight < 430.dp
+        LaunchedEffect(compact) { controls = !compact }
+        val buttonTop = if (controls) 56.dp else 10.dp
+        val bottom = if (!controls) 0.dp else if (compact) 80.dp else 102.dp
+        VideoPictureFrame(session, Modifier.fillMaxSize().padding(top = if (controls) 48.dp else 0.dp, bottom = bottom)) {
+            val software = session.software
+            if (software != null) key(software) {
+                AndroidView(
+                    factory = { ctx -> VLCVideoLayout(ctx).also(software::bind) },
+                    modifier = Modifier.fillMaxSize(),
+                    update = { it.keepScreenOn = session.playing },
+                )
+            } else AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        isFocusable = false
+                        setEnableComposeSurfaceSyncWorkaround(true)
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                },
                 modifier = Modifier.fillMaxSize(),
-                update = { layout ->
-                    layout.keepScreenOn = session.playing
-                    layout.scaleX = options.zoom
-                    layout.scaleY = options.zoom
-                    software.setFill(options.fill)
+                onRelease = { it.player = null },
+                update = { view ->
+                    view.player = session.player
+                    view.keepScreenOn = session.playing
                 },
             )
-        } else AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    useController = false
-                    isFocusable = false
-                    setEnableComposeSurfaceSyncWorkaround(true)
-                }
-            },
-            modifier = Modifier.fillMaxSize(),
-            onRelease = { it.player = null },
-            update = { view ->
-                view.player = session.player
-                view.keepScreenOn = session.playing
-                view.resizeMode = if (options.fill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
-                view.scaleX = options.effectiveZoom
-                view.scaleY = options.effectiveZoom
-            },
-        )
+        }
         if (session.failed) {
             Column(Modifier.align(Alignment.Center).padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(stringResource(R.string.video_unsupported), color = Color.White)
@@ -228,45 +231,69 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
                 if (!blocked && !controls) onClick(label = action) { session.toggle(); true }
             }.pointerInput(blocked) {
                 if (!blocked) detectTapGestures(
-                    onTap = { session.toggle(); controls = true; lastTouch++ },
+                    onTap = { session.toggle(); lastTouch++ },
                     onDoubleTap = { point -> jump(if (point.x < size.width / 2f) -options.seek else options.seek) },
                 )
             })
+            if (options.picture.showNotice && !blocked) {
+                VideoCropNotice(options.picture, Modifier.align(Alignment.TopCenter)
+                    .padding(top = buttonTop + 50.dp, start = 12.dp, end = 12.dp)) {
+                    panel = VideoPanel.Options
+                }
+            }
             if (session.waiting) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
             feedback?.let { amount ->
                 Text(stringResource(R.string.video_delta, amount), color = Color.White,
                     modifier = Modifier.align(if (amount > 0) Alignment.CenterEnd else Alignment.CenterStart)
                         .padding(28.dp).background(Color.Black.copy(alpha = 0.7f), MaterialTheme.shapes.medium).padding(14.dp))
             }
-            val visible = controls && !lookup
-            val compact = maxHeight < 430.dp
-            if (visible) {
-                VideoControls(session, movie.title, cues.isNotEmpty(), compact, exit,
-                    { panel = VideoPanel.Options }, { panel = VideoPanel.Transcript }, ::step,
-                    { lastTouch++; dragging = it }, { choose(false) })
-            }
             val indices by remember(cues) {
                 derivedStateOf { VideoSubtitles.activeIndices(cues, session.position - session.delayMs, options.keep) }
             }
             val caption = frozen ?: remember(cues, indices) { captionFor(cues, indices) }
-            if (caption != null) {
-                val bottom = if (visible) (if (compact) 84.dp else 110.dp) else 0.dp
+            if (caption != null) key(captionEpoch) {
                 val inset = options.inset.dp.coerceAtMost(maxHeight * 0.25f)
-                VideoCaption(caption, options.translate, { frozen = if (it) caption else null },
-                    Modifier.windowInsetsPadding(WindowInsets.displayCutout)
-                        .padding(top = if (visible) 56.dp else 0.dp, bottom = bottom + inset)
-                        .heightIn(max = maxHeight * 0.6f),
+                VideoCaption(caption, { active ->
+                    if (active) session.panel(true)
+                    frozen = if (active) caption else null
+                }, Modifier.windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(top = buttonTop + 48.dp, bottom = bottom + inset)
+                    .heightIn(max = maxHeight * 0.6f),
+                    buttonModifier = Modifier.padding(top = buttonTop, end = 64.dp),
+                    onLookupResize = ::discardLookup,
                     fontSize = options.size, showFurigana = options.furigana, boxOpacity = options.opacity, title = movie.title)
+            }
+            IconButton(
+                onClick = { discardLookup(); controls = !controls },
+                modifier = Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(top = buttonTop, end = 10.dp).size(48.dp)
+                    .background(Color.Black.copy(alpha = 0.65f), CircleShape),
+            ) {
+                Icon(if (controls) Icons.Rounded.Fullscreen else Icons.Rounded.KeyboardArrowDown,
+                    stringResource(if (controls) R.string.video_expand else R.string.video_controls), tint = Color.White)
+            }
+            if (controls) {
+                VideoControls(session, movie.title, cues.isNotEmpty(), compact, exit,
+                    { discardLookup(); panel = VideoPanel.Options }, { clearSelection(); panel = VideoPanel.Transcript },
+                    ::step, ::discardLookup, { choose(false) })
+            } else if (session.duration > 0) {
+                LinearProgressIndicator(progress = { (session.position.toFloat() / session.duration.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp),
+                    color = Color.White, trackColor = Color.White.copy(alpha = 0.25f))
             }
         }
     }
     when (panel) {
-        VideoPanel.Options -> VideoOptions(session, movie, ::choose) {
+        VideoPanel.Options -> VideoOptions(session, movie, cues, ::choose) {
             session.save(true)
             panel = null
         }
-        VideoPanel.Transcript -> VideoTranscript(cues, session.position - session.delayMs, options.translate,
-            { panel = null }) { session.seek(it.startMs + session.delayMs); panel = null }
+        VideoPanel.Transcript -> VideoTranscript(cues, session.position - session.delayMs, session.delayMs, options.keep,
+            { panel = null }) {
+                session.cancelPanelResume()
+                session.seek(it.startMs + session.delayMs + 20)
+                panel = null
+            }
         null -> Unit
     }
     subtitleError?.let {
@@ -285,7 +312,7 @@ private fun BoxScope.VideoControls(
     settings: () -> Unit,
     transcript: () -> Unit,
     step: (Boolean) -> Unit,
-    scrubbing: (Boolean) -> Unit,
+    discardLookup: () -> Unit,
     add: () -> Unit,
 ) {
     val shade = Color.Black.copy(alpha = 0.86f)
@@ -310,32 +337,64 @@ private fun BoxScope.VideoControls(
                 val posLabel = stringResource(R.string.video_position)
                 Text(videoTime(preview ?: session.position), style = MaterialTheme.typography.labelMedium)
                 Slider(value = (preview ?: session.position).toFloat(), valueRange = 0f..session.duration.coerceAtLeast(1).toFloat(),
-                    onValueChange = { preview = it.toLong(); scrubbing(true) },
-                    onValueChangeFinished = { preview?.let(session::seek); preview = null; scrubbing(false) },
+                    onValueChange = { discardLookup(); preview = it.toLong() },
+                    onValueChangeFinished = { preview?.let(session::seek); preview = null },
                     enabled = session.duration > 0, modifier = Modifier.weight(1f).height(if (compact) 32.dp else 44.dp)
                         .semantics { contentDescription = posLabel },
                     colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White,
                         inactiveTrackColor = Color.White.copy(alpha = 0.38f)))
                 Text(videoTime(session.duration), style = MaterialTheme.typography.labelMedium)
             }
-            Row(Modifier.widthIn(max = 400.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
+            Row(Modifier.widthIn(max = 560.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically) {
-                if (hasSubtitles) IconButton(onClick = { step(false) }) {
+                if (hasSubtitles) {
+                    val delayLabel = stringResource(R.string.video_delay)
+                    TextButton(onClick = settings, contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier.widthIn(min = 52.dp).semantics { contentDescription = delayLabel }) {
+                        Text(stringResource(R.string.video_delay_value, session.delayMs / 1000f),
+                            style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
+                }
+                if (hasSubtitles) IconButton(modifier = Modifier.weight(1f), onClick = { step(false) }) {
                     Icon(Icons.Rounded.SkipPrevious, stringResource(R.string.video_previous))
                 }
-                IconButton(onClick = { session.seek(session.position - 10000L); scrubbing(false) }) {
+                IconButton(modifier = Modifier.weight(1f), onClick = { discardLookup(); session.seek(session.position - 10000L) }) {
                     Icon(Icons.Rounded.Replay10, stringResource(R.string.video_back))
                 }
-                IconButton(onClick = session::toggle) {
+                IconButton(modifier = Modifier.weight(1f), onClick = { discardLookup(); session.toggle() }) {
                     if (session.playing) Icon(Icons.Rounded.Pause, stringResource(R.string.video_pause), Modifier.size(36.dp))
                     else Icon(Icons.Rounded.PlayArrow, stringResource(R.string.video_play), Modifier.size(36.dp))
                 }
-                IconButton(onClick = { session.seek(session.position + 10000L); scrubbing(false) }) {
+                IconButton(modifier = Modifier.weight(1f), onClick = { discardLookup(); session.seek(session.position + 10000L) }) {
                     Icon(Icons.Rounded.Forward10, stringResource(R.string.video_forward))
                 }
-                if (hasSubtitles) IconButton(onClick = { step(true) }) {
+                if (hasSubtitles) IconButton(modifier = Modifier.weight(1f), onClick = { step(true) }) {
                     Icon(Icons.Rounded.SkipNext, stringResource(R.string.video_next))
                 }
+                VideoSpeedMenu(session)
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoSpeedMenu(session: VideoPlayback) {
+    var open by remember { mutableStateOf(false) }
+    val label = stringResource(R.string.video_speed)
+    @Composable fun rateText(value: Float) = stringResource(R.string.video_rate, value.toString().removeSuffix(".0"))
+    Box {
+        TextButton(onClick = { open = true }, contentPadding = PaddingValues(0.dp),
+            modifier = Modifier.widthIn(min = 48.dp).semantics { contentDescription = label }) {
+            Text(rateText(session.options.speed), maxLines = 1)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            for (rate in listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)) {
+                DropdownMenuItem(text = { Text(rateText(rate)) }, onClick = {
+                    session.options.speed = rate
+                    session.speed(rate)
+                    session.options.save()
+                    open = false
+                })
             }
         }
     }

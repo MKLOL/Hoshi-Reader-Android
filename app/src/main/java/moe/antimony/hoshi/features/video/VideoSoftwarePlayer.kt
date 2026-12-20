@@ -60,7 +60,7 @@ internal class VideoSoftwarePlayer(
                 MediaPlayer.Event.Playing -> {
                     if (!initialized) {
                         initialized = true
-                        if (session.external) engine.setSpuTrack(-1)
+                        engine.setSpuTrack(-1)
                         engine.rate = options.speed
                         (pendingSeek ?: initial).takeIf { it > 0 }?.let(::seek)
                     }
@@ -100,12 +100,12 @@ internal class VideoSoftwarePlayer(
         val media = Media(vlc, Uri.fromFile(session.movie.file))
         try {
             media.setHWDecoderEnabled(false, false)
-            if (session.external) media.addOption(":no-spu")
+            media.addOption(":no-spu")
             engine.media = media
         } finally {
             media.release()
         }
-        setFill(options.fill)
+        engine.videoScale = MediaPlayer.ScaleType.SURFACE_BEST_FIT
         if (startPlaying) play()
         else {
             // Decode a still after returning from the background, without playing audio.
@@ -113,14 +113,6 @@ internal class VideoSoftwarePlayer(
             engine.play()
         }
     }
-
-    fun setFill(fill: Boolean) {
-        if (closed || !attached) return
-        val scale = if (fill) MediaPlayer.ScaleType.SURFACE_FIT_SCREEN else MediaPlayer.ScaleType.SURFACE_BEST_FIT
-        if (engine.videoScale != scale) engine.videoScale = scale
-    }
-
-    fun setExternal() { if (!closed) engine.setSpuTrack(-1) }
 
     private fun updateTracks() {
         val tracks = engine.audioTracks.orEmpty().filter { it.id >= 0 }
@@ -168,6 +160,7 @@ internal class VideoSoftwarePlayer(
     fun seek(time: Long) {
         if (closed) return
         pendingSeek = time
+        if (renderStill) initial = time
         if (ended) {
             initial = time
             // Seeking the completed timeline reopens at the requested cue, still paused.

@@ -23,10 +23,14 @@ internal fun videoTime(ms: Long): String {
     else String.format(Locale.ROOT, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
 }
 
-internal fun captionFor(cues: List<VideoCue>, index: List<Int>): VideoCue? {
+// Live Japanese can be laid out together. Keep notes paired with their own cue.
+internal data class VideoCaptionFrame(val source: VideoCue, val translations: List<VideoCue>)
+
+internal fun captionFor(cues: List<VideoCue>, index: List<Int>): VideoCaptionFrame? {
     if (index.isEmpty()) return null
-    if (index.size == 1) return cues[index.first()]
     val lines = index.map(cues::get)
+    val translated = lines.filterNot { it.translation.isNullOrBlank() }
+    if (lines.size == 1) return VideoCaptionFrame(lines.first(), translated)
     val readings = mutableListOf<VideoReading>()
     val text = buildString {
         lines.forEach { line ->
@@ -36,9 +40,15 @@ internal fun captionFor(cues: List<VideoCue>, index: List<Int>): VideoCue? {
             append(line.text)
         }
     }
-    return VideoCue(lines.minOf { it.startMs }, lines.maxOf { it.endMs }, text,
-        lines.mapNotNull { it.translation }.joinToString("\n\n").ifEmpty { null }, readings)
+    return VideoCaptionFrame(VideoCue(lines.minOf { it.startMs }, lines.maxOf { it.endMs }, text, readings = readings), translated)
 }
+
+internal fun videoResumePosition(position: Long, duration: Long): Long =
+    if (duration > 0 && position >= duration - 1000L) 0L else position.coerceAtLeast(0L)
+
+internal fun subtitleOffsetMs(text: String): Long? =
+    text.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() }
+        ?.let { Math.round(it.coerceIn(-600.0, 600.0) * 1000.0) }
 
 internal fun adjacentPosition(cues: List<VideoCue>, position: Long, delay: Long, forward: Boolean): Long? {
     val time = position - delay
@@ -50,36 +60,25 @@ internal fun adjacentPosition(cues: List<VideoCue>, position: Long, delay: Long,
 internal class VideoPreferences(context: Context, private val id: String) {
     private val prefs = context.getSharedPreferences("video-viewer", Context.MODE_PRIVATE)
     var keep by mutableStateOf(prefs.getBoolean("keep", true))
-    var translate by mutableStateOf(prefs.getBoolean("translate", true))
     var furigana by mutableStateOf(prefs.getBoolean("furigana.$id", true))
-    var size by mutableFloatStateOf(prefs.getFloat("size.$id", 23f))
+    var size by mutableFloatStateOf(prefs.getFloat("size.$id", 28f))
     var opacity by mutableFloatStateOf(prefs.getFloat("opacity.$id", 0.58f))
     var inset by mutableFloatStateOf(prefs.getFloat("inset.$id", 16f))
     var seek by mutableIntStateOf(prefs.getInt("seek", 10))
     var speed by mutableFloatStateOf(prefs.getFloat("speed.$id", 1f))
-    var automatic by mutableStateOf(prefs.getBoolean("auto", true))
-    private val zoomKey = "zoom.$id"
-    private val fillKey = "fill.$id"
-    var zoom by mutableFloatStateOf(prefs.getFloat(zoomKey, 1f))
-    var fill by mutableStateOf(prefs.getBoolean(fillKey, false))
+    val picture = VideoPicturePreferences(context, id)
     var audioIndex by mutableIntStateOf(prefs.getInt("audio.$id", -1))
-    var detected by mutableFloatStateOf(1f)
-    val effectiveZoom: Float get() = if (automatic && !fill && zoom == 1f) detected else zoom
-
     fun save() {
+        picture.save()
         prefs.edit {
             putInt("audio.$id", audioIndex)
             putBoolean("keep", keep)
-            putBoolean("translate", translate)
             putBoolean("furigana.$id", furigana)
             putFloat("size.$id", size)
             putFloat("opacity.$id", opacity)
             putFloat("inset.$id", inset)
             putInt("seek", seek)
             putFloat("speed.$id", speed)
-            putBoolean("auto", automatic)
-            putFloat(zoomKey, zoom)
-            putBoolean(fillKey, fill)
         }
     }
 }
@@ -104,7 +103,7 @@ internal class VideoPlayback(
     private val main = Handler(Looper.getMainLooper())
     var player by mutableStateOf<ExoPlayer?>(null)
         private set
-    var position by mutableLongStateOf(movie.positionMs)
+    var position by mutableLongStateOf(videoResumePosition(movie.positionMs, movie.durationMs))
         private set
     var duration by mutableLongStateOf(movie.durationMs)
         private set
@@ -118,8 +117,6 @@ internal class VideoPlayback(
     var audio by mutableStateOf<List<VideoAudio>>(emptyList())
         private set
     var audioUnavailable by mutableStateOf(false)
-        private set
-    var external = movie.source != null
         private set
     private var startPlaying = true
     private var resumePanel = false
@@ -141,8 +138,9 @@ internal class VideoPlayback(
         engine.setAudioAttributes(AudioAttributes.DEFAULT, true)
         engine.setHandleAudioBecomingNoisy(true)
         engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
-            .setPreferredAudioLanguage("ja").setPreferredTextLanguage("ja")
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, external)
+            .setPreferredAudioLanguage("ja")
+            // Seiun renders the source track. Never let a default embedded translation overlay it.
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             .build()
         engine.setMediaItem(MediaItem.fromUri(Uri.fromFile(movie.file)), position)
         engine.setPlaybackSpeed(options.speed)
@@ -192,20 +190,14 @@ internal class VideoPlayback(
         if (ms >= 0L) position = ms
     }
 
-    fun softwareAudio(tracks: List<VideoAudio>) { audio = tracks }
+    fun softwareAudio(tracks: List<VideoAudio>) {
+        audio = tracks
+        if (tracks.isNotEmpty()) audioUnavailable = false
+    }
 
     fun speed(value: Float) {
         player?.setPlaybackSpeed(value)
         software?.setSpeed(value)
-    }
-
-    fun setExternalTrack(hasSource: Boolean) {
-        external = hasSource
-        if (hasSource) software?.setExternal()
-        player?.let { engine ->
-            engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, hasSource).build()
-        }
     }
 
     fun selectAudio(choice: VideoAudio) {
@@ -262,7 +254,11 @@ internal class VideoPlayback(
 
     fun seek(ms: Long) {
         position = ms.coerceIn(0, duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
-        player?.seekTo(position)
+        player?.let { engine ->
+            // Rewinding an ended item must not replay until the user chooses Play.
+            if (engine.playbackState == Player.STATE_ENDED) engine.pause()
+            engine.seekTo(position)
+        }
         if (software != null) ended = false
         software?.seek(position)
     }
@@ -279,10 +275,13 @@ internal class VideoPlayback(
         }
     }
 
+    fun cancelPanelResume() { resumePanel = false }
+
     fun panel(open: Boolean) {
+        if (open == blocked) return
         blocked = open
         if (open) {
-            resumePanel = playing
+            resumePanel = playing || (player?.let { it.playWhenReady && it.playbackState != Player.STATE_ENDED } == true)
             player?.pause()
             software?.pause()
         } else {

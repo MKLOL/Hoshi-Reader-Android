@@ -5,6 +5,38 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VideoBarDetectionTest {
+    private fun VideoBarDetection.zoom(viewportRatio: Float): Float {
+        if (!viewportRatio.isFinite() || viewportRatio <= 0f) return 1f
+        val crop = crop(manual = false) ?: return 1f
+        val ratio = 480f / 270
+        return crop.layout(ratio, viewportRatio, 1f, 1f).canvasHeight / minOf(1f, viewportRatio / ratio)
+    }
+
+    @Test fun manualScanAcceptsOneLitSceneAndPreservesTheChoiceAcrossRotation() {
+        val bars = VideoBarDetection()
+        bars.frame(xs = 60..419)
+        assertEquals(null, bars.crop(manual = false))
+        val picture = requireNotNull(bars.crop(manual = true))
+        val landscape = picture.layout(16f / 9, 1920f, 1080f, 1f)
+        val portrait = picture.layout(16f / 9, 1080f, 1920f, 1f)
+        assertEquals(1448f, landscape.width, 0.01f)
+        assertEquals(1920f, landscape.canvasWidth, 0.01f)
+        assertEquals(1080f, portrait.width, 0.01f)
+        assertEquals(16f / 9, portrait.canvasWidth / portrait.canvasHeight, 0.0001f)
+    }
+
+    @Test fun aspectPresetsCropInsteadOfStretchingAndZoomIsIndependent() {
+        val four = VideoCrop.aspect(16f / 9, 4f / 3).layout(16f / 9, 1920f, 1080f, 1.5f)
+        assertEquals(1440f, four.width, 0.01f)
+        assertEquals(1080f, four.height, 0.01f)
+        assertEquals(2880f, four.canvasWidth, 0.01f)
+        assertEquals(1620f, four.canvasHeight, 0.01f)
+        val wide = VideoCrop.aspect(4f / 3, 16f / 9).layout(4f / 3, 1920f, 1080f, 1f)
+        assertEquals(1920f, wide.width, 0.01f)
+        assertEquals(1080f, wide.height, 0.01f)
+        assertEquals(1440f, wide.canvasHeight, 0.01f)
+    }
+
     private fun VideoBarDetection.frame(
         xs: IntRange = 0..479,
         ys: IntRange = 0..269,

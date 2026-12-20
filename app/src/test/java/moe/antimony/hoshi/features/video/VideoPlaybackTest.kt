@@ -34,11 +34,27 @@ class VideoPlaybackTest {
     private val cues = listOf(first, second)
     @Test fun overlappingCaptionsKeepBothReadingsAndNotes() {
         val caption = requireNotNull(captionFor(cues, listOf(0, 1)))
-        assertEquals("🍣\n本", caption.text)
-        assertEquals(3, caption.readings.single().offset)
-        assertEquals("Sushi\n\nBook", caption.translation)
-        assertSame(second, captionFor(cues, listOf(1)))
+        assertEquals("🍣\n本", caption.source.text)
+        assertEquals(3, caption.source.readings.single().offset)
+        assertEquals(listOf(first, second), caption.translations)
+        val partial = requireNotNull(captionFor(listOf(first.copy(translation = null), second), listOf(0, 1)))
+        assertEquals(listOf(second), partial.translations)
+        assertSame(second, captionFor(cues, listOf(1))?.source)
         assertNull(captionFor(cues, emptyList()))
+    }
+
+    @Test fun completedVideosReopenAtTheBeginning() {
+        assertEquals(0L, videoResumePosition(49000, 50000))
+        assertEquals(48999L, videoResumePosition(48999, 50000))
+        assertEquals(1300L, videoResumePosition(1300, 0))
+    }
+
+    @Test fun signedDelayUsesMillisecondsAndLimitsExtremeValues() {
+        assertEquals(-1575L, subtitleOffsetMs("-1.575"))
+        assertEquals(2300L, subtitleOffsetMs("+2,3"))
+        assertEquals(600000L, subtitleOffsetMs("601"))
+        assertNull(subtitleOffsetMs("-"))
+        assertNull(subtitleOffsetMs("NaN"))
     }
 
     @Test fun steppingCountsDelayAndSkipsJustEnteredCue() {

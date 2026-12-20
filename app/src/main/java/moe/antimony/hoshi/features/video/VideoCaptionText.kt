@@ -1,14 +1,9 @@
 package moe.antimony.hoshi.features.video
 
-import moe.antimony.hoshi.features.ai.parseMarkdown
 import moe.antimony.hoshi.features.mangareader.MangaFurigana
 import moe.antimony.hoshi.features.reader.ReaderSelectionData
 import moe.antimony.hoshi.features.reader.sentence.ReaderSentence
 import moe.antimony.hoshi.features.reader.sentence.RubyAnnotation
-import org.commonmark.node.Paragraph
-import org.commonmark.node.SoftLineBreak
-import org.commonmark.node.Text
-import org.commonmark.renderer.text.TextContentRenderer
 
 // Japanese broadcast subtitles often carry the reading immediately after a name.
 // Strip only a reading attached to a kanji base, preserving standalone speaker cues.
@@ -71,20 +66,4 @@ internal fun ReaderSelectionData.videoHighlight(count: Int): IntRange? {
     val start = sentenceOffset?.takeIf { it in sentence.indices } ?: return null
     val end = sentence.offsetByCodePoints(start, count.coerceIn(1, sentence.codePointCount(start, sentence.length)))
     return start until end
-}
-
-/** Plain translations may wrap across two lines. Study sidecars reserve line one for English. */
-internal fun videoTranslationPreview(markdown: String): String {
-    val blocks = markdown.split("\n\n", limit = 3)
-    if (blocks.size == 1 && markdown.count { it == '\n' } == 1) {
-        val block = parseMarkdown(markdown).firstChild
-        if (block is Paragraph && block.next == null &&
-            generateSequence(block.firstChild) { it.next }.all { it is Text || it is SoftLineBreak }
-        ) return markdown
-    }
-    val renderer = TextContentRenderer.builder().build()
-    return blocks.take(2).joinToString("\n") {
-        val line = it.substringBefore('\n')
-        renderer.render(parseMarkdown(line)).trim().ifEmpty { line }
-    }
 }

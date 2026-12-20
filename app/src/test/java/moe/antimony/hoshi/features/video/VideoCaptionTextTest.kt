@@ -10,13 +10,9 @@ import org.junit.Test
 
 class VideoCaptionTextTest {
     @Test
-    fun previewKeepsOrdinaryLineBreaksAndUsesTheTranslationOfEachOverlappingStudyCue() {
-        val plain = "This is an ordinary\ntwo-line caption."
-        assertEquals(plain, videoTranslationPreview(plain))
-        val first = "The first speaker.\n| Word | Reading |\n| --- | --- |\n| 本 | ほん |"
-        val second = "The other speaker.\n**Grammar:** A noun."
-        assertEquals("The first speaker.\nThe other speaker.", videoTranslationPreview("$first\n\n$second"))
-        assertEquals("The other speaker.", videoTranslationPreview(second))
+    fun japaneseTextNeverIncludesTranslationsOrStudyNotes() {
+        val source = VideoCue(0, 1000, "二人の話", "Study text.\n**Grammar:** A noun.")
+        assertEquals(videoCaptionSentence(source.copy(translation = null)), videoCaptionSentence(source))
     }
 
     @Test

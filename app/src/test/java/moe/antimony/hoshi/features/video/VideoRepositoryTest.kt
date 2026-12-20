@@ -49,6 +49,67 @@ class VideoRepositoryTest {
         assertFalse(movie.translation!!.exists())
     }
 
+    @Test fun removedMoviesRestoreOnlyTheirOwnProgressAfterReinstall() = runBlocking {
+        val movie = install()
+        repository.save(movie.id, 1690, 3500, -80)
+        repository.remove(movie.id)
+        repository.save(movie.id, 0, 0, 0) // A late player callback cannot erase a bookmark.
+        val other = install("different episode")
+        assertEquals(0L, other.positionMs)
+        assertTrue(runCatching { install(shift = true) }.isFailure)
+        val restored = install()
+        assertEquals(movie.copy(positionMs = 1690, durationMs = 3500, delayMs = -80), restored)
+        assertEquals(restored, VideoRepository(root).list().single { it.id == movie.id })
+    }
+
+    @Test fun catalogueExcludesLocalIdsAndRechecksASelectionBeforeTransfer() = runBlocking {
+        val first = install()
+        val second = install("other movie")
+        fun item(movie: VideoMovie) = CloudVideo(movie.id, movie.title, movie.file.length(),
+            "mp4", movie.id, movie.id, movie.id)
+        val remote = listOf(item(first), item(second))
+        assertTrue(repository.availableDownloads(remote).isEmpty())
+        repository.remove(first.id)
+        assertEquals(listOf(remote.first()), repository.availableDownloads(remote))
+        repository.checkDownload(first.id)
+        install() // A different import completed while the catalogue was visible.
+        val stale = runCatching { repository.checkDownload(first.id) }.exceptionOrNull()
+        assertEquals(VideoProblem.DUPLICATE, (stale as VideoException).problem)
+    }
+
+    @Test fun missingMovieCanBeDownloadedAgainWithoutLosingLocalNotesOrProgress() = runBlocking {
+        val movie = install()
+        repository.save(movie.id, 1420, 3500, -75)
+        val notes = checkNotNull(movie.translation)
+        notes.writeText(notes.readText().replace("Japanese", "My notes"))
+        val item = CloudVideo(movie.id, movie.title, movie.file.length(), "mp4", movie.id, movie.id, movie.id)
+        assertTrue(movie.file.delete())
+        assertEquals(listOf(item), repository.availableDownloads(listOf(item)))
+        repository.checkDownload(movie.id)
+        assertTrue(runCatching { install(shift = true) }.isFailure)
+        assertTrue(notes.readText().contains("My notes"))
+        assertFalse(movie.file.exists())
+        val restored = install()
+        assertEquals("sample", restored.file.readText())
+        assertEquals(1420L, restored.positionMs)
+        assertEquals(-75L, restored.delayMs)
+        assertEquals(notes, restored.translation)
+        assertEquals("My notes", VideoSubtitles.read(restored.source!!, restored.translation).single().translation)
+        assertEquals(restored, repository.list().single())
+        assertTrue(repository.availableDownloads(listOf(item)).isEmpty())
+    }
+
+    @Test fun equivalentJapaneseTrackKeepsNotesButChangedTextOrTimingDoesNotMatch() = runBlocking {
+        val original = checkNotNull(install().source)
+        val selected = temp.newFile("matching.srt")
+        selected.writeText("\uFEFF" + original.readText().replace("\n", "\r\n"))
+        assertTrue(repository.sameTrack(original, selected))
+        selected.writeText(original.readText().replace("日本語", "英語"))
+        assertFalse(repository.sameTrack(original, selected))
+        selected.writeText(original.readText().replace("02,000", "02,001"))
+        assertFalse(repository.sameTrack(original, selected))
+    }
+
     @Test fun adoptsDownloadedMovieByRenameWithNoSecondVideoCopy() = runBlocking {
         val media = temp.newFile("episode.mkv").apply { writeText("movie data") }
         val subtitle = temp.newFile("source.srt").apply { writeText("1\n00:00:01,000 --> 00:00:02,000\n猫") }

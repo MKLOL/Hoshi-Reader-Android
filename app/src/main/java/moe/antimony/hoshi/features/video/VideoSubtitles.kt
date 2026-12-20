@@ -57,10 +57,13 @@ internal object VideoSubtitles {
         return Timeline(playback.map { it.copy(translation = text[it]) })
     }
 
-    /** Imported lines override the same cue only. Both files must match this source. */
-    fun mergeTranslation(source: File, existing: File, selected: File): ByteArray {
-        val old = read(source, existing)
+    /** Resolve file numbering against each original, then merge equivalent timelines. */
+    fun mergeTranslation(source: File, existing: File, selected: File, existingSource: File = source): ByteArray {
+        val old = read(existingSource, existing)
         val incoming = read(source, selected)
+        if (old.size != incoming.size || old.indices.any { i ->
+                old[i].copy(translation = null) != incoming[i].copy(translation = null)
+            }) throw VideoException(VideoProblem.TRANSLATION)
         val combined = incoming.mapIndexed { i, cue ->
             if (cue.translation == null) old[i] else cue
         }

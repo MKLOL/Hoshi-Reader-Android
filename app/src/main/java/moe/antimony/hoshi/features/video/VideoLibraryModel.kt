@@ -141,12 +141,13 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
 
     fun remove(id: String) = run(R.string.video_removing) { repository.remove(id) }
     fun browse() = run(R.string.video_listing, cloud = true) {
-        val entries = sync.list()
+        val entries = repository.availableDownloads(sync.list())
         mutable.update { it.copy(cloud = entries) }
     }
 
     fun download(item: CloudVideo) = run(R.string.video_downloading, cloud = true) {
         mutable.update { it.copy(cloud = null) }
+        repository.checkDownload(item.id)
         val movie = sync.download(item, repository, progress)
         val movies = repository.list()
         mutable.update { it.copy(movies = movies, openId = movie.id) }

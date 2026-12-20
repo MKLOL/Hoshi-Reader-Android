@@ -49,6 +49,17 @@ class VideoSubtitlesTest {
         assertTrue(old.readText().endsWith("Puppy"))
     }
 
+    @Test fun notesFollowOriginalNumberingWhenAnEquivalentSourceIsReordered() {
+        val early = "00:00:01,000 --> 00:00:03,000"
+        val late = "00:00:02,000 --> 00:00:04,000"
+        val source = sub("1\n$late\n犬\n\n2\n$early\n猫")
+        val sorted = sub("1\n$early\n猫\n\n2\n$late\n犬")
+        val old = sub("1\n$late\nDog")
+        val incoming = sub("1\n$early\nCat")
+        val merged = sub(VideoSubtitles.mergeTranslation(sorted, old, incoming, source).decodeToString())
+        assertEquals(listOf("Cat", "Dog"), VideoSubtitles.read(source, merged).map { it.translation })
+    }
+
     @Test fun keepsTwoIdenticalCuesDistinct() {
         val time = "00:00:00,012 --> 00:00:02,030"
         val source = sub("1\n$time\n誰\n\n2\n$time\n誰")

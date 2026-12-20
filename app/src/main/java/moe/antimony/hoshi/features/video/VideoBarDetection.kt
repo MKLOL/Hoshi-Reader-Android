@@ -12,44 +12,83 @@ import kotlinx.coroutines.withContext
 // with playback for several additional decoders, even during rapid resize or rotation.
 private val thumbnailDispatcher = Dispatchers.IO.limitedParallelism(1)
 
-/** Sample keyframes privately, without moving the playback position or retaining a full-size bitmap. */
-internal suspend fun detectVideoZoom(file: File, viewportRatio: Float): Float = withContext(thumbnailDispatcher) {
-    if (!viewportRatio.isFinite() || viewportRatio <= 0f) return@withContext 1f
-    try {
-        val reader = MediaMetadataRetriever()
+private suspend fun <T> readPicture(file: File, block: suspend (MediaMetadataRetriever) -> T?): T? =
+    withContext(thumbnailDispatcher) {
         try {
-            reader.setDataSource(file.absolutePath)
-            val durationMs = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                ?.toLongOrNull()?.takeIf { it in 1L..(Long.MAX_VALUE / 1000L) } ?: return@withContext 1f
-            val bars = VideoBarDetection()
-            for (percent in listOf(15, 50, 85, 30, 70, 40)) {
-                currentCoroutineContext().ensureActive()
-                val bitmap = reader.getScaledFrameAtTime(
-                    durationMs * 10L * percent, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 480, 480,
-                ) ?: continue
-                try {
-                    currentCoroutineContext().ensureActive()
-                    val w = bitmap.width
-                    val h = bitmap.height
-                    val pixels = IntArray(w * h)
-                    bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-                    bars.add(w, h, pixels)
-                    if (bars.complete) break
-                } finally {
-                    bitmap.recycle()
-                }
+            val reader = MediaMetadataRetriever()
+            try {
+                reader.setDataSource(file.absolutePath)
+                block(reader)
+            } finally {
+                reader.release()
             }
-            bars.zoom(viewportRatio)
-        } finally {
-            reader.release()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The playback engine can support files the system thumbnail decoder cannot read.
+            null
         }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        // A file may play in Media3 even when the system thumbnail decoder cannot read it.
-        1f
+    }
+
+internal suspend fun videoPictureAspect(file: File): Float? = readPicture(file) { reader ->
+    fun number(key: Int) = reader.extractMetadata(key)?.toIntOrNull() ?: 0
+    val width = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+    val height = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+    if (width <= 0 || height <= 0) return@readPicture null
+    if (number(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) % 180 != 0) height.toFloat() / width
+    else width.toFloat() / height
+}
+
+/** A manual scan requests the nearest decoded frame. An automatic scan uses scattered keyframes. */
+internal suspend fun scanVideoPicture(file: File, positionMs: Long?): VideoCrop? = readPicture(file) { reader ->
+    val manual = positionMs != null
+    val times = if (positionMs != null) {
+        listOf(positionMs.coerceIn(0, Long.MAX_VALUE / 1000) * 1000)
+    } else {
+        val duration = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            ?.toLongOrNull()?.takeIf { it in 1L..(Long.MAX_VALUE / 1000L) } ?: return@readPicture null
+        listOf(15, 50, 85, 30, 70, 40).map { duration * 10L * it }
+    }
+    val mode = if (manual) MediaMetadataRetriever.OPTION_CLOSEST else MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+    val bars = VideoBarDetection()
+    for (time in times) {
+        currentCoroutineContext().ensureActive()
+        val bitmap = reader.getScaledFrameAtTime(time, mode, 480, 480) ?: continue
+        try {
+            currentCoroutineContext().ensureActive()
+            val w = bitmap.width
+            val h = bitmap.height
+            val pixels = IntArray(w * h)
+            bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+            bars.add(w, h, pixels)
+            if (bars.complete) break
+        } finally {
+            bitmap.recycle()
+        }
+    }
+    bars.crop(manual)
+}
+
+/** Fractions of the original frame retained around the center. Independent of screen rotation. */
+internal data class VideoCrop(val width: Float = 1f, val height: Float = 1f) {
+    companion object {
+        fun aspect(frame: Float, target: Float): VideoCrop = when {
+            !frame.isFinite() || frame <= 0f || !target.isFinite() || target <= 0f -> VideoCrop()
+            frame > target -> VideoCrop(width = target / frame)
+            else -> VideoCrop(height = frame / target)
+        }
+    }
+
+    /** Center the clipped picture in the viewport. Enlarge the underlying canvas without stretching it. */
+    fun layout(frame: Float, viewWidth: Float, viewHeight: Float, zoom: Float): VideoPictureSize {
+        val ratio = frame * width / height
+        val w = minOf(viewWidth, viewHeight * ratio)
+        val h = minOf(viewHeight, viewWidth / ratio)
+        return VideoPictureSize(w, h, w * zoom / width, h * zoom / height)
     }
 }
+
+internal data class VideoPictureSize(val width: Float, val height: Float, val canvasWidth: Float, val canvasHeight: Float)
 
 /** Union of lit pixels across scenes. One brighter scene can veto a crop suggested by darker ones. */
 internal class VideoBarDetection {
@@ -94,18 +133,16 @@ internal class VideoBarDetection {
         }
     }
 
-    /** Largest centered enlargement of an aspect-fit frame that preserves all detected content. */
-    fun zoom(viewportRatio: Float): Float {
-        if (incompatible || litFrames < 3 || !viewportRatio.isFinite() || viewportRatio <= 0f) return 1f
-        if (right - left + 1 < width * 0.4f || bottom - top + 1 < height * 0.4f) return 1f
+    fun crop(manual: Boolean): VideoCrop? {
+        if (incompatible || litFrames < 1) return null
+        if (left == 0 && right == width - 1 && top == 0 && bottom == height - 1) return VideoCrop()
+        if (!manual && litFrames < 3) return null
+        if (right - left + 1 < width * 0.4f || bottom - top + 1 < height * 0.4f) return null
         // Keep a pixel at each edge for thumbnail rounding. Only trim padding present on both sides.
         fun visible(start: Int, end: Int, size: Int): Float {
             val padding = minOf(start, size - end - 1) - 1
             return if (padding < size * 0.01f) 1f else 1f - 2f * padding / size
         }
-        val frameRatio = width.toFloat() / height
-        val horizontal = maxOf(1f, viewportRatio / frameRatio) / visible(left, right, width)
-        val vertical = maxOf(1f, frameRatio / viewportRatio) / visible(top, bottom, height)
-        return minOf(horizontal, vertical, 1.5f)
+        return VideoCrop(visible(left, right, width), visible(top, bottom, height))
     }
 }

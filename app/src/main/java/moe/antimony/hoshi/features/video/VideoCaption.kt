@@ -6,7 +6,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.IconButton
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,11 +22,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -52,9 +53,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,8 +79,7 @@ import moe.antimony.hoshi.ui.theme.LocalPlatformDensity
 import java.text.BreakIterator
 import java.util.Locale
 
-// Keep the tapped line in place even if opening the card hides the transport controls.
-private data class CapturedCaption(val cue: VideoCue, val sentence: ReaderSentence, val placement: Modifier)
+private data class CapturedCaption(val frame: VideoCaptionFrame, val sentence: ReaderSentence, val placement: Modifier)
 
 /**
  * A full-picture overlay so that the reader's native dictionary uses the whole window.
@@ -90,11 +88,12 @@ private data class CapturedCaption(val cue: VideoCue, val sentence: ReaderSenten
  */
 @Composable
 internal fun VideoCaption(
-    cue: VideoCue,
-    showTranslation: Boolean,
+    frame: VideoCaptionFrame,
     onLookupChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    fontSize: Float = 23f,
+    buttonModifier: Modifier = Modifier,
+    onLookupResize: () -> Unit = {},
+    fontSize: Float = 28f,
     showFurigana: Boolean = true,
     boxOpacity: Float = 0.58f,
     title: String = "",
@@ -110,7 +109,9 @@ internal fun VideoCaption(
     var highlight by remember { mutableStateOf<IntRange?>(null) }
     var missing by remember { mutableStateOf<Int?>(null) }
     var notes by remember { mutableStateOf(false) }
-    val shown = pinned?.cue ?: cue
+    var viewport by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    val snapshot = pinned?.frame ?: frame
+    val shown = snapshot.source
     val original = remember(shown) { videoCaptionSentence(shown) }
     var prepared by remember(original, showFurigana) { mutableStateOf(original) }
     val sentence = pinned?.sentence ?: prepared
@@ -139,7 +140,7 @@ internal fun VideoCaption(
     fun inspect() {
         clear()
         if (pinned == null) {
-            pinned = CapturedCaption(shown, sentence, modifier)
+            pinned = CapturedCaption(snapshot, sentence, modifier)
             onActive(true)
         }
     }
@@ -172,7 +173,11 @@ internal fun VideoCaption(
         detectTapGestures { dismiss() }
     }
     Box(
-        Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInRoot() }.then(dismissLayer),
+        Modifier.fillMaxSize().onGloballyPositioned {
+            if (viewport.width > 0 && viewport != it.size && pinned != null && !notes) onLookupResize()
+            viewport = it.size
+            origin = it.positionInRoot()
+        }.then(dismissLayer),
         contentAlignment = Alignment.BottomCenter,
     ) {
         key(shown) {
@@ -215,14 +220,23 @@ internal fun VideoCaption(
                         textAlign = TextAlign.Center,
                         modifier = Modifier.captionActions(sentence, { origin }, ::select),
                     )
-                    val translation = shown.translation
-                    if (showTranslation && !translation.isNullOrBlank()) {
-                        TranslationPreview(translation, fontSize) {
-                            inspect()
-                            notes = true
-                        }
-                    }
                 }
+            }
+        }
+        if (snapshot.translations.isNotEmpty()) {
+            // Independent of the subtitle text, even while transport controls are hidden.
+            IconButton(
+                onClick = {
+                    inspect()
+                    notes = true
+                },
+                modifier = Modifier.align(Alignment.TopEnd)
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .then(buttonModifier)
+                    .size(48.dp)
+                    .background(Color.Black.copy(alpha = 0.65f), CircleShape),
+            ) {
+                Icon(Icons.Rounded.Translate, stringResource(R.string.video_caption_notes), tint = Color.White)
             }
         }
         if (popups.isNotEmpty()) {
@@ -241,48 +255,15 @@ internal fun VideoCaption(
     }
 
     if (notes) {
-        AlertDialog(
-            onDismissRequest = ::dismiss,
-            title = { Text(stringResource(R.string.sentence_mode_translation)) },
-            text = {
-                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                    Text(sentence.text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 12.dp))
-                    MarkdownText(markdown = shown.translation.orEmpty().replace("\n", "  \n"))
+        VideoStudyPanel(R.string.sentence_mode_translation, ::dismiss) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
+                snapshot.translations.forEachIndexed { i, line ->
+                    Text(remember(line) { videoCaptionSentence(line).text }, style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(top = if (i == 0) 0.dp else 24.dp, bottom = 10.dp))
+                    MarkdownText(markdown = line.translation.orEmpty().replace("\n", "  \n"))
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = ::dismiss) { Text(stringResource(R.string.action_close)) }
-            },
-        )
-    }
-}
-
-/** The first line of a study SRT is its translation. Keep the rest available on demand. */
-@Composable
-private fun TranslationPreview(markdown: String, fontSize: Float, open: () -> Unit) {
-    val preview = remember(markdown) { videoTranslationPreview(markdown) }
-    Row(
-        modifier = Modifier
-            .clickable(onClickLabel = stringResource(R.string.video_caption_notes), onClick = open)
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            Icons.Rounded.Translate,
-            contentDescription = null,
-            tint = Color(0xFFFFD991),
-            modifier = Modifier.padding(end = 6.dp).size(18.dp),
-        )
-        Text(
-            text = preview,
-            modifier = Modifier.weight(1f, fill = false),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            fontSize = (fontSize * 0.76f).sp,
-            lineHeight = fontSize.sp,
-            color = Color(0xFFFFE5AF),
-        )
+            }
+        }
     }
 }
 
