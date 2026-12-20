@@ -7,6 +7,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [v1.2.0] - 2026-12-20
+
 ### Changed
 
 - **Sui Manga Reader is now Seiun – Japanese Immersion.** Look for Seiun and the 星雲 icon on your home screen. Your library, progress, settings and backups stay in place.
