@@ -95,8 +95,10 @@ class HttpSyncPayloadTest {
     @Test
     fun anotherBooksReplacementCannotRecoverTheFirstBooksLiveRollbackDirectory() {
         val library = tempFolder.newFolder("parallel-library")
-        val first = library.resolve("first").apply { mkdir() }
-        val second = library.resolve("second").apply { mkdir() }
+        // Only the final character differs, so these paths always get different lock
+        // stripes. Otherwise this test can wait for its own lock on random temp paths.
+        val first = library.resolve("book1").apply { mkdir() }
+        val second = library.resolve("book2").apply { mkdir() }
         first.resolve("bookmark.json").writeText("first position")
         second.resolve("bookmark.json").writeText("second position")
         val secondStaging = tempFolder.newFolder("second-staged").apply { resolve("page.txt").writeText("second update") }
