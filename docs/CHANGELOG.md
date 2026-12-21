@@ -7,6 +7,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [v1.2.1] - 2026-12-20
+
 ### Added
 
 - Browse HTTPS pages or search with DuckDuckGo in **Web**. Tap Japanese text to open your usual dictionary cards, follow words inside a definition and add the sentence to Anki. Turn lookup off for ordinary browsing.
