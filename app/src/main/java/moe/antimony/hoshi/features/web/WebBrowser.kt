@@ -1,0 +1,229 @@
+package moe.antimony.hoshi.features.web
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.Build
+import android.webkit.WebView
+import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.*
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import moe.antimony.hoshi.LocalHoshiAppContainer
+import moe.antimony.hoshi.R
+
+@Composable
+internal fun WebBrowser(
+    modifier: Modifier,
+    onOpenReader: (String) -> Unit,
+    library: WebLibraryViewModel = viewModel(),
+    session: WebSession = viewModel(),
+) {
+    val app = LocalHoshiAppContainer.current
+    val context = LocalContext.current
+    val resources = LocalResources.current
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    val focus = LocalFocusManager.current
+    val stored by library.state.collectAsStateWithLifecycle()
+    val page = session.page
+    var browser by remember { mutableStateOf<WebView?>(null) }
+    var lostRenderer by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    var panel by remember { mutableStateOf<WebPanel?>(null) }
+    var clear by remember { mutableStateOf(false) }
+    var reader by remember { mutableStateOf<BrowserPage?>(null) }
+    var saving by remember { mutableStateOf(false) }
+
+    fun message(@StringRes id: Int) {
+        snackbar.currentSnackbarData?.dismiss()
+        scope.launch { snackbar.showSnackbar(resources.getString(id)) }
+    }
+    fun navigate(text: String) {
+        val target = webAddress(text)
+        if (target == null) {
+            message(R.string.web_invalid)
+            return
+        }
+        focus.clearFocus()
+        panel = null
+        editing = false
+        lostRenderer = false
+        session.open(target, browser)
+    }
+    fun back() {
+        when {
+            panel != null -> panel = null
+            editing -> editing = false
+            browser?.canGoBack() == true -> browser?.goBack()
+            else -> session.home()
+        }
+    }
+    fun toggleLookup() {
+        library.setLookupEnabled(!stored.lookupEnabled)
+        message(if (stored.lookupEnabled) R.string.web_lookup_stopped else R.string.web_lookup_started)
+    }
+    fun bookmark(entry: WebPage) {
+        val removing = stored.bookmarks.any { it.url == entry.url }
+        library.toggleBookmark(entry)
+        message(if (removing) R.string.web_bookmark_removed else R.string.web_bookmark_added)
+    }
+
+    BackHandler(page != null || panel != null) { if (!saving) back() }
+    LaunchedEffect(stored.storageError) {
+        if (stored.storageError) message(R.string.web_storage_error)
+    }
+    Box(modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+        .imePadding()) {
+        if (page == null) {
+            WebHome(stored, ::navigate, ::toggleLookup, ::bookmark, library::removeVisit, { clear = true })
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                WebToolbar(
+                    page = page, editing = editing, lookup = stored.lookupEnabled,
+                    zoom = session.textZoom, onZoom = session::zoom,
+                    bookmarked = stored.bookmarks.any { it.url == page.url },
+                    onBack = ::back, onEdit = { editing = true }, onSubmit = ::navigate,
+                    onLookup = ::toggleLookup, onReader = { reader = page },
+                    onForward = { browser?.goForward() }, onReload = { navigate(page.url) },
+                    onHome = { session.home() }, onBookmark = { bookmark(page.entry()) },
+                    onPanel = { panel = it }, onCopy = {
+                        context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
+                            ClipData.newPlainText(page.title, page.url)
+                        )
+                        if (Build.VERSION.SDK_INT < 33) message(R.string.web_copied)
+                    },
+                )
+                Box(Modifier.fillMaxWidth().weight(1f)) {
+                    if (!lostRenderer) {
+                        val token = remember { WebSession.Owner() }
+                        AndroidView(
+                            factory = { ctx ->
+                                WebView(ctx).apply {
+                                    browser = this
+                                    session.attach(this, token, library::visit, { message(R.string.web_blocked) }) {
+                                        lostRenderer = true
+                                        browser = null
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                            onRelease = { view ->
+                                if (browser === view) {
+                                    browser = null
+                                    session.detach(view, token)
+                                } else view.destroy()
+                            },
+                            update = { view ->
+                                if (view.settings.textZoom != session.textZoom) view.settings.textZoom = session.textZoom
+                            },
+                        )
+                        val attached = browser
+                        if (attached != null) LifecycleResumeEffect(attached) {
+                            attached.onResume()
+                            onPauseOrDispose { if (browser === attached) attached.onPause() }
+                        }
+                        WebLookupLayer(
+                            webView = browser, enabled = stored.lookupEnabled && page.ready &&
+                                !editing && panel == null && !saving && reader == null,
+                            documentKey = page.document, title = page.title.ifBlank { page.url.webHost() },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    if (page.error || lostRenderer) {
+                        Surface(Modifier.fillMaxSize()) {
+                            Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
+                                Icon(Icons.Rounded.PublicOff, null)
+                                Text(stringResource(R.string.web_failed))
+                                Button(onClick = { navigate(page.url) }) { Text(stringResource(R.string.action_retry)) }
+                            }
+                        }
+                    } else if (!page.ready) {
+                        Surface(Modifier.fillMaxSize()) {
+                            Box {
+                                LinearProgressIndicator(progress = { page.progress / 100f },
+                                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+    }
+    panel?.let { section ->
+        WebSavedSheet(section, stored, { panel = null }, ::navigate, ::bookmark, library::removeVisit, { clear = true })
+    }
+    if (clear) {
+        AlertDialog(
+            onDismissRequest = { clear = false },
+            title = { Text(stringResource(R.string.web_clear_title)) },
+            text = { Text(stringResource(R.string.web_clear_body)) },
+            confirmButton = { TextButton(onClick = {
+                clear = false
+                panel = null
+                session.home()
+                library.clearHistory()
+            }) { Text(stringResource(R.string.web_clear_history)) } },
+            dismissButton = { TextButton(onClick = { clear = false }) { Text(stringResource(R.string.action_cancel)) } },
+        )
+    }
+    reader?.let { selected ->
+        AlertDialog(
+            onDismissRequest = { reader = null },
+            title = { Text(stringResource(R.string.web_reader)) },
+            text = { Text(stringResource(R.string.web_reader_prompt)) },
+            confirmButton = { TextButton(onClick = {
+                reader = null
+                val view = browser
+                if (view == null || selected.document != page?.document || selected.url != page.url) {
+                    message(R.string.web_reader_failed)
+                } else {
+                    saving = true
+                    scope.launch {
+                        val id = try {
+                            openWebReader(view, app, selected.url, selected.title)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            message(R.string.web_reader_failed)
+                            return@launch
+                        } finally {
+                            saving = false
+                        }
+                        onOpenReader(id)
+                    }
+                }
+            }) { Text(stringResource(R.string.web_save_read)) } },
+            dismissButton = { TextButton(onClick = { reader = null }) { Text(stringResource(R.string.action_cancel)) } },
+        )
+    }
+    if (saving) {
+        AlertDialog(
+            onDismissRequest = {}, confirmButton = {},
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    CircularProgressIndicator(Modifier.size(24.dp))
+                    Text(stringResource(R.string.web_reader_working))
+                }
+            },
+        )
+    }
+}

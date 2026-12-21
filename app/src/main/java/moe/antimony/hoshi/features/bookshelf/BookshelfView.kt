@@ -65,6 +65,7 @@ import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Podcasts
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Newspaper
 import androidx.compose.material.icons.rounded.Translate
@@ -2034,6 +2035,7 @@ private fun BottomTabGlyph(tab: MainTab, modifier: Modifier = Modifier) {
         MainTab.News -> Icons.Rounded.Newspaper
         MainTab.Podcasts -> Icons.Rounded.Podcasts
         MainTab.Video -> Icons.Rounded.VideoLibrary
+        MainTab.Web -> Icons.Rounded.Public
         MainTab.Dictionary -> Icons.Rounded.Translate
         MainTab.Settings -> Icons.Rounded.Settings
     }

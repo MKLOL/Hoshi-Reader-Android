@@ -54,7 +54,10 @@ class MainShellAdaptiveUiTest {
 
         val contentBounds = composeRule.onNodeWithTag(ContentTag).getUnclippedBoundsInRoot()
 
-        assertTrue(contentBounds.left > 0.dp)
+        // A forced tablet viewport can start left of x=0 on a phone-sized test device.
+        val rootBounds = composeRule.onNodeWithTag(RootTag).getUnclippedBoundsInRoot()
+        assertTrue("root=$rootBounds, content=$contentBounds", contentBounds.left > rootBounds.left)
+        assertTrue(contentBounds.width < rootBounds.width)
     }
 
     @Test

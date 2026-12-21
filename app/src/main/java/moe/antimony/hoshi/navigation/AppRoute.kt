@@ -25,6 +25,9 @@ sealed interface AppRoute : NavKey {
     data object VideosRoute : AppRoute
 
     @Serializable
+    data object WebRoute : AppRoute
+
+    @Serializable
     data class VideoPlayerRoute(val movieId: String) : AppRoute
 
     @Serializable

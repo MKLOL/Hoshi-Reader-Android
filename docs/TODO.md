@@ -8,6 +8,10 @@
 - Use `./release.py minor` for the next minor release. Keep the Android version code increasing independently of the display version.
 
 ## Open Alignment Work
+### Web
+
+- The Android Web tab supports one HTTPS page at a time, local bookmarks and history, shared dictionary cards and opt-in article import. Test navigation, zoom, text selection and Reader Mode with the Web instrumented tests and live Japanese pages.
+
 ### Video
 
 - The Video tab imports a private copy and optional Japanese and translated subtitles. Playback uses Media3 with a software fallback. Check first-play cropping on a pillarboxed 10-bit MKV and verify a saved crop survives reopening. The software player samples its decoded surface directly. Only Japanese captions are live. The translation button freezes the current cue, and closing the sheet restores prior playback intent. The release check includes the video unit tests and runs caption, sentence interaction and crop tests on a disposable emulator. Keep interrupted transfers recoverable without deleting other files in the cache.

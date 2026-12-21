@@ -22,13 +22,13 @@ class MainShellUiTest {
     fun mainTabsKeepIosOrderWithNewsAfterBooks() {
         // iOS has Books, Dictionary, Video and Settings in this order. News sits right
         // after Books; the iOS tabs must keep their relative order around it.
-        assertEquals(listOf(MainTab.Books, MainTab.News, MainTab.Dictionary, MainTab.Video, MainTab.Settings), visibleMainTabs(false))
+        assertEquals(listOf(MainTab.Books, MainTab.News, MainTab.Dictionary, MainTab.Video, MainTab.Web, MainTab.Settings), visibleMainTabs(false))
         assertEquals(
-            listOf(R.string.main_tab_books, R.string.main_tab_news, R.string.main_tab_dictionary, R.string.main_tab_video, R.string.main_tab_settings),
+            listOf(R.string.main_tab_books, R.string.main_tab_news, R.string.main_tab_dictionary, R.string.main_tab_video, R.string.main_tab_web, R.string.main_tab_settings),
             visibleMainTabs(false).map { it.labelRes },
         )
         // With a validated token, Podcasts joins the Android-only tabs after News.
-        assertEquals(listOf(MainTab.Books, MainTab.News, MainTab.Podcasts, MainTab.Dictionary, MainTab.Video, MainTab.Settings), visibleMainTabs(true))
+        assertEquals(listOf(MainTab.Books, MainTab.News, MainTab.Podcasts, MainTab.Dictionary, MainTab.Video, MainTab.Web, MainTab.Settings), visibleMainTabs(true))
         assertEquals(visibleMainTabs(false), visibleMainTabs(true).filter { it != MainTab.Podcasts })
     }
 

@@ -7,6 +7,12 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- Browse HTTPS pages or search with DuckDuckGo in **Web**. Tap Japanese text to open your usual dictionary cards, follow words inside a definition and add the sentence to Anki. Turn lookup off for ordinary browsing.
+- Save bookmarks, revisit or clear the last 200 pages on this device and adjust page text size from the menu.
+- Choose **Reader Mode** to save a text copy of an article to Books and read it offline. Your usual Book Sync settings apply.
+
 ## [v1.2.0] - 2026-12-20
 
 ### Changed
