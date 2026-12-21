@@ -7,6 +7,56 @@ import org.junit.Test
 
 class AppRouteBackStackTest {
     @Test
+    fun restoringLegacyWebStackAddsExtraOnceAndPreservesTheOpenArticle() {
+        val article = AppRoute.ReaderRoute("article")
+        val backStack = mutableListOf<NavKey>(AppRoute.WebRoute, article)
+
+        backStack.restoreExtraParent()
+        assertEquals(listOf(AppRoute.ExtraRoute, AppRoute.WebRoute, article), backStack)
+        backStack.restoreExtraParent()
+        backStack.popAppRoute()
+        assertEquals(listOf(AppRoute.ExtraRoute, AppRoute.WebRoute), backStack)
+        backStack.popAppRoute()
+        assertEquals(listOf(AppRoute.ExtraRoute), backStack)
+    }
+
+    @Test
+    fun restoringBooksStackDoesNotAddExtra() {
+        val reader = AppRoute.ReaderRoute("book")
+        val backStack = mutableListOf<NavKey>(AppRoute.BooksRoute, reader)
+
+        backStack.restoreExtraParent()
+
+        assertEquals(listOf(AppRoute.BooksRoute, reader), backStack)
+    }
+
+    @Test
+    fun extraDestinationsReturnToExtraEvenWhenOpenedDirectly() {
+        val backStack = mutableListOf<NavKey>(AppRoute.BooksRoute)
+        for (route in listOf(AppRoute.NewsRoute, AppRoute.PodcastsRoute, AppRoute.DictionaryRoute, AppRoute.WebRoute)) {
+            backStack.selectTopLevelRoute(route)
+            assertEquals(listOf(AppRoute.ExtraRoute, route), backStack)
+            backStack.popAppRoute()
+            assertEquals(listOf(AppRoute.ExtraRoute), backStack)
+        }
+    }
+
+    @Test
+    fun selectingExtraOrAnotherTabClearsTheChildStack() {
+        val backStack = mutableListOf<NavKey>(AppRoute.ExtraRoute)
+        backStack.selectTopLevelRoute(AppRoute.PodcastsRoute)
+        backStack.openPodcastTranscriptRoute("episode")
+        backStack.popAppRoute()
+        assertEquals(listOf(AppRoute.ExtraRoute, AppRoute.PodcastsRoute), backStack)
+
+        backStack.selectTopLevelRoute(AppRoute.ExtraRoute)
+        assertEquals(listOf(AppRoute.ExtraRoute), backStack)
+        backStack.selectTopLevelRoute(AppRoute.WebRoute)
+        backStack.selectTopLevelRoute(AppRoute.VideosRoute)
+        assertEquals(listOf(AppRoute.VideosRoute), backStack)
+    }
+
+    @Test
     fun externalBookImportReturnsToBooksBeforeTheBookshelfConsumesTheUri() {
         val backStack = mutableListOf<NavKey>(
             AppRoute.BooksRoute,

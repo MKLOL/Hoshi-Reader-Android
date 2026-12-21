@@ -16,9 +16,12 @@ class AppRouteTest {
         val routeNames = listOf(
             "MainRoute",
             "BooksRoute",
+            "VideosRoute",
+            "ExtraRoute",
             "DictionaryRoute",
             "NewsRoute",
             "PodcastsRoute",
+            "WebRoute",
             "SettingsRoute",
             "SettingsDetailRoute",
             "ReaderRoute",
@@ -61,6 +64,7 @@ class AppRouteTest {
                 "Epub",
                 "AppAndReading",
                 "Sasayaki",
+                "HttpSync",
             ),
             sectionClass.enumConstants.orEmpty().map { (it as Enum<*>).name },
         )
@@ -76,6 +80,7 @@ class AppRouteTest {
             SettingsDetailSection.Epub,
             SettingsDetailSection.AppAndReading,
             SettingsDetailSection.Sasayaki,
+            SettingsDetailSection.HttpSync,
         ).forEach { section ->
             val restored = Json.decodeFromString(
                 AppRoute.SettingsDetailRoute.serializer(),

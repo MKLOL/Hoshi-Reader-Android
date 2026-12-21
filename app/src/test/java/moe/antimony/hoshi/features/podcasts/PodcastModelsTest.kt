@@ -1,8 +1,6 @@
 package moe.antimony.hoshi.features.podcasts
 
 import kotlinx.serialization.json.Json
-import moe.antimony.hoshi.features.bookshelf.MainTab
-import moe.antimony.hoshi.features.bookshelf.visibleMainTabs
 import moe.antimony.hoshi.features.sync.http.HttpSyncSettings
 import org.junit.Assert.*
 import org.junit.Test
@@ -31,11 +29,6 @@ class PodcastModelsTest {
         assertEquals(0L, podcastResumePosition(59_500, 60.0))
         assertEquals(10_000L, podcastResumePosition(10_000, 60.0))
         assertEquals(0L, podcastResumePosition(-1, null))
-    }
-
-    @Test fun tabRequiresConfirmedAccess() {
-        assertFalse(MainTab.Podcasts in visibleMainTabs(false))
-        assertTrue(MainTab.Podcasts in visibleMainTabs(true))
     }
 
     @Test fun cacheIdentitySeparatesAccountsAndServers() {

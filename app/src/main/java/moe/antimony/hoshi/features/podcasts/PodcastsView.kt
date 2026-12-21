@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -54,10 +55,15 @@ import androidx.media3.session.SessionToken
 import androidx.media3.ui.PlayerControlView
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.features.bookshelf.ExtraBackButton
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-internal fun PodcastsView(modifier: Modifier = Modifier, onOpenTranscript: (String) -> Unit = {}) {
+internal fun PodcastsView(
+    onNavigateUp: () -> Unit,
+    modifier: Modifier = Modifier,
+    onOpenTranscript: (String) -> Unit = {},
+) {
     val repository = LocalHoshiAppContainer.current.podcastRepository
     val available by repository.access.collectAsStateWithLifecycle()
     val model: PodcastViewModel = viewModel(factory = viewModelFactory { initializer { PodcastViewModel(repository) } })
@@ -97,7 +103,10 @@ internal fun PodcastsView(modifier: Modifier = Modifier, onOpenTranscript: (Stri
     LazyColumn(modifier.statusBarsPadding().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item(key = "podcasts-header") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.main_tab_podcasts), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(top = 16.dp))
+                Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ExtraBackButton(onNavigateUp)
+                    Text(stringResource(R.string.main_tab_podcasts), style = MaterialTheme.typography.headlineMedium)
+                }
                 Text(
                     stringResource(if (state.shows.size > 1) R.string.podcasts_intro_shows else R.string.podcasts_intro),
                     style = MaterialTheme.typography.bodySmall,

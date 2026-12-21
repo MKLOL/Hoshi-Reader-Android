@@ -19,17 +19,22 @@ import java.nio.file.Files
 
 class MainShellUiTest {
     @Test
-    fun mainTabsKeepIosOrderWithNewsAfterBooks() {
-        // iOS has Books, Dictionary, Video and Settings in this order. News sits right
-        // after Books; the iOS tabs must keep their relative order around it.
-        assertEquals(listOf(MainTab.Books, MainTab.News, MainTab.Dictionary, MainTab.Video, MainTab.Web, MainTab.Settings), visibleMainTabs(false))
+    fun mainNavigationKeepsExtraNextToSettings() {
+        assertEquals(listOf(MainTab.Books, MainTab.Video, MainTab.Extra, MainTab.Settings), visibleMainTabs())
         assertEquals(
-            listOf(R.string.main_tab_books, R.string.main_tab_news, R.string.main_tab_dictionary, R.string.main_tab_video, R.string.main_tab_web, R.string.main_tab_settings),
-            visibleMainTabs(false).map { it.labelRes },
+            listOf(R.string.main_tab_books, R.string.main_tab_video, R.string.main_tab_extra, R.string.main_tab_settings),
+            visibleMainTabs().map { it.labelRes },
         )
-        // With a validated token, Podcasts joins the Android-only tabs after News.
-        assertEquals(listOf(MainTab.Books, MainTab.News, MainTab.Podcasts, MainTab.Dictionary, MainTab.Video, MainTab.Web, MainTab.Settings), visibleMainTabs(true))
-        assertEquals(visibleMainTabs(false), visibleMainTabs(true).filter { it != MainTab.Podcasts })
+    }
+
+    @Test
+    fun extraListsTheRemainingDestinationsInOrder() {
+        assertEquals(listOf(MainTab.News, MainTab.Podcasts, MainTab.Dictionary, MainTab.Web), extraTabs())
+        assertEquals(
+            listOf(R.string.main_tab_news, R.string.main_tab_podcasts, R.string.main_tab_dictionary, R.string.main_tab_web),
+            extraTabs().map { it.labelRes },
+        )
+        assertEquals(MainTab.entries.toSet(), (visibleMainTabs() + extraTabs()).toSet())
     }
 
     @Test

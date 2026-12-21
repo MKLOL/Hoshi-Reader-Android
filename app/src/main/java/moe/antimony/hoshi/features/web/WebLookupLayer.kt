@@ -49,8 +49,6 @@ import moe.antimony.hoshi.features.dictionary.createLookupPopupItem
 import moe.antimony.hoshi.features.dictionary.dismissPopupAt
 import moe.antimony.hoshi.features.reader.ReaderSelectionRect
 import moe.antimony.hoshi.features.reader.ReaderSettings
-import moe.antimony.hoshi.features.reader.dismissReaderLookupOnOutsideTouch
-import moe.antimony.hoshi.features.reader.readerLookupContainsPoint
 import kotlin.math.hypot
 
 /** This layer and the browsing surface have the same origin and dimensions.
@@ -136,33 +134,30 @@ internal fun WebLookupLayer(
                 }
             }
         }
-        if (cards.isNotEmpty()) {
-            BackHandler { cards = dismissPopupAt(cards, cards.lastIndex) }
-            val density = webView.resources.displayMetrics.density.toDouble()
-            val bounds = remember { mutableStateOf<List<ReaderSelectionRect>>(emptyList()) }
-            val childOptions = settings.copy(isFullWidth = false)
-            val childQuery = query
-            LookupPopupAndroidStack(
-                popups = cards,
-                onPopupsChange = { cards = it },
-                lookupChildPopup = { selection ->
-                    createLookupPopupItem(selection, childOptions, lookup = childQuery)?.let { (item, length) ->
-                        item.withWebNote() to length
-                    }
-                },
-                rootHighlightRects = highlights,
-                rootHighlightDarkMode = settings.darkMode,
-                rootHighlightEInkMode = settings.eInkMode,
-                rootHighlightVerticalWriting = cards.first().state.isVertical,
-                rootHighlightEInkStyle = PopupSelectionEInkStyle.Box,
-                onPopupBoundsChanged = { bounds.value = it },
-                modifier = modifier.fillMaxSize().dismissReaderLookupOnOutsideTouch(
-                    hasActiveLookup = { cards.isNotEmpty() },
-                    hitPopup = { readerLookupContainsPoint(bounds.value, it.x / density, it.y / density) },
-                    dismissLookup = ::dismiss,
-                ),
-            )
+        BackHandler(enabled = cards.isNotEmpty()) {
+            if (cards.isNotEmpty()) cards = dismissPopupAt(cards, cards.lastIndex)
         }
+        // Keep the touch receiver mounted when DOWN clears a card. The rest of that
+        // same gesture must reach the page, including after a pen hover.
+        val childOptions = settings.copy(isFullWidth = false)
+        val childQuery = query
+        LookupPopupAndroidStack(
+            popups = cards,
+            onPopupsChange = { cards = it },
+            lookupChildPopup = { selection ->
+                createLookupPopupItem(selection, childOptions, lookup = childQuery)?.let { (item, length) ->
+                    item.withWebNote() to length
+                }
+            },
+            rootHighlightRects = highlights,
+            rootHighlightDarkMode = settings.darkMode,
+            rootHighlightEInkMode = settings.eInkMode,
+            rootHighlightVerticalWriting = cards.firstOrNull()?.state?.isVertical == true,
+            rootHighlightEInkStyle = PopupSelectionEInkStyle.Box,
+            dismissOnOutsideStylusTouch = false,
+            outsideTouchTarget = webView,
+            modifier = modifier.fillMaxSize(),
+        )
     }
 }
 

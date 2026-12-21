@@ -7,6 +7,18 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- Use **Full screen** in Web to hide the toolbar and app navigation. Tap the floating button or press Back to bring them back.
+
+### Changed
+
+- The main tabs are now **Books**, **Video**, **Extra** and **Settings**. Open **Extra** for News, Podcasts, Dictionary and Web.
+
+### Fixed
+
+- In Web, tap another word once to move the highlight and dictionary card to it. This also works with a stylus.
+
 ## [v1.2.1] - 2026-12-20
 
 ### Added

@@ -685,7 +685,10 @@ class LookupPopupTest {
     }
 
     @Test
-    fun overlayForwardsInputForMangaEvenWhenTheCardIsHidden() {
+    fun overlayForwardsInputForMangaAndWebEvenWhenTheCardIsHidden() {
+        assertEquals(View.VISIBLE, lookupPopupOverlayVisibility(
+            hasPopups = false, hasMangaRoot = false, hasOutsideTouchTarget = true,
+        ))
         assertEquals(View.GONE, lookupPopupOverlayVisibility(hasPopups = false, hasMangaRoot = false))
         assertEquals(View.VISIBLE, lookupPopupOverlayVisibility(hasPopups = true, hasMangaRoot = false))
         assertEquals(View.VISIBLE, lookupPopupOverlayVisibility(hasPopups = false, hasMangaRoot = true))

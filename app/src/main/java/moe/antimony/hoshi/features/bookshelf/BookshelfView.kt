@@ -41,7 +41,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
@@ -622,65 +622,61 @@ fun BookshelfView(
 
 @Composable
 internal fun HoshiMainShell(
-    podcastsAvailable: Boolean = false,
     selectedTab: MainTab,
     onSelectedTabChange: (MainTab) -> Unit,
     modifier: Modifier = Modifier,
+    hideNavigation: Boolean = false,
     content: @Composable (Modifier, MainShellLayoutSpec) -> Unit,
 ) {
+    val navigationTab = if (selectedTab in extraTabs()) MainTab.Extra else selectedTab
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val layoutSpec = MainShellLayoutSpec.forWidthDp(maxWidth.value.toInt())
-        if (layoutSpec.navigationLayout == MainShellNavigationLayout.BottomBar) {
+        val compact = layoutSpec.navigationLayout == MainShellNavigationLayout.BottomBar
+        val showBottomBar = compact && !hideNavigation
+        // Keep the content at a single composition location across rotation and
+        // fullscreen changes. Moving it between scaffolds would reload a live WebView.
+        NavigationSuiteScaffold(
+            modifier = Modifier.fillMaxSize(),
+            layoutType = if (compact || hideNavigation) NavigationSuiteType.None else NavigationSuiteType.NavigationRail,
+            navigationSuiteItems = {
+                visibleMainTabs().forEach { tab ->
+                    item(
+                        selected = tab == navigationTab,
+                        onClick = { onSelectedTabChange(tab) },
+                        icon = { MainTabGlyph(tab, Modifier.size(24.dp)) },
+                        label = { Text(stringResource(tab.labelRes)) },
+                    )
+                }
+            },
+            containerColor = MaterialTheme.colorScheme.background,
+            contentColor = MaterialTheme.colorScheme.onBackground,
+        ) {
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
                 containerColor = MaterialTheme.colorScheme.background,
                 contentColor = MaterialTheme.colorScheme.onBackground,
                 contentWindowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
                 bottomBar = {
-                    HoshiCompactBottomNavigation(
-                        selectedTab = selectedTab,
-                        onSelectedTabChange = onSelectedTabChange,
-                        layoutSpec = layoutSpec,
-                        podcastsAvailable = podcastsAvailable,
-                    )
-                },
-            ) { innerPadding ->
-                Box(Modifier.fillMaxSize()) {
-                    content(
-                        Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding),
-                        layoutSpec,
-                    )
-                    HorizontalDivider(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = innerPadding.calculateBottomPadding()),
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                    )
-                }
-            }
-        } else {
-            NavigationSuiteScaffold(
-                modifier = Modifier.fillMaxSize(),
-                layoutType = layoutSpec.toNavigationSuiteType(),
-                navigationSuiteItems = {
-                    visibleMainTabs(podcastsAvailable).forEach { tab ->
-                        item(
-                            selected = tab == selectedTab,
-                            onClick = { onSelectedTabChange(tab) },
-                            icon = { BottomTabGlyph(tab, Modifier.size(24.dp)) },
-                            label = { Text(stringResource(tab.labelRes)) },
+                    if (showBottomBar) {
+                        HoshiCompactBottomNavigation(
+                            selectedTab = navigationTab,
+                            onSelectedTabChange = onSelectedTabChange,
+                            layoutSpec = layoutSpec,
                         )
                     }
                 },
-                containerColor = MaterialTheme.colorScheme.background,
-                contentColor = MaterialTheme.colorScheme.onBackground,
-            ) {
-                content(
-                    Modifier.fillMaxSize(),
-                    layoutSpec,
-                )
+            ) { innerPadding ->
+                Box(Modifier.fillMaxSize()) {
+                    content(Modifier.fillMaxSize().padding(innerPadding), layoutSpec)
+                    if (showBottomBar) {
+                        HorizontalDivider(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = innerPadding.calculateBottomPadding()),
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                        )
+                    }
+                }
             }
         }
     }
@@ -690,7 +686,6 @@ internal const val CompactNavigationBarTag = "compact-navigation-bar"
 
 @Composable
 private fun HoshiCompactBottomNavigation(
-    podcastsAvailable: Boolean,
     selectedTab: MainTab,
     onSelectedTabChange: (MainTab) -> Unit,
     layoutSpec: MainShellLayoutSpec,
@@ -714,11 +709,11 @@ private fun HoshiCompactBottomNavigation(
                 tonalElevation = 0.dp,
                 windowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
             ) {
-                visibleMainTabs(podcastsAvailable).forEach { tab ->
+                visibleMainTabs().forEach { tab ->
                     NavigationBarItem(
                         selected = tab == selectedTab,
                         onClick = { onSelectedTabChange(tab) },
-                        icon = { BottomTabGlyph(tab, Modifier.size(24.dp)) },
+                        icon = { MainTabGlyph(tab, Modifier.size(24.dp)) },
                         label = {
                             Text(
                                 text = stringResource(tab.labelRes),
@@ -740,12 +735,6 @@ private fun HoshiCompactBottomNavigation(
         }
     }
 }
-
-private fun MainShellLayoutSpec.toNavigationSuiteType(): NavigationSuiteType =
-    when (navigationLayout) {
-        MainShellNavigationLayout.BottomBar -> NavigationSuiteType.NavigationBar
-        MainShellNavigationLayout.NavigationRail -> NavigationSuiteType.NavigationRail
-    }
 
 @Composable
 internal fun MainShellTextStyle.toTextStyle(): TextStyle =
@@ -2029,7 +2018,7 @@ private fun EmptyBooksView(
 }
 
 @Composable
-private fun BottomTabGlyph(tab: MainTab, modifier: Modifier = Modifier) {
+internal fun MainTabGlyph(tab: MainTab, modifier: Modifier = Modifier) {
     val icon = when (tab) {
         MainTab.Books -> Icons.AutoMirrored.Rounded.MenuBook
         MainTab.News -> Icons.Rounded.Newspaper
@@ -2037,6 +2026,7 @@ private fun BottomTabGlyph(tab: MainTab, modifier: Modifier = Modifier) {
         MainTab.Video -> Icons.Rounded.VideoLibrary
         MainTab.Web -> Icons.Rounded.Public
         MainTab.Dictionary -> Icons.Rounded.Translate
+        MainTab.Extra -> Icons.Rounded.GridView
         MainTab.Settings -> Icons.Rounded.Settings
     }
     Icon(

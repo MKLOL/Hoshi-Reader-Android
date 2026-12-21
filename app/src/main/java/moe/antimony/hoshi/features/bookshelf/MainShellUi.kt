@@ -15,6 +15,7 @@ enum class MainTab(@param:StringRes val labelRes: Int) {
     Dictionary(R.string.main_tab_dictionary),
     Video(R.string.main_tab_video),
     Web(R.string.main_tab_web),
+    Extra(R.string.main_tab_extra),
     Settings(R.string.main_tab_settings),
 }
 
@@ -286,5 +287,9 @@ fun bookshelfProgressText(progress: Double): String {
     return String.format(java.util.Locale.US, "%.1f%%", percentage)
 }
 
-internal fun visibleMainTabs(podcastsAvailable: Boolean): List<MainTab> =
-    MainTab.entries.filter { it != MainTab.Podcasts || podcastsAvailable }
+private val mainDestinations = listOf(MainTab.Books, MainTab.Video, MainTab.Extra, MainTab.Settings)
+private val extraDestinations = listOf(MainTab.News, MainTab.Podcasts, MainTab.Dictionary, MainTab.Web)
+
+internal fun visibleMainTabs(): List<MainTab> = mainDestinations
+
+internal fun extraTabs(): List<MainTab> = extraDestinations

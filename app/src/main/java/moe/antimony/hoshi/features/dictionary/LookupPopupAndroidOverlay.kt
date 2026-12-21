@@ -88,6 +88,7 @@ internal fun LookupPopupAndroidStack(
     mangaPage: MangaPopupPage? = null,
     prewarmMangaRoot: Boolean = true,
     livePopups: StateFlow<List<LookupPopupItem>>? = null,
+    outsideTouchTarget: WebView? = null,
 ) {
     val context = LocalContext.current
     val appContainer = LocalHoshiAppContainer.current
@@ -123,6 +124,7 @@ internal fun LookupPopupAndroidStack(
         update = {
             controller.warmRootOptions = warmRootOptions
             controller.mangaPage = mangaPage
+            controller.outsideTouchTarget = outsideTouchTarget
             controller.prewarmMangaRoot = prewarmMangaRoot
             controller.view.viewportInsets = viewportInsets
             controller.update(
@@ -160,6 +162,7 @@ private class LookupPopupOverlayController(
     val view = LookupPopupOverlayLayout(context)
     var warmRootOptions: LookupPopupOptions? = null
     var mangaPage: MangaPopupPage? = null
+    var outsideTouchTarget: WebView? = null
     var prewarmMangaRoot = true
     private var warmRoot: LookupPopupHostView? = null
     private val childHosts = linkedMapOf<String, LookupPopupHostView>()
@@ -255,6 +258,7 @@ private class LookupPopupOverlayController(
         view.onOverlaySizeChanged = {}
         view.onOutsideStylusTouch = {}
         view.readerTouchTarget = null
+        outsideTouchTarget = null
         view.onPopupBoundsChanged = {}
         // Destroy every remaining popup WebView when the overlay leaves composition so no native
         // render context survives the reader teardown.
@@ -285,13 +289,14 @@ private class LookupPopupOverlayController(
                 it.installTapLookup(view, options, dictionary)
             }
         } else null
-        view.readerTouchTarget = page?.webView
+        view.readerTouchTarget = page?.webView ?: outsideTouchTarget
         // An INVISIBLE full-screen AndroidView can intercept a hovering pen's next
-        // press without dispatching it. Keep the host in the input path so it forwards
-        // touches to the manga WebView. park() hides the card itself.
+        // press without dispatching it. Keep the host in the input path when forwarding
+        // gestures to the manga reader or browser, even as the last card closes.
         view.visibility = lookupPopupOverlayVisibility(
             hasPopups = update.popups.isNotEmpty(),
             hasMangaRoot = reusable != null,
+            hasOutsideTouchTarget = outsideTouchTarget != null,
         )
         if (update.popups.isEmpty()) reusable?.park()
 
@@ -343,8 +348,11 @@ private class LookupPopupOverlayController(
     }
 }
 
-internal fun lookupPopupOverlayVisibility(hasPopups: Boolean, hasMangaRoot: Boolean): Int =
-    if (hasPopups || hasMangaRoot) View.VISIBLE else View.GONE
+internal fun lookupPopupOverlayVisibility(
+    hasPopups: Boolean,
+    hasMangaRoot: Boolean,
+    hasOutsideTouchTarget: Boolean = false,
+): Int = if (hasPopups || hasMangaRoot || hasOutsideTouchTarget) View.VISIBLE else View.GONE
 
 private data class OverlayUpdate(
     val popups: List<LookupPopupItem>,
@@ -420,7 +428,8 @@ private class LookupPopupOverlayLayout(context: Context) : FrameLayout(context) 
             return true
         }
 
-        // The root iframe belongs to the manga WebView beneath this native overlay.
+        // Outside native cards, the underlying page handles the gesture (including
+        // a manga card rendered in that page's iframe).
         val nativeHit = hitHost?.handlesNativeTouch(event.y) == true
         // Keep the whole gesture on the surface that received the initial press.
         val reader = if (event.actionMasked == MotionEvent.ACTION_DOWN && !nativeHit) readerTouchTarget else readerTouchStream

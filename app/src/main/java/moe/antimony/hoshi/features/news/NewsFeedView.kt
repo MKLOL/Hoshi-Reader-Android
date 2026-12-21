@@ -64,8 +64,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
-import moe.antimony.hoshi.epub.ContentType
 import moe.antimony.hoshi.features.ai.ModelPricing
+import moe.antimony.hoshi.features.bookshelf.ExtraBackButton
 import moe.antimony.hoshi.features.bookshelf.MainShellLayoutSpec
 import moe.antimony.hoshi.features.news.pretranslate.PretranslationEngine
 import moe.antimony.hoshi.features.news.pretranslate.SentenceBatchPrompt
@@ -76,7 +76,8 @@ import java.text.NumberFormat
 
 @Composable
 internal fun NewsFeedView(
-    onOpenReader: (bookId: String, contentType: ContentType) -> Unit,
+    onNavigateUp: () -> Unit,
+    onOpenReader: (bookId: String) -> Unit,
     layoutSpec: MainShellLayoutSpec,
     pendingSharedUrl: String? = null,
     onPendingSharedUrlConsumed: () -> Unit = {},
@@ -110,13 +111,14 @@ internal fun NewsFeedView(
     state.openBookId?.let { bookId ->
         LaunchedEffect(bookId) {
             viewModel.consumeOpenBook()
-            onOpenReader(bookId, ContentType.Epub)
+            onOpenReader(bookId)
         }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             NewsHeader(
+                onNavigateUp = onNavigateUp,
                 refreshing = state.feed.refreshing.isNotEmpty(),
                 onRefresh = viewModel::refresh,
                 onSources = viewModel::openSources,
@@ -150,7 +152,7 @@ internal fun NewsFeedView(
                             saving = article.id in state.feed.saving,
                             job = state.jobFor(article),
                             onSave = { viewModel.save(article) },
-                            onOpen = { bookId -> onOpenReader(bookId, ContentType.Epub) },
+                            onOpen = onOpenReader,
                             onPretranslate = { viewModel.preparePretranslate(article) },
                             onCancelJob = viewModel::cancelPretranslate,
                             onDismissJob = viewModel::dismissJob,
@@ -193,11 +195,18 @@ internal fun NewsFeedView(
 }
 
 @Composable
-private fun NewsHeader(refreshing: Boolean, onRefresh: () -> Unit, onSources: () -> Unit, horizontalPadding: androidx.compose.ui.unit.Dp) {
+private fun NewsHeader(
+    onNavigateUp: () -> Unit,
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
+    onSources: () -> Unit,
+    horizontalPadding: androidx.compose.ui.unit.Dp,
+) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = horizontalPadding, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        ExtraBackButton(onNavigateUp)
         Text(stringResource(R.string.news_title), style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
         IconButton(onClick = onSources) {
             Icon(Icons.Rounded.RssFeed, contentDescription = stringResource(R.string.news_sources))

@@ -49,6 +49,12 @@
     <string name="import_select_hoshi_backup">请选择 .hoshi 备份文件。</string>
     <string name="import_select_font">请选择 .ttf、.otf、.woff 或 .woff2 字体文件。</string>
     <string name="main_tab_books" comment="Main navigation tab label, intentionally matching the backup Books section.">书库</string>
+    <string name="main_tab_extra">更多</string>
+    <string name="extra_news">阅读简明日语新闻</string>
+    <string name="extra_podcasts">边听边看文字稿</string>
+    <string name="extra_podcasts_setup">设置 HTTP 同步以访问播客</string>
+    <string name="extra_dictionary">在已安装的辞典中查词</string>
+    <string name="extra_web">轻点网页上的单词即可查词</string>
     <string name="main_tab_dictionary">查词</string>
     <string name="main_tab_settings" comment="Main navigation tab label, intentionally matching settings page titles.">设置</string>
     <string name="settings_dictionaries" comment="Settings row label, intentionally matching the backup Dictionaries section.">辞典</string>
@@ -175,7 +181,7 @@
     <string name="dictionary_importing_default">正在导入辞典</string>
     <string name="dictionary_download_recommended">下载推荐辞典</string>
     <string name="dictionary_supported_archive_types">支持 Yomitan 词条、词频和音调辞典（.zip）</string>
-    <string name="dictionary_default_tab">默认打开查词标签页</string>
+    <string name="dictionary_default_tab">启动时打开查词</string>
     <string name="dictionary_empty_type_format">没有%1$s辞典</string>
     <string name="dictionary_update_title">更新辞典</string>
     <string name="dictionary_update_confirmation_format">将检查并安装以下辞典的更新：\n%1$s</string>
@@ -752,7 +758,7 @@
     <string name="manga_screenshot_translate">翻译</string>
     <string name="manga_clipboard_bubble_copied">已复制气泡文本</string>
     <string name="manga_clipboard_label">漫画文本</string>
-    <!-- News tab -->
+    <!-- News -->
     <string name="main_tab_news">新闻</string>
     <string name="news_title">新闻</string>
     <string name="news_refresh">刷新</string>
@@ -1099,6 +1105,8 @@
     <string name="web_smaller">缩小网页文字</string>
     <string name="web_larger">放大网页文字</string>
     <string name="web_menu">网页选项</string>
+    <string name="web_fullscreen">全屏</string>
+    <string name="web_exit_fullscreen">显示浏览器控件</string>
     <string name="web_forward">前进</string>
     <string name="web_reload">重新加载</string>
     <string name="web_home">网页首页</string>

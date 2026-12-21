@@ -49,6 +49,12 @@
     <string name="import_select_hoshi_backup">Select a .hoshi backup file.</string>
     <string name="import_select_font">Select a .ttf, .otf, .woff, or .woff2 font file.</string>
     <string name="main_tab_books" comment="Main navigation tab label, intentionally matching the backup Books section.">Books</string>
+    <string name="main_tab_extra">Extra</string>
+    <string name="extra_news">Read news in easy Japanese</string>
+    <string name="extra_podcasts">Listen with transcripts</string>
+    <string name="extra_podcasts_setup">Set up HTTP Sync for podcast access</string>
+    <string name="extra_dictionary">Search your dictionaries</string>
+    <string name="extra_web">Tap words on a page to look them up</string>
     <string name="main_tab_dictionary">Dictionary</string>
     <string name="main_tab_settings" comment="Main navigation tab label, intentionally matching settings page titles.">Settings</string>
     <string name="settings_dictionaries" comment="Settings row label, intentionally matching the backup Dictionaries section.">Dictionaries</string>
@@ -177,7 +183,7 @@
     <string name="dictionary_importing_default">Importing dictionary</string>
     <string name="dictionary_download_recommended">Download Recommended Dictionaries</string>
     <string name="dictionary_supported_archive_types">Yomitan term, frequency, and pitch dictionaries (.zip) are supported</string>
-    <string name="dictionary_default_tab">Default to Dictionary Tab</string>
+    <string name="dictionary_default_tab">Open Dictionary on startup</string>
     <string name="dictionary_empty_type_format">No %1$s Dictionaries</string>
     <string name="dictionary_update_title">Update Dictionaries</string>
     <string name="dictionary_update_confirmation_format">This will check for and install updates for these dictionaries:\n%1$s</string>
@@ -754,7 +760,7 @@
     <string name="manga_screenshot_translate">Translate</string>
     <string name="manga_clipboard_bubble_copied">Bubble text copied</string>
     <string name="manga_clipboard_label">Manga text</string>
-    <!-- News tab -->
+    <!-- News -->
     <string name="main_tab_news">News</string>
     <string name="news_title">News</string>
     <string name="news_refresh">Refresh</string>
@@ -1101,6 +1107,8 @@
     <string name="web_smaller">Decrease page text size</string>
     <string name="web_larger">Increase page text size</string>
     <string name="web_menu">Page options</string>
+    <string name="web_fullscreen">Full screen</string>
+    <string name="web_exit_fullscreen">Show browser controls</string>
     <string name="web_forward">Forward</string>
     <string name="web_reload">Reload</string>
     <string name="web_home">Web home</string>

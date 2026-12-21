@@ -12,6 +12,9 @@ sealed interface AppRoute : NavKey {
     data object BooksRoute : AppRoute
 
     @Serializable
+    data object ExtraRoute : AppRoute
+
+    @Serializable
     data object DictionaryRoute : AppRoute
 
     /** Easy-Japanese news listings; saved articles become ordinary EPUB books. */
@@ -91,4 +94,5 @@ enum class SettingsDetailSection {
     Epub,
     AppAndReading,
     Sasayaki,
+    HttpSync,
 }

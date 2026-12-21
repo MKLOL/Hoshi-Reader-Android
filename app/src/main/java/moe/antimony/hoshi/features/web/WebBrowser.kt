@@ -7,6 +7,7 @@ import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.*
 import androidx.compose.material.icons.rounded.*
@@ -32,6 +33,9 @@ import moe.antimony.hoshi.R
 internal fun WebBrowser(
     modifier: Modifier,
     onOpenReader: (String) -> Unit,
+    onNavigateUp: () -> Unit,
+    fullScreen: Boolean,
+    onFullScreenChange: (Boolean) -> Unit,
     library: WebLibraryViewModel = viewModel(),
     session: WebSession = viewModel(),
 ) {
@@ -71,6 +75,7 @@ internal fun WebBrowser(
         when {
             panel != null -> panel = null
             editing -> editing = false
+            fullScreen -> onFullScreenChange(false)
             browser?.canGoBack() == true -> browser?.goBack()
             else -> session.home()
         }
@@ -89,18 +94,26 @@ internal fun WebBrowser(
     LaunchedEffect(stored.storageError) {
         if (stored.storageError) message(R.string.web_storage_error)
     }
-    Box(modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-        .imePadding()) {
+    // If a link or redirect leaves this site, show the new address.
+    val host = page?.url?.webHost()
+    val fullScreenHost = remember(fullScreen) { host }
+    LaunchedEffect(fullScreen, host) {
+        if (fullScreen && (host == null || host != fullScreenHost)) onFullScreenChange(false)
+    }
+    val insets = if (fullScreen) WindowInsets.safeDrawing
+        else WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+    Box(modifier.windowInsetsPadding(insets).imePadding()) {
         if (page == null) {
-            WebHome(stored, ::navigate, ::toggleLookup, ::bookmark, library::removeVisit, { clear = true })
+            WebHome(stored, ::navigate, ::toggleLookup, ::bookmark, library::removeVisit, { clear = true }, onNavigateUp)
         } else {
             Column(Modifier.fillMaxSize()) {
-                WebToolbar(
+                if (!fullScreen) WebToolbar(
                     page = page, editing = editing, lookup = stored.lookupEnabled,
                     zoom = session.textZoom, onZoom = session::zoom,
                     bookmarked = stored.bookmarks.any { it.url == page.url },
                     onBack = ::back, onEdit = { editing = true }, onSubmit = ::navigate,
                     onLookup = ::toggleLookup, onReader = { reader = page },
+                    onFullScreen = { focus.clearFocus(); onFullScreenChange(true) },
                     onForward = { browser?.goForward() }, onReload = { navigate(page.url) },
                     onHome = { session.home() }, onBookmark = { bookmark(page.entry()) },
                     onPanel = { panel = it }, onCopy = {
@@ -164,6 +177,17 @@ internal fun WebBrowser(
                         }
                     }
                 }
+            }
+        }
+        if (fullScreen && page != null) {
+            SmallFloatingActionButton(
+                onClick = { onFullScreenChange(false) },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
+                shape = CircleShape,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ) {
+                Icon(Icons.Rounded.FullscreenExit, stringResource(R.string.web_exit_fullscreen))
             }
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))

@@ -8,8 +8,14 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -18,6 +24,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -31,6 +38,7 @@ import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.features.ai.AiChatSettingsScreen
 import moe.antimony.hoshi.features.anki.AnkiView
 import moe.antimony.hoshi.features.bookshelf.BookshelfView
+import moe.antimony.hoshi.features.bookshelf.ExtraTab
 import moe.antimony.hoshi.features.bookshelf.HoshiMainShell
 import moe.antimony.hoshi.features.bookshelf.MainShellNavigationLayout
 import moe.antimony.hoshi.features.bookshelf.MainTab
@@ -62,6 +70,7 @@ import moe.antimony.hoshi.features.sasayaki.SasayakiSettingsView
 import moe.antimony.hoshi.features.statistics.BookStatisticsScreen
 import moe.antimony.hoshi.features.statistics.StatisticsScreen
 import moe.antimony.hoshi.features.settings.AdvancedSettingsView
+import moe.antimony.hoshi.features.sync.http.HttpSyncSettingsView
 import moe.antimony.hoshi.features.update.AboutScreen
 import kotlinx.coroutines.launch
 
@@ -99,6 +108,7 @@ fun AppShell(
     val sasayakiMatchRequestStore = remember { SasayakiMatchRequestStore() }
     val initialRoute = AppRoute.BooksRoute
     val backStack = rememberNavBackStack(initialRoute)
+    LaunchedEffect(backStack) { backStack.restoreExtraParent() }
     val podcastAccess by appContainer.podcastRepository.access.collectAsStateWithLifecycle()
     LaunchedEffect(pendingPodcasts, podcastAccess) {
         if (pendingPodcasts && podcastAccess) {
@@ -218,8 +228,10 @@ fun AppShell(
                         onOpenStatistics = { backStack.openStatisticsRoute() },
                         onSelectedTabChange = { selectTopLevelRoute(it.toRoute()) },
                     )
-                    AppRoute.NewsRoute, AppRoute.PodcastsRoute, AppRoute.VideosRoute, AppRoute.WebRoute -> TopLevelRouteContent(
+                    AppRoute.ExtraRoute, AppRoute.NewsRoute, AppRoute.PodcastsRoute,
+                    AppRoute.VideosRoute, AppRoute.WebRoute -> TopLevelRouteContent(
                         selectedTab = when (route) {
+                            AppRoute.ExtraRoute -> MainTab.Extra
                             AppRoute.WebRoute -> MainTab.Web
                             AppRoute.VideosRoute -> MainTab.Video
                             AppRoute.PodcastsRoute -> MainTab.Podcasts
@@ -228,7 +240,7 @@ fun AppShell(
                         pendingVideoUri = pendingVideoUri,
                         onPendingVideoConsumed = onPendingVideoConsumed,
                         onOpenVideo = { backStack.add(AppRoute.VideoPlayerRoute(it)) },
-                        onOpenWebReader = { id ->
+                        onOpenArticle = { id ->
                             bookshelfRefreshKey++
                             backStack.add(AppRoute.ReaderRoute(id))
                         },
@@ -243,6 +255,7 @@ fun AppShell(
                         bookshelfRefreshKey = bookshelfRefreshKey,
                         onSelectedTabChange = { selectTopLevelRoute(it.toRoute()) },
                         onOpenPodcastTranscript = { backStack.openPodcastTranscriptRoute(it) },
+                        onPodcastSetup = { openSettingsDetail(SettingsDetailSection.HttpSync) },
                     )
                     AppRoute.DictionaryRoute -> TopLevelRouteContent(
                         selectedTab = MainTab.Dictionary,
@@ -412,20 +425,28 @@ private fun TopLevelRouteContent(
     pendingNewsUrl: String? = null,
     onPendingNewsUrlConsumed: () -> Unit = {},
     onOpenPodcastTranscript: (String) -> Unit = {},
+    onPodcastSetup: () -> Unit = {},
     pendingVideoUri: Uri? = null,
     onPendingVideoConsumed: () -> Unit = {},
     onOpenVideo: (String) -> Unit = {},
-    onOpenWebReader: (String) -> Unit = {},
+    onOpenArticle: (String) -> Unit = {},
 ) {
     val podcastAccess by LocalHoshiAppContainer.current.podcastRepository.access.collectAsStateWithLifecycle()
     LaunchedEffect(podcastAccess, selectedTab) {
-        if (!podcastAccess && selectedTab == MainTab.Podcasts) onSelectedTabChange(MainTab.Books)
+        if (!podcastAccess && selectedTab == MainTab.Podcasts) onSelectedTabChange(MainTab.Extra)
     }
+    var webFullScreen by rememberSaveable { mutableStateOf(false) }
     HoshiMainShell(
-        podcastsAvailable = podcastAccess,
         selectedTab = selectedTab,
+        hideNavigation = selectedTab == MainTab.Web && webFullScreen,
         onSelectedTabChange = onSelectedTabChange,
     ) { contentModifier, layoutSpec ->
+        val backToExtra = { onSelectedTabChange(MainTab.Extra) }
+        val extraModifier = contentModifier
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            .then(if (layoutSpec.navigationLayout == MainShellNavigationLayout.NavigationRail) {
+                Modifier.navigationBarsPadding()
+            } else Modifier)
         when (selectedTab) {
             MainTab.Books -> BookshelfView(
                 pendingImportUri = pendingImportUri,
@@ -437,23 +458,38 @@ private fun TopLevelRouteContent(
                 layoutSpec = layoutSpec,
                 modifier = contentModifier,
             )
+            MainTab.Extra -> ExtraTab(
+                modifier = extraModifier,
+                layoutSpec = layoutSpec,
+                podcastsAvailable = podcastAccess,
+                onSelectedTabChange = onSelectedTabChange,
+                onPodcastSetup = onPodcastSetup,
+            )
             MainTab.News -> NewsFeedView(
-                onOpenReader = onOpenReader,
+                onNavigateUp = backToExtra,
+                onOpenReader = onOpenArticle,
                 layoutSpec = layoutSpec,
                 pendingSharedUrl = pendingNewsUrl,
                 onPendingSharedUrlConsumed = onPendingNewsUrlConsumed,
-                modifier = contentModifier,
+                modifier = extraModifier.statusBarsPadding(),
             )
             MainTab.Web -> WebBrowser(
-                modifier = if (layoutSpec.navigationLayout == MainShellNavigationLayout.NavigationRail)
-                    contentModifier.navigationBarsPadding() else contentModifier,
-                onOpenReader = onOpenWebReader,
+                modifier = if (webFullScreen) contentModifier else extraModifier,
+                fullScreen = webFullScreen,
+                onFullScreenChange = { webFullScreen = it },
+                onNavigateUp = backToExtra,
+                onOpenReader = onOpenArticle,
             )
             MainTab.Video -> VideoLibrary(contentModifier, pendingVideoUri, onPendingVideoConsumed, onOpenVideo)
-            MainTab.Podcasts -> if (podcastAccess) PodcastsView(modifier = contentModifier, onOpenTranscript = onOpenPodcastTranscript)
+            MainTab.Podcasts -> if (podcastAccess) PodcastsView(
+                modifier = extraModifier,
+                onNavigateUp = backToExtra,
+                onOpenTranscript = onOpenPodcastTranscript,
+            )
             MainTab.Dictionary -> DictionarySearchView(
                 readerSettings = readerSettings,
-                modifier = contentModifier.fillMaxSize(),
+                onNavigateUp = backToExtra,
+                modifier = extraModifier,
             )
             MainTab.Settings -> SettingsTab(
                 modifier = contentModifier,
@@ -527,6 +563,10 @@ private fun SettingsDetailDestination(
         SettingsDetailSection.Sasayaki -> SasayakiSettingsView(
             onClose = onClose,
         )
+        SettingsDetailSection.HttpSync -> HttpSyncSettingsView(
+            onClose = onClose,
+            modifier = Modifier.fillMaxSize(),
+        )
         SettingsDetailSection.Advanced -> AdvancedSettingsView(
             onClose = onClose,
             onBooksRestored = onBooksRestored,
@@ -545,6 +585,7 @@ private fun SettingsDetailDestination(
 
 private fun MainTab.toRoute(): AppRoute = when (this) {
     MainTab.Books -> AppRoute.BooksRoute
+    MainTab.Extra -> AppRoute.ExtraRoute
     MainTab.News -> AppRoute.NewsRoute
     MainTab.Podcasts -> AppRoute.PodcastsRoute
     MainTab.Video -> AppRoute.VideosRoute

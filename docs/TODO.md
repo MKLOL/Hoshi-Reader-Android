@@ -10,7 +10,7 @@
 ## Open Alignment Work
 ### Web
 
-- The Android Web tab supports one HTTPS page at a time, local bookmarks and history, shared dictionary cards and opt-in article import. Test navigation, zoom, text selection and Reader Mode with the Web instrumented tests and live Japanese pages.
+- Extra groups News, Podcasts, Dictionary and Web. Check the bottom bar and navigation rail with MainShellAdaptiveUiTest. Web supports full screen, single-tap word changes, local bookmarks and history, and optional article import. Check scroll retention across full screen, finger and pen input, zoom and Reader Mode with Web instrumented tests and live Japanese pages.
 
 ### Video
 

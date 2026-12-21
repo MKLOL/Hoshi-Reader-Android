@@ -53,7 +53,7 @@ class WebLookupInstrumentedTest {
                                     loadDataWithBaseURL("https://example.test/", """
                                         <!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
                                         <style>body{font-size:22px;padding:44px 8px}button{font:inherit}</style>
-                                        <p>朝。今は<ruby id="word">食<rt>た</rt></ruby><span>べ</span>る。次。</p>
+                                        <p><span id="morning">朝</span>。今は<ruby id="word">食<rt>た</rt></ruby><span>べ</span>る。次。</p>
                                         <p><a id="link" href="#next">町</a> <button id="button">山</button></p>
                                         <div contenteditable id="edit">入力</div>
                                         <p>𠮷<em id="name">野</em>に行く。<br>次</p>
@@ -109,6 +109,50 @@ class WebLookupInstrumentedTest {
             """{"sentence":"本","offset":0,"vertical":false,"boxes":[[1,1,1e300,9]]}""",
             "[".repeat(30_000),
         )) assertNull(decodeWebLookupHit(bad, p, DictionarySettings()))
+    }
+
+    @Test fun tappingAnotherPageWordReplacesTheCardWithOnePress() {
+        val page = render { text ->
+            when {
+                text.startsWith("食べる") -> listOf(result("食べる", "たべる", "to eat"))
+                text.startsWith("朝") -> listOf(result("朝", "あさ", "morning"))
+                else -> emptyList()
+            }
+        }
+        tap(page, "#word")
+        awaitCard(page, "食べる")
+
+        // Both words are on the same line and remain visible above either card.
+        tap(page, "#morning")
+        awaitCard(page, "朝")
+        assertEquals(1, cards(page).size)
+
+        tap(page, "#word", stylus = true)
+        awaitCard(page, "食べる")
+        assertEquals(1, cards(page).size)
+    }
+
+    @Test fun pressingAPageControlWhileACardIsOpenActivatesItOnce() {
+        val calls = AtomicInteger()
+        val page = render {
+            calls.incrementAndGet()
+            listOf(result("食べる", "たべる", "to eat"))
+        }
+        // Put the control above the text so it cannot be covered by the card.
+        evaluate(page, """
+            const button = document.getElementById('button');
+            button.style.cssText = 'position:absolute;top:40px;right:16px';
+            window.clicks = 0;
+            button.onclick = () => window.clicks++;
+        """.trimIndent())
+        tap(page, "#word")
+        awaitCard(page, "食べる")
+        val before = calls.get()
+        tap(page, "#button")
+        compose.waitUntil(5_000) { cards(page).isEmpty() && evaluate(page, "window.clicks") == "1" }
+        compose.waitForIdle()
+        assertEquals(before, calls.get())
+        assertEquals("1", evaluate(page, "window.clicks"))
     }
 
     @Test fun liveTapOpensReaderCardAndNestedGlossaryThenNavigationClearsBoth() {
@@ -188,9 +232,9 @@ class WebLookupInstrumentedTest {
         return WebLookupPoint(coords.getDouble(0), coords.getDouble(1), coords.getDouble(2), coords.getDouble(3))
     }
 
-    private fun tap(web: WebView, selector: String) {
+    private fun tap(web: WebView, selector: String, stylus: Boolean = false) {
         val p = point(web, selector)
-        tapWindowAt(web, p.x / p.width, p.y / p.height)
+        tapWindowAt(web, p.x / p.width, p.y / p.height, stylus = stylus)
     }
 
     private fun evaluate(web: WebView, js: String): String {

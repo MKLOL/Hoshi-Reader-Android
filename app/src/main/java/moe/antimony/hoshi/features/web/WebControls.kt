@@ -29,6 +29,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.features.bookshelf.ExtraBackButton
 
 internal fun String.webHost() = substringAfter("://").substringBefore('/')
 
@@ -72,7 +73,9 @@ internal fun WebToolbar(
     onBack: () -> Unit, onEdit: () -> Unit, onSubmit: (String) -> Unit,
     onLookup: () -> Unit, onReader: () -> Unit, onForward: () -> Unit, onReload: () -> Unit,
     onHome: () -> Unit, onBookmark: () -> Unit, onPanel: (WebPanel) -> Unit, onCopy: () -> Unit,
-) {
+    onFullScreen: () -> Unit,
+) = BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val showFullScreenButton = maxWidth >= 380.dp
     var menu by remember(page.document) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(end = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -98,6 +101,11 @@ internal fun WebToolbar(
         IconButton(onClick = onReader, enabled = page.ready) {
             Icon(Icons.AutoMirrored.Rounded.MenuBook, stringResource(R.string.web_reader))
         }
+        if (showFullScreenButton) {
+            IconButton(onClick = onFullScreen, enabled = page.ready) {
+                Icon(Icons.Rounded.Fullscreen, stringResource(R.string.web_fullscreen))
+            }
+        }
         Box {
             IconButton(onClick = { menu = true }) {
                 Icon(Icons.Rounded.MoreVert, stringResource(R.string.web_menu))
@@ -108,6 +116,9 @@ internal fun WebToolbar(
                         text = { Text(stringResource(textId)) }, leadingIcon = { Icon(icon, null) },
                         enabled = enabled, onClick = { menu = false; action() },
                     )
+                }
+                if (!showFullScreenButton) {
+                    entry(R.string.web_fullscreen, Icons.Rounded.Fullscreen, page.ready, onFullScreen)
                 }
                 entry(if (bookmarked) R.string.web_bookmark_remove else R.string.web_bookmark_add,
                     if (bookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder, page.ready, onBookmark)
@@ -139,14 +150,18 @@ internal fun WebToolbar(
 internal fun WebHome(
     state: WebLibraryState, open: (String) -> Unit, lookup: () -> Unit,
     bookmark: (WebPage) -> Unit, remove: (String) -> Unit, clear: () -> Unit,
+    onNavigateUp: () -> Unit,
 ) {
     var panel by remember { mutableStateOf(WebPanel.Bookmarks) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(Modifier.widthIn(max = 760.dp).fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
-                    Text(stringResource(R.string.main_tab_web), fontWeight = FontWeight.SemiBold,
-                        style = MaterialTheme.typography.headlineMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ExtraBackButton(onNavigateUp)
+                        Text(stringResource(R.string.main_tab_web), fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.headlineMedium)
+                    }
                     Spacer(Modifier.height(16.dp))
                     AddressBar("", open, Modifier.fillMaxWidth())
                     Text(stringResource(R.string.web_search_hint),

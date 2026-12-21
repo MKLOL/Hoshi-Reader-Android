@@ -67,6 +67,7 @@ import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.audio.AudioRequestHandler
 import moe.antimony.hoshi.features.audio.AudioSettings
 import moe.antimony.hoshi.features.audio.LocalAudioRepository
+import moe.antimony.hoshi.features.bookshelf.ExtraBackButton
 import moe.antimony.hoshi.features.audio.WordAudioPlayer
 import moe.antimony.hoshi.features.anki.AnkiMiningContext
 import moe.antimony.hoshi.features.anki.AnkiViewModel
@@ -119,6 +120,7 @@ internal fun dictionarySearchPopupOptions(
 @Composable
 fun DictionarySearchView(
     readerSettings: ReaderSettings,
+    onNavigateUp: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -300,16 +302,22 @@ fun DictionarySearchView(
                 modifier = Modifier.fillMaxSize(),
             )
         }
-        DictionarySearchBar(
-            query = uiState.query,
-            isSearching = uiState.isSearching,
-            onQueryChange = searchViewModel::updateQuery,
-            onSubmit = runLookup,
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-        )
+                .padding(start = 4.dp, end = 20.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ExtraBackButton(onNavigateUp)
+            DictionarySearchBar(
+                query = uiState.query,
+                isSearching = uiState.isSearching,
+                onQueryChange = searchViewModel::updateQuery,
+                onSubmit = runLookup,
+                modifier = Modifier.weight(1f),
+            )
+        }
         LookupPopupAndroidStack(
             popups = themedPopups,
             onPopupsChange = { next ->

@@ -1,9 +1,10 @@
 # Listening lessons
 
-Podcasts appears after validating the existing HTTP book-sync token. No separate login
-or OpenAI/Google key is needed in Android. A previously validated, unchanged account
-can use saved listings and downloads offline. A rejected or removed token hides the
-section and stops playback/downloads. Changing server/token isolates its local files.
+Open **Extra → Podcasts** to browse the catalogue with a validated HTTP Book Sync token.
+Without access, the same entry opens sync setup. No separate login or OpenAI/Google key
+is needed in Android. A previously validated, unchanged account can use saved listings
+and downloads offline. A rejected or removed token hides the catalogue and stops
+playback and downloads. Changing the server or token isolates its local files.
 Validation is checked on startup and every minute while the app process is alive.
 
 Browse recent episodes of the shows the server offers (NHK News and four Nihongo con Teppei

@@ -9,12 +9,26 @@ internal fun MutableList<NavKey>.popAppRoute() {
     }
 }
 
+private fun NavKey.isExtraDestination(): Boolean = when (this) {
+    AppRoute.NewsRoute, AppRoute.PodcastsRoute, AppRoute.DictionaryRoute, AppRoute.WebRoute -> true
+    else -> false
+}
+
+/** Older saved stacks can start directly at a section, with a reader or transcript above it. */
+internal fun MutableList<NavKey>.restoreExtraParent() {
+    if (firstOrNull()?.isExtraDestination() == true) add(0, AppRoute.ExtraRoute)
+}
+
 internal fun MutableList<NavKey>.selectTopLevelRoute(route: AppRoute) {
-    if (size == 1 && lastOrNull() == route) {
-        return
+    // Deep links and the default Dictionary launch need the same parent as a tap in Extra.
+    val root = if (route.isExtraDestination()) AppRoute.ExtraRoute else route
+    if (firstOrNull() != root) {
+        clear()
+        add(root)
     }
-    clear()
-    add(route)
+    if (size == 2 && last() == route && root != route) return
+    while (size > 1) removeAt(lastIndex)
+    if (root != route) add(route)
 }
 
 internal fun MutableList<NavKey>.openReaderRoute(bookId: String) {
@@ -39,7 +53,7 @@ internal fun MutableList<NavKey>.openSentenceReaderRoute(bookId: String) {
     add(AppRoute.SentenceReaderRoute(bookId))
 }
 
-/** Pushed on top of the Podcasts tab, so Back returns to the episode list. */
+/** Pushed on top of Podcasts, so Back returns to the episode list. */
 internal fun MutableList<NavKey>.openPodcastTranscriptRoute(episodeId: String) {
     add(AppRoute.PodcastTranscriptRoute(episodeId))
 }
