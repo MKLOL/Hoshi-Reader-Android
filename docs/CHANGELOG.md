@@ -7,6 +7,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [v1.2.3] - 2026-12-22
+
 ### Added
 
 - Pick up a video where you left off on another device using Book Sync, including when you rewind. Offline progress syncs when you reconnect and return to the app. Switching libraries keeps playback positions separate.
