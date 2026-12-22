@@ -7,6 +7,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [v1.2.2] - 2026-12-22
+
 ### Added
 
 - Use **Full screen** in Web to hide the toolbar and app navigation. Tap the floating button or press Back to bring them back.
