@@ -14,7 +14,7 @@
 
 ### Video
 
-- Book Sync exchanges playback positions under `sync/maps/video-progress/v1/`. Verify with `VideoProgressSyncTest` and `VideoRepositoryTest`. Device handoff verification is blocked pending a playback-enabled test session.
+- Book Sync exchanges playback positions under `sync/maps/video-progress/v1/`. Verify account isolation, offline retries and device handoff with `VideoProgressSyncTest` and `VideoRepositoryTest`. Device handoff verification is blocked pending a playback-enabled test session.
 
 - The Video tab imports a private copy and optional Japanese and translated subtitles. Playback uses Media3 with a software fallback. Check first-play cropping on a pillarboxed 10-bit MKV and verify a saved crop survives reopening. The software player samples its decoded surface directly. Only Japanese captions are live. The translation button freezes the current cue, and closing the sheet restores prior playback intent. The release check includes the video unit tests and runs caption, sentence interaction and crop tests on a disposable emulator. Keep interrupted transfers recoverable without deleting other files in the cache.
 - Before release, exercise long high-bitrate playback, audio focus, HDR and low storage on physical hardware. Check three-file Book Sync against an iOS device. External-drive links, folder batches and automatic speech transcription remain separate work.

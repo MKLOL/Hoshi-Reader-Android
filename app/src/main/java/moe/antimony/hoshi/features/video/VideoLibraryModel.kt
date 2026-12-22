@@ -75,7 +75,7 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
     fun refresh() {
         viewModelScope.launch {
             try {
-                val movies = repository.list()
+                val movies = positions.movies()
                 mutable.update { it.copy(movies = movies, ready = true) }
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -123,7 +123,7 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
     fun separate(movie: Uri, source: Uri?, translation: Uri?) = run(R.string.video_importing) {
         if (translation != null && source == null) throw VideoException(VideoProblem.SOURCE)
         val video = repository.add(movie, source, translation)
-        val movies = repository.list()
+        val movies = positions.movies()
         mutable.update { it.copy(movies = movies, openId = video.id) }
     }
 
@@ -134,13 +134,13 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
 
     private suspend fun add(selection: VideoSelection<VideoDocument>) {
         val movie = repository.add(selection.movie.uri, selection.source?.uri, selection.translation?.uri)
-        val movies = repository.list()
+        val movies = positions.movies()
         mutable.update { it.copy(movies = movies, openId = movie.id) }
     }
 
     fun attach(id: String, uri: Uri, translated: Boolean) = run(R.string.video_importing) {
         repository.attach(id, if (translated) null else uri, if (translated) uri else null)
-        val movies = repository.list()
+        val movies = positions.movies()
         mutable.update { it.copy(movies = movies) }
     }
 
@@ -154,7 +154,7 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
         mutable.update { it.copy(cloud = null) }
         repository.checkDownload(item.id)
         val movie = sync.download(item, repository, progress)
-        val movies = repository.list()
+        val movies = positions.movies()
         mutable.update { it.copy(movies = movies, openId = movie.id) }
     }
 

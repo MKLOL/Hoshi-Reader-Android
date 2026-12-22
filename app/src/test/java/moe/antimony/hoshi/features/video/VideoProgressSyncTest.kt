@@ -156,6 +156,47 @@ class VideoProgressSyncTest {
         assertEquals(1, second.puts)
     }
 
+    @Test fun emptyAccountNeverStartsAtAnotherAccountsPositionOrUploadsItOnPause() = runBlocking {
+        val movie = install()
+        put(movie, VideoProgress(5000, 12000, NOW - 200))
+        val a = sync.resume(movie, this)
+        assertEquals(5000L, a.movie.positionMs)
+        val second = ContentAddressedKv("account-b")
+        client = second
+        assertEquals(0L, sync.movies().single().positionMs)
+        val b = sync.resume(a.movie, this)
+        assertEquals(0L, b.movie.positionMs)
+        assertEquals("account-b", b.account)
+        val stopped = checkNotNull(VideoCheckpoints(b).capture(0, 12000, 50, false, false, true, NOW))
+        sync.save(movie.id, stopped)
+        assertTrue(second.keys().isEmpty())
+        client = server
+        assertEquals(5000L, sync.movies().single().positionMs)
+        val restored = sync.resume(b.movie, this)
+        assertEquals(5000L, restored.movie.positionMs)
+        assertEquals(50L, restored.movie.delayMs)
+        assertEquals(1, server.puts)
+    }
+
+    @Test fun emptyAccountCanSaveTheSameTimeAsAPreviousAccountWithoutDroppingTheOtherSave() = runBlocking {
+        val movie = install()
+        library.save(movie.id, 3000, 12000, 0, "account-a", NOW - 5)
+        val second = ContentAddressedKv("account-b")
+        client = second
+        val b = sync.resume(movie, this)
+        assertEquals(0L, b.movie.positionMs)
+        val playback = VideoCheckpoints(b).apply { active = true }
+        val checkpoint = checkNotNull(playback.capture(3000, 12000, 0, false, false, true, NOW))
+        sync.save(movie.id, checkpoint)
+        val sent = Json.decodeFromString<VideoProgress>(second.body(key(movie, library.progressWriter())).decodeToString())
+        assertEquals(VideoProgress(3000, 12000, NOW), sent)
+        assertTrue(server.keys().isEmpty())
+        client = server
+        assertEquals(3000L, sync.movies().single().positionMs)
+        sync.sync()
+        assertEquals(VideoProgress(3000, 12000, NOW - 5), saved(movie))
+    }
+
     @Test fun malformedKeysBodiesAndFarFutureStampsCannotMaskAValidWriter() = runBlocking {
         val movie = install()
         val valid = VideoProgress(900, 2000, NOW - 999)

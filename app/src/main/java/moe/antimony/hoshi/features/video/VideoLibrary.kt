@@ -46,6 +46,8 @@ internal fun VideoLibrary(
         if (it.isNotEmpty()) model.select(it)
     }
     val add = { picker.launch(arrayOf("*/*")) }
+    // The retained tab may have switched Book Sync accounts in Settings.
+    LaunchedEffect(model) { if (state.ready) model.refresh() }
     LaunchedEffect(pending, state.operation) {
         if (pending != null && state.operation == null) {
             model.select(listOf(pending))

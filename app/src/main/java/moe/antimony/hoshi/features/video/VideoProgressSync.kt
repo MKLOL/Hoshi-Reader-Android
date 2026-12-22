@@ -69,6 +69,8 @@ internal class VideoProgressSync(
 
     private suspend fun account() = client()?.cacheIdentity
 
+    suspend fun movies(): List<VideoMovie> = repository.list(account())
+
     // Every entry point, including a completed Book Sync download, goes through this
     // gate before either player starts. Slow or unavailable servers cannot hold playback.
     suspend fun resume(movie: VideoMovie, scope: CoroutineScope): VideoResume {
@@ -85,11 +87,11 @@ internal class VideoProgressSync(
             }
         }
         val latest = try {
-            saves.withLock { repository.movie(movie.id) }
+            saves.withLock { repository.movie(movie.id, owner) }
         } catch (_: VideoException) {
             null
         }
-        return VideoResume(latest ?: movie, owner)
+        return VideoResume(latest ?: if (owner == null) movie else movie.copy(positionMs = 0), owner)
     }
 
     // Called in capture order on the application scope. Never hold this lock for HTTP.

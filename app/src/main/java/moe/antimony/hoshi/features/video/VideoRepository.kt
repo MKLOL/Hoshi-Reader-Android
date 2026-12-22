@@ -81,7 +81,7 @@ internal class VideoRepository(
             stamp = saved.stamp,
         )
 
-        fun movie(directory: File): VideoMovie {
+        fun movie(directory: File, account: String? = null): VideoMovie {
             fun child(name: String): File {
                 require(name != "." && name != ".." && name.isNotEmpty() && File(name).name == name)
                 return File(directory, name)
@@ -89,9 +89,14 @@ internal class VideoRepository(
             require(VideoFormats.isVideo(media))
             require(source == null || VideoFormats.isSubtitle(source))
             require(translation == null || translation.endsWith(".srt"))
+            // An empty or offline library must not start playing from another
+            // account's position. Keep that revision on disk until actual motion.
+            val otherAccount = account != null && stamp?.account != null && account != stamp.account
+            val waiting = if (otherAccount) stamp?.otherPending?.get(account) else null
             return VideoMovie(
                 directory.name, title, child(media), source?.let(::child), translation?.let(::child),
-                positionMs, durationMs, delayMs,
+                if (otherAccount) waiting?.positionMs ?: 0L else positionMs,
+                waiting?.durationMs ?: durationMs, delayMs,
             )
         }
     }
@@ -135,7 +140,7 @@ internal class VideoRepository(
         }
     }
 
-    suspend fun list(): List<VideoMovie> = io {
+    suspend fun list(account: String? = null): List<VideoMovie> = io {
         val folders = root.listFiles() ?: throw VideoException(VideoProblem.STORAGE)
         // The shared mutex excludes active imports. Only leftovers from an interrupted
         // import or removal use these names, never a published movie.
@@ -143,7 +148,7 @@ internal class VideoRepository(
         folders.filter { it.isDirectory && idPattern.matches(it.name) }
             .mapNotNull { dir ->
                 // Keep a damaged folder untouched, without hiding the remaining library.
-                runCatching { read(dir).let { it.added to it.movie(dir) } }.getOrNull()
+                runCatching { read(dir).let { it.added to it.movie(dir, account) } }.getOrNull()
             }.sortedByDescending { it.first }.map { it.second }
     }
 
@@ -364,9 +369,9 @@ internal class VideoRepository(
         }
     }
 
-    suspend fun movie(id: String): VideoMovie? = io {
+    suspend fun movie(id: String, account: String? = null): VideoMovie? = io {
         val dir = directory(id)
-        if (dir.isDirectory) read(dir).movie(dir) else null
+        if (dir.isDirectory) read(dir).movie(dir, account) else null
     }
 
     suspend fun save(
@@ -382,11 +387,12 @@ internal class VideoRepository(
         // A paused or failed session may still save subtitle timing. It cannot rewrite a
         // newer bookmark from a different device, even if this session started elsewhere.
         val owner = account ?: prior?.account
-        val moved = changedAtMs != null && position != previous.positionMs
+        val moved = changedAtMs != null && (position != previous.positionMs || prior?.account != owner)
         // A phone may be behind the tablet's clock, including when rewinding in the
         // same millisecond. Explicit motion follows the last observed revision.
         val stamp = if (changedAtMs != null && moved) {
-            val last = prior?.takeIf { it.account == owner && it.at in 1..(changedAtMs + 86_400_000L) }?.at ?: 0L
+            val priorTime = if (prior?.account == owner) prior?.at else prior?.otherPending?.get(owner)?.updatedAtMs
+            val last = priorTime?.takeIf { it in 1..(changedAtMs + 86_400_000L) } ?: 0L
             previous.resume().stampFor(owner, maxOf(changedAtMs, last + 1), true)
         } else prior
         val updated = previous.copy(
