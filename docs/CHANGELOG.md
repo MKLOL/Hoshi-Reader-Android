@@ -7,6 +7,15 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- Translate now sits beside the Japanese subtitles, even with playback controls hidden. Tap it to read the translation for the current line.
+- The Android download is smaller and keeps the same video format support. Installation uses more storage on your device.
+
+### Fixed
+
+- Looking up a word keeps furigana visible. Dictionary cards stay above the entire subtitle, including wrapped lines, and a failed lookup leaves the text in place.
+
 ## [v1.2.3] - 2026-12-22
 
 ### Added

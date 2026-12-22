@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -211,6 +212,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
         LaunchedEffect(compact) { controls = !compact }
         val buttonTop = if (controls) 56.dp else 10.dp
         val bottom = if (!controls) 0.dp else if (compact) 80.dp else 102.dp
+        var headerHeight by remember { mutableIntStateOf(0) }
         var surface by remember(session.software) { mutableStateOf<SurfaceView?>(null) }
         VideoPictureFrame(session, surface, Modifier.fillMaxSize().padding(top = if (controls) 48.dp else 0.dp, bottom = bottom)) {
             val software = session.software
@@ -259,12 +261,12 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
                 )
             })
             if (options.picture.showNotice && !blocked) {
-                // Keep all notice actions clear of both corner buttons and the camera cutout.
+                // Keep notice actions clear of the expand button and camera cutout.
                 val besideButtons = maxWidth >= 560.dp
                 VideoCropNotice(options.picture, Modifier.align(if (besideButtons) Alignment.TopStart else Alignment.TopCenter)
                     .windowInsetsPadding(WindowInsets.displayCutout)
                     .padding(top = if (besideButtons) buttonTop else buttonTop + 54.dp,
-                        start = 12.dp, end = if (besideButtons) 124.dp else 12.dp)) {
+                        start = 12.dp, end = if (besideButtons) 68.dp else 12.dp)) {
                     panel = VideoPanel.Options
                 }
             }
@@ -279,18 +281,24 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
             }
             val caption = frozen ?: remember(cues, indices) { captionFor(cues, indices) }
             if (caption != null) key(captionEpoch) {
-                val inset = options.inset.dp.coerceAtMost(maxHeight * 0.25f)
+                // Preserve room for the visible caption and a full-size touch target
+                // even with a large user inset on a short landscape display.
+                val cutout = WindowInsets.displayCutout.asPaddingValues()
+                val available = (maxHeight - cutout.calculateTopPadding() - cutout.calculateBottomPadding() - bottom)
+                    .coerceAtLeast(0.dp)
+                val top = minOf(128.dp, (available - 80.dp).coerceAtLeast(0.dp))
+                val inset = minOf(options.inset.dp, maxHeight * 0.25f, (available - top - 80.dp).coerceAtLeast(0.dp))
                 VideoCaption(caption, { active ->
                     if (active) session.panel(true)
                     frozen = if (active) caption else null
                 }, Modifier.windowInsetsPadding(WindowInsets.displayCutout)
-                    .padding(top = buttonTop + 48.dp, bottom = bottom + inset)
+                    .padding(top = top, bottom = bottom + inset)
                     .heightIn(max = maxHeight * 0.6f),
-                    buttonModifier = Modifier.padding(top = buttonTop, end = 64.dp),
                     onLookupResize = ::discardLookup,
+                    headerBottomPx = if (controls) headerHeight else 0,
                     fontSize = options.size, showFurigana = options.furigana, boxOpacity = options.opacity, title = movie.title)
             }
-            IconButton(
+            if (frozen == null) IconButton(
                 onClick = { discardLookup(); controls = !controls },
                 modifier = Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.displayCutout)
                     .padding(top = buttonTop, end = 10.dp).size(48.dp)
@@ -302,7 +310,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
             if (controls) {
                 VideoControls(session, movie.title, cues.isNotEmpty(), compact, exit,
                     { discardLookup(); panel = VideoPanel.Options }, { clearSelection(); panel = VideoPanel.Transcript },
-                    ::step, ::discardLookup, { choose(false) })
+                    ::step, ::discardLookup, { choose(false) }, onHeaderHeight = { headerHeight = it })
             } else if (session.duration > 0) {
                 LinearProgressIndicator(progress = { (session.position.toFloat() / session.duration.coerceAtLeast(1)).coerceIn(0f, 1f) },
                     modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp),
@@ -341,11 +349,13 @@ private fun BoxScope.VideoControls(
     step: (Boolean) -> Unit,
     discardLookup: () -> Unit,
     add: () -> Unit,
+    onHeaderHeight: (Int) -> Unit,
 ) {
     val shade = Color.Black.copy(alpha = 0.86f)
     val safe = Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.displayCutout)
     CompositionLocalProvider(LocalContentColor provides Color.White) {
-        Row(safe.background(Brush.verticalGradient(listOf(shade, Color.Transparent))).padding(horizontal = 6.dp),
+        Row(Modifier.onSizeChanged { onHeaderHeight(it.height) }.then(safe)
+            .background(Brush.verticalGradient(listOf(shade, Color.Transparent))).padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = exit) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.action_back)) }
             Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)

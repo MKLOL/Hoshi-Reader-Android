@@ -185,6 +185,9 @@ android {
         generateLocaleConfig = true
     }
     packaging {
+        // Keep the standalone APK small without dropping VLC codecs. Android extracts
+        // these libraries on install instead of mapping them directly from the APK.
+        jniLibs.useLegacyPackaging = true
         resources.merges += setOf(
             "META-INF/LICENSE.md",
             "META-INF/NOTICE.md",

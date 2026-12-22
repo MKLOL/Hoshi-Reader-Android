@@ -6,10 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.IconButton
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,11 +14,13 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,15 +36,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.core.graphics.Insets
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -54,7 +55,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.Insets
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import de.manhhao.hoshi.LookupResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -79,8 +82,6 @@ import moe.antimony.hoshi.ui.theme.LocalPlatformDensity
 import java.text.BreakIterator
 import java.util.Locale
 
-private data class CapturedCaption(val frame: VideoCaptionFrame, val sentence: ReaderSentence, val placement: Modifier)
-
 /**
  * A full-picture overlay so that the reader's native dictionary uses the whole window.
  * Only the caption accepts touches during playback. Freeze the cue before pausing because
@@ -91,18 +92,23 @@ internal fun VideoCaption(
     frame: VideoCaptionFrame,
     onLookupChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    buttonModifier: Modifier = Modifier,
     onLookupResize: () -> Unit = {},
+    headerBottomPx: Int = 0,
     fontSize: Float = 28f,
     showFurigana: Boolean = true,
     boxOpacity: Float = 0.58f,
     title: String = "",
+    lookup: (String, Int, Int) -> List<LookupResult> = LocalHoshiAppContainer.current.dictionaryRepository::lookup,
+    fullWidthOverride: Boolean? = null,
+    onPopupBoundsChanged: (List<ReaderSelectionRect>) -> Unit = {},
 ) {
     val dictionary = LocalHoshiAppContainer.current.dictionaryRepository
-    val options = captionLookupOptions(title)
+    val options = captionLookupOptions(title, fullWidthOverride)
+    val density = LocalPlatformDensity.current ?: LocalDensity.current
     val scope = rememberCoroutineScope()
     val onActive by rememberUpdatedState(onLookupChanged)
-    var pinned by remember { mutableStateOf<CapturedCaption?>(null) }
+    var pinned by remember { mutableStateOf<VideoCaptionFrame?>(null) }
+    var rowBounds by remember { mutableStateOf(Rect.Zero) }
     var origin by remember { mutableStateOf(Offset.Zero) }
     var request by remember { mutableStateOf<Job?>(null) }
     var popups by remember { mutableStateOf<List<LookupPopupItem>>(emptyList()) }
@@ -110,14 +116,14 @@ internal fun VideoCaption(
     var missing by remember { mutableStateOf<Int?>(null) }
     var notes by remember { mutableStateOf(false) }
     var viewport by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
-    val snapshot = pinned?.frame ?: frame
+    val snapshot = pinned ?: frame
     val shown = snapshot.source
     val original = remember(shown) { videoCaptionSentence(shown) }
-    var prepared by remember(original, showFurigana) { mutableStateOf(original) }
-    val sentence = pinned?.sentence ?: prepared
+    // Pin the cue, not the initial rendering. A tap can precede the reading lookup.
+    var sentence by remember(original, showFurigana) { mutableStateOf(original) }
     LaunchedEffect(original, showFurigana) {
         if (showFurigana) {
-            prepared = withContext(Dispatchers.Default) { original.withVideoReadings() }
+            sentence = withContext(Dispatchers.Default) { original.withVideoReadings() }
         }
     }
 
@@ -140,18 +146,25 @@ internal fun VideoCaption(
     fun inspect() {
         clear()
         if (pinned == null) {
-            pinned = CapturedCaption(snapshot, sentence, modifier)
+            pinned = snapshot
             onActive(true)
         }
     }
 
     fun select(word: ReaderSelectionData) {
         inspect()
-        val selection = word.copy(normalizedOffset = null)
+        // Anchor horizontally to the glyph and vertically to the entire visible cue.
+        val selection = word.copy(
+            normalizedOffset = null,
+            rect = word.rect.copy(
+                y = (rowBounds.top - origin.y) / density.density.toDouble(),
+                height = rowBounds.height / density.density.toDouble(),
+            ),
+        )
         highlight = selection.videoHighlight(1)
         request = scope.launch {
             val result = withContext(Dispatchers.IO) {
-                createLookupPopupItem(selection, options, lookup = dictionary::lookup)
+                createLookupPopupItem(selection, options, lookup = lookup)
             }
             if (result == null) {
                 val hasTerms = withContext(Dispatchers.IO) {
@@ -181,27 +194,17 @@ internal fun VideoCaption(
         contentAlignment = Alignment.BottomCenter,
     ) {
         key(shown) {
-            Column(
-                modifier = (pinned?.placement ?: modifier)
-                    .widthIn(max = 960.dp)
-                    .padding(horizontal = 12.dp)
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
+            CaptionRow(
+                hasTranslation = snapshot.translations.isNotEmpty(),
+                translate = {
+                    inspect()
+                    notes = true
+                },
+                modifier = modifier.widthIn(max = 960.dp).padding(horizontal = 12.dp)
+                    .onGloballyPositioned { rowBounds = it.boundsInRoot() },
             ) {
-                missing?.let { message ->
-                    Text(
-                        stringResource(message),
-                        modifier = Modifier
-                            .background(Color.Black.copy(alpha = 0.88f), RoundedCornerShape(12.dp))
-                            .clickable(onClickLabel = stringResource(R.string.action_close), onClick = ::dismiss)
-                            .padding(vertical = 8.dp, horizontal = 12.dp),
-                        color = Color.White,
-                        textAlign = TextAlign.Center,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
                 Column(
-                    Modifier
+                    Modifier.verticalScroll(rememberScrollState())
                         .background(Color.Black.copy(alpha = boxOpacity.coerceIn(0f, 1f)), RoundedCornerShape(10.dp))
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -223,32 +226,39 @@ internal fun VideoCaption(
                 }
             }
         }
-        if (snapshot.translations.isNotEmpty()) {
-            // Independent of the subtitle text, even while transport controls are hidden.
-            IconButton(
-                onClick = {
-                    inspect()
-                    notes = true
-                },
-                modifier = Modifier.align(Alignment.TopEnd)
-                    .windowInsetsPadding(WindowInsets.displayCutout)
-                    .then(buttonModifier)
-                    .size(48.dp)
-                    .background(Color.Black.copy(alpha = 0.65f), CircleShape),
-            ) {
-                Icon(Icons.Rounded.Translate, stringResource(R.string.video_caption_notes), tint = Color.White)
-            }
+        // Keep feedback out of the scroll layout. A miss must not move the next tap.
+        val rowTop = (rowBounds.top - origin.y).toInt().coerceIn(0, viewport.height)
+        val belowRowTop = viewport.height - rowTop
+        missing?.let { message ->
+            Text(
+                stringResource(message),
+                modifier = Modifier.padding(bottom = with(LocalDensity.current) { belowRowTop.toDp() } + 8.dp)
+                    .testTag("video-no-match")
+                    .background(Color.Black.copy(alpha = 0.88f), RoundedCornerShape(12.dp))
+                    .clickable(onClickLabel = stringResource(R.string.action_close), onClick = ::dismiss)
+                    .padding(vertical = 8.dp, horizontal = 12.dp),
+                color = Color.White,
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyMedium,
+            )
         }
         if (popups.isNotEmpty()) {
             val insets = WindowInsets.safeDrawing
-            val density = LocalDensity.current
             val direction = LocalLayoutDirection.current
+            // Full-width and nested cards can ignore the word anchor. Give the stack
+            // only the space above the cue, including when late readings reflow it.
             LookupPopupAndroidStack(
-                viewportInsets = Insets.of(insets.getLeft(density, direction), insets.getTop(density),
-                    insets.getRight(density, direction), insets.getBottom(density)),
+                viewportInsets = Insets.of(
+                    insets.getLeft(density, direction),
+                    maxOf(insets.getTop(density), headerBottomPx),
+                    insets.getRight(density, direction),
+                    maxOf(insets.getBottom(density), belowRowTop),
+                ),
                 popups = popups,
                 onPopupsChange = { if (it.isEmpty()) dismiss() else popups = it },
-                lookupChildPopup = { createLookupPopupItem(it, options, lookup = dictionary::lookup) },
+                lookupChildPopup = { createLookupPopupItem(it, options, lookup = lookup) },
+                onPopupBoundsChanged = onPopupBoundsChanged,
+                dismissOnOutsideStylusTouch = false,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -268,7 +278,43 @@ internal fun VideoCaption(
 }
 
 @Composable
-private fun captionLookupOptions(title: String): LookupPopupOptions {
+private fun CaptionRow(
+    hasTranslation: Boolean,
+    translate: () -> Unit,
+    modifier: Modifier,
+    caption: @Composable () -> Unit,
+) {
+    Layout(modifier = modifier.testTag("video-caption-row"), content = {
+        caption()
+        if (hasTranslation) {
+            IconButton(
+                onClick = translate,
+                modifier = Modifier.size(48.dp).testTag("video-translate")
+                    .background(Color.Black.copy(alpha = 0.65f), CircleShape),
+            ) {
+                Icon(Icons.Rounded.Translate, stringResource(R.string.video_caption_notes), tint = Color.White)
+            }
+        }
+    }) { children, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val button = children.getOrNull(1)?.measure(loose)
+        val gap = 8.dp.roundToPx()
+        val reserved = if (button == null) 0 else button.width + gap
+        val width = constraints.maxWidth
+        val text = children.first().measure(loose.copy(maxWidth = (width - reserved).coerceAtLeast(0)))
+        val height = maxOf(text.height, button?.height ?: 0)
+        // Keep short subtitles centered on the picture. Shift only as far as
+        // needed for Translate, which stays beside the visible scrolling area.
+        val x = minOf((width - text.width) / 2, width - text.width - reserved).coerceAtLeast(0)
+        layout(width, height) {
+            text.place(x, (height - text.height) / 2)
+            button?.place(x + text.width + gap, (height - button.height) / 2)
+        }
+    }
+}
+
+@Composable
+private fun captionLookupOptions(title: String, fullWidthOverride: Boolean?): LookupPopupOptions {
     val container = LocalHoshiAppContainer.current
     val reader by container.readerSettingsRepository.settings.collectAsStateWithLifecycle(initialValue = ReaderSettings())
     val dictionary by container.dictionarySettingsRepository.settings.collectAsStateWithLifecycle(initialValue = DictionarySettings())
@@ -276,7 +322,7 @@ private fun captionLookupOptions(title: String): LookupPopupOptions {
     val density = LocalPlatformDensity.current ?: LocalDensity.current
     return LookupPopupOptions(
         isVertical = false,
-        isFullWidth = reader.popupFullWidth,
+        isFullWidth = fullWidthOverride ?: reader.popupFullWidth,
         width = reader.popupWidth,
         height = reader.popupHeight,
         swipeToDismiss = reader.popupSwipeToDismiss,

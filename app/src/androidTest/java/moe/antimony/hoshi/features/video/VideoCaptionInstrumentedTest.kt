@@ -1,28 +1,59 @@
 package moe.antimony.hoshi.features.video
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import de.manhhao.hoshi.GlossaryEntry
+import de.manhhao.hoshi.LookupResult
+import de.manhhao.hoshi.TermResult
 import moe.antimony.hoshi.HoshiApplication
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.features.reader.ReaderSelectionRect
+import moe.antimony.hoshi.features.reader.sentence.SentenceRubyBaseBounds
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class VideoCaptionInstrumentedTest {
@@ -30,18 +61,54 @@ class VideoCaptionInstrumentedTest {
 
     private val cue = mutableStateOf(VideoCue(0, 1000, "本", "A book.\n**Grammar:** Noun."))
     private val transitions = mutableListOf<Boolean>()
+    private val viewportWidth = mutableStateOf(380.dp)
+    private val showFurigana = mutableStateOf(false)
+    private val popupBounds = AtomicReference<List<ReaderSelectionRect>>(emptyList())
+    private val lookedUp = AtomicReference<String>()
+    private val density get() = compose.activity.resources.displayMetrics.density
 
-    private fun showCaption(sign: VideoCue? = null) {
+    private fun showCaption(
+        sign: VideoCue? = null,
+        furigana: Boolean = false,
+        fullWidth: Boolean = false,
+        noMatch: Boolean = false,
+        captionHeight: Dp = 200.dp,
+        beforeLookup: (String) -> Unit = {},
+    ) {
         val container = (compose.activity.application as HoshiApplication).appContainer
+        showFurigana.value = furigana
+        val lookup: (String, Int, Int) -> List<LookupResult> = { query, _, _ ->
+            val word = query.take(1)
+            lookedUp.set(word)
+            beforeLookup(word)
+            val term = TermResult(
+                word, "", "", arrayOf(GlossaryEntry("Test", "noun", "n", "")), emptyArray(), emptyArray(),
+            )
+            if (noMatch) emptyList() else listOf(LookupResult(word, word, emptyArray(), term, 0))
+        }
         compose.setContent {
             CompositionLocalProvider(LocalHoshiAppContainer provides container) {
                 MaterialTheme {
                     val lines = listOfNotNull(sign, cue.value)
-                    VideoCaption(
-                        requireNotNull(captionFor(lines, lines.indices.toList())),
-                        onLookupChanged = { transitions += it },
-                        showFurigana = false,
-                    )
+                    val epoch = remember { mutableIntStateOf(0) }
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Box(Modifier.widthIn(max = viewportWidth.value).heightIn(max = 460.dp)
+                            .background(Color.Black).testTag("video-test-viewport")) {
+                            key(epoch.intValue) {
+                                VideoCaption(
+                                    requireNotNull(captionFor(lines, lines.indices.toList())),
+                                    onLookupChanged = { transitions += it },
+                                    modifier = Modifier.padding(bottom = 16.dp).heightIn(max = captionHeight),
+                                    headerBottomPx = (72 * density).toInt(),
+                                    onLookupResize = { epoch.intValue++ },
+                                    showFurigana = showFurigana.value,
+                                    fullWidthOverride = fullWidth,
+                                    onPopupBoundsChanged = popupBounds::set,
+                                    lookup = lookup,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -94,13 +161,175 @@ class VideoCaptionInstrumentedTest {
     }
 
     @Test
-    fun switchingWordsBeforeDismissalKeepsTheOriginalPause() {
-        showCaption()
-        repeat(2) {
-            compose.onNodeWithTag("sentence-text", useUnmergedTree = true).performTouchInput { click(center) }
-            compose.runOnIdle { assertEquals(listOf(true), transitions) }
+    fun switchingBetweenBaseAndReadingThenTranslatingKeepsOnePauseAndBothReadings() {
+        cue.value = VideoCue(0, 1000, "本(ほん)と猫(ねこ)", "A book and a cat.")
+        showCaption(furigana = true)
+        assertTranslateBesideText()
+        val gap = bounds("video-translate").left - bounds("sentence-ruby-1").right
+        assertTrue("Translate must follow even a short line", gap in 0f..(32 * density))
+        val before = listOf(readingInk(0), readingInk(1))
+        tapRuby(0)
+        awaitCardAboveRow("本")
+        assertReadingsStillPainted(before)
+        compose.runOnIdle { cue.value = VideoCue(1000, 2000, "次", "Next.") }
+        tapRuby(1, reading = true)
+        awaitCardAboveRow("猫")
+        assertReadingsStillPainted(before)
+        compose.onNodeWithTag("video-translate", useUnmergedTree = true).performTouchInput { click(center) }
+        compose.onNodeWithText("A book and a cat.", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Next.", substring = true).assertDoesNotExist()
+        compose.runOnIdle { assertEquals(listOf(true), transitions) }
+        compose.onNodeWithText(compose.activity.getString(R.string.action_done)).performClick()
+        compose.runOnIdle { assertEquals(listOf(true, false), transitions) }
+    }
+
+    @Test
+    fun fullWidthCardClearsWrappedCaptionAndButtonEvenWhenTappingTheLowerLine() {
+        viewportWidth.value = 248.dp
+        cue.value = VideoCue(0, 1000, "本(ほん)と猫(ねこ)と犬(いぬ)と鳥(とり)", "Book, cat, dog, bird.")
+        showCaption(furigana = true, fullWidth = true)
+        assertTranslateBesideText()
+        assertTrue("Caption must wrap", bounds("sentence-ruby-3").top > bounds("sentence-ruby-0").center.y)
+        val before = listOf(readingInk(0), readingInk(1), readingInk(2), readingInk(3))
+        tapRuby(3)
+        awaitCardAboveRow("鳥")
+        assertReadingsStillPainted(before)
+        compose.runOnIdle { viewportWidth.value = 310.dp }
+        compose.runOnIdle { assertEquals(listOf(true, false), transitions) }
+        assertTranslateBesideText()
+        tapRuby(0)
+        awaitCardAboveRow("本")
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.runOnIdle { assertEquals(listOf(true, false, true, false), transitions) }
+    }
+
+    @Test
+    fun missKeepsScrollingCaptionAndButtonInPlace() {
+        cue.value = VideoCue(0, 1000, "本(ほん)\n猫(ねこ)\n犬(いぬ)", "Book, cat, dog.")
+        showCaption(furigana = true, noMatch = true, captionHeight = 72.dp)
+        val row = bounds("video-caption-row")
+        val button = bounds("video-translate")
+        val reading = readingInk(0)
+        tapRuby(0)
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag("video-no-match", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
+        assertTrue(bounds("video-no-match").bottom <= row.top)
+        assertEquals(row, bounds("video-caption-row"))
+        assertEquals(button, bounds("video-translate"))
+        assertReadingsStillPainted(listOf(reading))
+        compose.onNodeWithTag("video-translate").performTouchInput { click() }
+        compose.onNodeWithText("Book, cat, dog.", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun generatedReadingsSurviveLookupOnAnAlreadyDisplayedCue() {
+        cue.value = VideoCue(0, 1000, "ちょっと前までは\n全国的に有名な猫の話", "A famous cat.")
+        showCaption(furigana = true)
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithTag("sentence-ruby-2", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        // 全国的 can have a separate ruby group for the suffix 的.
+        val index = (0..4).first { i ->
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithTag("sentence-ruby-$i", useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            layouts.single().layoutInput.text.text == "有名"
+        }
+        val before = (0..index).map(::readingInk)
+        val ruby = compose.onNodeWithTag("sentence-ruby-$index", useUnmergedTree = true)
+        val base = ruby.fetchSemanticsNode().config[SentenceRubyBaseBounds]
+        ruby.performTouchInput { click(Offset(base.left + base.width / 4, base.center.y)) }
+        awaitCardAboveRow("有")
+        assertReadingsStillPainted(before)
+        tapRuby(0, reading = true)
+        awaitCardAboveRow("前")
+        assertReadingsStillPainted(before)
+    }
+
+    @Test
+    fun offlineReadingCanArriveAfterTheCaptionIsAlreadyPinned() {
+        showCaption()
+        compose.onNodeWithTag("sentence-text", useUnmergedTree = true).performTouchInput { click(center) }
+        awaitCardAboveRow("本")
+        // Trigger the same asynchronous tokenizer deterministically after the first tap.
+        compose.runOnIdle { showFurigana.value = true }
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithTag("sentence-ruby-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        readingInk(0)
+        awaitCardAboveRow("本")
+        compose.runOnIdle { assertEquals(listOf(true), transitions) }
         compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.runOnIdle { assertEquals(listOf(true, false), transitions) }
+    }
+
+    @Test
+    fun secondTapDoesNotWaitForAnUnfinishedLookupOrResumePlayback() {
+        cue.value = VideoCue(0, 1000, "本(ほん)と猫(ねこ)", "A book and a cat.")
+        val releaseFirst = CountDownLatch(1)
+        showCaption(furigana = true) { if (it == "本") releaseFirst.await(20, TimeUnit.SECONDS) }
+        try {
+            tapRuby(0)
+            compose.waitUntil(5_000) { lookedUp.get() == "本" }
+            tapRuby(1)
+            awaitCardAboveRow("猫")
+        } finally {
+            releaseFirst.countDown()
+        }
+        compose.runOnIdle { assertEquals(listOf(true), transitions) }
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.runOnIdle { assertEquals(listOf(true, false), transitions) }
+    }
+
+    private fun bounds(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true)
+        .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+
+    private fun assertTranslateBesideText() {
+        val button = bounds("video-translate")
+        val text = bounds("sentence-text")
+        val viewport = bounds("video-test-viewport")
+        assertEquals(48 * density, button.width, 1f)
+        assertEquals(48 * density, button.height, 1f)
+        assertTrue("Translate must stay on screen and clear the text", button.left >= text.right - 1 && button.right <= viewport.right + 1)
+        assertEquals("Button must follow the caption vertically", text.center.y, button.center.y, 2 * density)
+    }
+
+    private fun tapRuby(index: Int, reading: Boolean = false) {
+        val ruby = compose.onNodeWithTag("sentence-ruby-$index", useUnmergedTree = true)
+        val base = ruby.fetchSemanticsNode().config[SentenceRubyBaseBounds]
+        popupBounds.set(emptyList())
+        ruby.performTouchInput { click(if (reading) Offset(base.center.x, base.top / 2) else base.center) }
+    }
+
+    private fun awaitCardAboveRow(word: String) {
+        compose.waitUntil(15_000) { popupBounds.get().size == 1 }
+        assertEquals(word, lookedUp.get())
+        val viewport = bounds("video-test-viewport")
+        val rowTop = (minOf(bounds("video-caption-row").top, bounds("video-translate").top,
+            bounds("sentence-text").top) - viewport.top) / density
+        val card = popupBounds.get().single()
+        assertTrue("Card must clear the player header", card.y >= 71.0)
+        assertTrue("Native card $card must clear the entire row at $rowTop", card.y + card.height <= rowTop + 1)
+    }
+
+    // Read the actual white glyphs above the measured base. A surviving semantics tag
+    // alone would also pass if highlighting had erased the canvas or a card covered it.
+    private fun readingInk(index: Int): Int {
+        val ruby = compose.onNodeWithTag("sentence-ruby-$index", useUnmergedTree = true)
+        val top = ruby.fetchSemanticsNode().config[SentenceRubyBaseBounds].top.toInt()
+        val pixels = ruby.captureToImage().toPixelMap()
+        var count = 0
+        for (y in 0 until minOf(top, pixels.height)) for (x in 0 until pixels.width) {
+            if (pixels[x, y].red > 0.75f) count++
+        }
+        assertTrue("Reading $index should be visible above its base", count > 0)
+        return count
+    }
+
+    private fun assertReadingsStillPainted(before: List<Int>) {
+        before.forEachIndexed { index, count ->
+            assertEquals("Reading $index changed on tap", count.toDouble(), readingInk(index).toDouble(), count * 0.10)
+        }
     }
 }
