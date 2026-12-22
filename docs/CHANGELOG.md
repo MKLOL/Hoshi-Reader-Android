@@ -7,6 +7,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [v1.2.4] - 2026-12-22
+
 ### Changed
 
 - Translate now sits beside the Japanese subtitles, even with playback controls hidden. Tap it to read the translation for the current line.
