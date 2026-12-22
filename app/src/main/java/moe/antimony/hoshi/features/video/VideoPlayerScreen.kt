@@ -47,6 +47,7 @@ import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.R
 
@@ -105,13 +106,15 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
         picker.launch(arrayOf("*/*"))
     }
 
+    val scope = rememberCoroutineScope()
     if (prepared) LifecycleStartEffect(session, window) {
         val bars = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         val oldBehavior = bars?.systemBarsBehavior
         bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         bars?.hide(WindowInsetsCompat.Type.systemBars())
-        session.start(context)
+        val start = scope.launch { session.start(context, model.resume(movie)) }
         onStopOrDispose {
+            start.cancel()
             session.stop()
             if (oldBehavior != null) bars.systemBarsBehavior = oldBehavior
             bars?.show(WindowInsetsCompat.Type.systemBars())
@@ -159,6 +162,18 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     LaunchedEffect(shouldPause) { session.panel(shouldPause) }
     LaunchedEffect(blocked) { if (!blocked) options.save() }
     LaunchedEffect(lastTouch) { delay(670); feedback = null }
+
+    // A seek or shortcut during the resume check would be applied to a placeholder
+    // position and immediately replaced. Keep Back available before the engine starts.
+    if (session.player == null && session.software == null && !session.failed) {
+        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
+            IconButton(onClick = exit) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.action_back))
+            }
+        }
+        return
+    }
 
     fun jump(amount: Int) {
         session.seek(session.position + amount * 1000L)

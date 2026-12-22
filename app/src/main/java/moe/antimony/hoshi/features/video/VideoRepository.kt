@@ -33,11 +33,30 @@ internal class VideoRepository(
         val idPattern = Regex("[0-9a-f]{64}")
         val json = Json { ignoreUnknownKeys = true }
         const val INDEX = "movie.json"
+        const val RESUME_LIMIT = 32 * 1024L
     }
 
     // Only timing survives removal. Neither the title nor either subtitle is kept here.
     @Serializable
-    private data class Resume(val positionMs: Long, val durationMs: Long, val delayMs: Long)
+    private data class Resume(
+        val positionMs: Long,
+        val durationMs: Long,
+        val delayMs: Long,
+        val stamp: VideoProgressStamp? = null,
+    ) {
+        fun progress() = stamp?.let { VideoProgress(positionMs, durationMs, it.at) }
+
+        // Changing accounts must neither publish the old account's unsent position
+        // to the new one nor discard it when the other account has a remote save.
+        fun stampFor(owner: String?, at: Long, pending: Boolean): VideoProgressStamp {
+            val waiting = stamp?.otherPending.orEmpty().toMutableMap()
+            if (stamp?.account != null && stamp.account != owner && stamp.pending) {
+                waiting[stamp.account] = checkNotNull(progress())
+            }
+            if (owner != null) waiting.remove(owner)
+            return VideoProgressStamp(at, owner, pending, waiting)
+        }
+    }
 
     private fun resumeFile(dir: File) = File(root, ".resume-${dir.name}.json")
 
@@ -51,7 +70,17 @@ internal class VideoRepository(
         val durationMs: Long = 0,
         val delayMs: Long = 0,
         val added: Long,
+        val stamp: VideoProgressStamp? = null,
     ) {
+        fun resume() = Resume(positionMs, durationMs, delayMs, stamp)
+
+        fun withResume(saved: Resume) = copy(
+            positionMs = saved.positionMs.coerceIn(0L, saved.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE),
+            durationMs = saved.durationMs.coerceAtLeast(0L),
+            delayMs = saved.delayMs.coerceIn(-600_000L, 600_000L),
+            stamp = saved.stamp,
+        )
+
         fun movie(directory: File): VideoMovie {
             fun child(name: String): File {
                 require(name != "." && name != ".." && name.isNotEmpty() && File(name).name == name)
@@ -213,14 +242,10 @@ internal class VideoRepository(
         val bookmark = resumeFile(dir)
         // A damaged optional bookmark cannot prevent a valid import. Consume it only
         // after the movie is safely published, whether imported locally or downloaded.
-        val saved = if (bookmark.isFile && bookmark.length() <= 1024) {
+        val saved = if (bookmark.isFile && bookmark.length() <= RESUME_LIMIT) {
             runCatching { json.decodeFromString<Resume>(bookmark.readText()) }.getOrNull()
         } else null
-        val restored = if (saved == null) entry else entry.copy(
-            positionMs = saved.positionMs.coerceIn(0L, saved.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE),
-            durationMs = saved.durationMs.coerceAtLeast(0L),
-            delayMs = saved.delayMs.coerceIn(-600_000L, 600_000L),
-        )
+        val restored = saved?.let(entry::withResume) ?: entry
         val movie = restored.movie(dir)
         write(stage, restored)
         currentCoroutineContext().ensureActive()
@@ -329,8 +354,8 @@ internal class VideoRepository(
         if (dir.exists()) {
             val old = read(dir)
             val bookmark = resumeFile(dir)
-            if (old.positionMs != 0L || old.durationMs != 0L || old.delayMs != 0L) {
-                writeSidecarAtomically(bookmark, json.encodeToString(Resume(old.positionMs, old.durationMs, old.delayMs)))
+            if (old.positionMs != 0L || old.durationMs != 0L || old.delayMs != 0L || old.stamp != null) {
+                writeSidecarAtomically(bookmark, json.encodeToString(old.resume()))
             } else if (bookmark.isFile) {
                 bookmark.delete()
             }
@@ -339,13 +364,108 @@ internal class VideoRepository(
         }
     }
 
-    suspend fun save(id: String, positionMs: Long, durationMs: Long, delayMs: Long) = io {
+    suspend fun movie(id: String): VideoMovie? = io {
         val dir = directory(id)
-        if (!dir.exists()) return@io
+        if (dir.isDirectory) read(dir).movie(dir) else null
+    }
+
+    suspend fun save(
+        id: String, positionMs: Long, durationMs: Long, delayMs: Long,
+        account: String? = null, changedAtMs: Long? = System.currentTimeMillis(),
+    ): VideoMovie? = io {
+        val dir = directory(id)
+        if (!dir.exists()) return@io null
         val previous = read(dir)
         val duration = durationMs.takeIf { it > 0 } ?: previous.durationMs
         val position = positionMs.coerceIn(0L, duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
-        val updated = previous.copy(positionMs = position, durationMs = duration, delayMs = delayMs)
+        val prior = previous.stamp
+        // A paused or failed session may still save subtitle timing. It cannot rewrite a
+        // newer bookmark from a different device, even if this session started elsewhere.
+        val owner = account ?: prior?.account
+        val moved = changedAtMs != null && position != previous.positionMs
+        // A phone may be behind the tablet's clock, including when rewinding in the
+        // same millisecond. Explicit motion follows the last observed revision.
+        val stamp = if (changedAtMs != null && moved) {
+            val last = prior?.takeIf { it.account == owner && it.at in 1..(changedAtMs + 86_400_000L) }?.at ?: 0L
+            previous.resume().stampFor(owner, maxOf(changedAtMs, last + 1), true)
+        } else prior
+        val updated = previous.copy(
+            positionMs = if (moved) position else previous.positionMs,
+            durationMs = if (moved || prior == null && previous.positionMs == 0L) duration else previous.durationMs,
+            delayMs = delayMs,
+            stamp = stamp,
+        )
         if (previous != updated) write(dir, updated)
+        updated.movie(dir)
+    }
+
+    // A reinstall is a new writer, even on a device with the same Android ID.
+    suspend fun progressWriter(): String = io {
+        val file = File(root, ".progress-writer")
+        val saved = if (file.isFile && file.length() == 32L) file.readText() else null
+        saved?.takeIf { it.matches(Regex("[0-9a-f]{32}")) }
+            ?: UUID.randomUUID().toString().replace("-", "").also { writeSidecarAtomically(file, it) }
+    }
+
+    suspend fun progressIds(): Set<String> = io {
+        root.listFiles().orEmpty().mapNotNullTo(mutableSetOf()) {
+            val name = if (it.isDirectory) it.name else it.name.removePrefix(".resume-").removeSuffix(".json")
+            name.takeIf(idPattern::matches)
+        }
+    }
+
+    // Survives local-copy removal. Subtitles, their delay and player settings never
+    // leave the device as part of progress sync. Ignore damaged local records.
+    private suspend fun <T> editResume(id: String, missing: T, block: (Resume) -> Pair<Resume, T>): T = io {
+        val dir = directory(id)
+        val file = resumeFile(dir)
+        val entry = if (dir.exists()) runCatching { read(dir) }.getOrNull() ?: return@io missing else null
+        val before = entry?.resume() ?: if (file.isFile && file.length() <= RESUME_LIMIT) {
+            runCatching { json.decodeFromString<Resume>(file.readText()) }.getOrNull() ?: return@io missing
+        } else return@io missing
+        val (after, result) = block(before)
+        if (before != after) {
+            if (entry != null) write(dir, entry.withResume(after))
+            else writeSidecarAtomically(file, json.encodeToString(after))
+        }
+        result
+    }
+
+    suspend fun mergeProgress(id: String, owner: String, remote: VideoProgress?, now: Long) =
+        editResume(id, VideoMerge()) { before ->
+            val stamp = before.stamp
+            val waiting = stamp?.otherPending?.get(owner)?.takeIf { it.valid(now) }
+            val local = waiting ?: before.progress()?.takeIf { (stamp?.account == null || stamp.account == owner) && it.valid(now) }
+            when {
+                remote != null && (local == null || remote >= local) -> {
+                    val after = before.copy(
+                        positionMs = remote.positionMs, durationMs = remote.durationMs,
+                        stamp = before.stampFor(owner, remote.updatedAtMs, false),
+                    )
+                    after to VideoMerge(changed = before != after)
+                }
+                waiting != null -> before.copy(
+                    positionMs = waiting.positionMs, durationMs = waiting.durationMs,
+                    stamp = before.stampFor(owner, waiting.updatedAtMs, true),
+                ) to VideoMerge(changed = true, pending = true)
+                // Pre-sync versions have no timestamp. Seed only an empty account, at the
+                // oldest possible instant, so real progress on other devices always wins.
+                stamp == null && before.positionMs > 0L && VideoProgress(before.positionMs, before.durationMs, 1L).valid(now) ->
+                    before.copy(stamp = VideoProgressStamp(1L, owner, true)) to VideoMerge(pending = true)
+                local != null && stamp?.pending == true ->
+                    before.copy(stamp = stamp.copy(account = owner)) to VideoMerge(pending = true)
+                else -> before to VideoMerge()
+            }
+        }
+
+    suspend fun pending(id: String, owner: String): VideoProgress? = editResume(id, null) { before ->
+        before to before.progress()?.takeIf { before.stamp?.pending == true && before.stamp.account == owner }
+    }
+
+    suspend fun acknowledge(id: String, owner: String, sent: VideoProgress) = editResume(id, Unit) { before ->
+        val stamp = before.stamp
+        if (stamp != null && stamp.account == owner && before.progress() == sent) {
+            before.copy(stamp = stamp.copy(pending = false)) to Unit
+        } else before to Unit
     }
 }

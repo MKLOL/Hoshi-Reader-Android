@@ -182,6 +182,10 @@ class HttpSyncSettingsRepository(
         }
     }
 
+    /** Frequent per-episode checks must not run onboarding edits each time. */
+    internal suspend fun currentTransport(): HttpSyncKvClient? =
+        dataStore.data.first().toHttpSyncSettings().takeIf { it.isConfigured }?.let(::transportFor)
+
     /** Check the saved pair directly. Reading settings through onStart here would repeat
      * onboarding and recovery registration for every upload part. */
     internal fun transportFor(account: HttpSyncSettings): HttpSyncKvClient =

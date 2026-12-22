@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import moe.antimony.hoshi.HoshiApplication
 import moe.antimony.hoshi.R
 
 internal data class VideoSelection<T>(val movie: T, val source: T?, val translation: T?, val ambiguous: Boolean)
@@ -58,14 +59,18 @@ internal fun videoProblemText(error: Exception): Int = when (error) {
 }
 
 internal class VideoLibraryModel(application: Application) : AndroidViewModel(application) {
-    val repository = VideoRepository(application)
+    private val container = (application as HoshiApplication).appContainer
+    private val positions = container.videoProgress
+    val repository = positions.repository
     private val sync by lazy { VideoBookSync(application) }
     private val mutable = MutableStateFlow(VideoLibraryState())
     val state = mutable.asStateFlow()
     private var job: Job? = null
     private val progress: (Float) -> Unit = { n -> mutable.update { it.copy(progress = n) } }
 
-    init { refresh() }
+    init {
+        viewModelScope.launch { positions.revision.collect { refresh() } }
+    }
 
     fun refresh() {
         viewModelScope.launch {
@@ -155,6 +160,7 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
 
     fun upload(movie: VideoMovie) = run(R.string.video_uploading, cloud = true) {
         sync.upload(movie, progress)
+        retryVideoSyncLater { positions.sync(movie.id) }
         mutable.update { it.copy(message = R.string.video_uploaded) }
     }
 
@@ -162,13 +168,14 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
     fun dismiss() { mutable.update { it.copy(prompt = null, cloud = null, message = null) } }
     fun consumed() { mutable.update { it.copy(openId = null) } }
 
-    fun save(id: String, positionMs: Long, durationMs: Long, delayMs: Long) {
-        viewModelScope.launch {
+    suspend fun resume(movie: VideoMovie) = positions.resume(movie, container.appScope)
+
+    fun save(id: String, checkpoint: VideoCheckpoint) {
+        // A route's ViewModel is cleared on back. The application owns the last local
+        // save and subsequent upload, including when the UI is no longer collecting.
+        container.appScope.launch {
             try {
-                repository.save(id, positionMs, durationMs, delayMs)
-                mutable.update { state -> state.copy(movies = state.movies.map {
-                    if (it.id == id) it.copy(positionMs = positionMs, durationMs = durationMs, delayMs = delayMs) else it
-                }) }
+                positions.save(id, checkpoint)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {

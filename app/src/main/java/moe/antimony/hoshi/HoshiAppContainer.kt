@@ -89,6 +89,8 @@ import moe.antimony.hoshi.features.sync.http.HttpSyncSettingsRepository
 import moe.antimony.hoshi.features.sync.http.followedBy
 import moe.antimony.hoshi.features.sync.http.httpSyncSettingsRepository
 import moe.antimony.hoshi.features.sync.v3.V3SyncEngine
+import moe.antimony.hoshi.features.video.VideoProgressSync
+import moe.antimony.hoshi.features.video.VideoRepository
 import moe.antimony.hoshi.features.update.AndroidUpdateDownloadManager
 import moe.antimony.hoshi.features.update.GitHubReleaseUpdateRepository
 import moe.antimony.hoshi.features.update.UpdateCheckService
@@ -153,6 +155,10 @@ internal class HoshiAppContainer(context: Context) {
         drive = googleDriveClient,
     )
     val httpSyncSettingsRepository: HttpSyncSettingsRepository = appContext.httpSyncSettingsRepository()
+    val videoProgress = VideoProgressSync(
+        VideoRepository(appContext), client = { httpSyncSettingsRepository.currentTransport() },
+    )
+
     /** First-launch default dictionaries: leaving or recreating setup does not cut the download off. */
     val defaultDictionaryDownload: moe.antimony.hoshi.features.dictionary.DefaultDictionaryDownload =
         moe.antimony.hoshi.features.dictionary.DefaultDictionaryDownload(
@@ -306,6 +312,13 @@ internal class HoshiAppContainer(context: Context) {
                 result = result.copy(errors = result.errors + (error.message ?: error.javaClass.simpleName))
                 break
             }
+        }
+        try {
+            videoProgress.sync(expectedAccount = httpSyncSettingsRepository.transportFor(settings).cacheIdentity)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            result = result.copy(errors = result.errors + appContext.getString(R.string.video_sync_failed))
         }
         val announceFrom = cloudBooksAnnouncedUntil
         cloudBooksAnnouncedUntil = java.time.Instant.now()

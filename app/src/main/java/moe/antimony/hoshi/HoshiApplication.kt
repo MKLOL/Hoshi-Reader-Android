@@ -18,6 +18,7 @@ import moe.antimony.hoshi.features.update.UpdateConfig
 import moe.antimony.hoshi.features.update.UpdateScheduler
 import moe.antimony.hoshi.features.update.UpdateStartup
 import moe.antimony.hoshi.features.update.UpdateStartupSnapshot
+import moe.antimony.hoshi.features.video.retryVideoSyncLater
 import moe.antimony.hoshi.features.update.updateDownloadStore
 
 class HoshiApplication : Application() {
@@ -62,6 +63,7 @@ class HoshiApplication : Application() {
                 if (!inForeground) {
                     inForeground = true
                     appContainer.anonymousStatsReporter.onForeground()
+                    appContainer.appScope.launch { retryVideoSyncLater { appContainer.videoProgress.sync() } }
                 }
             }
 
