@@ -14,8 +14,8 @@ import kotlin.coroutines.resume
 
 /** Web coordinates are local to the viewport in Android dp, including after pinch zoom. */
 internal data class WebLookupPoint(val x: Double, val y: Double, val width: Double, val height: Double) {
-    fun script(source: String, scanLength: Int): String =
-        "($source)($x,$y,$width,${scanLength.coerceIn(1, DictionarySettings.MAX_SCAN_LENGTH)})"
+    fun script(source: String, scanLength: Int, lookupLinks: Boolean = false): String =
+        "($source)($x,$y,$width,${scanLength.coerceIn(1, DictionarySettings.MAX_SCAN_LENGTH)},$lookupLinks)"
 }
 
 internal data class WebLookupHit(
@@ -29,9 +29,10 @@ internal suspend fun WebView.readWebLookupHit(
     point: WebLookupPoint,
     source: String,
     settings: DictionarySettings,
+    lookupLinks: Boolean = false,
 ): WebLookupHit? {
     val result = suspendCancellableCoroutine<String?> { continuation ->
-        evaluateJavascript(point.script(source, settings.scanLength)) {
+        evaluateJavascript(point.script(source, settings.scanLength, lookupLinks)) {
             if (continuation.isActive) continuation.resume(it)
         }
     }

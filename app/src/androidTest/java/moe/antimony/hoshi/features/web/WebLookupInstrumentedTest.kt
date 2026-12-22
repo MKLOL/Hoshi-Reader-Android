@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.viewinterop.AndroidView
 import de.manhhao.hoshi.GlossaryEntry
@@ -23,6 +24,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import moe.antimony.hoshi.HoshiAppContainer
 import moe.antimony.hoshi.LocalHoshiAppContainer
+import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.anki.AnkiMiningContext
 import moe.antimony.hoshi.features.dictionary.DictionarySettings
 import moe.antimony.hoshi.tapWindowAt
@@ -38,6 +40,7 @@ class WebLookupInstrumentedTest {
 
     private var browser by mutableStateOf<WebView?>(null)
     private var enabled by mutableStateOf(true)
+    private var lookupLinks by mutableStateOf(false)
     private var document by mutableStateOf(1L)
 
     private fun render(lookup: (String) -> List<LookupResult> = { emptyList() }): WebView {
@@ -66,7 +69,10 @@ class WebLookupInstrumentedTest {
                             onRelease = { it.destroy() },
                             update = {},
                         )
-                        WebLookupLayer(browser, enabled, document, "Web article", Modifier.fillMaxSize()) { text, _, _ ->
+                        WebLookupLayer(
+                            browser, enabled, document, "Web article", Modifier.fillMaxSize(),
+                            lookupLinks = lookupLinks,
+                        ) { text, _, _ ->
                             lookup(text)
                         }
                     }
@@ -130,6 +136,70 @@ class WebLookupInstrumentedTest {
         tap(page, "#word", stylus = true)
         awaitCard(page, "食べる")
         assertEquals(1, cards(page).size)
+    }
+
+    @Test fun linkedRubyLooksUpWithoutClickingUntilLinkLookupIsTurnedOff() {
+        lookupLinks = true
+        val calls = AtomicInteger()
+        val page = render { text ->
+            calls.incrementAndGet()
+            if (text.startsWith("町")) listOf(result("町", "まち", "town")) else emptyList()
+        }
+        evaluate(page, """
+            const link = document.getElementById('link');
+            link.innerHTML = '<span><ruby id="linkedTown">町<rt>まち</rt></ruby></span>';
+            window.linkClicks = 0;
+            link.setAttribute('onclick', 'window.linkClicks++');
+            const button = document.getElementById('button');
+            button.style.cssText = 'position:absolute;top:40px;right:16px';
+            window.buttonClicks = 0;
+            button.onclick = () => window.buttonClicks++;
+        """.trimIndent())
+
+        tap(page, "#linkedTown")
+        awaitCard(page, "町")
+        assertEquals("0", evaluate(page, "window.linkClicks"))
+        assertEquals("0", evaluate(page, "window.taps"))
+        assertEquals("\"\"", evaluate(page, "location.hash"))
+
+        // A real control still receives one click while link lookup and the card are active.
+        val before = calls.get()
+        tap(page, "#button")
+        compose.waitUntil(5_000) { cards(page).isEmpty() && evaluate(page, "window.buttonClicks") == "1" }
+        assertEquals("1", evaluate(page, "window.taps"))
+        assertEquals(before, calls.get())
+
+        compose.runOnIdle { lookupLinks = false }
+        compose.waitForIdle()
+        tap(page, "#linkedTown")
+        compose.waitUntil(5_000) { evaluate(page, "location.hash === '#next'") == "true" }
+        assertEquals("1", evaluate(page, "window.linkClicks"))
+        assertEquals("2", evaluate(page, "window.taps"))
+        assertEquals(before, calls.get())
+        assertTrue(cards(page).isEmpty())
+    }
+
+    @Test fun stylusLinkTapWithoutAMatchDoesNotFallThroughToNavigation() {
+        lookupLinks = true
+        val calls = AtomicInteger()
+        val page = render { text ->
+            if (text.startsWith("町")) calls.incrementAndGet()
+            emptyList()
+        }
+        val noResult = hasText(compose.activity.getString(R.string.video_caption_no_match)) or
+            hasText(compose.activity.getString(R.string.video_caption_no_dictionary))
+        tap(page, "#link", stylus = true)
+        compose.waitUntil(10_000) { compose.onAllNodes(noResult).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(calls.get() > 0)
+        assertEquals("0", evaluate(page, "window.taps"))
+        assertEquals("\"\"", evaluate(page, "location.hash"))
+        assertTrue(cards(page).isEmpty())
+
+        compose.runOnIdle { enabled = false }
+        compose.waitForIdle()
+        tap(page, "#link", stylus = true)
+        compose.waitUntil(5_000) { evaluate(page, "location.hash === '#next'") == "true" }
+        assertEquals("1", evaluate(page, "window.taps"))
     }
 
     @Test fun pressingAPageControlWhileACardIsOpenActivatesItOnce() {

@@ -64,6 +64,24 @@ class WebLibraryTest {
         assertFalse(file.readText().contains("example.org"))
     }
 
+    @Test fun linkedWordsAreOptInAndRespectTheMainLookupSwitchAcrossRestarts() {
+        val file = temp.newFile().apply { writeText("""{"lookupEnabled":false}""") }
+        reopen(file) {
+            assertFalse(state.first { !it.lookupEnabled }.lookupLinks)
+            setLookupLinks(true)
+            assertTrue(state.first { it.lookupLinks }.linkLookupActive)
+            setLookupEnabled(false)
+            assertFalse(state.first { !it.lookupEnabled }.linkLookupActive)
+        }
+        reopen(file) {
+            assertTrue(state.first { !it.lookupEnabled }.lookupLinks)
+            setLookupEnabled(true)
+            assertTrue(state.first { it.lookupEnabled }.linkLookupActive)
+            setLookupLinks(false)
+            assertTrue(state.first { !it.lookupLinks }.lookupEnabled)
+        }
+    }
+
     @Test fun ignoresUnsafeRecordsAndCapsVisitsNewestFirst() {
         val file = File(temp.root, "web.json")
         reopen(file) {

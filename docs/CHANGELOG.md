@@ -10,6 +10,8 @@ Semantic Versioning.
 ### Added
 
 - Use **Full screen** in Web to hide the toolbar and app navigation. Tap the floating button or press Back to bring them back.
+- In Web, choose **Download page** from the page menu. Save the article text to Books for offline dictionary lookups, or save the page layout and loaded images as a .mht web archive.
+- Turn on **Look up linked words** on Web home or in the page menu to look up Japanese words inside links without opening them. Turn it off to follow links normally.
 
 ### Changed
 

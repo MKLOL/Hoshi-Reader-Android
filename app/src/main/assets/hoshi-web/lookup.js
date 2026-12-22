@@ -1,6 +1,6 @@
 // Called once by Android on a native tap. Do not install listeners, expose a bridge,
 // write page globals, or let the page see dictionary results or highlight lengths.
-function (tapX, tapY, width, maxCharacters) {
+function (tapX, tapY, width, maxCharacters, lookupLinks) {
     try {
         const viewport = window.visualViewport;
         const scale = (viewport ? viewport.width : window.innerWidth) / width;
@@ -8,8 +8,10 @@ function (tapX, tapY, width, maxCharacters) {
         const top = viewport ? viewport.offsetTop : 0;
         const x = left + tapX * scale, y = top + tapY * scale;
         const target = document.elementFromPoint(x, y);
-        const controls = 'a[href],button,input,textarea,select,option,label,summary,audio,video,iframe,object,canvas,img,svg,' +
-            '[onclick],[role="button"],[role="link"],[role="textbox"],[role="menuitem"],[role="option"],[role="tab"]';
+        const links = 'a[href],[role="link"]';
+        const controls = 'button,input,textarea,select,option,label,summary,audio,video,iframe,object,canvas,img,svg,' +
+            '[role="button"],[role="textbox"],[role="menuitem"],[role="option"],[role="tab"]' +
+            (lookupLinks && target && target.closest(links) ? '' : ',' + links + ',[onclick]');
         const skip = 'rt,rp,script,style,noscript,template,[hidden],[inert],[aria-hidden="true"]';
         if (!target || target.isContentEditable || target.closest(controls + ',' + skip) ||
             !window.getSelection().isCollapsed) return null;

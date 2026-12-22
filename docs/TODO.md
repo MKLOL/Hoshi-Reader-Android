@@ -10,7 +10,7 @@
 ## Open Alignment Work
 ### Web
 
-- Extra groups News, Podcasts, Dictionary and Web. Check the bottom bar and navigation rail with MainShellAdaptiveUiTest. Web supports full screen, single-tap word changes, local bookmarks and history, and optional article import. Check scroll retention across full screen, finger and pen input, zoom and Reader Mode with Web instrumented tests and live Japanese pages.
+- Extra groups News, Podcasts, Dictionary and Web. Use MainShellAdaptiveUiTest and the Web instrumented tests to check fullscreen rotation, one-tap word changes, opt-in link lookup, Reader Mode and archive export. Verify Books offline reading and Android file picker save/cancel on a Japanese page.
 
 ### Video
 

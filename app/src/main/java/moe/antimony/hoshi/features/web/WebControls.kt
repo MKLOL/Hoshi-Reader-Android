@@ -1,13 +1,16 @@
 package moe.antimony.hoshi.features.web
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.*
 import androidx.compose.material.icons.rounded.*
@@ -74,6 +77,7 @@ internal fun WebToolbar(
     onLookup: () -> Unit, onReader: () -> Unit, onForward: () -> Unit, onReload: () -> Unit,
     onHome: () -> Unit, onBookmark: () -> Unit, onPanel: (WebPanel) -> Unit, onCopy: () -> Unit,
     onFullScreen: () -> Unit,
+    lookupLinks: Boolean, onToggleLinks: () -> Unit, onDownload: () -> Unit,
 ) = BoxWithConstraints(Modifier.fillMaxWidth()) {
     val showFullScreenButton = maxWidth >= 380.dp
     var menu by remember(page.document) { mutableStateOf(false) }
@@ -120,6 +124,13 @@ internal fun WebToolbar(
                 if (!showFullScreenButton) {
                     entry(R.string.web_fullscreen, Icons.Rounded.Fullscreen, page.ready, onFullScreen)
                 }
+                entry(R.string.web_download, Icons.Rounded.Download, page.ready, onDownload)
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.web_lookup_links)) },
+                    leadingIcon = { Icon(Icons.Rounded.LinkOff, null) },
+                    trailingIcon = { Switch(checked = lookupLinks, onCheckedChange = null) },
+                    onClick = { menu = false; onToggleLinks() },
+                )
                 entry(if (bookmarked) R.string.web_bookmark_remove else R.string.web_bookmark_add,
                     if (bookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder, page.ready, onBookmark)
                 Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -147,10 +158,42 @@ internal fun WebToolbar(
 }
 
 @Composable
+internal fun WebDownloadDialog(onBook: () -> Unit, onArchive: () -> Unit, dismiss: () -> Unit) {
+    @Composable fun option(icon: ImageVector, @StringRes title: Int, @StringRes detail: Int, click: () -> Unit) {
+        Surface(
+            onClick = click, shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(stringResource(title), style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(detail), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(stringResource(R.string.web_download)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                option(Icons.AutoMirrored.Rounded.MenuBook, R.string.web_download_book, R.string.web_download_book_detail, onBook)
+                option(Icons.Rounded.FileDownload, R.string.web_download_archive, R.string.web_download_archive_detail, onArchive)
+            }
+        },
+        confirmButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.action_cancel)) } },
+    )
+}
+
+@Composable
 internal fun WebHome(
     state: WebLibraryState, open: (String) -> Unit, lookup: () -> Unit,
     bookmark: (WebPage) -> Unit, remove: (String) -> Unit, clear: () -> Unit,
     onNavigateUp: () -> Unit,
+    onToggleLinks: () -> Unit,
 ) {
     var panel by remember { mutableStateOf(WebPanel.Bookmarks) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -179,6 +222,17 @@ internal fun WebHome(
                                     style = MaterialTheme.typography.bodySmall)
                             }
                             Switch(state.lookupEnabled, null)
+                        }
+                    }
+                    if (state.lookupEnabled) {
+                        Row(Modifier.fillMaxWidth().clickable(onClick = onToggleLinks).padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Icon(Icons.Rounded.LinkOff, null)
+                            Column(Modifier.weight(1f)) {
+                                Text(stringResource(R.string.web_lookup_links), style = MaterialTheme.typography.titleMedium)
+                                Text(stringResource(R.string.web_lookup_links_detail), style = MaterialTheme.typography.bodySmall)
+                            }
+                            Switch(state.lookupLinks, null)
                         }
                     }
                 }

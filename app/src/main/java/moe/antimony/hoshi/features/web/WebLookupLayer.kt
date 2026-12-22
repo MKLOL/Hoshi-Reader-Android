@@ -23,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
@@ -33,6 +34,8 @@ import de.manhhao.hoshi.LookupResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -60,6 +63,7 @@ internal fun WebLookupLayer(
     documentKey: Long,
     title: String,
     modifier: Modifier = Modifier,
+    lookupLinks: Boolean = false,
     lookup: (String, Int, Int) -> List<LookupResult> = LocalHoshiAppContainer.current.dictionaryRepository::lookup,
 ) {
     if (!enabled || webView == null) return
@@ -67,8 +71,7 @@ internal fun WebLookupLayer(
     val source by produceState<String?>(null, assets) {
         value = withContext(Dispatchers.IO) { assets.open("hoshi-web/lookup.js").bufferedReader().use { it.readText() } }
     }
-    val script = source ?: return
-    key(webView, documentKey) {
+    key(webView, documentKey, lookupLinks) {
         val dictionary = LocalHoshiAppContainer.current.dictionaryRepository
         val settings by rememberUpdatedState(webLookupOptions(title))
         val query by rememberUpdatedState(lookup)
@@ -90,13 +93,22 @@ internal fun WebLookupLayer(
                 pending = null
                 dismiss()
             }
-            val observer = WebLookupTouch(webView, ::cancel) { point ->
+            val observer = WebLookupTouch(webView, ::cancel, lookupLinks) { point, finishTap ->
                 val options = settings
                 val lookupWord = query
                 val url = webView.url
                 pending = scope.launch(Dispatchers.Main.immediate) {
-                    val hit = withTimeoutOrNull(1_500) {
-                        webView.readWebLookupHit(point, script, options.dictionarySettings)
+                    // Decide the native tap before consulting the dictionary. A missing
+                    // definition must never cause a link to open behind the card.
+                    var passThrough = false
+                    val hit = try {
+                        withTimeoutOrNull(if (lookupLinks) 250L else 1_500L) {
+                            val script = source ?: snapshotFlow { source }.filterNotNull().first()
+                            webView.readWebLookupHit(point, script, options.dictionarySettings, lookupLinks)
+                                .also { passThrough = it == null && webView.url == url }
+                        }
+                    } finally {
+                        finishTap(passThrough)
                     } ?: return@launch
                     if (!webView.isAttachedToWindow || webView.url != url) return@launch
                     val result = withContext(Dispatchers.IO) {
@@ -191,18 +203,21 @@ private fun webLookupOptions(title: String): LookupPopupOptions {
     )
 }
 
-/** Observe ordinary taps only. The WebView still handles all gestures, native
- * selections, controls and link navigation, including accessibility clicks. */
+/** In link lookup mode defer only the final UP of a short tap until the DOM hit
+ * test resolves. Long presses, pinches and scrolls remain native WebView gestures. */
 private class WebLookupTouch(
     private val web: WebView,
     private val cancelLookup: () -> Unit,
-    private val inspect: (WebLookupPoint) -> Unit,
+    private val lookupLinks: Boolean,
+    private val inspect: (WebLookupPoint, (Boolean) -> Unit) -> Unit,
 ) : View.OnTouchListener {
     private val slop = ViewConfiguration.get(web.context).scaledTouchSlop
     private val layout = View.OnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
         if (l != oldL || t != oldT || r != oldR || b != oldB) cancel()
     }
     private var tracking = false
+    private var deferredUp: MotionEvent? = null
+    private var tapSequence = 0L
     private var x = 0f
     private var y = 0f
 
@@ -215,6 +230,7 @@ private class WebLookupTouch(
 
     @SuppressLint("ClickableViewAccessibility")
     fun detach() {
+        finishTap(false)
         web.removeOnLayoutChangeListener(layout)
         web.setOnScrollChangeListener(null)
         web.setOnTouchListener(null)
@@ -222,7 +238,21 @@ private class WebLookupTouch(
 
     private fun cancel() {
         tracking = false
+        finishTap(false)
         cancelLookup()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun finishTap(deliver: Boolean) {
+        val event = deferredUp ?: return
+        deferredUp = null
+        try {
+            if (!deliver) event.action = MotionEvent.ACTION_CANCEL
+            // Bypass this listener so the event cannot trigger a second lookup.
+            if (web.isAttachedToWindow) web.onTouchEvent(event)
+        } finally {
+            event.recycle()
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -242,7 +272,13 @@ private class WebLookupTouch(
                     tracking = false
                     val density = web.resources.displayMetrics.density.toDouble()
                     if (x in 0f..web.width.toFloat() && y in 0f..web.height.toFloat() && web.width > 0 && web.height > 0) {
-                        inspect(WebLookupPoint(x / density, y / density, web.width / density, web.height / density))
+                        val sequence = ++tapSequence
+                        if (lookupLinks) deferredUp = MotionEvent.obtain(event)
+                        inspect(WebLookupPoint(x / density, y / density, web.width / density, web.height / density)) { deliver ->
+                            // A cancelled job's finally block must not finish a newer tap.
+                            if (tapSequence == sequence) finishTap(deliver)
+                        }
+                        return lookupLinks
                     }
                 }
             }

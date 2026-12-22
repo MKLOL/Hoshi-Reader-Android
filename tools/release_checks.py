@@ -97,6 +97,7 @@ ANDROID_CLASSES = tuple(PREFIX + name for name in (
     "features.web.WebSessionInstrumentedTest",
     "features.web.WebReaderInstrumentedTest",
     "features.web.WebLookupInstrumentedTest",
+    "features.web.WebArchiveInstrumentedTest",
     "features.video.VideoCaptionInstrumentedTest",
     "features.video.VideoSurfaceCropInstrumentedTest",
     "features.reader.sentence.SentenceTextTest",

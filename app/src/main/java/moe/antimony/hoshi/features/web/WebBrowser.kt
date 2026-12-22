@@ -53,11 +53,49 @@ internal fun WebBrowser(
     var panel by remember { mutableStateOf<WebPanel?>(null) }
     var clear by remember { mutableStateOf(false) }
     var reader by remember { mutableStateOf<BrowserPage?>(null) }
-    var saving by remember { mutableStateOf(false) }
+    var download by remember { mutableStateOf<BrowserPage?>(null) }
+    var savingBook by remember { mutableStateOf(false) }
+    var savingArchive by remember { mutableStateOf(false) }
+    val saving = savingBook || savingArchive
 
     fun message(@StringRes id: Int) {
         snackbar.currentSnackbarData?.dismiss()
         scope.launch { snackbar.showSnackbar(resources.getString(id)) }
+    }
+    val downloadArchive = rememberWebArchiveDownload(browser, page, { savingArchive = it }) { success ->
+        message(if (success) R.string.web_archive_saved else R.string.web_archive_failed)
+    }
+    fun isCurrent(selected: BrowserPage) = selected.document == page?.document && selected.url == page.url &&
+        page.ready && !lostRenderer
+    fun saveBook(selected: BrowserPage, open: Boolean) {
+        val view = browser
+        if (view == null || !isCurrent(selected)) {
+            message(R.string.web_reader_failed)
+            return
+        }
+        savingBook = true
+        scope.launch {
+            val id = try {
+                openWebReader(view, app, selected.url, selected.title)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                message(R.string.web_reader_failed)
+                return@launch
+            } finally {
+                savingBook = false
+            }
+            if (open) {
+                onOpenReader(id)
+            } else {
+                snackbar.currentSnackbarData?.dismiss()
+                val result = snackbar.showSnackbar(
+                    resources.getString(R.string.web_book_saved), actionLabel = resources.getString(R.string.action_open),
+                    duration = SnackbarDuration.Long,
+                )
+                if (result == SnackbarResult.ActionPerformed) onOpenReader(id)
+            }
+        }
     }
     fun navigate(text: String) {
         val target = webAddress(text)
@@ -82,7 +120,15 @@ internal fun WebBrowser(
     }
     fun toggleLookup() {
         library.setLookupEnabled(!stored.lookupEnabled)
-        message(if (stored.lookupEnabled) R.string.web_lookup_stopped else R.string.web_lookup_started)
+        message(when {
+            stored.lookupEnabled -> R.string.web_lookup_stopped
+            stored.lookupLinks -> R.string.web_lookup_links_on
+            else -> R.string.web_lookup_started
+        })
+    }
+    fun toggleLinks() {
+        library.setLookupLinks(!stored.linkLookupActive)
+        message(if (stored.linkLookupActive) R.string.web_lookup_links_off else R.string.web_lookup_links_on)
     }
     fun bookmark(entry: WebPage) {
         val removing = stored.bookmarks.any { it.url == entry.url }
@@ -104,7 +150,7 @@ internal fun WebBrowser(
         else WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
     Box(modifier.windowInsetsPadding(insets).imePadding()) {
         if (page == null) {
-            WebHome(stored, ::navigate, ::toggleLookup, ::bookmark, library::removeVisit, { clear = true }, onNavigateUp)
+            WebHome(stored, ::navigate, ::toggleLookup, ::bookmark, library::removeVisit, { clear = true }, onNavigateUp, ::toggleLinks)
         } else {
             Column(Modifier.fillMaxSize()) {
                 if (!fullScreen) WebToolbar(
@@ -113,6 +159,7 @@ internal fun WebBrowser(
                     bookmarked = stored.bookmarks.any { it.url == page.url },
                     onBack = ::back, onEdit = { editing = true }, onSubmit = ::navigate,
                     onLookup = ::toggleLookup, onReader = { reader = page },
+                    lookupLinks = stored.linkLookupActive, onToggleLinks = ::toggleLinks, onDownload = { download = page },
                     onFullScreen = { focus.clearFocus(); onFullScreenChange(true) },
                     onForward = { browser?.goForward() }, onReload = { navigate(page.url) },
                     onHome = { session.home() }, onBookmark = { bookmark(page.entry()) },
@@ -154,7 +201,8 @@ internal fun WebBrowser(
                         }
                         WebLookupLayer(
                             webView = browser, enabled = stored.lookupEnabled && page.ready &&
-                                !editing && panel == null && !saving && reader == null,
+                                !editing && panel == null && !saving && reader == null && download == null,
+                            lookupLinks = stored.linkLookupActive,
                             documentKey = page.document, title = page.title.ifBlank { page.url.webHost() },
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -209,6 +257,16 @@ internal fun WebBrowser(
             dismissButton = { TextButton(onClick = { clear = false }) { Text(stringResource(R.string.action_cancel)) } },
         )
     }
+    download?.let { selected ->
+        WebDownloadDialog(
+            onBook = { download = null; saveBook(selected, open = false) },
+            onArchive = {
+                download = null
+                if (isCurrent(selected)) downloadArchive() else message(R.string.web_archive_failed)
+            },
+            dismiss = { download = null },
+        )
+    }
     reader?.let { selected ->
         AlertDialog(
             onDismissRequest = { reader = null },
@@ -216,25 +274,7 @@ internal fun WebBrowser(
             text = { Text(stringResource(R.string.web_reader_prompt)) },
             confirmButton = { TextButton(onClick = {
                 reader = null
-                val view = browser
-                if (view == null || selected.document != page?.document || selected.url != page.url) {
-                    message(R.string.web_reader_failed)
-                } else {
-                    saving = true
-                    scope.launch {
-                        val id = try {
-                            openWebReader(view, app, selected.url, selected.title)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            message(R.string.web_reader_failed)
-                            return@launch
-                        } finally {
-                            saving = false
-                        }
-                        onOpenReader(id)
-                    }
-                }
+                saveBook(selected, open = true)
             }) { Text(stringResource(R.string.web_save_read)) } },
             dismissButton = { TextButton(onClick = { reader = null }) { Text(stringResource(R.string.action_cancel)) } },
         )
@@ -245,7 +285,7 @@ internal fun WebBrowser(
             text = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     CircularProgressIndicator(Modifier.size(24.dp))
-                    Text(stringResource(R.string.web_reader_working))
+                    Text(stringResource(if (savingArchive) R.string.web_archive_working else R.string.web_reader_working))
                 }
             },
         )

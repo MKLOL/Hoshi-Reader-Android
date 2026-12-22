@@ -42,8 +42,11 @@ internal data class WebLibraryState(
     val bookmarks: List<WebPage> = emptyList(),
     val history: List<WebPage> = emptyList(),
     val lookupEnabled: Boolean = true,
+    val lookupLinks: Boolean = false,
     @Transient val storageError: Boolean = false,
-)
+) {
+    val linkLookupActive: Boolean get() = lookupEnabled && lookupLinks
+}
 
 private object WebLibrarySerializer : Serializer<WebLibraryState> {
     override val defaultValue = WebLibraryState()
@@ -126,6 +129,10 @@ internal class WebLibraryStore(scope: CoroutineScope, file: () -> File) {
     fun setLookupEnabled(enabled: Boolean) {
         changes.trySend { it.copy(lookupEnabled = enabled) }
     }
+
+    fun setLookupLinks(enabled: Boolean) {
+        changes.trySend { it.copy(lookupLinks = enabled, lookupEnabled = enabled || it.lookupEnabled) }
+    }
 }
 
 internal class WebLibraryViewModel(application: Application) : AndroidViewModel(application) {
@@ -137,6 +144,7 @@ internal class WebLibraryViewModel(application: Application) : AndroidViewModel(
     fun removeVisit(url: String) = library.removeVisit(url)
     fun clearHistory() = library.clearHistory()
     fun setLookupEnabled(enabled: Boolean) = library.setLookupEnabled(enabled)
+    fun setLookupLinks(enabled: Boolean) = library.setLookupLinks(enabled)
 
     private companion object {
         private var instance: WebLibraryStore? = null
