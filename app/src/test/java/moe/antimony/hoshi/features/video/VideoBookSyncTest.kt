@@ -210,6 +210,36 @@ class VideoBookSyncTest {
         assertTrue(cache.listFiles()!!.isEmpty())
     }
 
+    @Test fun assLineWithABlankLineCanBeUploadedAndReadBack() = runBlocking {
+        val source = File(temp.root, "lesson.ass").apply {
+            writeText("[Events]\nFormat: Start, End, Text\nDialogue: 0:00:00.00,0:00:01.00,一行目\\N\\N三行目\nDialogue: 0:00:01.00,0:00:02.00,次\n")
+        }
+        val translated = File(temp.root, "english.srt").apply {
+            writeText("1\n00:00:00,000 --> 00:00:01,000\nLines\n\n2\n00:00:01,000 --> 00:00:02,000\nNext\n")
+        }
+        store.upload(movie.copy(source = source, translation = translated)) {}
+        store.download(store.list().single(), {}) { _, japanese, english ->
+            assertEquals(listOf("一行目\n三行目" to "Lines", "次" to "Next"),
+                VideoSubtitles.read(japanese, english).map { it.text to it.translation })
+        }
+        assertTrue(cache.listFiles()!!.isEmpty())
+    }
+
+    // A Japanese SRT is sent as it is, so its translation must keep counting a line that is now hidden.
+    @Test fun hiddenLineKeepsTheNumbersOtherVersionsExpectInBookSync() = runBlocking {
+        val source = File(temp.root, "tags.srt").apply {
+            writeText("1\n00:00:00,000 --> 00:00:01,000\n{\\an8}\n\n2\n00:00:01,000 --> 00:00:02,000\n{\\an8}飲む\n")
+        }
+        val translated = File(temp.root, "english.srt").apply { writeText("2\n00:00:01,000 --> 00:00:02,000\nDrink\n") }
+        store.upload(movie.copy(source = source, translation = translated)) {}
+        store.download(store.list().single(), {}) { _, japanese, english ->
+            assertEquals(source.readText(), japanese.readText())
+            assertEquals(translated.readText(), english.readText())
+            assertEquals(listOf("飲む" to "Drink"), VideoSubtitles.read(japanese, english).map { it.text to it.translation })
+        }
+        assertTrue(cache.listFiles()!!.isEmpty())
+    }
+
     @Test fun anEditBetweenPassesCannotOverwriteAPublishedPart() = runBlocking {
         val failure = runCatching {
             store.upload(movie) { if (it >= 0.1f) movie.file.writeText("other") }

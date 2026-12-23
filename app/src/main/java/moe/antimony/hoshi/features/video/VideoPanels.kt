@@ -53,9 +53,7 @@ internal fun VideoTranscript(
         val active = remember(cues, time, keep) { VideoSubtitles.activeIndices(cues, time, keep) }
         val first = rememberLazyListState(((active.firstOrNull() ?: 0) - 1).coerceAtLeast(0))
         val filtered = remember(search, cues) {
-            if (search.isBlank()) cues.indices.toList() else cues.indices.filter {
-                cues[it].text.contains(search, true)
-            }
+            if (search.isBlank()) cues.indices.toList() else cues.indices.filter { cues[it].matches(search.trim()) }
         }
         OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth().padding(12.dp), singleLine = true,
             leadingIcon = { Icon(Icons.Rounded.Search, null) },

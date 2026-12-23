@@ -285,7 +285,7 @@ internal class VideoBookSyncStore(
         if (translation.length() !in 1L..SRT_LIMIT) throw VideoException(VideoProblem.TRANSLATION)
         val japanese = File(dir, "source.ja.srt")
         val translated = File(dir, "translation.translated.srt")
-        val cues = VideoSubtitles.read(source, translation)
+        val cues = VideoSubtitles.forUpload(source, translation)
         if (cues.none { !it.translation.isNullOrBlank() }) throw VideoException(VideoProblem.TRANSLATION)
         // Preserve source encoding and annotations for SRT. Normalize other formats to the iOS wire format.
         if (source.extension.equals("srt", true)) source.copyTo(japanese)
