@@ -50,7 +50,7 @@ Semantic Versioning.
 - After you finish an episode, its show offers the next one. Large libraries load with their complete watch history.
 - You can cancel an import from a cloud app, remove videos when storage is full, and remove or replace a damaged video.
 - More subtitle files work, including translations that keep the numbers of the Japanese file. Invisible characters no longer show as empty lines.
-- Opening subtitle files on their own adds them to the video with the same name, and a file ending in `.translated.srt` is always used as the translation.
+- Opening subtitle files on their own adds what the video with the same name is missing. They never replace subtitles or notes it already has. A file ending in `.translated.srt` is always used as the translation.
 - Names such as `05v2`, `[01]`, 第01話 and #01 are grouped into their show, and a film such as "Toy Story 3" is no longer listed as an episode.
 
 **Dictionary and Anki**
