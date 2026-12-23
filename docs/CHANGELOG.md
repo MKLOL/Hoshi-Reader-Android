@@ -7,6 +7,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [v1.2.5] - 2026-12-22
+
 ### Added
 
 - Browse local and Book Sync videos by show. Choose a show or create one when uploading, and find the next episode using your watch history.
