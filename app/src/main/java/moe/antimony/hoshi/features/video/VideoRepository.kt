@@ -486,6 +486,10 @@ internal class VideoRepository(
             } catch (problem: VideoException) {
                 failed += movie to problem
                 null
+            } catch (problem: IOException) {
+                // One file that cannot be read must not keep the other videos from getting theirs.
+                failed += movie to VideoException(VideoProblem.STORAGE, problem)
+                null
             }
         }
         NamedSubtitles(attached, failed)

@@ -78,6 +78,17 @@ class VideoRepositoryTest {
         }
     }
 
+    @Test fun oneUnreadableSubtitleFileDoesNotKeepTheOthersFromTheirVideos() = runBlocking {
+        val first = repository.add(video, null, null)
+        val second = repository.add(FilePick("Show-e10.mkv", "other"), null, null)
+        val broken = object : VideoPick by FilePick("Show-e1.srt", srt("食べる")) {
+            override fun open(signal: CancellationSignal): InputStream = throw IOException("The provider is gone")
+        }
+        val result = repository.attachByName(listOf("Show-e1.srt" to broken, "Show-e10.srt" to FilePick("Show-e10.srt", srt("飲む"))))
+        assertEquals(second.id, result.attached.single().id)
+        assertEquals(first.id to VideoProblem.STORAGE, result.failed.single().let { (movie, reason) -> movie.id to reason.problem })
+    }
+
     @Test fun subtitlesOpenedAloneNeverReplaceWhatAVideoShows() = runBlocking {
         val movie = repository.add(video, japanese("食べる", "飲む", "寝る"), FilePick("a.translated.srt", srt("Eat\nMy note", "Drink")))
         val other = repository.add(FilePick("Show-e10.mkv", "other"), null, null)
