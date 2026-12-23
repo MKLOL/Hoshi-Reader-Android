@@ -69,6 +69,7 @@ internal data class VideoLibraryState(
     val ready: Boolean = false,
     val cloud: List<CloudVideo>? = null,
     val listing: Boolean = false,
+    val historyFailed: Boolean = false,
     @param:StringRes val listError: Int? = null,
     val downloads: Map<String, VideoDownload> = emptyMap(),
     val prompt: VideoSelection<VideoDocument>? = null,
@@ -77,6 +78,27 @@ internal data class VideoLibraryState(
     val progress: Float? = null,
     @param:StringRes val message: Int? = null,
 )
+
+/**
+ * Publishes the rows first. Watch history takes a request for each started episode, and can fail
+ * on its own. Until an episode's history is known its show has no suggestion.
+ */
+internal suspend fun loadVideoCatalogue(
+    entries: List<CloudVideo>, shown: List<CloudVideo>?,
+    history: suspend (List<CloudVideo>) -> List<CloudVideo>, publish: (List<CloudVideo>, failed: Boolean) -> Unit,
+) {
+    val previous = shown.orEmpty().associateBy { it.id }
+    val rows = entries.map { item ->
+        val old = previous[item.id]
+        if (old == null) item.copy(historyKnown = false) else item.copy(positionMs = old.positionMs,
+            durationMs = old.durationMs, updatedAtMs = old.updatedAtMs, historyKnown = old.historyKnown)
+    }
+    publish(rows, false)
+    var latest: List<CloudVideo>? = null
+    retryVideoSyncLater { latest = history(entries) }
+    val result = latest
+    publish(result ?: rows, result == null || result.any { !it.historyKnown })
+}
 
 @StringRes
 internal fun videoProblemText(error: Exception): Int = when (error) {
@@ -224,14 +246,11 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
     fun remove(id: String) = run(R.string.video_removing) { repository.remove(id) }
     fun browse() {
         if (listing?.isActive == true) return
-        mutable.update { it.copy(listing = true, listError = null) }
+        mutable.update { it.copy(listing = true, listError = null, historyFailed = false) }
         listing = viewModelScope.launch {
             try {
                 val owner = accounts.first() ?: throw VideoSyncNotConfigured()
                 val entries = sync.list()
-                var catalogue = entries
-                // The catalogue is still usable if this separate progress read is offline.
-                retryVideoSyncLater { catalogue = positions.catalogue(entries) }
                 if (owner != accounts.first() || entries.any { it.account != owner }) throw VideoSyncNotConfigured()
                 val local = state.value.movies.associateBy { it.id }
                 for (item in entries) {
@@ -242,7 +261,12 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
                 }
                 val movies = positions.movies()
                 if (owner != accounts.first()) throw VideoSyncNotConfigured()
-                mutable.update { it.copy(cloud = catalogue, listing = false, movies = movies, ready = true) }
+                mutable.update { it.copy(movies = movies, ready = true) }
+                loadVideoCatalogue(entries, state.value.cloud, { positions.catalogue(it) }) { rows, failed ->
+                    mutable.update { it.copy(cloud = rows, historyFailed = failed) }
+                }
+                if (owner != accounts.first()) throw VideoSyncNotConfigured()
+                mutable.update { it.copy(listing = false) }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {

@@ -41,9 +41,10 @@ internal fun <T> videoFolders(items: List<T>, series: (T) -> VideoSeries?): List
 
 /**
  * A download is not proof of watching. Use the furthest started episode as the cursor.
- * Specials follow the seasons.
+ * Suggest nothing while part of the show's history is unknown. Specials follow the seasons.
  */
 internal fun suggestedEpisode(entries: List<CloudVideo>, movies: List<VideoMovie>): CloudVideo? {
+    if (entries.any { !it.historyKnown }) return null
     val local = movies.associateBy { it.id }
     val ordered = entries.sortedWith(compareBy({ it.series?.season ?: 1 }, { it.series?.episode ?: Int.MAX_VALUE }))
     fun position(item: CloudVideo) = if (item.updatedAtMs > 0) item.positionMs else local[item.id]?.positionMs ?: item.positionMs

@@ -95,6 +95,7 @@ internal data class CloudVideo(
     @Transient val positionMs: Long = 0L,
     @Transient val durationMs: Long = 0L,
     @Transient val updatedAtMs: Long = 0L,
+    @Transient val historyKnown: Boolean = true,
 ) {
     val series get() = videoSeries(title, show, season, episode)
     val key get() = "$INDEX$id/entry.json"

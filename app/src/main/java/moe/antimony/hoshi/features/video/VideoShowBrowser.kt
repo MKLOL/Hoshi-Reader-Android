@@ -137,7 +137,8 @@ internal fun VideoShowBrowser(
             },
         )
         if (!state.ready || cloud && state.listing) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (cloud) state.listError?.let { VideoListingError(it, onBrowse) }
+        if (cloud) (state.listError ?: R.string.video_history_failed.takeIf { state.historyFailed })
+            ?.let { VideoListingError(it, onBrowse) }
         when {
             !state.ready -> return@Column
             !cloud && state.movies.isEmpty() -> {
@@ -171,6 +172,11 @@ internal fun VideoShowBrowser(
             val next = folder?.let { suggestions[it.key] }
             val initial = if (next == null) 0 else entries.indexOfFirst { it.id == next.id }.coerceAtLeast(0)
             val list = rememberLazyListState(initialFirstVisibleItemIndex = initial)
+            val opened = remember { next != null }
+            LaunchedEffect(next != null) {
+                // The suggestion can arrive after the rows. Do not move a list the user has scrolled.
+                if (!opened && next != null && !list.canScrollBackward) list.scrollToItem(initial)
+            }
             val showFolders = folder == null && query.isBlank()
             LazyColumn(Modifier.widthIn(max = 840.dp).fillMaxSize(), state = list,
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),

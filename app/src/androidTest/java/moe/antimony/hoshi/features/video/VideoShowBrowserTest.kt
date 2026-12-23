@@ -157,6 +157,16 @@ class VideoShowBrowserTest {
         compose.runOnIdle { assertEquals(listOf(damaged), removed) }
     }
 
+    @Test
+    fun rowsWithoutWatchHistoryExplainTheMissingSuggestion() {
+        state = state.copy(cloud = episodes.map { it.copy(historyKnown = false) }, historyFailed = true)
+        show()
+        compose.onNodeWithContentDescription(text(R.string.video_sync)).performClick()
+        compose.onNodeWithText(text(R.string.video_history_failed)).assertIsDisplayed()
+        compose.onNodeWithText("Frieren").assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.video_up_next), substring = true).assertDoesNotExist()
+    }
+
     private fun editUpload() {
         val clip = VideoMovie("f".repeat(64), "New clip", File("clip.mp4"))
         state = state.copy(cloud = episodes)

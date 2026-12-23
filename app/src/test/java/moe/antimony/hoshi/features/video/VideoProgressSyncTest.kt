@@ -87,6 +87,26 @@ class VideoProgressSyncTest {
         assertEquals(2, server.gets)
     }
 
+    @Test fun oneUnreadablePositionOnlyWithholdsItsOwnShow() = runBlocking {
+        val movie = install()
+        val other = install(name = "another")
+        fun entry(item: VideoMovie, title: String) =
+            CloudVideo(item.id, title, 10, "mp4", item.id, item.id, item.id, account = "account-a")
+        val a = listOf(entry(movie, "A-e5"), entry(movie, "A-e6").copy(id = "1".repeat(64)))
+        val b = listOf(entry(other, "B-e1"), entry(other, "B-e2").copy(id = "2".repeat(64)))
+        put(movie, VideoProgress(12000, 12000, NOW))
+        put(other, VideoProgress(12000, 12000, NOW))
+        client = object : HttpSyncKvTransport by server {
+            override suspend fun getBounded(key: String, maxBytes: Int): HttpSyncKvFetched? =
+                if (key == key(movie)) throw java.io.IOException("Offline") else server.getBounded(key, maxBytes)
+        }
+        val rows = sync.catalogue(a + b)
+        assertNull(suggestedEpisode(rows.take(2), emptyList()))
+        assertEquals(b[1], suggestedEpisode(rows.drop(2), emptyList()))
+        client = server
+        assertEquals(a[1], suggestedEpisode(sync.catalogue(a), emptyList()))
+    }
+
     @Test fun newestSeekWinsEvenWhenAnOlderDeviceReconnectsLast() = runBlocking {
         val a = install()
         val bRepo = VideoRepository(temp.newFolder())

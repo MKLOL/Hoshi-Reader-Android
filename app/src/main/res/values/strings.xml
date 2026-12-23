@@ -1204,6 +1204,7 @@
     <string name="video_sync_failed">Transfer failed. Check your connection and the original files, then try again.</string>
     <string name="video_importing">Importing…</string>
     <string name="video_removing">Removing…</string>
+    <string name="video_history_failed">Could not load your watch history. Some shows have no suggested episode until it loads.</string>
     <string name="video_listing">Checking Book Sync…</string>
     <string name="video_downloading">Downloading all three files…</string>
     <string name="video_uploading">Uploading all three files…</string>

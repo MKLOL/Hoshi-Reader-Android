@@ -95,6 +95,29 @@ class VideoSeriesTest {
         assertEquals(episodes[0], shortcut(episodes[0].id, episodes[0] to VideoDownload(error = 1)))
     }
 
+    @Test fun rowsAppearBeforeHistoryAndUnreadHistorySuggestsNothing() = runBlocking {
+        val episodes = (1..3).map { episode(it) }
+        val shown = mutableListOf<Pair<List<CloudVideo>, Boolean>>()
+        val watched = episodes.map { if (it.episode == 1) it.copy(positionMs = 100, durationMs = 100, updatedAtMs = 5) else it }
+        loadVideoCatalogue(episodes, null, {
+            assertEquals(episodes.map { row -> row.id }, shown.single().first.map { row -> row.id })
+            watched
+        }) { rows, failed -> shown += rows to failed }
+        assertNull(suggestedEpisode(shown.first().first, emptyList()))
+        assertEquals(watched to false, shown.last())
+        assertEquals(episodes[1], suggestedEpisode(shown.last().first, emptyList()))
+
+        // A refresh keeps what is already known. A first load without history only shows the rows.
+        shown.clear()
+        loadVideoCatalogue(episodes, watched, { throw java.io.IOException("Offline") }) { rows, failed -> shown += rows to failed }
+        assertEquals(listOf(watched to false, watched to true), shown)
+        shown.clear()
+        loadVideoCatalogue(episodes, null, { throw java.io.IOException("Offline") }) { rows, failed -> shown += rows to failed }
+        assertTrue(shown.last().second)
+        assertEquals(3, shown.last().first.size)
+        assertNull(suggestedEpisode(shown.last().first, emptyList()))
+    }
+
     @Test fun catalogueKeepsCurrentPositionOfUninstalledMovieWithoutCreatingMedia() = runBlocking {
         val root = temp.newFolder()
         val server = ContentAddressedKv("account-a")
