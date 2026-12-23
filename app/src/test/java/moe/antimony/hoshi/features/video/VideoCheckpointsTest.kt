@@ -94,6 +94,19 @@ class VideoCheckpointsTest {
         assertEquals(30_000L, player.save(ended = true))
     }
 
+    @Test fun afterBreakingOffOnlyAPictureProvesThatThereIsMore() {
+        val player = opened(at = 0)
+        player.play(250L..36_000L step 250)
+        player.save(ended = true)
+        player.seek(46_000, now)
+        assertNull("Leaving before anything is shown", player.save())
+        player.seek(20_000, now)
+        assertEquals("Going back always counts", 20_000L, player.save())
+        player.seek(46_000, now)
+        player.play(46_100L..47_000L step 100)
+        assertEquals("It was only a gap", 47_000L, player.save())
+    }
+
     @Test fun theEndCountsWithinTwoSeconds() {
         val player = opened(at = 170_000)
         player.play(170_000L..178_500L step 250)

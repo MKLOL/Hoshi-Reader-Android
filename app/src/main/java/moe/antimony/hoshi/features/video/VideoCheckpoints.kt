@@ -36,6 +36,8 @@ internal class VideoCheckpoints(resume: VideoResume) {
     // The place before a seek that has not arrived yet, to return to if it never does.
     private var origin: Long? = null
     private var soughtAt = 0L
+    // Where a damaged file broke off. A choice beyond it counts once it has been seen.
+    private var missingFrom: Long? = null
     // What moved the place since the last save.
     private var chosen = false
     private var played = false
@@ -84,7 +86,10 @@ internal class VideoCheckpoints(resume: VideoResume) {
             origin = null
             place = duration
             chosen = true
-        } else undoSeek()
+        } else {
+            undoSeek()
+            if (duration > 0L) missingFrom = place
+        }
     }
 
     fun capture(
@@ -99,7 +104,7 @@ internal class VideoCheckpoints(resume: VideoResume) {
             }
         }
         // Leaving or pausing keeps a chosen target that is still loading. A regular save waits for it.
-        val settled = origin == null || force
+        val settled = origin == null || force && place <= (missingFrom ?: Long.MAX_VALUE)
         val changed = settled && (chosen || played && !failed) && place != last
         if (settled) {
             chosen = false
