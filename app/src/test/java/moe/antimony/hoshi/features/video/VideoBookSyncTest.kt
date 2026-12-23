@@ -68,7 +68,9 @@ class VideoBookSyncTest {
             ),
             server.putKeys,
         )
-        assertEquals(Json.parseToJsonElement(ENTRY), Json.parseToJsonElement(server.body(KEY).decodeToString()))
+        // An upload always says where the video belongs. An empty name means standalone, as on iOS.
+        assertEquals(Json.parseToJsonElement(ENTRY.dropLast(1) + ""","show":""}"""),
+            Json.parseToJsonElement(server.body(KEY).decodeToString()))
         assertEquals(1f, progress.last())
         assertTrue(progress.zipWithNext().all { (a, b) -> a <= b })
         assertEquals(0, server.gets)

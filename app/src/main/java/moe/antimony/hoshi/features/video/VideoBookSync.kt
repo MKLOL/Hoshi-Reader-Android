@@ -329,9 +329,11 @@ internal class VideoBookSyncStore(
             }
         }
         val entry = CloudVideo(
-            movie.id, movie.title, size, video.extension.lowercase(),
+            // File names may hold joined emoji or invisible marks, which entries do not allow.
+            movie.id, movie.title.replace(invalidTitle, "").trim().ifEmpty { video.extension }, size, video.extension.lowercase(),
             whole.digest().toHexString(), japanese.hash(), translated.hash(),
-            show = movie.series?.show ?: if (videoSeries(movie.title) != null) "" else null,
+            // Without a name, other devices would leave their copy in the show it is in now.
+            show = movie.series?.show.orEmpty(),
             season = movie.series?.season, episode = movie.series?.episode,
         )
         verify(entry.isValid())
