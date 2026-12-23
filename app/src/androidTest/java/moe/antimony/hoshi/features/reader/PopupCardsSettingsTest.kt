@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.reader
 
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
@@ -64,6 +65,20 @@ class PopupCardsSettingsTest {
         compose.onNodeWithTag("full-preview").performClick()
         compose.waitForIdle()
         capture("$profile-editor-full-translation")
+    }
+
+    @Test fun backLeavesThePageAlthoughItsPreviewIsACard() {
+        var closed = 0
+        compose.setContent {
+            CompositionLocalProvider(LocalHoshiAppContainer provides HoshiAppContainer(compose.activity)) {
+                HoshiReaderTheme(darkTheme = false, dynamicColor = false) {
+                    AdaptiveUi { PopupCardsSettingsScreen(ReaderSettings(), {}, { closed++ }) }
+                }
+            }
+        }
+        waitForDictionary()
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        compose.runOnIdle { assertEquals(1, closed) }
     }
 
     private fun waitForDictionary() {

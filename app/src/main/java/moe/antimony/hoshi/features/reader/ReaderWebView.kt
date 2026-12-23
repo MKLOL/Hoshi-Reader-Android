@@ -767,6 +767,10 @@ fun ReaderWebView(
         clearReaderSelection()
         setLookupPopups(emptyList())
     }
+    fun dismissLookupPopup(index: Int) {
+        selectionLookups.cancel()
+        if (index == 0) dismissRootLookupPopup() else setLookupPopups(dismissPopupAt(stateHolder.lookupPopups, index))
+    }
     fun closeLookupPopupsAndSelection() {
         // Only a shown or pending lookup owns the page selection. Continuous scrolling calls this
         // on every progress sample, and must not drop a native selection made for a highlight.
@@ -934,13 +938,7 @@ fun ReaderWebView(
                 setLookupPopups(stateHolder.lookupPopups.take(index + 1))
             }
             is ReaderLookupPopupBridgeMessage.SwipeDismiss -> {
-                val index = popupIndex(message.popupId).takeIf { it >= 0 } ?: return
-                selectionLookups.cancel()
-                if (index == 0) {
-                    dismissRootLookupPopup()
-                } else {
-                    setLookupPopups(dismissPopupAt(stateHolder.lookupPopups, index))
-                }
+                dismissLookupPopup(popupIndex(message.popupId).takeIf { it >= 0 } ?: return)
             }
             is ReaderLookupPopupBridgeMessage.TextSelected -> {
                 if (popupIndex(message.popupId) < 0) return
@@ -1388,7 +1386,7 @@ fun ReaderWebView(
     }
 
     BackHandler {
-        if (stateHolder.handleBackNavigation()) {
+        if (stateHolder.handleBackNavigation(::dismissLookupPopup)) {
             closeReader()
         }
     }
@@ -1887,13 +1885,15 @@ fun ReaderWebView(
             )
         }
         sentenceTranslationPopup?.let { popup ->
+            fun dismissTranslation() {
+                detachSentenceTranslationRequest()
+                sentenceTranslationPopup = null
+            }
+            BackHandler(onBack = ::dismissTranslation)
             AiChatPopupView(
                 cardStyle = effectiveSettings.translationCard,
                 state = popup,
-                onDismiss = {
-                    detachSentenceTranslationRequest()
-                    sentenceTranslationPopup = null
-                },
+                onDismiss = ::dismissTranslation,
                 onRetry = { sentenceTranslationRetry?.invoke() },
                 onAskLive = if (popup is AiChatUiState.Loaded && popup.pretranslated) {
                     { sentenceTranslationRequest?.let(::askLiveSentenceTranslation) }

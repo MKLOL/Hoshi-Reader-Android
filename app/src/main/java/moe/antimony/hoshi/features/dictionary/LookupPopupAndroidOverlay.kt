@@ -21,6 +21,7 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -89,6 +90,7 @@ internal fun LookupPopupAndroidStack(
     prewarmMangaRoot: Boolean = true,
     livePopups: StateFlow<List<LookupPopupItem>>? = null,
     outsideTouchTarget: WebView? = null,
+    closeOnBack: Boolean = true,
 ) {
     val context = LocalContext.current
     val appContainer = LocalHoshiAppContainer.current
@@ -151,6 +153,18 @@ internal fun LookupPopupAndroidStack(
             )
         },
     )
+    if (closeOnBack) PopupBackHandler(popups, livePopups, controller::closeTopCard)
+}
+
+/** Back closes one card at a time, before anything the screen itself does. */
+@Composable
+private fun PopupBackHandler(
+    popups: List<LookupPopupItem>,
+    livePopups: StateFlow<List<LookupPopupItem>>?,
+    closeTopCard: () -> Unit,
+) {
+    val shown = livePopups?.collectAsState()?.value ?: popups
+    BackHandler(enabled = shown.isNotEmpty(), onBack = closeTopCard)
 }
 
 private class LookupPopupOverlayController(
@@ -197,12 +211,15 @@ private class LookupPopupOverlayController(
         }
     }
 
-    /** The next lookup gets a fresh WebView, and with it a fresh renderer. */
-    private fun closeLostCard(id: String) {
+    fun closeTopCard() {
+        lastUpdate?.popups?.lastOrNull()?.let { closeCard(it.id) }
+    }
+
+    private fun closeCard(id: String) {
         val update = lastUpdate ?: return
         val index = update.popups.indexOfFirst { it.id == id }
         if (index < 0) return
-        // Drop the dead cards now: the others report the same loss before Compose catches up.
+        // Drop the cards now: cards that lost their renderer all report it before Compose catches up.
         val remaining = dismissPopupAt(update.popups, index)
         val next = update.copy(popups = remaining)
         lastUpdate = next
@@ -334,7 +351,7 @@ private class LookupPopupOverlayController(
         childPopups.forEachIndexed { childIndex, popup ->
             val index = childIndex
             val host = if (index == 0 && reusable != null) reusable else childHosts.getOrPut(popup.id) {
-                LookupPopupHostView(view.context, assets, fontManager, onRendererLost = { closeLostCard(popup.id) })
+                LookupPopupHostView(view.context, assets, fontManager, onRendererLost = { closeCard(popup.id) })
                     .also { view.addView(it) }
             }
             host.update(

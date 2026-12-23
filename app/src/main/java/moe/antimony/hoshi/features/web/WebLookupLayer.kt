@@ -5,7 +5,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.webkit.WebView
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -49,7 +48,6 @@ import moe.antimony.hoshi.features.dictionary.LookupPopupItem
 import moe.antimony.hoshi.features.dictionary.LookupPopupOptions
 import moe.antimony.hoshi.features.dictionary.PopupSelectionEInkStyle
 import moe.antimony.hoshi.features.dictionary.createLookupPopupItem
-import moe.antimony.hoshi.features.dictionary.dismissPopupAt
 import moe.antimony.hoshi.features.reader.ReaderSelectionRect
 import moe.antimony.hoshi.features.reader.ReaderSettings
 import kotlin.math.hypot
@@ -145,9 +143,6 @@ internal fun WebLookupLayer(
                     Text(stringResource(resource), Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
                 }
             }
-        }
-        BackHandler(enabled = cards.isNotEmpty()) {
-            if (cards.isNotEmpty()) cards = dismissPopupAt(cards, cards.lastIndex)
         }
         // Keep the touch receiver mounted when DOWN clears a card. The rest of that
         // same gesture must reach the page, including after a pen hover.
