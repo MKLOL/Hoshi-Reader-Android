@@ -354,12 +354,14 @@ class VideoDownloadsTest {
         assertEquals(R.string.video_bad_storage, downloads.error(item.id))
         assertEquals(2 * PART, kept())
         space.release(other)
-        // Then something else fills the storage.
-        free = tail
+        // Then a book fills the storage while the last part is written.
+        free = 2 * tail
+        fault = { free = 0; throw HttpSyncException("write failed") }
         downloads.add(OWNER, item.id)
         assertFalse(downloads.run())
         assertEquals(R.string.video_bad_storage, downloads.error(item.id))
         assertEquals(2 * PART, kept())
+        fault = {}
         free = 2 * tail
         asked.clear()
         downloads.add(OWNER, item.id)
@@ -606,8 +608,7 @@ class VideoDownloadsTest {
             Triple(HttpSyncException("Invalid token", 401), R.string.video_sync_failed, 1),
             Triple(VideoTransferRejected(), R.string.video_sync_failed, 0),
             Triple(VideoException(VideoProblem.TRANSLATION), R.string.video_sync_failed, 0),
-            Triple(VideoException(VideoProblem.STORAGE), R.string.video_bad_storage, 0),
-            Triple(VideoNoRoom(), R.string.video_bad_storage, 1),
+            Triple(VideoException(VideoProblem.STORAGE), R.string.video_bad_storage, 1),
         )) {
             var tries = 0
             val downloads = downloads { _, _, partial, _ ->

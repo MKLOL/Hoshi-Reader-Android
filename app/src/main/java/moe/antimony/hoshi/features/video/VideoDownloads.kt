@@ -54,8 +54,8 @@ internal fun videoTransfer(
  * lost connection, a stopped job or a killed process costs at most the part in progress.
  *
  * Partial data sits beside the book downloads. It is removed when its episode is installed or
- * cancelled, when the library changes or no longer has it, when storage fills up while it is
- * written, and a week after a download failed.
+ * cancelled, when the library changes or no longer has it, and a week after a download failed. Full
+ * storage keeps it, because another transfer may have filled it only for a while.
  */
 internal class VideoDownloads(
     filesDir: File,
@@ -232,13 +232,13 @@ internal class VideoDownloads(
         if (end == End.INSTALLED) installed++
         if (end == End.LATER && stalls < MAX_STALLS) held.add(item.id)
         val failure = when (end) {
-            End.FULL, End.NO_ROOM -> Failure.STORAGE
+            End.FULL -> Failure.STORAGE
             End.DAMAGED -> Failure.DAMAGED
             End.GONE, End.FAILED -> Failure.SYNC
             End.LATER -> Failure.SYNC.takeIf { item.id !in held }
             End.INSTALLED, End.OTHER_LIBRARY, null -> null
         }
-        if (end == End.INSTALLED || end == End.OTHER_LIBRARY || end == End.FULL || end == End.GONE) {
+        if (end == End.INSTALLED || end == End.OTHER_LIBRARY || end == End.GONE) {
             partial(item.id).deleteRecursively()
         }
         edit { list ->
@@ -254,7 +254,7 @@ internal class VideoDownloads(
         }
     }
 
-    private enum class End { INSTALLED, OTHER_LIBRARY, FULL, NO_ROOM, DAMAGED, GONE, FAILED, LATER }
+    private enum class End { INSTALLED, OTHER_LIBRARY, FULL, DAMAGED, GONE, FAILED, LATER }
 
     /** A short outage is waited out here. Leaving would give up the right to run in the background. */
     private suspend fun receive(item: Item, before: Long): End {
@@ -271,7 +271,7 @@ internal class VideoDownloads(
                 currentCoroutineContext().ensureActive()
                 if (error is VideoException) return when (error.problem) {
                     VideoProblem.DUPLICATE -> End.INSTALLED
-                    VideoProblem.STORAGE -> if (error is VideoNoRoom) End.NO_ROOM else End.FULL
+                    VideoProblem.STORAGE -> End.FULL
                     else -> End.GONE
                 }
                 if (runCatching { account() }.getOrDefault(item.owner) != item.owner) return End.OTHER_LIBRARY
