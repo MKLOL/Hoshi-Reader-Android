@@ -67,12 +67,28 @@ function (tapX, tapY, width, maxCharacters, lookupLinks) {
                 return null;
             return n;
         }
-        let prior = node.data.slice(Math.max(0, start - 512), start);
+        // Many pages wrap their source by hand. Unless white-space keeps them, those line breaks are
+        // layout: nothing between two Japanese characters, a space elsewhere. A character that goes
+        // becomes NUL first, so that every index still names the same character of the node.
+        const japanese = /[\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef\ud840-\udfff]/;
+        function flat(n, from, to) {
+            const data = n.data.slice(from, to);
+            // A node of nothing but white space separates menu entries and the like.
+            if (!/[\n\r]/.test(data) || !/\S/.test(data) ||
+                /pre|break/.test(getComputedStyle(n.parentElement).whiteSpace)) return data;
+            return data.replace(/[ \t\f\n\r]*[\n\r][ \t\f\n\r]*/g, (gap, i) => {
+                const join = japanese.test(data[i - 1] || '') && japanese.test(data[i + gap.length] || '');
+                return (join ? '\0' : ' ') + '\0'.repeat(gap.length - 1);
+            });
+        }
+        const from = Math.max(0, start - 512);
+        const own = flat(node, from, start + 512);
+        let prior = own.slice(0, start - from);
         walker.currentNode = node;
         while (prior.length < 512) {
             const n = adjacent(false);
             if (!n) break;
-            prior = n.data.slice(prior.length - 512) + prior;
+            prior = flat(n, Math.max(0, n.length - 512 + prior.length), n.length) + prior;
         }
         if (/^[\uDC00-\uDFFF]/.test(prior)) prior = prior.slice(1);
         budget = 256;
@@ -81,7 +97,7 @@ function (tapX, tapY, width, maxCharacters, lookupLinks) {
         let following = '';
         for (let n = node; n && following.length < 512; n = adjacent(true)) {
             const first = n === node ? start : 0;
-            const part = n.data.slice(first, first + 512 - following.length);
+            const part = n === node ? own.slice(start - from) : flat(n, 0, 512 - following.length);
             if (part.length) {
                 runs.push({ node: n, first, text: part });
                 following += part;
@@ -100,8 +116,8 @@ function (tapX, tapY, width, maxCharacters, lookupLinks) {
         while (first && !boundary(first - 1)) first--;
         while (last < text.length && !boundary(last)) last++;
         while (last < text.length && '。！？.!?．…」』】）)'.includes(text[last])) last++;
-        const before = text.slice(first, prior.length).trimStart();
-        const after = text.slice(prior.length, last).trimEnd();
+        const before = text.slice(first, prior.length).replace(/\0/g, '').trimStart();
+        const after = text.slice(prior.length, last).replace(/\0/g, '').trimEnd();
         if (!after) return null;
 
         // Each box represents one Unicode scalar. The sentence offset is UTF-16,
@@ -111,6 +127,10 @@ function (tapX, tapY, width, maxCharacters, lookupLinks) {
         let consumed = 0;
         outer: for (const run of runs) {
             for (const character of run.text) {
+                if (character === '\0') {
+                    run.first++;
+                    continue;
+                }
                 if (consumed >= limit || boxes.length >= maxCharacters || /\s/.test(character)) break outer;
                 const r = rect(run.node, run.first, character.length);
                 boxes.push([(r.left - left) / scale, (r.top - top) / scale, r.width / scale, r.height / scale]);

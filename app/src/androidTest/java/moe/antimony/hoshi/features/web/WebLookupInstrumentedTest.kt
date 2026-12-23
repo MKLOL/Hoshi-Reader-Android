@@ -202,6 +202,18 @@ class WebLookupInstrumentedTest {
         assertEquals("1", evaluate(page, "window.taps"))
     }
 
+    @Test fun lineBreaksInTheSourceDoNotCutTheWordOrTheSentence() {
+        val page = render()
+        evaluate(page, """document.body.insertAdjacentHTML('afterbegin',
+            '<p>昨日、\n  <span id="wrapped">東</span></p><p id="plain">友達と一緒に\n    寿司を\n食べた。</p>')""")
+        val source = compose.activity.assets.open("hoshi-web/lookup.js").bufferedReader().use { it.readText() }
+        val point = point(page, "#plain")
+        val hit = requireNotNull(decodeWebLookupHit(evaluate(page, point.script(source, 16)), point, DictionarySettings()))
+        assertEquals("友達と一緒に寿司を食べた。", hit.selection.sentence)
+        assertEquals("友達と一緒に寿司を食べた", hit.selection.text)
+        assertEquals(hit.selection.text.length, hit.boxes.size)
+    }
+
     @Test fun pressingAPageControlWhileACardIsOpenActivatesItOnce() {
         val calls = AtomicInteger()
         val page = render {
