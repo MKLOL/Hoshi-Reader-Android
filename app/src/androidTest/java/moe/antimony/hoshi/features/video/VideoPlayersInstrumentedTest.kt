@@ -7,6 +7,10 @@ import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
@@ -33,6 +37,7 @@ class VideoPlayersInstrumentedTest {
     private val saved = mutableListOf<VideoCheckpoint>()
     private val moved get() = saved.filter { it.changedAtMs != null }.map { it.positionMs }
     private lateinit var session: VideoPlayback
+    private var shown by mutableStateOf<VideoPlayback?>(null)
 
     @Before fun clearSettings() = clear()
 
@@ -53,10 +58,11 @@ class VideoPlayersInstrumentedTest {
         }
         val movie = VideoMovie(ID, clip, file, positionMs = at, durationMs = length)
         session = VideoPlayback(movie, VideoPreferences(context, ID), start) { _, checkpoint -> saved += checkpoint }
-        compose.setContent {
+        if (shown == null) compose.setContent {
             // Not the shape of any clip, so that a player has to letterbox.
-            Box(Modifier.size(240.dp, 200.dp)) { VideoSurface(session, Modifier) }
+            Box(Modifier.size(240.dp, 200.dp)) { shown?.let { key(it) { VideoSurface(it, Modifier) } } }
         }
+        compose.runOnUiThread { shown = session }
         compose.runOnUiThread { session.start(context, VideoResume(movie, null)) }
     }
 
@@ -109,6 +115,7 @@ class VideoPlayersInstrumentedTest {
         open("ten-bit.mkv")
         until("Ending") { moved.lastOrNull() == session.duration }
         assertFalse(session.brokeOff)
+        assertFalse("The platform rejects this picture", session.hardware)
         onUi { session.toggle() }
         until("Starting over") { session.playing && session.position in 300L..3_000L }
     }
@@ -119,6 +126,24 @@ class VideoPlayersInstrumentedTest {
         assumeTrue("This device decodes AC-3", session.software != null || session.audio.any { !it.supported })
         until("Japanese") { session.software != null && session.audio.indexOfFirst { it.selected } == 0 }
         until("Playing") { session.position > 500 }
+        assertTrue("Only the sound needs software", session.hardware)
+    }
+
+    @Test fun aPausedPlaceIsShownAgainAfterReturning() {
+        for (clip in listOf("dub.mkv", "ten-bit.mkv")) {
+            open(clip, at = 3_000, length = 6_000, start = false)
+            until("Showing the picture of $clip") { !session.waiting && session.software != null }
+            // The clock must come from the picture, so give a wrong one time to appear.
+            val until = SystemClock.elapsedRealtime() + 2_500
+            until("Waiting", 5) { SystemClock.elapsedRealtime() > until }
+            assertTrue("$clip shows ${session.position}", session.position in 2_500L..4_000L)
+            assertFalse(session.playing)
+            assertEquals(emptyList<Long>(), moved)
+            onUi { session.toggle() }
+            until("Going on in $clip") { session.position in 3_300L..5_500L }
+            onUi { session.stop() }
+            saved.clear()
+        }
     }
 
     @Test fun theChosenAudioTrackSurvivesAReplay() {

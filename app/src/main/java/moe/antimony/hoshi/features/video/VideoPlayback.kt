@@ -98,6 +98,9 @@ internal class VideoPlayback(
     var software by mutableStateOf<VideoSoftwarePlayer?>(null)
         private set
     private var useSoftware = false
+    // The platform can decode this picture. Media3 was given up for the sound or the container.
+    var hardware = false
+        private set
     private var ended = false
     private var blocked = false
     private var restoredAudio = false
@@ -170,6 +173,7 @@ internal class VideoPlayback(
         engine.playWhenReady = startPlaying && !blocked
     }
 
+    /** libVLC reads every container and decodes sound itself, and pictures too unless [hardware] is set. */
     private fun startSoftware(autoplay: Boolean) {
         val context = app ?: return
         useSoftware = true
@@ -180,7 +184,7 @@ internal class VideoPlayback(
         waiting = true
         playing = autoplay
         try {
-            software = VideoSoftwarePlayer(context, this, autoplay)
+            software = VideoSoftwarePlayer(context, this, autoplay, hardware)
         } catch (_: RuntimeException) {
             softwareState(false, false, failed = true)
         } catch (_: UnsatisfiedLinkError) {
@@ -190,10 +194,11 @@ internal class VideoPlayback(
 
     // Never release an engine from inside its own event dispatch. A route may be
     // closed before this runs; identity guards prevent starting off-screen audio.
-    private fun fallback() {
+    private fun fallback(pictureWorks: Boolean = false) {
         val old = player ?: return
         if (leaving) return
         leaving = true
+        hardware = pictureWorks
         val autoplay = old.playWhenReady
         old.volume = 0f
         main.post {
@@ -206,6 +211,7 @@ internal class VideoPlayback(
     }
 
     fun softwareState(play: Boolean, buffer: Boolean, failed: Boolean = false, ended: Boolean = false) {
+        if (failed && hardware && retryWithoutHardware()) return
         this.failed = failed
         if (play) brokeOff = false
         // Opening a panel pauses again after the end. Play must still know to start over.
@@ -222,6 +228,19 @@ internal class VideoPlayback(
             position = checkpoints.place
             brokeOff = !failed && duration > 0L && position < duration
         }
+    }
+
+    /** The platform's decoder can still fail inside libVLC, which then does everything itself. */
+    private fun retryWithoutHardware(): Boolean {
+        val old = software ?: return false
+        hardware = false
+        val autoplay = playing
+        main.post {
+            if (old !== software) return@post
+            old.close()
+            startSoftware(autoplay && !blocked)
+        }
+        return true
     }
 
     fun softwareTime(ms: Long, length: Long) {
@@ -251,7 +270,7 @@ internal class VideoPlayback(
             return
         }
         if (!choice.supported) {
-            fallback()
+            fallback(pictureWorks = player?.currentTracks?.isTypeSupported(C.TRACK_TYPE_VIDEO) == true)
             return
         }
         val engine = player ?: return
@@ -273,15 +292,19 @@ internal class VideoPlayback(
             restoredAudio = true
             selectAudio(audio[options.audioIndex])
         }
-        if (tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO } &&
-            (!tracks.isTypeSupported(C.TRACK_TYPE_VIDEO) || needsSoftwareAudio(audio, options.audioIndex))) fallback()
+        if (tracks.groups.none { it.type == C.TRACK_TYPE_VIDEO }) return
+        if (!tracks.isTypeSupported(C.TRACK_TYPE_VIDEO)) fallback()
+        else if (needsSoftwareAudio(audio, options.audioIndex)) fallback(pictureWorks = true)
     }
 
     override fun onEvents(player: Player, events: Player.Events) {
         if (this.player !== player || leaving) return
         // Media3 answers every seek in a file without an index by starting over.
-        if (player.cannotSeek() ||
-            player.playbackState == Player.STATE_READY && !player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
+        if (player.cannotSeek() && !player.currentTracks.isEmpty) {
+            fallback(pictureWorks = player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO))
+            return
+        }
+        if (player.playbackState == Player.STATE_READY && !player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
             fallback()
             return
         }

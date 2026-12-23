@@ -16,13 +16,14 @@ import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.util.VLCVideoLayout
 
 /**
- * Used only for local files when the platform decoder rejects a track. No second codec is
- * retained while this player is running. Media3 normally handles focus and headphone removal.
+ * Used only for local files that Media3 cannot play as wanted. No second codec is retained
+ * while this player is running. Media3 normally handles focus and headphone removal.
  */
 internal class VideoSoftwarePlayer(
     private val context: Context,
     private val session: VideoPlayback,
     private val startPlaying: Boolean,
+    private val hardware: Boolean,
 ) {
     private val vlc = LibVLC(context, mutableListOf("--android-display-chroma=RV32", "--no-video-title-show", "--no-sub-autodetect-file",
         "--audio-language=ja,jpn", "--no-metadata-network-access"))
@@ -34,6 +35,7 @@ internal class VideoSoftwarePlayer(
     private var ended = false
     private var wantsPlay = startPlaying
     private var renderStill = !startPlaying
+    private var stillSince = 0L
     private var pendingSeek: Long? = null
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -77,9 +79,9 @@ internal class VideoSoftwarePlayer(
                 MediaPlayer.Event.TimeChanged -> {
                     // VLC reports Playing before any decoded image is visible. Let the
                     // muted decoder produce the saved frame before pausing a restored view.
-                    if (renderStill && frames && engine.time >= initial) {
-                        renderStill = false
-                        engine.pause()
+                    // engine.time would only repeat the requested place until it gets there.
+                    if (renderStill && frames && event.timeChanged >= initial) {
+                        showStill()
                         seek(initial)
                     }
                 }
@@ -102,10 +104,14 @@ internal class VideoSoftwarePlayer(
     fun bind(view: VLCVideoLayout) {
         if (closed || attached) return
         attached = true
+        // The view has the shape of the picture. By default, libVLC expects that of the screen
+        // and turns a wide view on an upright phone.
+        engine.setUseOrientationFromBounds(true)
         engine.attachViews(view, null, true, false)
         val media = Media(vlc, Uri.fromFile(session.movie.file))
         try {
-            media.setHWDecoderEnabled(false, false)
+            // Off when the platform rejects the picture itself. Forcing it is never needed.
+            media.setHWDecoderEnabled(hardware, false)
             media.addOption(":no-spu")
             engine.media = media
         } finally {
@@ -120,10 +126,16 @@ internal class VideoSoftwarePlayer(
     /** Runs the decoder until the picture to show is there. */
     private fun playMuted() {
         renderStill = true
+        stillSince = android.os.SystemClock.elapsedRealtime()
         engine.setVolume(0)
         engine.play()
         // After a stop, play() replaces the audio output, which starts at full volume again.
         engine.setVolume(0)
+    }
+
+    private fun showStill() {
+        renderStill = false
+        engine.pause()
     }
 
     /** The next start creates a new input, which knows nothing of the rate, the place or the audio track. */
@@ -210,7 +222,12 @@ internal class VideoSoftwarePlayer(
     }
 
     fun tick() {
-        if (closed || !initialized || !attached || ended || renderStill) return
+        if (closed || !initialized || !attached || ended) return
+        if (renderStill) {
+            // The place may be missing in a damaged file. Do not play all of it unseen.
+            if (frames && android.os.SystemClock.elapsedRealtime() - stillSince > 10_000) showStill()
+            return
+        }
         val time = engine.time
         val target = pendingSeek
         if (target != null && kotlin.math.abs(target - time) > 500 &&
