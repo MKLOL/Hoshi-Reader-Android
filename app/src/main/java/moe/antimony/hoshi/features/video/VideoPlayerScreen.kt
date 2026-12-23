@@ -78,7 +78,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     val context = LocalContext.current
     val window = LocalActivity.current?.window
     val options = remember { VideoPreferences(context.applicationContext, movie.id) }
-    val session = remember { VideoPlayback(movie, options, model::save) }
+    val session = rememberVideoPlayback(movie, options, model::save)
     var panel by remember { mutableStateOf<VideoPanel?>(null) }
     var frozen by remember { mutableStateOf<VideoCaptionFrame?>(null) }
     val lookup = frozen != null

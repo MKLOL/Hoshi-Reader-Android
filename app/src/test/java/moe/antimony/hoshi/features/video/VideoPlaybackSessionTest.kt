@@ -14,9 +14,9 @@ class VideoPlaybackSessionTest {
     private val saved = mutableListOf<VideoCheckpoint>()
     private val moved get() = saved.filter { it.changedAtMs != null }.map { it.positionMs }
 
-    private fun session(at: Long = 0) = VideoPlayback(
+    private fun session(at: Long = 0, autoplay: Boolean = true) = VideoPlayback(
         VideoMovie("a", "Lesson", File("a.mkv"), positionMs = at, durationMs = LENGTH),
-        VideoPreferences(emptyPreferences(), "a")) { _, checkpoint -> saved += checkpoint }
+        VideoPreferences(emptyPreferences(), "a"), autoplay) { _, checkpoint -> saved += checkpoint }
 
     private fun VideoPlayback.play(range: LongProgression) {
         softwareState(play = true, buffer = false)
@@ -60,6 +60,14 @@ class VideoPlaybackSessionTest {
         assertEquals(emptyList<Long>(), moved)
         session.seek(10_000)
         assertEquals("A choice counts", listOf(10_000L), moved)
+    }
+
+    @Test fun leavingBeforeThePlayerStartsDoesNotPlayOnReturn() {
+        val session = session()
+        assertTrue(session.startPlaying)
+        session.stop()
+        assertFalse(session.startPlaying)
+        assertFalse(session(autoplay = false).startPlaying)
     }
 
     private companion object {

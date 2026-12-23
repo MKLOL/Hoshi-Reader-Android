@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.net.Uri
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.core.content.edit
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -75,11 +76,26 @@ internal class VideoPreferences(context: Context, private val id: String) {
 internal data class VideoAudio(val name: String, val selected: Boolean,
     val group: Tracks.Group? = null, val track: Int = 0, val id: Int = -1)
 
+/**
+ * A theme, font size or language change and a restarted process all rebuild the screen. They must
+ * not start a paused video, so only opening one plays by itself. iOS also comes back paused.
+ */
+@Composable
+internal fun rememberVideoPlayback(
+    movie: VideoMovie, options: VideoPreferences, savePosition: (String, VideoCheckpoint) -> Unit,
+): VideoPlayback {
+    var opened by rememberSaveable { mutableStateOf(false) }
+    val session = remember { VideoPlayback(movie, options, autoplay = !opened, savePosition) }
+    LaunchedEffect(Unit) { opened = true }
+    return session
+}
+
 /** This session is owned by one visible player route. The codec and surface never survive ON_STOP. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class VideoPlayback(
     val movie: VideoMovie,
     val options: VideoPreferences,
+    autoplay: Boolean = true,
     private val savePosition: (String, VideoCheckpoint) -> Unit,
 ) : Player.Listener {
     var software by mutableStateOf<VideoSoftwarePlayer?>(null)
@@ -111,7 +127,9 @@ internal class VideoPlayback(
         private set
     var audioUnavailable by mutableStateOf(false)
         private set
-    private var startPlaying = true
+    /** Whether the next start plays by itself. Only the first one after opening the video does. */
+    var startPlaying = autoplay
+        private set
     private var resumePanel = false
     private var checkpoints = VideoCheckpoints(VideoResume(movie, null))
     private val supply = VideoSupply()
@@ -356,11 +374,11 @@ internal class VideoPlayback(
     }
 
     fun stop() {
-        val engine = player
-        if (engine == null && software == null) return
         // Do not resume a dismissed lookup or a backgrounded movie when focus returns.
         startPlaying = false
         resumePanel = false
+        val engine = player
+        if (engine == null && software == null) return
         tick()
         save(true)
         options.save()
