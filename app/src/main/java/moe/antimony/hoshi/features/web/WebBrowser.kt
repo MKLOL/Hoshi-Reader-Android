@@ -17,6 +17,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -219,7 +220,8 @@ internal fun WebBrowser(
                                     }
                                 }
                             },
-                            modifier = Modifier.fillMaxSize(),
+                            // A WebView can draw outside its bounds for a moment, over the toolbar.
+                            modifier = Modifier.fillMaxSize().clipToBounds(),
                             onRelease = { view ->
                                 if (browser === view) {
                                     browser = null
