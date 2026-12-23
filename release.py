@@ -164,7 +164,8 @@ def origin_repo() -> str:
     match = re.search(r"github\.com[:/]+([^/]+/[^/]+?)(?:\.git)?/?$", url)
     if not match:
         die(f"could not parse a GitHub repo from the origin URL: {url}")
-    return match.group(1)  # type: ignore[union-attr]
+    # After a rename the old name still answers reads, but a redirected write could be lost.
+    return out(["gh", "repo", "view", match.group(1), "--json", "nameWithOwner", "--jq", ".nameWithOwner"])  # type: ignore[union-attr]
 
 
 def read_version() -> tuple[int, str]:

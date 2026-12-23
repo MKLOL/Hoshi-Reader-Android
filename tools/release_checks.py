@@ -39,6 +39,7 @@ REQUIRED_JVM_CLASSES = {
         "features.anki.AnkiConnectBackendTest",
         "navigation.ReaderRoutePayloadStabilityTest",
         "storage.AtomicSidecarTest",
+        "features.update.GitHubRedirectTest",
         "features.web.WebAddressTest",
         "features.web.WebLibraryTest",
         "features.web.WebReaderTest",

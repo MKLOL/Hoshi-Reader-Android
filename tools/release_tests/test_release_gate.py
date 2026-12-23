@@ -68,6 +68,15 @@ class ReleaseEntryPointTest(unittest.TestCase):
             self.assertEqual([b"reviewed release build"], verified)
             self.assertEqual(verified, published)
 
+    def test_a_renamed_repository_is_addressed_by_its_current_name(self):
+        def reply(args, **kwargs):
+            if args[:3] == ["git", "remote", "get-url"]:
+                return "git@github.com:owner/old-name.git"
+            self.assertEqual(["gh", "repo", "view", "owner/old-name"], args[:4])
+            return "owner/new-name"
+        with patch.object(release, "out", side_effect=reply):
+            self.assertEqual("owner/new-name", release.origin_repo())
+
     def test_source_or_head_changes_during_verification_are_blocking(self):
         for head, status in (("changed-head", ""), ("expected-head", " M app/src/main/Changed.kt\0"),
                              ("expected-head", "?? untracked-source.kt\0")):
