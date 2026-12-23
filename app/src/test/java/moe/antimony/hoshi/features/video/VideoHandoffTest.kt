@@ -296,8 +296,7 @@ class VideoHandoffTest {
                     phone = VideoProgressSync(VideoRepository(root), { NOW }) { client }
                     player = VideoCheckpoints(phone.resume(movie, this))
                 }
-                player.active = true
-                player.seeking = true
+                player.seek(position, NOW - HOUR + step)
                 phone.save(movie.id, checkNotNull(
                     player.capture(position, LENGTH, 0, false, position == LENGTH, true, NOW - HOUR + step)))
             }
@@ -351,9 +350,9 @@ class VideoHandoffTest {
             for ((index, device) in devices.withIndex().reversed()) {
                 val player = VideoCheckpoints(device.first.resume(movie, this))
                 device.third.forEachIndexed { step, position ->
-                    player.seeking = true
-                    device.first.save(movie.id, checkNotNull(player.capture(position, LENGTH, 0, false, position == LENGTH, true,
-                        NOW - (1 + 2 * index) * HOUR + step)))
+                    val at = NOW - (1 + 2 * index) * HOUR + step
+                    player.seek(position, at)
+                    device.first.save(movie.id, checkNotNull(player.capture(position, LENGTH, 0, false, position == LENGTH, true, at)))
                 }
             }
             client = server
