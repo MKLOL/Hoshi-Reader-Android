@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.web
 
 import android.webkit.WebView
+import androidx.annotation.StringRes
 import java.io.File
 import java.time.Instant
 import java.util.UUID
@@ -15,6 +16,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.HoshiAppContainer
+import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.recordedOpen
@@ -24,6 +26,15 @@ import moe.antimony.hoshi.features.news.sha256Hex
 import moe.antimony.hoshi.features.storage.StorageCleanupWork
 import moe.antimony.hoshi.storage.BookCollectionAccess
 import okhttp3.HttpUrl.Companion.toHttpUrl
+
+// reader.js stops at these. The article becomes one chapter, held in memory several times over
+// while it is written and then laid out as one document by the reader, so there has to be an end.
+private const val MAX_ARTICLE_CHARACTERS = 400_000
+private const val MAX_ARTICLE_PARAGRAPHS = 20_000
+private const val TOO_LONG = "too-long"
+
+/** Why a page cannot become a book, in words the user can act on. */
+internal class WebArticleException(@param:StringRes val reason: Int) : IllegalArgumentException()
 
 // Serialize the existing-book check with the import, including across rotation.
 private val webReaderImports = Mutex()
@@ -97,7 +108,7 @@ internal suspend fun extractWebReaderArticle(
         assets.open("hoshi-web/reader.js").bufferedReader().use { it.readText() }
     }
     check(safeWebUrl(webView.url.orEmpty()) == address)
-    val result = withTimeoutOrNull(5_000) {
+    val result = withTimeoutOrNull(15_000) {
         suspendCancellableCoroutine<String?> { continuation ->
             webView.evaluateJavascript(script) { value ->
                 if (continuation.isActive) continuation.resume(value)
@@ -115,11 +126,17 @@ internal data class WebReaderArticle(val folder: String, val input: NewsArticleE
 /** The web page can forge any result, so enforce bounds again and escape every line as text. */
 internal fun webReaderArticle(url: String, title: String, result: String): WebReaderArticle {
     val host = requireNotNull(safeWebUrl(url)).toHttpUrl().host
-    require(result.length <= 800_000 && result.startsWith('"') && result.endsWith('"'))
+    if (result == "null") throw WebArticleException(R.string.web_reader_no_text)
+    // JSON can take six characters to write one.
+    if (result.length > 6 * (MAX_ARTICLE_CHARACTERS + MAX_ARTICLE_PARAGRAPHS)) throw WebArticleException(R.string.web_reader_too_long)
+    require(result.startsWith('"') && result.endsWith('"'))
     val page = Json.decodeFromString<String>(result)
-    require(page.length <= 132_096 && page.count { it == '\n' } in 1..4096)
+    if (page == TOO_LONG || page.length > MAX_ARTICLE_CHARACTERS + MAX_ARTICLE_PARAGRAPHS ||
+        page.count { it == '\n' } > MAX_ARTICLE_PARAGRAPHS
+    ) throw WebArticleException(R.string.web_reader_too_long)
+    require('\n' in page)
     val text = page.substringAfter('\n').trim()
-    require(text.any { it.isLetterOrDigit() })
+    if (text.none { it.isLetterOrDigit() }) throw WebArticleException(R.string.web_reader_no_text)
     val headline = page.substringBefore('\n').ifBlank { title }.take(256)
         .dropLastWhile { it.isHighSurrogate() }
         .filterNot { it.isUnsafeWebCharacter() }.trim()

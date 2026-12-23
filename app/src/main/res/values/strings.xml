@@ -1144,6 +1144,8 @@
     <string name="web_save_read">Save and read</string>
     <string name="web_reader_prompt">Save a text copy to Books and open it in the reader? Your usual Book Sync settings apply.</string>
     <string name="web_reader_failed">Could not save this page. Try a different article.</string>
+    <string name="web_reader_no_text">No article text found on this page.</string>
+    <string name="web_reader_too_long">This page is too long to save as a book. You can save it as a web archive instead.</string>
     <string name="web_download_unsupported">This file cannot be downloaded here.</string>
     <string name="web_open_browser">Open in browser</string>
     <string name="web_reader_working">Preparing article…</string>

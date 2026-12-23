@@ -1,5 +1,6 @@
 // Run on demand in the current document. Return only plain text, never page markup,
 // URLs, attributes or form values. Keep paragraphs and remove interleaved ruby readings.
+// WebReader.kt checks the same limits: the page can answer anything.
 (() => {
   const exclude = [
     'script,style,noscript,template,nav,footer,aside,dialog,form,button,input,select,textarea',
@@ -36,10 +37,10 @@
     current = '';
   }
   function visit(node, depth) {
-    if (++nodes > 30000 || depth > 96) throw new RangeError();
+    if (++nodes > 150000 || depth > 96) throw new RangeError();
     if (node.nodeType === 3) {
       chars += node.length;
-      if (chars > 128000) throw new RangeError();
+      if (chars > 400000) throw new RangeError();
       current += node.data;
       return;
     }
@@ -55,10 +56,11 @@
   try {
     visit(root, 0);
     flush();
-    if (!paragraphs.length || paragraphs.length > 4096) return null;
+    if (!paragraphs.length) return null;
+    if (paragraphs.length > 20000) throw new RangeError();
     return title + '\n' + paragraphs.join('\n');
-  } catch (_) {
+  } catch (error) {
     // An exceptionally large or deep document should fail rather than save a truncated book.
-    return null;
+    return error instanceof RangeError ? 'too-long' : null;
   }
 })()

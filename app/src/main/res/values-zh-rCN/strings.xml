@@ -1142,6 +1142,8 @@
     <string name="web_save_read">保存并阅读</string>
     <string name="web_reader_prompt">将此网页的文字副本保存到书架并在阅读器中打开？将应用你现有的书籍同步设置。</string>
     <string name="web_reader_failed">无法保存此页面。请尝试其他文章。</string>
+    <string name="web_reader_no_text">此网页中没有找到文章文字。</string>
+    <string name="web_reader_too_long">此网页过长，无法保存为书籍。可以改为保存网页存档。</string>
     <string name="web_download_unsupported">无法在此下载该文件。</string>
     <string name="web_open_browser">在浏览器中打开</string>
     <string name="web_reader_working">正在准备文章…</string>

@@ -105,8 +105,8 @@ internal fun WebBrowser(
                 openWebReader(view, app, selected.url, selected.title)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                message(R.string.web_reader_failed)
+            } catch (e: Exception) {
+                message((e as? WebArticleException)?.reason ?: R.string.web_reader_failed)
                 return@launch
             } finally {
                 savingBook = false
