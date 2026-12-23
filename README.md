@@ -93,7 +93,7 @@ Prerequisites:
 - Android SDK with build-tools 36.0.0 and platform 36, NDK r28+
 - Rust toolchain + `cargo-ndk` (used to build the native hoshiepub/hoshidicts bridges)
 - CMake 3.22.1+
-- Git with submodule support and read access to the private [Sui Study Core](https://github.com/MKLOL/Sui-Study-Core) dependency. The native dictionary engine is pinned through `third_party/hoshidicts-kotlin-bridge`.
+- Git with submodule support. The rules shared with the iOS app come from [Seiun Core](https://github.com/MKLOL/Seiun-Core). The native dictionary engine is pinned through `third_party/hoshidicts-kotlin-bridge`.
 
 Setup:
 
