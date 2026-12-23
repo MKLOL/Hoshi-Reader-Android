@@ -24,6 +24,7 @@
     <string name="action_copy">Copy</string>
     <string name="action_clear">Clear</string>
     <string name="action_save">Save</string>
+    <string name="action_discard">Discard</string>
     <string name="action_edit">Edit</string>
     <string name="action_choose">Choose</string>
     <string name="action_open">Open</string>
@@ -865,6 +866,8 @@
     <string name="http_sync_hide_token">Hide token</string>
     <string name="http_sync_show_token">Show token</string>
     <string name="http_sync_token_hint">Use the access token provided by your sync server.</string>
+    <string name="http_sync_unsaved_title">Save your changes?</string>
+    <string name="http_sync_unsaved_message">The server address or token you entered has not been saved.</string>
     <string name="http_sync_onboarding_title">Do you have a sync token?</string>
     <string name="http_sync_onboarding_description">Paste a token shared with you to sync your books and reading data. No account is needed.</string>
     <string name="http_sync_onboarding_without_token">I don’t have a token</string>

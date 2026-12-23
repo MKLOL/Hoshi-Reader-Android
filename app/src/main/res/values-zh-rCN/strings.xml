@@ -24,6 +24,7 @@
     <string name="action_copy">复制</string>
     <string name="action_clear">清除</string>
     <string name="action_save">保存</string>
+    <string name="action_discard">放弃</string>
     <string name="action_edit">编辑</string>
     <string name="action_choose">选择</string>
     <string name="action_open">打开</string>
@@ -863,6 +864,8 @@
     <string name="http_sync_hide_token">隐藏令牌</string>
     <string name="http_sync_show_token">显示令牌</string>
     <string name="http_sync_token_hint">使用同步服务器提供的访问令牌。</string>
+    <string name="http_sync_unsaved_title">保存更改？</string>
+    <string name="http_sync_unsaved_message">你输入的服务器地址或令牌尚未保存。</string>
     <string name="http_sync_onboarding_title">你有同步令牌吗？</string>
     <string name="http_sync_onboarding_description">粘贴他人分享给你的令牌，即可同步书籍和阅读数据，无需注册账号。</string>
     <string name="http_sync_onboarding_without_token">我没有令牌</string>
