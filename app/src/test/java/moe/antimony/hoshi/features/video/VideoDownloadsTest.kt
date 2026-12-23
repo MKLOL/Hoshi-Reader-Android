@@ -42,9 +42,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.junit.rules.Timeout
 
 class VideoDownloadsTest {
     @get:Rule val temp = TemporaryFolder()
+    /** A regression here can wait for ever. It must fail, not hold up the release check. */
+    @get:Rule val limit: Timeout = Timeout.seconds(120)
     private val server = ContentAddressedKv(OWNER)
     private val files by lazy { temp.newFolder("files") }
     private val cache by lazy { temp.newFolder("cache") }
@@ -110,6 +113,12 @@ class VideoDownloadsTest {
     private fun partials() = spool.list().orEmpty().toList()
 
     private fun VideoDownloads.error(id: String) = state.value.items.getValue(id).error
+
+    /** As Android does, until nothing asks to be tried again. Returns how often it did. */
+    private suspend fun settle(downloads: () -> VideoDownloads): Int {
+        repeat(50) { if (!downloads().run()) return it }
+        throw AssertionError("The download never ends")
+    }
 
     /** Bytes that can be used by the next attempt. */
     private fun kept() = spool.walk().filter { it.name == "segment" || it.name == "episode.mkv" }.sumOf { it.length() }
@@ -283,11 +292,26 @@ class VideoDownloadsTest {
             }
         }
         downloads(through(silent)).add(OWNER, item.id)
-        val runs = generateSequence { runBlocking { downloads(through(silent)).run() } }.take(20).takeWhile { it }.count()
-        assertEquals("The first one brought something", 8, runs)
+        assertEquals("The first run brought something", 8, settle { downloads(through(silent)) })
         val downloads = downloads()
         downloads.reconnect()
         assertEquals(R.string.video_sync_failed, downloads.error(item.id))
+        downloads.add(OWNER, item.id)
+        assertFalse(downloads.run())
+        assertEquals(item.id, library.list().single().id)
+    }
+
+    @Test fun serverThatFailsFromTheFirstRequestEndsTheDownload() = runBlocking {
+        val item = publish()
+        val failing = object : HttpSyncKvTransport by server {
+            override suspend fun getBounded(key: String, maxBytes: Int) = throw HttpSyncException("Server error", 503)
+        }
+        downloads(through(failing)).add(OWNER, item.id)
+        assertEquals("Eight runs without any data", 7, settle { downloads(through(failing)) })
+        val downloads = downloads()
+        downloads.reconnect()
+        assertEquals(R.string.video_sync_failed, downloads.error(item.id))
+        assertTrue(partials().isEmpty())
         downloads.add(OWNER, item.id)
         assertFalse(downloads.run())
         assertEquals(item.id, library.list().single().id)
@@ -567,7 +591,7 @@ class VideoDownloadsTest {
         fault = { throw HttpSyncException("Server error", 503) }
         val downloads = downloads()
         downloads.add(OWNER, item.id)
-        while (downloads.run()) Unit
+        assertEquals("The first run brought the subtitles", 8, settle { downloads })
         assertEquals(1, partials().size)
         clock += 7 * DAY
         downloads.reconnect()

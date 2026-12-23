@@ -17,10 +17,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.junit.rules.Timeout
 
 /** What is kept of the records other devices wrote, and which requests that saves. */
 class VideoProgressRecordsTest {
     @get:Rule val temp = TemporaryFolder()
+    /** A regression here can wait for ever. It must fail, not hold up the release check. */
+    @get:Rule val limit: Timeout = Timeout.seconds(120)
     private val server = ContentAddressedKv(A)
     private var client: HttpSyncKvTransport? = server
     private var clock = 1_798_000_000_000L
