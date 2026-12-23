@@ -107,6 +107,29 @@ class VideoProgressSyncTest {
         assertEquals(a[1], suggestedEpisode(sync.catalogue(a), emptyList()))
     }
 
+    @Test fun unsavablePositionIsReportedOncePerPlaybackAndOtherSavesStillReport() = runBlocking {
+        val movie = install()
+        val reports = mutableListOf<Exception>()
+        val saver = VideoSaveReporter(sync::save, reports::add)
+        fun point(position: Long) = VideoCheckpoint(position, 9000, 0, "account-a", NOW + position, false)
+        saver.begin()
+        saver.save(movie.id, point(1000))
+        assertTrue(reports.isEmpty())
+        val folder = checkNotNull(movie.file.parentFile)
+        assertTrue(folder.setWritable(false)) // Like full storage, no new file can be written.
+        try {
+            for (position in 2000L..6000L step 1000) saver.save(movie.id, point(position))
+            assertEquals(VideoProblem.STORAGE, (reports.single() as VideoException).problem)
+            saver.begin()
+            saver.save(movie.id, point(7000))
+            assertEquals(2, reports.size)
+        } finally {
+            folder.setWritable(true)
+        }
+        saver.save(movie.id, point(8000))
+        assertEquals(8000L, library.list().single().positionMs)
+    }
+
     @Test fun newestSeekWinsEvenWhenAnOlderDeviceReconnectsLast() = runBlocking {
         val a = install()
         val bRepo = VideoRepository(temp.newFolder())

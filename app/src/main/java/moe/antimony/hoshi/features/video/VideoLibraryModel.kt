@@ -10,6 +10,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -100,6 +101,23 @@ internal suspend fun loadVideoCatalogue(
     publish(result ?: rows, result == null || result.any { !it.historyKnown })
 }
 
+/** Full storage fails every checkpoint. Say so once each time the player starts, not every five seconds. */
+internal class VideoSaveReporter(
+    private val write: suspend (String, VideoCheckpoint) -> Unit, private val report: (Exception) -> Unit,
+) {
+    private val reported = AtomicBoolean()
+    fun begin() = reported.set(false)
+    suspend fun save(id: String, checkpoint: VideoCheckpoint) {
+        try {
+            write(id, checkpoint)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            if (!reported.getAndSet(true)) report(error)
+        }
+    }
+}
+
 @StringRes
 internal fun videoProblemText(error: Exception): Int = when (error) {
     is VideoException -> when (error.problem) {
@@ -127,6 +145,9 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
         if (it.isConfigured) httpSyncCacheIdentity(it.baseUrl, it.bearerToken) else null
     }.distinctUntilChanged()
     private var account: String? = null
+    private val saver = VideoSaveReporter(positions::save) { error ->
+        mutable.update { it.copy(message = videoProblemText(error)) }
+    }
     private val progress: (Float) -> Unit = { n -> mutable.update { it.copy(progress = n) } }
 
     init {
@@ -299,19 +320,14 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
     fun dismiss() { mutable.update { it.copy(prompt = null, message = null) } }
     fun consumed() { mutable.update { it.copy(openId = null) } }
 
-    suspend fun resume(movie: VideoMovie) = positions.resume(movie, container.appScope)
+    suspend fun resume(movie: VideoMovie): VideoResume {
+        saver.begin()
+        return positions.resume(movie, container.appScope)
+    }
 
     fun save(id: String, checkpoint: VideoCheckpoint) {
         // A route's ViewModel is cleared on back. The application owns the last local
         // save and subsequent upload, including when the UI is no longer collecting.
-        container.appScope.launch {
-            try {
-                positions.save(id, checkpoint)
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Exception) {
-                mutable.update { it.copy(message = videoProblemText(error)) }
-            }
-        }
+        container.appScope.launch { saver.save(id, checkpoint) }
     }
 }
