@@ -86,9 +86,13 @@ jobs:
           git submodule update --init --recursive third_party/hoshidicts-kotlin-bridge
           # Tags predating the extraction build their embedded study core.
           revision=$(git ls-tree --format='%(objectname)' HEAD -- shared/sui-study-core)
+          if [[ -n "$revision" ]] && grep -q 'Seiun-Core' .gitmodules; then
+            git submodule update --init shared/sui-study-core
+            revision=
+          fi
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
 
-      - name: Check out private Sui Study Core
+      - name: Check out the private study core of tags up to v1.2.6
         if: steps.study.outputs.revision != ''
         uses: actions/checkout@v4
         with:
