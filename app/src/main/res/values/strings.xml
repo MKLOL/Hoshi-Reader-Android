@@ -97,6 +97,7 @@
     <string name="settings_title" comment="Shared label for settings page titles distinct from the main tab key.">Settings</string>
     <string name="bookshelf_open_failed">Failed to open book.</string>
     <string name="bookshelf_book_unavailable">This book is no longer on this device. It may have been deleted on another device.</string>
+    <string name="bookshelf_load_failed">Your books could not be loaded. Check the free storage and open the app again.</string>
     <string name="bookshelf_change_failed">The change could not be saved. Check the free storage and try again.</string>
     <string name="bookshelf_import_failed">Failed to import book.</string>
     <string name="bookshelf_import_failed_list_format">Failed to import:\n%1$s</string>
@@ -494,8 +495,8 @@
     <string name="backup_books_save_failed">Unable to save Books backup.</string>
     <string name="backup_dictionaries_saved">Dictionaries backup saved.</string>
     <string name="backup_dictionaries_save_failed">Unable to save Dictionaries backup.</string>
-    <string name="backup_books_restored">Books restored.</string>
     <string name="backup_saved_unchecked">Backup saved. Seiun could not check the file at this location.</string>
+    <string name="backup_books_restored">Books restored.</string>
     <string name="backup_books_restore_failed">Unable to restore Books backup.</string>
     <string name="backup_dictionaries_restored">Dictionaries restored.</string>
     <string name="backup_dictionaries_restore_failed">Unable to restore Dictionaries backup.</string>

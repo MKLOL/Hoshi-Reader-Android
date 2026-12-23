@@ -97,6 +97,7 @@
     <string name="settings_title" comment="Shared label for settings page titles distinct from the main tab key.">设置</string>
     <string name="bookshelf_open_failed">无法打开书籍。</string>
     <string name="bookshelf_book_unavailable">这本书已不在此设备上，可能已在其他设备上删除。</string>
+    <string name="bookshelf_load_failed">无法加载书籍。请检查剩余存储空间，然后重新打开应用。</string>
     <string name="bookshelf_change_failed">无法保存更改。请检查剩余存储空间后重试。</string>
     <string name="bookshelf_import_failed">无法导入书籍。</string>
     <string name="bookshelf_import_failed_list_format">导入失败：\n%1$s</string>
@@ -492,8 +493,8 @@
     <string name="backup_books_save_failed">无法保存书籍备份。</string>
     <string name="backup_dictionaries_saved">辞典备份已保存。</string>
     <string name="backup_dictionaries_save_failed">无法保存辞典备份。</string>
-    <string name="backup_books_restored">书籍已恢复。</string>
     <string name="backup_saved_unchecked">备份已保存。Seiun 无法在此位置检查该文件。</string>
+    <string name="backup_books_restored">书籍已恢复。</string>
     <string name="backup_books_restore_failed">无法恢复书籍备份。</string>
     <string name="backup_dictionaries_restored">辞典已恢复。</string>
     <string name="backup_dictionaries_restore_failed">无法恢复辞典备份。</string>

@@ -100,7 +100,7 @@ internal val PAYLOAD_EXCLUDED_FILES: Set<String> = setOf(
     MangaLayer.LESSONS.filename,
     "bookmark.json",
     "ai_chat_log.json",
-    "metadata.json",
+    BOOK_RECORD_FILENAME,
     "statistics.json",
     "manga_statistics.json",
     STATISTICS_SYNC_STATE_FILENAME, // per-device record of the last statistics exchange
@@ -153,6 +153,7 @@ internal const val PAYLOAD_SHA_CACHE_FILENAME: String = ".payload.content.sha256
  * be a derivation difference between clients, never new content, so no download is owed.
  */
 internal const val PAYLOAD_ZIP_SHA_CACHE_FILENAME: String = ".payload.zip.sha256.cache"
+private const val BOOK_RECORD_FILENAME: String = "metadata.json"
 private const val LEGACY_PAYLOAD_SHA_CACHE_FILENAME: String = ".payload.sha256.cache"
 private const val PAYLOAD_LOCAL_DIRTY_FILENAME: String = ".payload.content.local_dirty"
 private const val PAYLOAD_REPLACEMENT_TARGET_FILENAME = ".payload.replacement.target"
@@ -361,8 +362,12 @@ class HttpSyncPayloadCodec(
         }
         val movedSidecars = mutableListOf<String>()
         try {
+            // The new folder appears with its record. A shelf reading it a moment earlier took the
+            // book for an untitled one, and saved that.
+            val record = backup.resolve(BOOK_RECORD_FILENAME)
+            if (record.isFile) record.copyTo(stagingRoot.resolve(record.name), overwrite = true)
             moveDirectory(stagingRoot, bookRoot)
-            val preserved = replacementSidecars(backup)
+            val preserved = replacementSidecars(backup).filter { it.name != BOOK_RECORD_FILENAME }
             for (child in preserved) {
                 val destination = bookRoot.resolve(child.name)
                 if (destination.exists()) destination.deleteRecursively()

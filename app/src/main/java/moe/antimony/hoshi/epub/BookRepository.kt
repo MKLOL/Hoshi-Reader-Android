@@ -1307,7 +1307,7 @@ class BookImportDataSource(
         val same = installed.firstOrNull { (root, metadata) ->
             metadata?.title == title && bookContentType(root) == ContentType.Mokuro && sameMokuroVolume(assembled, root)
         }
-        if (same != null) return@withContext keepInstalled(same)
+        same?.let { keepInstalled(it) }?.let { return@withContext it }
         val cover = fileDataSource.metadataCoverPath(assembled, book.coverImagePath)
         // Manga use page count as the denominator for bookshelf progress.
         val bookInfo = BookInfo(characterCount = book.pages.size, chapterInfo = emptyMap())
@@ -1390,13 +1390,15 @@ class BookImportDataSource(
      * content replaces only a book the user imported under this title. Next to a copy sync
      * installed it becomes a book of its own, since replacing that one would replace it on every
      * device.
+     *
+     * One at a time for a title: a file opened twice at once is one book, which the second finds.
      */
     internal suspend fun installImportedEpub(
         tempRoot: File,
         title: String,
         coverHref: String? = null,
         bookInfo: BookInfo? = null,
-    ): BookImport {
+    ): BookImport = bookLocks.withKeyLock("epub-import:$title") {
         val safeTitle = title.sanitizeImportedBookTitle()
         require(safeTitle.isNotBlank() && safeTitle !in setOf(".", ".."))
         val codec = HttpSyncPayloadCodec(ioDispatcher)
@@ -1408,9 +1410,9 @@ class BookImportDataSource(
             !metadata?.title.isNullOrBlank() && (root == imported || metadata?.title == title) && root.isEpubDirectory() &&
                 contentSha == codec.computePayloadContentSha(root, root.coverCopyBeside(ownFiles))
         }
-        if (same != null) return keepInstalled(same)
-        if (imported != null) return BookImport(replaceImportedEpub(tempRoot, imported, title, cover, bookInfo))
-        return BookImport(publish(tempRoot, title, safeTitle, cover, bookInfo))
+        same?.let { keepInstalled(it) }
+            ?: imported?.takeIf { it.isDirectory }?.let { BookImport(replaceImportedEpub(tempRoot, it, title, cover, bookInfo)) }
+            ?: BookImport(publish(tempRoot, title, safeTitle, cover, bookInfo))
     }
 
     private fun File.isEpubDirectory(): Boolean =
@@ -1427,12 +1429,17 @@ class BookImportDataSource(
 
     private fun nfc(name: String): String = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFC)
 
-    private suspend fun keepInstalled(book: Pair<File, BookMetadata?>): BookImport {
+    /** Null when sync deleted the book meanwhile: the copy just imported takes its place. */
+    private suspend fun keepInstalled(book: Pair<File, BookMetadata?>): BookImport? {
         val (root, metadata) = book
         // Choosing the file again also says the user wants the book, whatever another device
         // deleted before now.
-        metadata?.let { sidecarDataSource.saveMetadata(root, it.importedAgain()) }
-        return BookImport(root, alreadyInstalled = true)
+        try {
+            metadata?.let { sidecarDataSource.saveMetadata(root, it.importedAgain()) }
+        } catch (error: IOException) {
+            if (root.isDirectory) throw error
+        }
+        return BookImport(root, alreadyInstalled = true).takeIf { root.isDirectory }
     }
 
     /** Completes [staged] with its sidecars and adds it to the shelf in one rename. */

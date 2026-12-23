@@ -470,8 +470,11 @@ internal class BookshelfViewModel(
 
     private fun reloadBookEntries(sortOption: BookSortOption) {
         workScope.launch {
-            // Loading repairs old records, which writes. The shelf keeps what it showed.
-            failed { reloadBookEntriesSync(sortOption) }
+            // Loading repairs old records, which writes. The shelf keeps what it showed; with nothing
+            // shown yet, an empty screen would look as if the library were gone.
+            if (failed { reloadBookEntriesSync(sortOption) } && !_uiState.value.hasLoadedBooks) {
+                _uiState.update { it.copy(errorMessage = UiText.Resource(R.string.bookshelf_load_failed)) }
+            }
         }
     }
 

@@ -60,6 +60,28 @@ class BookshelfViewModelTest {
     }
 
     @Test
+    fun aShelfThatCannotLoadAtStartSaysSoAndLaterKeepsWhatItShowed() {
+        val books = FakeBookshelfRepository(entries = listOf(bookEntry("book-a")))
+        var full = true
+        val repository = object : BookshelfRepository by books {
+            override suspend fun loadBooks(sortOption: BookSortOption): BookshelfLoadResult =
+                if (full) throw java.io.IOException("No space left on device") else books.loadBooks(sortOption)
+        }
+        val viewModel = BookshelfViewModel(repository, testScope())
+
+        viewModel.reloadBookEntries()
+        assertEquals(UiText.Resource(R.string.bookshelf_load_failed), viewModel.uiState.value.errorMessage)
+        viewModel.consumeErrorMessage()
+
+        full = false
+        viewModel.reloadBookEntries()
+        full = true
+        viewModel.reloadBookEntries()
+        assertNull(viewModel.uiState.value.errorMessage)
+        assertEquals(listOf("book-a"), viewModel.uiState.value.bookEntries.map { it.metadata.id })
+    }
+
+    @Test
     fun theShelfAppearsBeforeTranslationSidecarsFinishLoading() {
         val gate = CompletableDeferred<Unit>()
         val entries = listOf(bookEntry("book-a"), bookEntry("book-b"))
