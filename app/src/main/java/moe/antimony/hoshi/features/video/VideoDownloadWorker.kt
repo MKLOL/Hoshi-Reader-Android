@@ -121,11 +121,9 @@ internal object VideoDownloadHost {
     }
 
     /** Called whenever the app is shown. */
-    suspend fun resume(context: Context, downloads: VideoDownloads) {
-        val manager = WorkManager.getInstance(context)
-        resume(context.cacheDir, downloads,
-            { manager.getWorkInfosByTagFlow(VideoDownloadWorker::class.java.name).first() }, { manager.cancelWorkById(it) })
-    }
+    suspend fun resume(context: Context, downloads: VideoDownloads) = resume(context.cacheDir, downloads,
+        old = { WorkManager.getInstance(context).getWorkInfosByTagFlow(VideoDownloadWorker::class.java.name).first() },
+        cancel = { WorkManager.getInstance(context).cancelWorkById(it) })
 
     suspend fun resume(cache: File, downloads: VideoDownloads, old: suspend () -> List<WorkInfo>, cancel: (UUID) -> Unit) {
         if (!prepared) {
