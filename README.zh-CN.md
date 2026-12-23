@@ -17,10 +17,10 @@ Seiun（星雲，日语“星云”）是一款 Android 日语沉浸学习应用
 
 <!-- SCREENSHOTS A: uncomment when the files exist.
 <p align="center">
-  <img src="docs/images/readme/library.jpg" alt="包含漫画和书籍的书库" width="165">
-  <img src="docs/images/readme/manga-lookup.jpg" alt="在漫画气泡中查词" width="165">
-  <img src="docs/images/readme/book-vertical.jpg" alt="竖排书籍与辞典卡片" width="165">
-  <img src="docs/images/readme/web-lookup.jpg" alt="在网页中查词" width="165">
+  <img src="Pictures/readme/library.jpg" alt="包含漫画和书籍的书库" width="165">
+  <img src="Pictures/readme/manga-lookup.jpg" alt="在漫画气泡中查词" width="165">
+  <img src="Pictures/readme/book-vertical.jpg" alt="竖排书籍与辞典卡片" width="165">
+  <img src="Pictures/readme/web-lookup.jpg" alt="在网页中查词" width="165">
 </p>
 -->
 
@@ -43,11 +43,11 @@ Seiun 读取由 [mokuro](https://github.com/kha-white/mokuro) 处理过的漫画
 - 点击字幕中的词查词。查看辞典卡片时，视频会暂停。
 - 可以添加翻译好的 SRT 字幕。译文平时不显示，需要时点击 **查看译文**，即可看到当前这句的翻译和讲解。
 - 搜索字幕、跳转到任意一句、校准字幕时间、调整播放速度、裁掉黑边。
-- 按节目整理剧集，并从上次的位置继续观看。
+- 按节目整理剧集，并从上次的位置继续观看。之后单独打开的字幕文件，会加到同名视频中。
 
 <!-- SCREENSHOTS B: uncomment when the file exists.
 <p align="center">
-  <img src="docs/images/readme/video-lookup.jpg" alt="暂停视频，查询字幕中的词" width="560">
+  <img src="Pictures/readme/video-lookup.jpg" alt="暂停视频，查询字幕中的词" width="560">
 </p>
 -->
 
@@ -60,7 +60,7 @@ Seiun 读取由 [mokuro](https://github.com/kha-white/mokuro) 处理过的漫画
 
 ### 播客、新闻与网页
 
-- **播客：** 播放时日语文稿会同步跟随。点击词语即可暂停并查词，点击时间可以重听该句，需要时再显示英文翻译。播客由提供该功能的 [Book Sync](#同步与备份) 服务器提供，因此需要访问令牌。
+- **播客：** 播放时日语文稿会同步跟随。点击词语即可暂停并查词，点击时间可以重听该句，需要时再显示英文翻译。播客由提供该功能的[书籍同步](#同步与备份)服务器提供，因此需要访问令牌。
 - **新闻：** 阅读 NHK Easier、Slow Communication 和 MATCHA Easy Japanese 的文章，也可以添加自己的 RSS 订阅。把文章保存到书库，就能像读书一样阅读。
 - **网页：** 打开网页或搜索，点击日语文字即可查词。可以把文章保存到书库，离线阅读。
 
@@ -84,10 +84,10 @@ Seiun 读取由 [mokuro](https://github.com/kha-white/mokuro) 处理过的漫画
 
 <!-- SCREENSHOTS C: uncomment when the files exist.
 <p align="center">
-  <img src="docs/images/readme/translation.jpg" alt="带有单词、读音和释义表格的翻译" width="165">
-  <img src="docs/images/readme/podcast-transcript.jpg" alt="跟随录音的播客文稿" width="165">
-  <img src="docs/images/readme/statistics.jpg" alt="连续阅读天数与阅读统计" width="165">
-  <img src="docs/images/readme/eink-mode.jpg" alt="墨水屏模式下的书籍" width="165">
+  <img src="Pictures/readme/translation.jpg" alt="带有单词、读音和释义表格的翻译" width="165">
+  <img src="Pictures/readme/podcast-transcript.jpg" alt="跟随录音的播客文稿" width="165">
+  <img src="Pictures/readme/statistics.jpg" alt="连续阅读天数与阅读统计" width="165">
+  <img src="Pictures/readme/eink-mode.jpg" alt="墨水屏模式下的书籍" width="165">
 </p>
 -->
 
@@ -121,7 +121,7 @@ Seiun 读取由 [mokuro](https://github.com/kha-white/mokuro) 处理过的漫画
 
 ### 同步与备份
 
-- **Book Sync** 在你的所有设备之间同步书籍、漫画、阅读进度、统计和设置，包括 [iPhone 和 iPad 版](https://github.com/MKLOL/Seiun-iOS)，也可以上传视频。它在设置中名为 **HTTP 同步**，需要服务器的访问令牌。如果想自己搭建服务器，请参阅[协议文档](docs/HTTP_SYNC_KV.md)。
+- **书籍同步**（Book Sync）在你的所有设备之间同步书籍、漫画、阅读进度、统计和设置，包括 [iPhone 和 iPad 版](https://github.com/MKLOL/Seiun-iOS)，也可以上传视频。可在 **设置 → 高级 → 书籍同步** 中设置，需要服务器的访问令牌。如果想自己搭建服务器，请参阅[协议文档](docs/HTTP_SYNC_KV.md)。
 - **ッツ 同步** 通过你的 Google Drive，与 [ッツ Ebook Reader](https://github.com/ttu-ttu/ebook-reader) 同步书籍的阅读进度和统计。
 - **备份** 可以把全部书籍或全部辞典保存为一个文件，也可以恢复 iPhone 和 iPad 版的备份。
 
@@ -137,7 +137,7 @@ Seiun 读取由 [mokuro](https://github.com/kha-white/mokuro) 处理过的漫画
 - **检查更新** 会从 `api.github.com` 读取版本信息，下载时可能使用镜像。可在 **设置 → 应用与阅读** 中关闭自动检查。
 - **你主动打开的内容。** 网页、新闻和辞典下载会连接相应的网站。网页中的搜索使用 DuckDuckGo。播放单词发音时，会把单词和读音发送到你使用的音源。
 - **翻译**（设置后才会使用）。你选择的文字或页面截图，以及提示词，会直接发送给你选择的服务商。API 密钥只保存在设备上。使用设备上的模型时，不会发送任何内容。
-- **Book Sync 和 ッツ 同步**（设置后才会使用）。Book Sync 会把书库、阅读记录和使用日志发送到你填写的服务器。使用日志记录阅读时段、翻页、查过的词和漫画气泡，用于“今天”和“趋势”统计，不会包含在 Android 备份中。
+- **书籍同步和 ッツ 同步**（设置后才会使用）。书籍同步会把书库、阅读记录和使用日志发送到你填写的服务器。使用日志记录阅读时段、翻页、查过的词和漫画气泡，用于“今天”和“趋势”统计，不会包含在 Android 备份中。
 
 ## 开发者指南
 

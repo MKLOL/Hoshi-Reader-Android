@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.sync.http
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import moe.antimony.hoshi.BuildConfig
 import moe.antimony.hoshi.features.storage.StorageCleanupWork
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -16,6 +17,9 @@ import java.util.concurrent.TimeUnit
 internal object HttpSyncDownloadSpool {
     const val DIRECTORY = ".http-sync-downloads"
     const val IMPORT_STAGING_PREFIX = ".http-sync-import-"
+
+    /** Folders the video downloads keep here. */
+    const val VIDEO_PREFIX = "video-"
 
     /** Nobody retried for a week: the book was deleted elsewhere or the account was replaced. */
     val ABANDONED_DOWNLOAD_MILLIS = TimeUnit.DAYS.toMillis(7)
@@ -46,9 +50,14 @@ internal object HttpSyncDownloadSpool {
         HttpSyncUploadSpool.removeLeftovers(booksDirectory)
     }
 
-    /** Removes abandoned archives and import staging under [spoolDir]; a held download is kept. */
-    fun pruneAbandoned(spoolDir: File, now: Long = System.currentTimeMillis()) {
+    /**
+     * Removes abandoned archives and import staging under [spoolDir]; a held download is kept.
+     * Video downloads clean up after themselves, because one on their list may wait for longer than
+     * a week. Without the video player ([videos] false) nobody else removes what they left.
+     */
+    fun pruneAbandoned(spoolDir: File, now: Long = System.currentTimeMillis(), videos: Boolean = BuildConfig.VIDEO_PLAYER) {
         spoolDir.resolve(DIRECTORY).listFiles()?.forEach { directory ->
+            if (videos && directory.name.startsWith(VIDEO_PREFIX)) return@forEach
             if (now - directory.lastActivityMillis() < ABANDONED_DOWNLOAD_MILLIS) return@forEach
             val lock = lockFor(directory.name)
             if (!lock.tryLock()) return@forEach

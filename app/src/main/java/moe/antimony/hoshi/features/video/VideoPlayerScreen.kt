@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -77,7 +78,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     val context = LocalContext.current
     val window = LocalActivity.current?.window
     val options = remember { VideoPreferences(context.applicationContext, movie.id) }
-    val session = remember { VideoPlayback(movie, options, model::save) }
+    val session = rememberVideoPlayback(movie, options, model::save)
     var panel by remember { mutableStateOf<VideoPanel?>(null) }
     var frozen by remember { mutableStateOf<VideoCaptionFrame?>(null) }
     val lookup = frozen != null
@@ -228,38 +229,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
         val buttonTop = if (controls) 56.dp else 10.dp
         val bottom = if (!controls) 0.dp else if (compact) 80.dp else 102.dp
         var headerHeight by remember { mutableIntStateOf(0) }
-        var surface by remember(session.software) { mutableStateOf<SurfaceView?>(null) }
-        VideoPictureFrame(session, surface, Modifier.fillMaxSize().padding(top = if (controls) 48.dp else 0.dp, bottom = bottom)) {
-            val software = session.software
-            if (software != null) key(software) {
-                AndroidView(
-                    factory = { ctx ->
-                        VLCVideoLayout(ctx).apply {
-                            software.bind(this)
-                            surface = findViewById<SurfaceView>(org.videolan.R.id.surface_video)
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                    update = { it.keepScreenOn = session.playing },
-                )
-            } else AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        surface = videoSurfaceView as? SurfaceView
-                        useController = false
-                        isFocusable = false
-                        setEnableComposeSurfaceSyncWorkaround(true)
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    }
-                },
-                modifier = Modifier.fillMaxSize(),
-                onRelease = { it.player = null },
-                update = { view ->
-                    view.player = session.player
-                    view.keepScreenOn = session.playing
-                },
-            )
-        }
+        VideoSurface(session, Modifier.fillMaxSize().padding(top = if (controls) 48.dp else 0.dp, bottom = bottom))
         if (session.failed) {
             Column(Modifier.align(Alignment.Center).padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(stringResource(R.string.video_unsupported), color = Color.White)
@@ -286,6 +256,9 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
                 }
             }
             if (session.waiting) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
+            if (session.brokeOff && !blocked) Text(stringResource(R.string.video_broke_off), color = Color.White, textAlign = TextAlign.Center,
+                modifier = Modifier.align(Alignment.Center).padding(28.dp).widthIn(max = 380.dp)
+                    .background(Color.Black.copy(alpha = 0.8f), MaterialTheme.shapes.medium).padding(14.dp))
             feedback?.let { amount ->
                 Text(stringResource(R.string.video_delta, amount), color = Color.White,
                     modifier = Modifier.align(if (amount > 0) Alignment.CenterEnd else Alignment.CenterStart)
@@ -349,6 +322,44 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     subtitleError?.let {
         AlertDialog(onDismissRequest = { subtitleError = null }, text = { Text(stringResource(it)) },
             confirmButton = { TextButton(onClick = { subtitleError = null }) { Text(stringResource(R.string.action_ok)) } })
+    }
+}
+
+/** The picture of whichever player is running, cropped and zoomed as chosen. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+internal fun VideoSurface(session: VideoPlayback, modifier: Modifier) {
+    var surface by remember(session.software) { mutableStateOf<SurfaceView?>(null) }
+    VideoPictureFrame(session, surface, modifier) {
+        val software = session.software
+        if (software != null) key(software) {
+            AndroidView(
+                factory = { ctx ->
+                    VLCVideoLayout(ctx).apply {
+                        software.bind(this)
+                        surface = findViewById<SurfaceView>(org.videolan.R.id.surface_video)
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+                update = { it.keepScreenOn = session.playing },
+            )
+        } else AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    surface = videoSurfaceView as? SurfaceView
+                    useController = false
+                    isFocusable = false
+                    setEnableComposeSurfaceSyncWorkaround(true)
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+            onRelease = { it.player = null },
+            update = { view ->
+                view.player = session.player
+                view.keepScreenOn = session.playing
+            },
+        )
     }
 }
 

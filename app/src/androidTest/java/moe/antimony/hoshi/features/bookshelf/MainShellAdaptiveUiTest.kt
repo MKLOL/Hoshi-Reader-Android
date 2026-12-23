@@ -26,6 +26,8 @@ import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import moe.antimony.hoshi.R
+import moe.antimony.hoshi.features.podcasts.PodcastConnection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -63,8 +65,9 @@ class MainShellAdaptiveUiTest {
     @Test
     fun compactExtraOpensEachChildAndKeepsItsParentSelected() {
         var selected by mutableStateOf(MainTab.Books)
-        var podcastsAvailable by mutableStateOf(false)
-        var setupRequested = false
+        var podcasts by mutableStateOf(PodcastConnection.NotSetUp)
+        var setups = 0
+        var retries = 0
         composeRule.setContent {
             MaterialTheme {
                 HoshiMainShell(
@@ -76,9 +79,10 @@ class MainShellAdaptiveUiTest {
                         ExtraTab(
                             modifier = modifier,
                             layoutSpec = spec,
-                            podcastsAvailable = podcastsAvailable,
+                            podcasts = podcasts,
                             onSelectedTabChange = { selected = it },
-                            onPodcastSetup = { setupRequested = true },
+                            onPodcastSetup = { setups++ },
+                            onPodcastRetry = { retries++ },
                         )
                     } else {
                         Text(selected.name, modifier.testTag(ContentTag))
@@ -94,13 +98,21 @@ class MainShellAdaptiveUiTest {
         }
         extra.assertIsDisplayed().performClick()
 
-        // Podcasts stays discoverable before the user has set up access.
-        composeRule.onNodeWithText(label(MainTab.Podcasts)).performClick()
-        composeRule.runOnIdle {
-            assertTrue(setupRequested)
-            assertEquals(MainTab.Extra, selected)
-            podcastsAvailable = true
+        // Podcasts stays discoverable, and says what is missing: settings only help where they can.
+        for ((state, words, expected) in listOf(
+            Triple(PodcastConnection.NotSetUp, R.string.extra_podcasts_setup, 1 to 0),
+            Triple(PodcastConnection.Checking, R.string.extra_podcasts_checking, 1 to 0),
+            Triple(PodcastConnection.Unreachable, R.string.extra_podcasts_unreachable, 1 to 1),
+            Triple(PodcastConnection.Refused, R.string.extra_podcasts_refused, 2 to 1),
+        )) {
+            composeRule.runOnIdle { podcasts = state }
+            composeRule.onNodeWithText(InstrumentationRegistry.getInstrumentation().targetContext.getString(words)).assertIsDisplayed().performClick()
+            composeRule.runOnIdle {
+                assertEquals(state.name, expected, setups to retries)
+                assertEquals(MainTab.Extra, selected)
+            }
         }
+        composeRule.runOnIdle { podcasts = PodcastConnection.Available }
         for (tab in extraTabs()) {
             composeRule.onNodeWithText(label(tab)).assertIsDisplayed().performClick()
             composeRule.onNodeWithTag(ContentTag).assertTextEquals(tab.name)

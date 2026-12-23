@@ -6,6 +6,9 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.zip.ZipEntry
 
+/** Left free by everything that fills the storage at once, so that reading progress can still be saved. */
+internal const val STORAGE_RESERVE_BYTES = 32L * 1024 * 1024
+
 /** Counts actual inflated bytes, including streams whose headers omit or understate the size. */
 internal class ArchiveBudget(
     private val maxEntries: Int,
@@ -45,7 +48,7 @@ internal class ArchiveBudget(
             ArchiveBudget(1_000_000, entryLimit, 256 * GIB, checkActive)
 
         fun forDirectory(root: File, backup: Boolean = false, checkActive: () -> Unit = {}): ArchiveBudget {
-            val available = (root.usableSpace - 32L * 1024 * 1024).coerceAtLeast(0)
+            val available = (root.usableSpace - STORAGE_RESERVE_BYTES).coerceAtLeast(0)
             return ArchiveBudget(if (backup) 1_000_000 else 100_000, ENTRY_LIMIT,
                 minOf(available, (if (backup) 256 else 16) * GIB), checkActive)
         }

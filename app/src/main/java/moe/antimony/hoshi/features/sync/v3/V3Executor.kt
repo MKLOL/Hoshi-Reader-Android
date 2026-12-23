@@ -218,7 +218,6 @@ class V3Executor(
                 tombstones = state.pushedTombstones,
                 aiSettings = state.pushedAiSettings,
             ),
-            remoteOnlyBooks = plan.pendingRemoteOnlyBooks.size,
             errors = state.errors,
             newCloudBooks = newCloudBooks,
             unavailableBooks = plan.unavailableBooks,

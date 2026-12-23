@@ -35,34 +35,49 @@ internal data class VideoDownload(val progress: Float? = null, val error: Int? =
 /** [installed] counts copies finished in this process. The library reads its folder again when it grows. */
 internal data class VideoDownloadState(val items: Map<String, VideoDownload> = emptyMap(), val installed: Int = 0)
 
+/** One download as the app runs it, together with the place other devices have reached. */
+internal fun videoTransfer(
+    sync: VideoBookSync, positions: VideoProgressSync, scope: CoroutineScope,
+): suspend (owner: String, id: String, partial: File, progress: (Float) -> Unit) -> Unit = { owner, id, partial, progress ->
+    // The request may be days old. Read the current entry and check the library again.
+    val item = sync.fetch(id, owner)
+    positions.repository.checkDownload(id)
+    // Fetch the saved place first. The device may go offline right after the last byte.
+    retryVideoSyncLater { positions.sync(id, owner, create = true) }
+    sync.download(item, positions.repository, partial, progress)
+    // Someone may have watched on while it was downloading. The episode is ready without waiting for this.
+    scope.launch { retryVideoSyncLater { positions.sync(id, owner) } }
+}
+
 /**
  * The episodes someone asked for, in order. The list and every finished part are on disk, so a
  * lost connection, a stopped job or a killed process costs at most the part in progress.
  *
  * Partial data sits beside the book downloads. It is removed when its episode is installed or
- * cancelled, when the library changes or no longer has it, when storage is full, and a week after
- * a download failed.
+ * cancelled, when the library changes or no longer has it, and a week after a download failed. Full
+ * storage keeps it, because another transfer may have filled it only for a while.
  */
 internal class VideoDownloads(
     filesDir: File,
     private val file: File,
     private val account: suspend () -> String?,
+    /** Reports a progress of 1 once the episode is in the library. A cancel after that comes too late. */
     private val transfer: suspend (owner: String, id: String, partial: File, progress: (Float) -> Unit) -> Unit,
     /** Asks Android to call [run]. */
     private val start: () -> Unit,
     private val now: () -> Long = System::currentTimeMillis,
     private val pause: suspend (Long) -> Unit = { delay(it) },
 ) {
-    private enum class Failure { STORAGE, SYNC }
+    private enum class Failure { STORAGE, SYNC, DAMAGED }
 
-    /** [stalls] counts the runs in a row that brought no new data. */
+    /** [stalls] counts the runs in a row that brought no new data. [damaged] is the last part that did not match its hash. */
     @Serializable
     private data class Item(
         val owner: String, val id: String, val failure: Failure? = null, val failedAt: Long = 0, val stalls: Int = 0,
+        val damaged: String? = null,
     )
 
     private val spool = File(filesDir, HttpSyncDownloadSpool.DIRECTORY)
-    private val json = Json { ignoreUnknownKeys = true }
     private val runs = Mutex()
     // Guards everything below. Never held during a transfer.
     private val lock = Mutex()
@@ -77,11 +92,7 @@ internal class VideoDownloads(
 
     private suspend fun <T> locked(block: () -> T): T = withContext(Dispatchers.IO) { lock.withLock { block() } }
 
-    private fun load(): List<Item> = items ?: try {
-        if (file.isFile) json.decodeFromString<List<Item>>(file.readText()) else emptyList()
-    } catch (_: IllegalArgumentException) {
-        emptyList()
-    }.also { items = it }
+    private fun load(): List<Item> = items ?: read(file).also { items = it }
 
     /** Memory follows a failed write unless [durable]. The next start then only repeats a finished step. */
     private fun edit(durable: Boolean = false, change: (List<Item>) -> List<Item>) {
@@ -106,12 +117,17 @@ internal class VideoDownloads(
                     null -> VideoDownload(fractions[item.id])
                     Failure.STORAGE -> VideoDownload(error = R.string.video_bad_storage)
                     Failure.SYNC -> VideoDownload(error = R.string.video_sync_failed)
+                    Failure.DAMAGED -> VideoDownload(error = R.string.video_copy_damaged)
                 }
             }, installed)
         }
     }
 
     private fun partial(id: String) = File(spool, "$PREFIX$id")
+
+    /** What another attempt can continue from. A damaged part is gone again, and headers alone bring nothing. */
+    private fun kept(id: String) =
+        partial(id).walkTopDown().filter { it.isFile && it.extension != "resume" }.sumOf { it.length() }
 
     suspend fun add(owner: String, id: String) {
         val idle = locked {
@@ -184,65 +200,70 @@ internal class VideoDownloads(
         forgetEnded()
         for (item in load()) {
             if (active.size == PARALLEL) break
-            if (item.failure == null && item.id !in active && item.id !in held) active[item.id] = launch { attempt(item, held) }
+            if (item.failure == null && item.id !in active && item.id !in held) {
+                val before = kept(item.id)
+                active[item.id] = launch { attempt(item, before, held) }
+            }
         }
         running = active.isNotEmpty()
         return !running
     }
 
-    private suspend fun attempt(item: Item, held: MutableSet<String>) {
+    private suspend fun attempt(item: Item, before: Long, held: MutableSet<String>) {
+        var end: End? = null
         try {
-            var moved = false
-            val end = StorageCleanupWork.hold(partial(item.id)).use { receive(item) { moved = true } }
-            withContext(NonCancellable) {
-                locked {
-                    if (end != End.LATER && end != End.FAILED) partial(item.id).deleteRecursively()
-                    fractions.remove(item.id)
-                    if (end == End.INSTALLED) installed++
-                    val stalls = if (moved) 0 else item.stalls + 1
-                    if (end == End.LATER && stalls < MAX_STALLS) held.add(item.id)
-                    edit { list ->
-                        list.mapNotNull { current ->
-                            if (current.id != item.id) return@mapNotNull current
-                            when {
-                                end == End.INSTALLED || end == End.OTHER_LIBRARY -> null
-                                end == End.FULL -> current.copy(failure = Failure.STORAGE, failedAt = now(), stalls = 0)
-                                item.id in held -> current.copy(stalls = stalls)
-                                else -> current.copy(failure = Failure.SYNC, failedAt = now(), stalls = 0)
-                            }
-                        }
-                    }
-                }
-            }
+            end = StorageCleanupWork.hold(partial(item.id)).use { receive(item, before) }
         } finally {
             withContext(NonCancellable) {
                 locked {
-                    active.remove(item.id)
-                    if (fractions.remove(item.id) != null) publish()
+                    // Cancelled or stopped by Android, but the episode was installed just before.
+                    if (end == null && fractions[item.id] == 1f) end = End.INSTALLED
+                    finish(item, end, stalls = if (kept(item.id) > before) 0 else item.stalls + 1, held)
                 }
             }
             wake.trySend(Unit)
         }
     }
 
-    private enum class End { INSTALLED, OTHER_LIBRARY, FULL, GONE, FAILED, LATER }
+    /** Without an [end] the run was cut short. That is no stall, but new data still ends a series of them. */
+    private fun finish(item: Item, end: End?, stalls: Int, held: MutableSet<String>) {
+        active.remove(item.id)
+        fractions.remove(item.id)
+        if (end == End.INSTALLED) installed++
+        if (end == End.LATER && stalls < MAX_STALLS) held.add(item.id)
+        val failure = when (end) {
+            End.FULL -> Failure.STORAGE
+            End.DAMAGED -> Failure.DAMAGED
+            End.GONE, End.FAILED -> Failure.SYNC
+            End.LATER -> Failure.SYNC.takeIf { item.id !in held }
+            End.INSTALLED, End.OTHER_LIBRARY, null -> null
+        }
+        if (end == End.INSTALLED || end == End.OTHER_LIBRARY || end == End.GONE) {
+            partial(item.id).deleteRecursively()
+        }
+        edit { list ->
+            list.mapNotNull { current ->
+                when {
+                    current.id != item.id -> current
+                    end == End.INSTALLED || end == End.OTHER_LIBRARY -> null
+                    failure != null -> current.copy(failure = failure, failedAt = now(), stalls = 0)
+                    end != null || stalls == 0 -> current.copy(stalls = stalls)
+                    else -> current
+                }
+            }
+        }
+    }
+
+    private enum class End { INSTALLED, OTHER_LIBRARY, FULL, DAMAGED, GONE, FAILED, LATER }
 
     /** A short outage is waited out here. Leaving would give up the right to run in the background. */
-    private suspend fun receive(item: Item, moved: () -> Unit): End {
-        var best: Float? = null
+    private suspend fun receive(item: Item, before: Long): End {
+        var best = before
+        var damaged = item.damaged
         var failures = 0
         while (true) {
-            var progressed = false
             try {
-                transfer(item.owner, item.id, partial(item.id)) { fraction ->
-                    val known = best
-                    if (known != null && fraction > known) {
-                        progressed = true
-                        moved()
-                    }
-                    best = maxOf(known ?: fraction, fraction)
-                    report(item.id, fraction)
-                }
+                transfer(item.owner, item.id, partial(item.id)) { report(item.id, it) }
                 return End.INSTALLED
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -256,8 +277,18 @@ internal class VideoDownloads(
                 if (runCatching { account() }.getOrDefault(item.owner) != item.owner) return End.OTHER_LIBRARY
                 if (error is VideoTransferRejected) return End.GONE
                 if ((error as? HttpSyncException)?.httpCode.isFinal()) return End.FAILED
+                if (error is VideoPartDamaged) {
+                    // Once can be the way here. The same again is the file on the server.
+                    if (error.part == damaged) return End.DAMAGED
+                    damaged = error.part
+                    locked { edit { list -> list.map { if (it.id == item.id) it.copy(damaged = error.part) else it } } }
+                }
             }
-            if (progressed) failures = 0
+            val here = withContext(Dispatchers.IO) { kept(item.id) }
+            if (here > best) {
+                best = here
+                failures = 0
+            }
             if (failures == RETRY_MILLIS.size) return End.LATER
             pause(RETRY_MILLIS[failures++])
         }
@@ -275,11 +306,21 @@ internal class VideoDownloads(
         }
     }
 
-    private companion object {
-        const val PREFIX = "video-"
-        const val PARALLEL = 2
-        /** With Android's growing pauses between runs, about an hour without any data. */
-        const val MAX_STALLS = 8
-        val RETRY_MILLIS = longArrayOf(5_000L, 15_000L, 45_000L)
+    companion object {
+        private const val PREFIX = HttpSyncDownloadSpool.VIDEO_PREFIX
+        private const val PARALLEL = 2
+        /** With Android's growing pauses between runs, one to two hours without any data. */
+        private const val MAX_STALLS = 8
+        private val RETRY_MILLIS = longArrayOf(5_000L, 15_000L, 45_000L)
+        private val json = Json { ignoreUnknownKeys = true }
+
+        private fun read(file: File): List<Item> = try {
+            if (file.isFile) json.decodeFromString<List<Item>>(file.readText()) else emptyList()
+        } catch (_: IllegalArgumentException) {
+            emptyList()
+        }
+
+        /** Whether the list in [file] has something to download. Needs nothing else of the app. */
+        fun isWaiting(file: File): Boolean = runCatching { read(file) }.getOrDefault(emptyList()).any { it.failure == null }
     }
 }

@@ -17,6 +17,7 @@ import moe.antimony.hoshi.features.sync.http.HttpSyncContentType
 import moe.antimony.hoshi.features.sync.http.HttpSyncMetadataBlob
 import moe.antimony.hoshi.features.sync.http.HttpSyncPayloadKeys
 import moe.antimony.hoshi.features.sync.http.HttpSyncPayloadManifest
+import moe.antimony.hoshi.features.sync.http.READING_POSITION_PREFIX
 import moe.antimony.hoshi.features.sync.http.metadataKey
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -105,6 +106,31 @@ class DamagedAndDuplicateBooksIntegrationTest {
         }
         val report = HoshiBackupRepository(files(name)).restoreBooks(archive.toByteArray().inputStream())
         assertEquals(listOf(title), report.lost)
+    }
+
+    /** The reader used to stop at "Couldn't check your bookmark" on every open while such a key existed. */
+    @Test
+    fun aKeyThatCannotBeReadNeverStandsBetweenTheUserAndTheBook() = runBlocking {
+        val phone = device("phone")
+        phone.importNovel()
+        phone.syncWithoutErrors()
+        val id = phone.books().single().metadata.id
+        val own = server.client().list("sync/maps/bookmarks/").keys.single().key
+        val positions = "$READING_POSITION_PREFIX${SyncCorpus.NOVEL_SYNC_ID}/other-device.json"
+        for ((key, body) in listOf(
+            "sync/maps/bookmarks/broken-device.json" to "not json",
+            positions to """{"version":2,"bookId":"${SyncCorpus.NOVEL_SYNC_ID}","deviceId":"other-device"}""",
+            own to "not json",
+        )) {
+            server.client().put(key, "application/json", body.toByteArray())
+            phone.beforeOpen(id)
+            phone.poll()
+            phone.beforeOpen(id)
+            assertEquals(body, server.client().get(key)!!.body.toString(Charsets.UTF_8))
+        }
+        // The rest of the library still syncs, and the user hears once what is wrong.
+        assertEquals(1, phone.sync().errors.size)
+        assertEquals("not json", server.client().get(own)!!.body.toString(Charsets.UTF_8))
     }
 
     @Test

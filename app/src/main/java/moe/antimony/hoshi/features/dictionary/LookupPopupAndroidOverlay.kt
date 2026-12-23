@@ -154,18 +154,18 @@ internal fun LookupPopupAndroidStack(
             )
         },
     )
-    if (closeOnBack) PopupBackHandler(popups, livePopups, controller::closeTopCard)
+    if (closeOnBack) PopupBackHandler(popups, livePopups, controller::back)
 }
 
-/** Back closes one card at a time, before anything the screen itself does. */
+/** Back undoes one followed link, or closes one card, before anything the screen itself does. */
 @Composable
 private fun PopupBackHandler(
     popups: List<LookupPopupItem>,
     livePopups: StateFlow<List<LookupPopupItem>>?,
-    closeTopCard: () -> Unit,
+    onBack: () -> Unit,
 ) {
     val shown = livePopups?.collectAsState()?.value ?: popups
-    BackHandler(enabled = shown.isNotEmpty(), onBack = closeTopCard)
+    BackHandler(enabled = shown.isNotEmpty(), onBack = onBack)
 }
 
 private class LookupPopupOverlayController(
@@ -212,8 +212,10 @@ private class LookupPopupOverlayController(
         }
     }
 
-    fun closeTopCard() {
-        lastUpdate?.popups?.lastOrNull()?.let { closeCard(it.id) }
+    fun back() {
+        val top = lastUpdate?.popups?.lastOrNull() ?: return
+        // Only the manga reader's reusable first card is not listed under its own id.
+        if ((childHosts[top.id] ?: warmRoot)?.stepBack() != true) closeCard(top.id)
     }
 
     private fun closeCard(id: String) {
@@ -1123,6 +1125,13 @@ private class LookupPopupHostView(
                 onSasayakiPlayForward(cue)
             }
         }
+    }
+
+    /** What the card's own back button does. False at the first word, where it is disabled. */
+    fun stepBack(): Boolean {
+        if (backCount == 0) return false
+        actionBar.onFirst()
+        return true
     }
 
     private fun updateControlBar(state: LookupPopupState) {

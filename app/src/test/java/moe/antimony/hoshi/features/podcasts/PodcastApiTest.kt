@@ -84,4 +84,21 @@ class PodcastApiTest {
             fail("unsafe id accepted")
         } catch (_: IllegalArgumentException) { }
     }
+
+    /** Retry is offered only where the next answer can be another one. */
+    @Test fun aServerThatAnswersNoIsNotCalledUnreachable() = runBlocking {
+        suspend fun after(answer: MockResponse) = MockWebServer().use { server ->
+            server.enqueue(answer)
+            podcastConnectionAfter(
+                runCatching { PodcastApi().access(HttpSyncSettings(server.url("/api/book_sync").toString(), "token")) }
+                    .exceptionOrNull() as Exception,
+            )
+        }
+        for (code in listOf(401, 403, 404)) assertEquals(PodcastConnection.Refused, after(MockResponse().setResponseCode(code)))
+        assertEquals("not a podcast server", PodcastConnection.Refused, after(MockResponse().setBody("<html></html>")))
+        for (code in listOf(429, 502, 503)) assertEquals(PodcastConnection.Unreachable, after(MockResponse().setResponseCode(code)))
+        assertEquals(PodcastConnection.Unreachable, after(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START)))
+        val cleartext = runCatching { PodcastApi().access(HttpSyncSettings("http://example.com", "token")) }.exceptionOrNull()
+        assertEquals(PodcastConnection.Refused, podcastConnectionAfter(cleartext as Exception))
+    }
 }

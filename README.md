@@ -20,10 +20,10 @@ It is free and open source. Once your dictionaries are downloaded, looking up wo
 
 <!-- SCREENSHOTS A: uncomment when the files exist.
 <p align="center">
-  <img src="docs/images/readme/library.jpg" alt="The library with manga and books" width="165">
-  <img src="docs/images/readme/manga-lookup.jpg" alt="A word looked up in a manga speech bubble" width="165">
-  <img src="docs/images/readme/book-vertical.jpg" alt="A book with vertical text and a dictionary card" width="165">
-  <img src="docs/images/readme/web-lookup.jpg" alt="A word looked up on a web page" width="165">
+  <img src="Pictures/readme/library.jpg" alt="The library with manga and books" width="165">
+  <img src="Pictures/readme/manga-lookup.jpg" alt="A word looked up in a manga speech bubble" width="165">
+  <img src="Pictures/readme/book-vertical.jpg" alt="A book with vertical text and a dictionary card" width="165">
+  <img src="Pictures/readme/web-lookup.jpg" alt="A word looked up on a web page" width="165">
 </p>
 -->
 
@@ -52,11 +52,12 @@ won't open.
 - Add a translated SRT and keep it out of sight until you need it. **Show translation** opens the
   translation and notes for the current line.
 - Search the subtitles, jump to any line, fix the timing, change the speed, or crop black bars.
-- Keep episodes together by show and continue where you stopped.
+- Keep episodes together by show and continue where you stopped. A subtitle file you open later is
+  added to the video with the same name.
 
 <!-- SCREENSHOTS B: uncomment when the file exists.
 <p align="center">
-  <img src="docs/images/readme/video-lookup.jpg" alt="A word looked up in the subtitles of a paused video" width="560">
+  <img src="Pictures/readme/video-lookup.jpg" alt="A word looked up in the subtitles of a paused video" width="560">
 </p>
 -->
 
@@ -106,10 +107,10 @@ won't open.
 
 <!-- SCREENSHOTS C: uncomment when the files exist.
 <p align="center">
-  <img src="docs/images/readme/translation.jpg" alt="A translation with a table of words, readings and meanings" width="165">
-  <img src="docs/images/readme/podcast-transcript.jpg" alt="A podcast transcript that follows the recording" width="165">
-  <img src="docs/images/readme/statistics.jpg" alt="Reading streak and statistics" width="165">
-  <img src="docs/images/readme/eink-mode.jpg" alt="A book in E-ink Mode" width="165">
+  <img src="Pictures/readme/translation.jpg" alt="A translation with a table of words, readings and meanings" width="165">
+  <img src="Pictures/readme/podcast-transcript.jpg" alt="A podcast transcript that follows the recording" width="165">
+  <img src="Pictures/readme/statistics.jpg" alt="Reading streak and statistics" width="165">
+  <img src="Pictures/readme/eink-mode.jpg" alt="A book in E-ink Mode" width="165">
 </p>
 -->
 
@@ -153,7 +154,7 @@ an internet connection. That needs a recent device and gives simpler results.
 
 - **Book Sync** keeps books, manga, reading positions, statistics and settings the same on all your
   devices, including the [iPhone and iPad app](https://github.com/MKLOL/Seiun-iOS). You can upload
-  videos too. In the settings it is called **HTTP Sync**. It needs an access token for a server. The
+  videos too. Set it up in **Settings → Advanced → Book Sync**. It needs an access token for a server. The
   [protocol is documented](docs/HTTP_SYNC_KV.md) if you want to run your own.
 - **ッツ Sync** shares reading progress and statistics for books with
   [ッツ Ebook Reader](https://github.com/ttu-ttu/ebook-reader) through your Google Drive.

@@ -89,10 +89,10 @@ class HttpSyncReconciler(
         transportOverride: HttpSyncKvTransport? = null,
         onProgress: suspend (HttpSyncProgress) -> Unit = {},
     ): HttpSyncResult = BookCollectionAccess.use(ioDispatcher) {
-        require(settings.isConfigured) { "HTTP sync is not configured." }
+        require(settings.isConfigured) { "Book Sync is not configured." }
         val transport = transportOverride ?: transportFactory(settings)
 
-        onProgress(HttpSyncProgress(message = "Preparing sync", detail = "Connecting to the HTTP sync server."))
+        onProgress(HttpSyncProgress(message = "Preparing sync", detail = "Connecting to the Book Sync server."))
         val inbound = pullChangedKeys(transport, settings.account, settings.lastSyncedAt, onProgress, settings.exchangeLegacyBookmarks)
         val outbound = pushAllLocal(transport, settings.account, onProgress, settings.exchangeLegacyBookmarks)
         val appSettings = syncAppSettings(transport, onProgress)
@@ -116,7 +116,6 @@ class HttpSyncReconciler(
             uploadedStatistics = outbound.uploadedStatistics + inbound.uploadedStatistics,
             downloadedStatistics = inbound.downloadedStatistics + outbound.downloadedStatistics,
             downloadedAppSettings = appSettings.downloaded,
-            remoteOnlyBooks = inbound.remoteOnlyBooks,
             errors = inbound.errors + outbound.errors + appSettings.errors,
             newLastSyncedAt = newCursor.takeIf { cursorChanged },
         )
@@ -308,7 +307,7 @@ class HttpSyncReconciler(
      * `HttpSyncReconciler.syncAppSettings` directly.
      */
     suspend fun syncAppSettingsOnly(settings: HttpSyncSettings): List<String> = withContext(ioDispatcher) {
-        require(settings.isConfigured) { "HTTP sync is not configured." }
+        require(settings.isConfigured) { "Book Sync is not configured." }
         syncAppSettings(transportFactory(settings)) { }.errors
     }
 
@@ -359,7 +358,6 @@ class HttpSyncReconciler(
         /** Books whose offline pre-translation blob was pulled this pass. */
         val mangaPacks: MangaPackChanges,
         val downloadedPayloads: Int,
-        val remoteOnlyBooks: Int,
         val maxHandledLastModified: String?,
         val minUnhandledLastModified: String?,
         val errors: List<String>,
@@ -448,7 +446,6 @@ class HttpSyncReconciler(
         // one that clears the sidecar atomically — so we only READ the map here.
         dropOutdatedDeletions(transport, account)
         val pendingTombstoneSyncIds = deletedBookStateStore.load(bookRepository.booksDirectory, account).keys
-        val remoteSyncIds = mutableSetOf<String>()
 
         // ── Pass 1: page through the entire listing and buffer keys by kind. We can't
         //    process bookmark/chat keys inline because they may arrive lex-before the
@@ -496,7 +493,6 @@ class HttpSyncReconciler(
                     markHandled(meta)
                     continue
                 }
-                remoteSyncIds += parsed.syncId
                 when (parsed.kind) {
                     BookKeyKind.PayloadManifest, BookKeyKind.EpubManifest -> payloadManifests += parsed to meta
                     BookKeyKind.Bookmark, BookKeyKind.Chat, BookKeyKind.Pretranslations, BookKeyKind.Sentences,
@@ -575,7 +571,6 @@ class HttpSyncReconciler(
                 rootsBySyncId[current] = it
                 localImportedAtBySyncId[current] = localImportedAtBySyncId.remove(old)
             }
-            remoteSyncIds.remove(old)
         }
         val importDates = ImportDates(Instant.now(), metadataKeys.map { it.second.lastModified })
         // Apply deletions after identifying legacy aliases, while the old device's
@@ -877,7 +872,6 @@ class HttpSyncReconciler(
         for (meta in updateKeys) {
             if (meta.key.substringBeforeLast('/') in updates.failures) markUnhandled(meta) else markHandled(meta)
         }
-        val remoteOnly = remoteSyncIds.count { it !in rootsBySyncId.keys && it !in deletedSyncIds }
         return InboundResult(
             downloadedBookmarks = downloadedBookmarks,
             downloadedChatEntries = downloadedChatEntries,
@@ -885,7 +879,6 @@ class HttpSyncReconciler(
             uploadedStatistics = uploadedStatisticsWhilePulling,
             mangaPacks = MangaPackChanges(translationTitles + updates.lessons, updates.ocr, epubTitles),
             downloadedPayloads = downloadedPayloads,
-            remoteOnlyBooks = remoteOnly,
             maxHandledLastModified = maxHandledLastModified,
             minUnhandledLastModified = minUnhandledLastModified,
             errors = errors,
@@ -1556,8 +1549,8 @@ class HttpSyncReconciler(
         }
         // No final full-map save for the deleted-books sidecar — every mutation
         // above went through atomic per-key helpers under the store's lock so a
-        // concurrent `BookshelfRepository.recordHttpSyncTombstone` can't be
-        // clobbered. See the Bug 3 comment at the top of `pushAllLocal`.
+        // concurrent `HttpSyncAutoPush.stageBookDeletion` can't be clobbered. See
+        // the Bug 3 comment at the top of `pushAllLocal`.
         // Statistics merge both ways for every live local book; converged books cost nothing
         // (see HttpSyncStatisticsSync). Books deleted above no longer have a directory.
         var uploadedStatistics = 0
@@ -1876,7 +1869,6 @@ data class HttpSyncResult(
     /** Books whose local reading statistics gained days from the server this pass. */
     val downloadedStatistics: Int = 0,
     val downloadedAppSettings: Boolean = false,
-    val remoteOnlyBooks: Int,
     val errors: List<String>,
     /** The entries of [errors] that the app can say in its own language. */
     val localizedErrors: Map<String, HttpSyncLocalizedError> = emptyMap(),
@@ -1956,7 +1948,6 @@ internal fun HttpSyncResult.followedBy(next: HttpSyncResult): HttpSyncResult = H
     uploadedStatistics = uploadedStatistics + next.uploadedStatistics,
     downloadedStatistics = downloadedStatistics + next.downloadedStatistics,
     downloadedAppSettings = downloadedAppSettings || next.downloadedAppSettings,
-    remoteOnlyBooks = next.remoteOnlyBooks,
     errors = (errors + next.errors).distinct(),
     localizedErrors = localizedErrors + next.localizedErrors,
     unavailableBooks = next.unavailableBooks,

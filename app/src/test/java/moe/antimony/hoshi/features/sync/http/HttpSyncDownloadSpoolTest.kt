@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.sync.http
 
 import moe.antimony.hoshi.features.storage.StorageCleanupRepository
+import moe.antimony.hoshi.storage.STORAGE_RESERVE_BYTES
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -113,6 +114,20 @@ class HttpSyncDownloadSpoolTest {
     }
 
     @Test
+    fun videoDownloadsAreLeftToTheirOwnListUnlessThisEditionHasNone() {
+        val spool = temporary.newFolder("files")
+        val now = System.currentTimeMillis()
+        // It may be continued right now, or wait for its turn behind two others.
+        val video = partialArchive(spool, "video-" + "a".repeat(64), ageMillis = 30 * day, now = now)
+        val book = partialArchive(spool, "book", ageMillis = 8 * day, now = now)
+        HttpSyncDownloadSpool.pruneAbandoned(spool, now, videos = true)
+        assertTrue(video.exists())
+        assertFalse(book.exists())
+        HttpSyncDownloadSpool.pruneAbandoned(spool, now, videos = false)
+        assertFalse(video.exists())
+    }
+
+    @Test
     fun strandedImportStagingIsRemovedAfterADayWhileFreshStagingStays() {
         val spool = temporary.newFolder("files")
         val now = System.currentTimeMillis()
@@ -175,6 +190,26 @@ class HttpSyncDownloadSpoolTest {
 
     private fun book(name: String): File = temporary.newFolder(name).apply {
         resolve("mokuro.json").writeText("""{"book":"$name"}""")
+    }
+
+    /** Packing it filled the storage on every attempt, and page turns failed to save meanwhile. */
+    @Test
+    fun aBookThatWouldFillTheStorageIsNotPacked() = runBlocking {
+        val server = FakeKvTransport()
+        val root = book("packed")
+        root.resolve("page.jpg").writeBytes(ByteArray(5_000))
+        root.resolve("ai_chat_log.json").writeBytes(ByteArray(9_000)) // Does not travel in the archive.
+        val needed = 5_000L + root.resolve("mokuro.json").length() + STORAGE_RESERVE_BYTES
+        var free = needed - 1
+        val codec = HttpSyncPayloadCodec(usableSpace = { free })
+        suspend fun upload() = runCatching { codec.uploadIfChanged(server, "packed", root, "Packed", HttpSyncContentType.Mokuro) }
+
+        val error = upload().exceptionOrNull() as HttpSyncException
+        assertEquals(moe.antimony.hoshi.R.string.http_sync_no_space_to_upload, error.messageResource)
+        assertEquals("nothing was sent", emptySet<String>(), server.kv.keys.toSet())
+        // It is not remembered as refused: the next sync after some cleaning up sends it.
+        free = needed
+        assertEquals(true, upload().getOrThrow())
     }
 
     /** Like the iOS app: three times the archive, less what an earlier attempt left. */

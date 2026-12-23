@@ -46,6 +46,14 @@ internal suspend fun videoPictureAspect(file: File): Float? = readPicture(file) 
     else width.toFloat() / height
 }
 
+/** The shape on screen from libVLC's track. Its orientations from 4 on are turned by 90 degrees. */
+internal fun shownAspect(width: Int, height: Int, pixelWidth: Int, pixelHeight: Int, orientation: Int): Float? {
+    if (width <= 0 || height <= 0) return null
+    val pixel = if (pixelWidth > 0 && pixelHeight > 0) pixelWidth.toFloat() / pixelHeight else 1f
+    val aspect = width * pixel / height
+    return if (orientation >= 4) 1f / aspect else aspect
+}
+
 /** A manual scan requests the nearest decoded frame. An automatic scan uses scattered keyframes. */
 internal suspend fun scanVideoPicture(file: File, positionMs: Long?): VideoCrop? = readPicture(file) { reader ->
     val manual = positionMs != null

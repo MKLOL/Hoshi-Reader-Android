@@ -67,7 +67,7 @@ internal fun VideoShowBrowser(
             val movies = state.movies.associateBy { it.id }
             state.cloud.orEmpty().map { LibraryEntry(movies[it.id], it) }
         } else state.movies.map { LibraryEntry(it, null) }
-        videoFolders(entries, LibraryEntry::series)
+        videoFolders(entries, LibraryEntry::title, LibraryEntry::series)
     }
     val folder = folders.firstOrNull { it.key == selection && it.name != null }
     // Cached folders stay browsable during a refresh or outage, but their recommendations may be stale.

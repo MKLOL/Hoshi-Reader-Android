@@ -53,7 +53,9 @@ internal class VideoRepository(
 
         // Changing accounts must neither publish the old account's unsent position
         // to the new one nor discard it when the other account has a remote save.
-        fun stampFor(owner: String?, at: Long, pending: Boolean, comparedUntil: Long? = null): VideoProgressStamp {
+        fun stampFor(
+            owner: String?, at: Long, pending: Boolean, comparedUntil: Long? = null, position: Long = 0L,
+        ): VideoProgressStamp {
             val waiting = stamp?.otherPending.orEmpty().toMutableMap()
             val sent = stamp?.otherSent.orEmpty().toMutableMap()
             if (stamp?.account != null && stamp.account != owner) {
@@ -64,10 +66,17 @@ internal class VideoRepository(
                 sent.remove(owner)
             }
             val unchecked = stamp?.comparedUntil.orEmpty().toMutableMap()
+            val reached = stamp?.reached.orEmpty().toMutableMap()
             if (owner != null) {
-                if (comparedUntil == null) unchecked.remove(owner) else unchecked[owner] = comparedUntil
+                if (comparedUntil == null) {
+                    unchecked.remove(owner)
+                    reached.remove(owner)
+                } else {
+                    unchecked[owner] = comparedUntil
+                    reached[owner] = maxOf(position, reached[owner] ?: 0L)
+                }
             }
-            return VideoProgressStamp(at, owner, pending, waiting, unchecked, sent)
+            return VideoProgressStamp(at, owner, pending, waiting, unchecked, sent, reached)
         }
     }
 
@@ -201,10 +210,15 @@ internal class VideoRepository(
                 // Keep a damaged folder untouched, without hiding the remaining library. Its title
                 // is lost, but it can still be removed, downloaded or added again.
                 runCatching { read(dir).let {
-                    it.added to it.movie(dir, account).copy(playable = !missingMedia(dir, it))
-                } }.getOrElse { dir.lastModified() to VideoMovie(dir.name, "", File(dir, INDEX), playable = false) }
-            }.sortedByDescending { it.first }.map { it.second }
+                    Listed(it.added, it.movie(dir, account).copy(playable = !missingMedia(dir, it)), it.show)
+                } }.getOrElse { Listed(dir.lastModified(), VideoMovie(dir.name, "", File(dir, INDEX), playable = false), "") }
+            }.sortedByDescending { it.added }.let { found ->
+                val names = VideoNames.neighbours(found, { it.movie.title }, Listed::show)
+                found.map { if (it.show == null) it.movie.copy(series = names[it.movie.title]) else it.movie }
+            }
     }
+
+    private class Listed(val added: Long, val movie: VideoMovie, val show: String?)
 
     private fun missingMedia(dir: File, entry: Entry) = Files.notExists(entry.movie(dir).file.toPath())
 
@@ -256,7 +270,7 @@ internal class VideoRepository(
         val ext = name.substringAfterLast('.', "").lowercase()
         val supported = when (problem) {
             VideoProblem.VIDEO -> VideoFormats.isVideo(name)
-            VideoProblem.SOURCE -> VideoFormats.isSubtitle(name) && !VideoFormats.isTranslation(name)
+            VideoProblem.SOURCE -> VideoFormats.isSubtitle(name) && (ext == "srt" || !VideoFormats.isTranslation(name))
             VideoProblem.TRANSLATION -> ext == "srt"
             else -> false
         }
@@ -279,15 +293,53 @@ internal class VideoRepository(
                 out.fd.sync()
             }
         }
-        return file to name.substringBeforeLast('.').filterNot(Char::isISOControl).trim().ifBlank { ext }
+        return file to name
+    }
+
+    /** The Japanese file and the translation. A file named as a translation is one, also when it was chosen as Japanese. */
+    private suspend fun subtitles(source: VideoPick?, translation: VideoPick?, dir: File): Pair<File?, File?> {
+        val first = source?.let { copy(it, dir, VideoProblem.SOURCE) }
+        val second = translation?.let { copy(it, dir, VideoProblem.TRANSLATION) }
+        if (first == null || !VideoFormats.isTranslation(first.second)) return first?.first to second?.first
+        if (second != null && VideoFormats.isTranslation(second.second)) throw VideoException(VideoProblem.SOURCE)
+        return second?.first to first.first
+    }
+
+    /**
+     * The library's own copy of [pick], found by the same size and samples that name every movie, never
+     * by its title. Copying it once more only to find that out took minutes and the space of a second
+     * copy. A new file is not opened for this, because nothing here has its size. Null whenever the
+     * answer is not certain; the file is then copied and compared as before.
+     */
+    private suspend fun installed(pick: VideoPick): String? = suspendCancellableCoroutine { waiting ->
+        val signal = CancellationSignal()
+        waiting.invokeOnCancellation { signal.cancel() }
+        Dispatchers.IO.asExecutor().execute {
+            waiting.resumeWith(Result.success(runCatching {
+                val size = pick.describe(signal)?.second
+                val known = size != null && root.listFiles().orEmpty().any { dir ->
+                    idPattern.matches(dir.name) && dir.listFiles().orEmpty().any { VideoFormats.isVideo(it.name) && it.length() == size }
+                }
+                if (known) pick.movieId(signal)?.takeIf { File(directory(it), INDEX).isFile } else null
+            }.getOrNull()))
+        }
     }
 
     suspend fun add(video: VideoPick, source: VideoPick?, translation: VideoPick?): VideoMovie = files {
         staged { stage ->
-            val sub = source?.let { copy(it, stage, VideoProblem.SOURCE).first }
-            val tr = translation?.let { copy(it, stage, VideoProblem.TRANSLATION).first }
+            val (sub, tr) = subtitles(source, translation, stage)
             if (sub != null) VideoSubtitles.read(sub, tr, imported = true)
-            val (media, title) = copy(video, stage, VideoProblem.VIDEO)
+            installed(video)?.let { id ->
+                lock.withLock {
+                    val dir = directory(id)
+                    // Removed or damaged in the meantime: import the file as usual.
+                    readable(dir)?.takeIf { !missingMedia(dir, it) }?.let { old ->
+                        return@staged if (sub != null || tr != null) replace(dir, old, sub, tr) else old.movie(dir)
+                    }
+                }
+            }
+            val (media, name) = copy(video, stage, VideoProblem.VIDEO)
+            val title = name.substringBeforeLast('.').filterNot(Char::isISOControl).trim().ifBlank { media.extension }
             val dir = directory(VideoFormats.movieId(media))
             val entry = Entry(title, media.name, sub?.name, tr?.name, added = System.currentTimeMillis())
             lock.withLock {
@@ -359,11 +411,15 @@ internal class VideoRepository(
         if (prior != updated) write(dir, updated)
     }
 
-    /** Consumes the verified transfer's private staging files. Never replaces a local copy. */
+    /**
+     * Consumes the verified transfer's private staging files. Never replaces a local copy. An entry that is
+     * not [named] only has its title, so without a [series] nobody has said that the video stands alone.
+     */
     suspend fun adopt(
         title: String, file: File, source: File, translation: File,
-        series: VideoSeries? = videoSeries(title),
+        series: VideoSeries? = videoSeries(title), named: Boolean = true,
     ): VideoMovie = io {
+        fun Entry.labelled() = if (named || series != null) organized(series) else this
         val dir = directory(VideoFormats.movieId(file))
         if (!needsMedia(dir)) throw VideoException(VideoProblem.DUPLICATE)
         if (!VideoFormats.isVideo(file.name)) throw VideoException(VideoProblem.VIDEO)
@@ -376,7 +432,7 @@ internal class VideoRepository(
                 val old = prior.movie(dir).source
                 val useSource = old?.isFile != true || sameTrack(old, source)
                 val useTranslation = useSource && matching(dir, prior, source)?.notes(dir) == null
-                return replace(dir, prior.organized(series), source.takeIf { useSource },
+                return replace(dir, prior.labelled(), source.takeIf { useSource },
                     translation.takeIf { useTranslation }, file, imported = false)
             }
             return@io readable(dir)?.let { restore(it) }
@@ -389,16 +445,26 @@ internal class VideoRepository(
                 // so even a multi-gigabyte transfer never creates a second full copy.
                 Files.move(from.toPath(), File(stage, name).toPath(), StandardCopyOption.ATOMIC_MOVE)
             }
-            publish(stage, dir, Entry(title, media, "source.srt", "translation.srt", added = System.currentTimeMillis()).organized(series))
+            publish(stage, dir, Entry(title, media, "source.srt", "translation.srt", added = System.currentTimeMillis()).labelled())
         }
     }
 
     suspend fun attach(id: String, source: VideoPick?, translation: VideoPick?): VideoMovie = files {
         val dir = directory(id)
         staged { stage ->
-            val sub = source?.let { copy(it, stage, VideoProblem.SOURCE).first }
-            val tr = translation?.let { copy(it, stage, VideoProblem.TRANSLATION).first }
+            val (sub, tr) = subtitles(source, translation, stage)
             lock.withLock { replace(dir, read(dir), sub, tr) }
+        }
+    }
+
+    /** Subtitles that came without a video go to the videos they are named after. */
+    suspend fun attachByName(picks: List<Pair<String, VideoPick>>): List<VideoMovie> = files {
+        val movies = list()
+        val matches = VideoNames.subtitleFiles(movies.map { it.title }, picks.map { it.first })
+        val found = movies.zip(matches).filter { (_, match) -> match.japanese != null || match.translation != null }
+        if (found.isEmpty()) throw VideoException(VideoProblem.UNMATCHED)
+        found.map { (movie, match) ->
+            attach(movie.id, match.japanese?.let { picks[it].second }, match.translation?.let { picks[it].second })
         }
     }
 
@@ -517,7 +583,7 @@ internal class VideoRepository(
             val priorTime = if (prior?.account == owner) prior?.at else owner?.let { prior?.of(it) }?.updatedAtMs
             val last = priorTime?.takeIf { it in 1..(changedAtMs + 86_400_000L) } ?: 0L
             previous.resume().stampFor(owner, maxOf(changedAtMs, last + 1), true,
-                if (unchecked) prior?.comparedUntil?.get(owner) ?: last else null)
+                if (unchecked) prior?.comparedUntil?.get(owner) ?: last else null, position)
         } else prior
         val updated = previous.copy(
             positionMs = if (moved) position else previous.positionMs,
@@ -578,15 +644,16 @@ internal class VideoRepository(
             val stamp = before.stamp
             val waiting = stamp?.of(owner)?.takeIf { it.valid(now) }
             val local = waiting ?: before.progress()?.takeIf { (stamp?.account == null || stamp.account == owner) && it.valid(now) }
+            // Another device may save before it knows the length. Keep the one known here.
+            val there = remote?.let { if (it.durationMs > 0 || before.durationMs < it.positionMs) it else it.copy(durationMs = before.durationMs) }
             when {
-                remote != null && (local == null || local.yieldsTo(remote, stamp?.comparedUntil?.get(owner))) -> {
-                    // Another device may save before it knows the length. Keep the one known here.
-                    val duration = remote.durationMs.takeIf { it > 0 } ?: before.durationMs.takeIf { it >= remote.positionMs } ?: 0L
+                there != null && (local == null ||
+                    local.yieldsTo(there, stamp?.comparedUntil?.get(owner), stamp?.reached?.get(owner))) -> {
                     val after = before.copy(
-                        positionMs = remote.positionMs, durationMs = duration,
-                        stamp = before.stampFor(owner, remote.updatedAtMs, false),
+                        positionMs = there.positionMs, durationMs = there.durationMs,
+                        stamp = before.stampFor(owner, there.updatedAtMs, false),
                     )
-                    after to VideoMerge(changed = before != after)
+                    after to VideoMerge(changed = before != after, startMs = there.startMs)
                 }
                 waiting != null -> (owner in stamp?.otherPending.orEmpty()).let { unsent ->
                     before.copy(
@@ -599,7 +666,8 @@ internal class VideoRepository(
                 stamp == null && before.positionMs > 0L && VideoProgress(before.positionMs, before.durationMs, 1L).valid(now) ->
                     before.copy(stamp = VideoProgressStamp(1L, owner, true)) to VideoMerge(pending = true)
                 local != null && stamp?.pending == true ->
-                    before.copy(stamp = stamp.copy(account = owner, comparedUntil = stamp.comparedUntil - owner)) to VideoMerge(pending = true)
+                    before.copy(stamp = stamp.copy(account = owner, comparedUntil = stamp.comparedUntil - owner,
+                        reached = stamp.reached - owner)) to VideoMerge(pending = true)
                 else -> before to VideoMerge()
             }
         }

@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.web
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Build
+import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
@@ -17,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -68,24 +70,26 @@ internal fun WebBrowser(
         snackbar.currentSnackbarData?.dismiss()
         scope.launch { snackbar.showSnackbar(resources.getString(id)) }
     }
+    fun offerBrowser(@StringRes reason: Int, url: String?) {
+        snackbar.currentSnackbarData?.dismiss()
+        scope.launch {
+            val result = snackbar.showSnackbar(
+                resources.getString(reason),
+                actionLabel = url?.let { resources.getString(R.string.web_open_browser) },
+                duration = SnackbarDuration.Long,
+            )
+            // java.net.URI, which the opener uses, refuses characters that a page's address may have.
+            if (result == SnackbarResult.ActionPerformed) url?.toHttpUrl()?.toUri()?.let {
+                context.openPopupExternalLink(it.toString())
+            }
+        }
+    }
     fun notify(notice: WebNotice) {
         when (notice) {
             WebNotice.Blocked -> message(R.string.web_blocked)
             WebNotice.Failed -> message(R.string.web_failed)
-            is WebNotice.Download -> {
-                snackbar.currentSnackbarData?.dismiss()
-                scope.launch {
-                    val result = snackbar.showSnackbar(
-                        resources.getString(R.string.web_download_unsupported),
-                        actionLabel = notice.url?.let { resources.getString(R.string.web_open_browser) },
-                        duration = SnackbarDuration.Long,
-                    )
-                    // java.net.URI, which the opener uses, refuses characters that a page's address may have.
-                    if (result == SnackbarResult.ActionPerformed) notice.url?.toHttpUrl()?.toUri()?.let {
-                        context.openPopupExternalLink(it.toString())
-                    }
-                }
-            }
+            is WebNotice.Download -> offerBrowser(R.string.web_download_unsupported, notice.url)
+            is WebNotice.Upload -> offerBrowser(R.string.web_upload_unsupported, notice.url)
         }
     }
     val downloadArchive = rememberWebArchiveDownload(browser, page, { savingArchive = it }) { success ->
@@ -212,6 +216,9 @@ internal fun WebBrowser(
                         AndroidView(
                             factory = { ctx ->
                                 WebView(ctx).apply {
+                                    // With the default, wrapping its content, a WebView tells the page that
+                                    // the screen has no height, and everything sized in vh collapses.
+                                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                                     browser = this
                                     session.attach(this, token, library::visit, ::notify) {
                                         lostRenderer = true
@@ -219,7 +226,8 @@ internal fun WebBrowser(
                                     }
                                 }
                             },
-                            modifier = Modifier.fillMaxSize(),
+                            // A WebView can draw outside its bounds for a moment, over the toolbar.
+                            modifier = Modifier.fillMaxSize().clipToBounds(),
                             onRelease = { view ->
                                 if (browser === view) {
                                     browser = null

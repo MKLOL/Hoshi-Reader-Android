@@ -11,6 +11,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitAll
@@ -116,8 +117,10 @@ internal data class CloudVideo(
     @Transient val durationMs: Long = 0L,
     @Transient val updatedAtMs: Long = 0L,
     @Transient val historyKnown: Boolean = true,
+    /** What the other names in the catalogue say about an entry that has only its title. */
+    @Transient val neighbours: VideoSeries? = null,
 ) {
-    val series get() = videoSeries(title, show, season, episode)
+    val series get() = neighbours.takeIf { show == null } ?: videoSeries(title, show, season, episode)
     val key get() = "$INDEX$id/entry.json"
     private val folder get() = "videos/v1/files/$id/"
     val partPrefix get() = "$folder$digest/"
@@ -137,18 +140,17 @@ internal class VideoSyncNotConfigured : Exception()
 /** The server's copy is missing or does not match its catalogue entry. Trying again cannot help. */
 internal class VideoTransferRejected : IOException()
 
+/** A part does not match the hash its server gives for it. [part] identifies the part and that hash. */
+internal class VideoPartDamaged(val part: String) : IOException()
+
 /** Transfers are initiated only by the user. The existing client checks the account on every request. */
-internal class VideoBookSync(context: Context) {
-    private val app = context.applicationContext
-
-    private val metadata = VideoCatalogueCache()
-
-    private suspend fun client(): VideoBookSyncStore {
+internal class VideoBookSync(private val client: suspend () -> VideoBookSyncStore) {
+    constructor(app: Context, metadata: VideoCatalogueCache = VideoCatalogueCache()) : this({
         val repository = app.httpSyncSettingsRepository()
         val settings = repository.settings.first()
         if (!settings.isConfigured) throw VideoSyncNotConfigured()
-        return VideoBookSyncStore(repository.transportFor(settings), app.cacheDir, metadata)
-    }
+        VideoBookSyncStore(repository.transportFor(settings), app.cacheDir, metadata)
+    })
 
     suspend fun list(): List<CloudVideo> = withContext(Dispatchers.IO) { client().list() }
 
@@ -172,7 +174,7 @@ internal class VideoBookSync(context: Context) {
         client().download(item, transferProgress(progress), partial) { file, source, translation ->
             // Decoding and verification may take time after the last account-checked GET.
             if (client().account != item.account) throw VideoSyncNotConfigured()
-            repository.adopt(item.title, file, source, translation, item.series)
+            repository.adopt(item.title, file, source, translation, item.series, named = item.show != null)
         }
     }
 }
@@ -260,7 +262,8 @@ internal class VideoBookSyncStore(
                 }
             }.awaitAll().filterNotNull()
         }
-        items.sortedWith(videoTitleOrder(CloudVideo::title))
+        val names = VideoNames.neighbours(items, CloudVideo::title, CloudVideo::show)
+        items.map { if (it.show == null) it.copy(neighbours = names[it.title]) else it }.sortedWith(videoTitleOrder(CloudVideo::title))
     }
 
     private suspend fun <T> staged(block: suspend (File) -> T): T {
@@ -391,11 +394,11 @@ internal class VideoBookSyncStore(
         progress(1f)
     }
 
-    private suspend fun receive(key: String, target: File, limit: Long, onProgress: (Long) -> Unit = {}): String {
+    private suspend fun receive(key: String, target: File, limit: Long, onProgress: (Long, Long) -> Unit = { _, _ -> }): String {
         currentCoroutineContext().ensureActive()
         val response = transport.downloadToFile(key, target) { bytes, total ->
             verify(bytes <= limit && total <= limit)
-            onProgress(bytes)
+            onProgress(bytes, total)
         } ?: throw VideoTransferRejected()
         verify(target.length() in 1L..limit)
         return response.etag
@@ -409,7 +412,7 @@ internal class VideoBookSyncStore(
         throw VideoTransferRejected()
     }
 
-    /** With [partial], what was received stays there until [install] consumes it. */
+    /** With [partial], what was received stays there until [install] consumes it. [progress] reports 1 only after that. */
     suspend fun <T> download(
         item: CloudVideo,
         progress: (Float) -> Unit,
@@ -430,7 +433,11 @@ internal class VideoBookSyncStore(
     ): T = try {
         receive(item, dir, progress, install)
     } catch (error: Exception) {
-        if (error is CancellationException || error is VideoException || !space.isFull(dir, File(dir, "segment").length())) throw error
+        val part = File(dir, "segment")
+        if (error is CancellationException || error is VideoException || !space.isFull(dir, part.length())) throw error
+        // Whole parts stay. The unfinished one makes room, or the app could not even save its own small files.
+        part.delete()
+        File(dir, "segment.resume").delete()
         throw VideoException(VideoProblem.STORAGE, error)
     } finally {
         space.release(dir)
@@ -459,16 +466,21 @@ internal class VideoBookSyncStore(
             progress(0.98f * received / item.bytes)
             while (received < item.bytes) {
                 val n = minOf(PART_SIZE, item.bytes - received)
-                val etag = receive(item.partKey((received / PART_SIZE).toInt()), part, n) { done ->
+                val key = item.partKey((received / PART_SIZE).toInt())
+                var announced = -1L
+                val etag = receive(key, part, n) { done, total ->
+                    announced = total
                     progress(0.98f * (received + done) / item.bytes)
                 }
-                verify(part.length() == n)
                 // Check each part where the server sends its hash. One bad part must not cost the rest.
-                val digest = part.inputStream().use { it.hashPiece(n, whole, copy = output) }
+                val length = part.length()
+                val digest = if (length == n) part.inputStream().use { it.hashPiece(n, whole, copy = output) } else null
                 part.delete()
-                if (etag.startsWith("sha256:") && etag != "sha256:$digest") {
+                if (digest == null || etag.startsWith("sha256:") && etag != "sha256:$digest") {
                     output.channel.truncate(received)
-                    throw IOException()
+                    // Too short counts only when nothing was lost on the way.
+                    throw if (etag.startsWith("sha256:") && (digest != null || length == announced)) VideoPartDamaged("$key $etag")
+                        else IOException()
                 }
                 output.fd.sync()
                 received += n
@@ -480,7 +492,8 @@ internal class VideoBookSyncStore(
             throw VideoTransferRejected()
         }
         currentCoroutineContext().ensureActive()
-        return install(video, source, translated).also { progress(1f) }
+        // From here on a cancel comes too late. It must not hide that the video is in the library.
+        return withContext(NonCancellable) { install(video, source, translated).also { progress(1f) } }
     }
 
     private fun sha256() = MessageDigest.getInstance("SHA-256")

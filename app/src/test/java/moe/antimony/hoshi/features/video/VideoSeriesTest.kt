@@ -44,6 +44,40 @@ class VideoSeriesTest {
         assertEquals(VideoSeries("Show", episode = 7), videoSeries("Show_07_1080p"))
     }
 
+    @Test fun numbersThatCanBelongToAFilmNeedANeighbour() = runBlocking {
+        val repository = VideoRepository(temp.newFolder())
+        val dir = temp.newFolder()
+        val cue = "1\n00:00:01,000 --> 00:00:02,000\n"
+        suspend fun add(title: String) = repository.adopt(title, File(dir, "episode.mp4").apply { writeText(title) },
+            File(dir, "a.srt").apply { writeText(cue + "猫") }, File(dir, "b.srt").apply { writeText(cue + "Cat") }, videoSeries(title), named = false).id
+        suspend fun series() = repository.list().associate { it.title to it.series }
+        add("Paper Moon 3")
+        val first = add("Harbour 9")
+        assertEquals(mapOf("Paper Moon 3" to null, "Harbour 9" to null), series())
+        add("Harbour 10")
+        assertEquals(
+            mapOf("Paper Moon 3" to null, "Harbour 9" to VideoSeries("Harbour", episode = 9), "Harbour 10" to VideoSeries("Harbour", episode = 10)),
+            series(),
+        )
+        // What the user or Book Sync said about one of them also counts, and is never replaced by a guess.
+        repository.organize(first, VideoSeries("Harbour", 2, 1))
+        add("Harbour 11")
+        assertEquals(VideoSeries("Harbour", 2, 1), series()["Harbour 9"])
+        assertEquals(VideoSeries("Harbour", episode = 11), series()["Harbour 11"])
+        repository.organize(first, null)
+        assertNull(series()["Harbour 9"])
+    }
+
+    @Test fun catalogueEntriesWithOnlyATitleReadTheirNeighbours() = runBlocking {
+        val server = ContentAddressedKv("account-a")
+        fun row(number: Int, title: String) = episode(number).copy(title = title, show = null, season = null, episode = null)
+        val rows = listOf(row(1, "Harbour 11"), row(2, "Harbour 12"), row(3, "Paper Moon 3"), row(4, "Tower 4").copy(show = ""))
+        for (item in rows) server.put(item.key, "application/json", Json.encodeToString(item).encodeToByteArray())
+        val listed = VideoBookSyncStore(server, temp.newFolder()).list().associate { it.title to it.series }
+        assertEquals(mapOf("Harbour 11" to VideoSeries("Harbour", episode = 11), "Harbour 12" to VideoSeries("Harbour", episode = 12),
+            "Paper Moon 3" to null, "Tower 4" to null), listed)
+    }
+
     @Test fun bonusClipsFollowAllSeasonsAndCannotAdvanceOrInterruptTheShow() {
         val finale = episode(25).copy(positionMs = 10000, durationMs = 10000)
         val next = episode(1, 2)

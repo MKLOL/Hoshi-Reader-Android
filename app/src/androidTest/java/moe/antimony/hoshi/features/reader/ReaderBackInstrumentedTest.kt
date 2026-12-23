@@ -49,7 +49,8 @@ class ReaderBackInstrumentedTest {
                     zip.closeEntry()
                 }
                 file("index.json", """{"title":"$title","format":3,"revision":"1"}""")
-                file("term_bank_1.json", """[["猫甲","ねここう","","",1,["鳥丙"],1,""],["鳥丙","とりへい","","",1,["definition"],2,""]]""")
+                file("term_bank_1.json", """[["猫甲","ねここう","","",1,["鳥丙",$LINK],1,""],""" +
+                    """["鳥丙","とりへい","","",1,["definition"],2,""],["犬乙","いぬおつ","","",1,["definition"],3,""]]""")
             }
         }
         val container = (instrumentation.targetContext.applicationContext as HoshiApplication).appContainer
@@ -95,6 +96,12 @@ class ReaderBackInstrumentedTest {
                 tapWindowAt(web, 0.5, 0.7)
                 waitUntil("full screen") { !shows(controls) }
                 tapCharacter(web, "猫", "document.querySelector('#word')")
+                waitForCards(web, 1)
+                // A followed link is undone before the card closes, like with the card's own button.
+                evaluate(web, "$CARDS[0].contentDocument.querySelector('a[href]').click()")
+                waitUntil("the linked word") { "犬乙" in shownWord(web) }
+                back()
+                waitUntil("the word before it") { "猫甲" in shownWord(web) }
                 waitForCards(web, 1)
                 tapCharacter(web, "鳥", "$CARDS[0].contentDocument.querySelector('.glossary-content')", "$CARDS[0]")
                 waitForCards(web, 2)
@@ -154,6 +161,8 @@ class ReaderBackInstrumentedTest {
         tapWindowAt(web, point.getDouble(0), point.getDouble(1))
     }
 
+    private fun shownWord(web: WebView) = evaluate(web, "$CARDS[0]?.contentDocument.querySelector('.expression').textContent")
+
     private fun waitForCards(web: WebView, count: Int) =
         waitUntil("$count cards") { evaluate(web, "$CARDS.length") == "$count" }
 
@@ -180,6 +189,8 @@ class ReaderBackInstrumentedTest {
     }
 
     private companion object {
+        const val LINK = """{"type":"structured-content","content":{"tag":"a","href":"?query=犬乙","content":"犬乙"}}"""
+
         /** Cards the reader can see. The idle root card stays in the page, hidden and empty. */
         const val CARDS = "[...document.querySelectorAll('.hoshi-reader-popup-iframe')].filter(f => " +
             "getComputedStyle(f).visibility === 'visible' && getComputedStyle(f.parentElement).display !== 'none' && " +

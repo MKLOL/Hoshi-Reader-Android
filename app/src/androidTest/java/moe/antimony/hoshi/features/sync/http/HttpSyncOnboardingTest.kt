@@ -40,7 +40,7 @@ class HttpSyncOnboardingTest {
         compose.onNodeWithText("Do you have a sync token?").assertIsDisplayed()
         compose.onNodeWithText("Sync now").assertIsNotEnabled()
         compose.onNodeWithText("I don’t have a token").performClick()
-        compose.onNodeWithText("Settings → Advanced → HTTP Sync", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Settings → Advanced → Book Sync", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Done").performClick()
         compose.runOnIdle { assertEquals(1, finishes) }
     }
@@ -81,7 +81,7 @@ class HttpSyncOnboardingTest {
     fun aSyncThatRanWithSomeErrorsOffersNoTokenEdit() {
         val partlyFailed = HttpSyncResult(
             uploadedBookmarks = 0, uploadedChatEntries = 0, uploadedMetadata = 0,
-            downloadedBookmarks = 0, downloadedChatEntries = 0, remoteOnlyBooks = 0,
+            downloadedBookmarks = 0, downloadedChatEntries = 0,
             errors = listOf("Shared book: download failed (HTTP 500)."),
         )
         compose.setContent {
