@@ -11,6 +11,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.features.sync.http.ContentAddressedKv
 import moe.antimony.hoshi.features.sync.http.HttpSyncException
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvFileFetched
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -68,7 +70,9 @@ class VideoBookSyncTest {
             ),
             server.putKeys,
         )
-        assertEquals(Json.parseToJsonElement(ENTRY), Json.parseToJsonElement(server.body(KEY).decodeToString()))
+        // An upload always says where the video belongs. An empty name means standalone, as on iOS.
+        assertEquals(Json.parseToJsonElement(ENTRY.dropLast(1) + ""","show":""}"""),
+            Json.parseToJsonElement(server.body(KEY).decodeToString()))
         assertEquals(1f, progress.last())
         assertTrue(progress.zipWithNext().all { (a, b) -> a <= b })
         assertEquals(0, server.gets)
@@ -111,6 +115,49 @@ class VideoBookSyncTest {
         VideoRepository(root).organize(ID, null)
         assertEquals(null, VideoRepository(root).list().single().series)
         assertEquals("movie", installed.file.readText())
+    }
+
+    @Test fun parallelDownloadsLeaveRoomForEachOther() = runBlocking {
+        store.upload(movie) {}
+        val item = store.list().single()
+        // Each needs room for its five bytes twice: the part being received and the whole file.
+        val space = VideoTransferSpace { 15 }
+        val second = VideoBookSyncStore(server, cache, space = space)
+        var problem: VideoProblem? = null
+        val busy = object : HttpSyncKvTransport by server {
+            override suspend fun downloadToFile(
+                key: String, targetFile: File, onByteProgress: ((Long, Long) -> Unit)?,
+            ): HttpSyncKvFileFetched? {
+                if (key.endsWith(".part")) problem = (runCatching { second.download(item, {}) { _, _, _ -> } }
+                    .exceptionOrNull() as? VideoException)?.problem
+                return server.downloadToFile(key, targetFile, onByteProgress)
+            }
+        }
+        VideoBookSyncStore(busy, cache, space = space).download(item, {}) { video, _, _ ->
+            assertEquals("movie", video.readText())
+        }
+        assertEquals(VideoProblem.STORAGE, problem)
+        // The finished transfer no longer holds a reservation.
+        assertEquals(5L, second.download(item, {}) { video, _, _ -> video.length() })
+        assertTrue(cache.listFiles()!!.isEmpty())
+    }
+
+    @Test fun diskThatFillsUpDuringADownloadIsNotReportedAsAConnectionProblem() = runBlocking {
+        store.upload(movie) {}
+        val item = store.list().single()
+        var free = 100L
+        val space = VideoTransferSpace { free }
+        val offline = object : HttpSyncKvTransport by server {
+            override suspend fun downloadToFile(
+                key: String, targetFile: File, onByteProgress: ((Long, Long) -> Unit)?,
+            ) = if (key.endsWith(".part")) throw HttpSyncException("write failed") else server.downloadToFile(key, targetFile, onByteProgress)
+        }
+        val transfer = VideoBookSyncStore(offline, cache, space = space)
+        assertTrue(runCatching { transfer.download(item, {}) { _, _, _ -> } }.exceptionOrNull() is HttpSyncException)
+        free = 100L
+        val filling = VideoBookSyncStore(offline, cache, space = VideoTransferSpace { free.also { free = 0 } })
+        val failure = runCatching { filling.download(item, {}) { _, _, _ -> } }.exceptionOrNull()
+        assertEquals(VideoProblem.STORAGE, (failure as VideoException).problem)
     }
 
     @Test fun invalidIndexRecordsAreSkippedWithoutDereferencingTheirPaths() = runBlocking {
@@ -206,6 +253,36 @@ class VideoBookSyncTest {
             assertEquals("srt", japanese.extension)
             assertEquals(VideoSubtitles.read(source, translated), VideoSubtitles.read(japanese, english))
             assertEquals(translated.readText(), english.readText())
+        }
+        assertTrue(cache.listFiles()!!.isEmpty())
+    }
+
+    @Test fun assLineWithABlankLineCanBeUploadedAndReadBack() = runBlocking {
+        val source = File(temp.root, "lesson.ass").apply {
+            writeText("[Events]\nFormat: Start, End, Text\nDialogue: 0:00:00.00,0:00:01.00,一行目\\N\\N三行目\nDialogue: 0:00:01.00,0:00:02.00,次\n")
+        }
+        val translated = File(temp.root, "english.srt").apply {
+            writeText("1\n00:00:00,000 --> 00:00:01,000\nLines\n\n2\n00:00:01,000 --> 00:00:02,000\nNext\n")
+        }
+        store.upload(movie.copy(source = source, translation = translated)) {}
+        store.download(store.list().single(), {}) { _, japanese, english ->
+            assertEquals(listOf("一行目\n三行目" to "Lines", "次" to "Next"),
+                VideoSubtitles.read(japanese, english).map { it.text to it.translation })
+        }
+        assertTrue(cache.listFiles()!!.isEmpty())
+    }
+
+    // A Japanese SRT is sent as it is, so its translation must keep counting a line that is now hidden.
+    @Test fun hiddenLineKeepsTheNumbersOtherVersionsExpectInBookSync() = runBlocking {
+        val source = File(temp.root, "tags.srt").apply {
+            writeText("1\n00:00:00,000 --> 00:00:01,000\n{\\an8}\n\n2\n00:00:01,000 --> 00:00:02,000\n{\\an8}飲む\n")
+        }
+        val translated = File(temp.root, "english.srt").apply { writeText("2\n00:00:01,000 --> 00:00:02,000\nDrink\n") }
+        store.upload(movie.copy(source = source, translation = translated)) {}
+        store.download(store.list().single(), {}) { _, japanese, english ->
+            assertEquals(source.readText(), japanese.readText())
+            assertEquals(translated.readText(), english.readText())
+            assertEquals(listOf("飲む" to "Drink"), VideoSubtitles.read(japanese, english).map { it.text to it.translation })
         }
         assertTrue(cache.listFiles()!!.isEmpty())
     }

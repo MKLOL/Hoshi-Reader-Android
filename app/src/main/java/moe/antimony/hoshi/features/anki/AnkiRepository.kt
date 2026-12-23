@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.anki
 
+import moe.antimony.hoshi.features.audio.AudioRequestHandler
 import moe.antimony.hoshi.features.audio.AudioSettings
 import moe.antimony.hoshi.features.audio.readRemoteAudio
 import moe.antimony.hoshi.features.audio.audioSettingsRepository
@@ -30,6 +31,10 @@ class AnkiRepository(
         HoshiDicts.getMediaFile(HoshiDicts.lookupObject, media.dictionary, media.path)
     },
     private val loadAudioSettings: suspend () -> AudioSettings = { context.audioSettingsRepository().settings.first() },
+    private val findWordAudio: (AudioSettings, term: String, reading: String) -> String? = { settings, term, reading ->
+        AudioRequestHandler(localAudioRepository, settings = { settings }).findWordAudio(term, reading)
+    },
+    private val showMessage: (UiText) -> Unit = {},
 ) {
     val settings: Flow<AnkiSettings> = settingsRepository.settings
 
@@ -170,9 +175,16 @@ class AnkiRepository(
             sentenceOffset = context.sentenceOffset,
         )
         val mediaPayload = payload.copy(
-            audio = payload.audio.takeIf { needsAudio && it.isNotBlank() }
-                ?.let { addRemoteAudio(it, activeBackend, settings.backendKind) }
-                .orEmpty(),
+            audio = if (needsAudio) {
+                // The card sends no address when it had not found the recording by the time of the tap.
+                payload.audio.ifBlank {
+                    findWordAudio(loadAudioSettings(), payload.expression, payload.reading.ifBlank { payload.expression }).orEmpty()
+                }.takeIf { it.isNotBlank() }
+                    ?.let { addRemoteAudio(it, activeBackend, settings.backendKind) }
+                    .orEmpty()
+            } else {
+                ""
+            },
         )
         val dictionaryMediaTags = payload.dictionaryMedia.associate { media ->
             media.filename to addDictionaryMedia(media, activeBackend, settings.backendKind).orEmpty()
@@ -200,6 +212,22 @@ class AnkiRepository(
             }
         }
         added
+    }
+
+    /** Tells the user why [mineEntry] added nothing. The card itself only offers its button again. */
+    suspend fun reportMiningFailure(error: Throwable?) {
+        val message = withContext(Dispatchers.IO) {
+            val settings = settings.first()
+            val available = activeBackendOrError(settings).mapCatching { it.isAvailable() }.getOrDefault(false)
+            when {
+                !available && settings.backendKind == AnkiBackendKind.AnkiConnect -> R.string.anki_fetch_connect_ankiconnect_failed
+                !available -> AnkiFetchFailure.ApiUnavailable.userMessageRes
+                error is AnkiFetchException -> error.failure.userMessageRes
+                settings.selectedDeckId == null || settings.selectedNoteTypeId == null -> R.string.anki_not_set_up
+                else -> R.string.anki_add_failed
+            }
+        }
+        showMessage(UiText.Resource(message))
     }
 
     suspend fun isDuplicate(

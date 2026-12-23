@@ -106,81 +106,55 @@ data class HttpSyncDeletedBookRecord(
     val title: String,
     val contentType: HttpSyncContentType,
     val deletedAt: String,
+    /** The import date of the copy deleted here; null in records of older builds. */
+    val importedAt: String? = null,
 )
 
 /**
- * Stores the local "deleted-book" tombstone sidecar
- * (`.http_sync_deleted_books.json`).
+ * Stores the local "deleted-book" tombstone sidecar (`.http_sync_deleted_books.json`): deletions
+ * made here that the server has not heard of yet, by account and then by sync id.
  *
- * Concurrency: the sidecar is mutated from at least three call sites in-process
- * — `BookshelfRepository.recordHttpSyncTombstone` (user-initiated delete),
- * `V3Executor` (push/clear tombstones during sync), and `V3LocalState` (stale
- * tombstone pruning on snapshot). A naive load-modify-save in any one of them
- * can clobber a concurrent write from another. Bug 3 happened because
- * V3Executor took a snapshot at the start of sync, mutated the snapshot, and
- * wrote the WHOLE map back at the end — so a concurrent
- * `BookshelfRepository.recordHttpSyncTombstone` mid-sync was silently lost.
+ * A record belongs to the account the book was deleted from, and only that account is ever told.
+ * Builds up to 1.2.5 kept one flat map for whichever account connected next, so freeing space on
+ * a signed-out phone deleted the books of the account it joined later. Such a file does not
+ * decode here: its records name no account, and a book that comes back can be deleted again,
+ * while a wrong deletion takes it from every device. iOS does the same.
  *
- * Fix: every mutation goes through one of the atomic helpers below
- * (`recordDeletedBook` / `removeDeletedBook`) and the read-modify-write is
- * protected by a process-wide [lock] so concurrent mutators serialize. Plain
- * [load] / [save] remain for callers that genuinely want a full-map view, but
- * callers that only want to add or remove a single key MUST use the atomic
- * helpers — otherwise they re-introduce the same race.
+ * Concurrency: the sidecar is mutated from several call sites in-process
+ * ([HttpSyncAutoPush.stageBookDeletion] on a user's delete, both engines when they push or drop a
+ * record). Every mutation goes through one of the atomic per-key helpers below, which re-read the
+ * file under a process-wide [lock]. Saving a snapshot taken at the start of a sync would lose a
+ * delete the user made while it ran.
  */
 class HttpSyncDeletedBookStateStore(
     private val json: Json,
 ) {
-    fun load(booksRoot: File?): Map<String, HttpSyncDeletedBookRecord> {
-        val file = stateFile(booksRoot) ?: return emptyMap()
-        if (!file.isFile) return emptyMap()
-        return synchronized(lock) {
-            runCatching {
-                json.decodeFromString(serializer, file.readText())
-            }.getOrDefault(emptyMap())
-        }
-    }
+    /** The deletions staged under [account] (see [HttpSyncSettings.account]). */
+    fun load(booksRoot: File?, account: String): Map<String, HttpSyncDeletedBookRecord> =
+        synchronized(lock) { loadLocked(booksRoot)[account].orEmpty() }
 
-    fun save(booksRoot: File?, state: Map<String, HttpSyncDeletedBookRecord>) {
-        val file = stateFile(booksRoot) ?: return
+    /** Atomically adds (or replaces) [account]'s tombstone for [syncId]. */
+    fun recordDeletedBook(booksRoot: File?, account: String, syncId: String, record: HttpSyncDeletedBookRecord) {
         synchronized(lock) {
-            file.parentFile?.mkdirs()
-            file.writeText(json.encodeToString(serializer, state.toSortedMap()))
+            val state = loadLocked(booksRoot)
+            saveLocked(booksRoot, state + (account to state[account].orEmpty() + (syncId to record)))
         }
     }
 
     /**
-     * Atomically add (or replace) a tombstone for [syncId]. Re-reads the latest
-     * disk state under the lock before writing, so two concurrent
-     * `recordDeletedBook` calls — or a `recordDeletedBook` racing with a
-     * `removeDeletedBook` — cannot lose either side's update.
+     * Atomically removes [account]'s tombstone for [syncId]; no-op when there is none, or when it
+     * is no longer [judged]: the user may have deleted the book again since that one was read.
      */
-    fun recordDeletedBook(booksRoot: File?, syncId: String, record: HttpSyncDeletedBookRecord) {
+    fun removeDeletedBook(booksRoot: File?, account: String, syncId: String, judged: HttpSyncDeletedBookRecord? = null) {
         synchronized(lock) {
-            val updated = loadLocked(booksRoot).toMutableMap()
-            updated[syncId] = record
-            saveLocked(booksRoot, updated)
+            val state = loadLocked(booksRoot)
+            val records = state[account]?.takeIf { syncId in it && (judged == null || it[syncId] == judged) } ?: return
+            val left = records - syncId
+            saveLocked(booksRoot, if (left.isEmpty()) state - account else state + (account to left))
         }
     }
 
-    /**
-     * Atomically remove the tombstone for [syncId]. Re-reads the latest disk
-     * state under the lock, so a concurrent [recordDeletedBook] for a different
-     * key racing this call is preserved (whichever side runs second sees the
-     * other's write in its load).
-     *
-     * No-op when [syncId] is not present.
-     */
-    fun removeDeletedBook(booksRoot: File?, syncId: String) {
-        synchronized(lock) {
-            val current = loadLocked(booksRoot)
-            if (!current.containsKey(syncId)) return
-            val updated = current.toMutableMap().apply { remove(syncId) }
-            saveLocked(booksRoot, updated)
-        }
-    }
-
-    private fun loadLocked(booksRoot: File?): Map<String, HttpSyncDeletedBookRecord> {
+    private fun loadLocked(booksRoot: File?): Map<String, Map<String, HttpSyncDeletedBookRecord>> {
         val file = stateFile(booksRoot) ?: return emptyMap()
         if (!file.isFile) return emptyMap()
         return runCatching {
@@ -188,10 +162,10 @@ class HttpSyncDeletedBookStateStore(
         }.getOrDefault(emptyMap())
     }
 
-    private fun saveLocked(booksRoot: File?, state: Map<String, HttpSyncDeletedBookRecord>) {
+    private fun saveLocked(booksRoot: File?, state: Map<String, Map<String, HttpSyncDeletedBookRecord>>) {
         val file = stateFile(booksRoot) ?: return
         file.parentFile?.mkdirs()
-        file.writeText(json.encodeToString(serializer, state.toSortedMap()))
+        writeSidecarAtomically(file, json.encodeToString(serializer, state.toSortedMap().mapValues { it.value.toSortedMap() }))
     }
 
     private fun stateFile(booksRoot: File?): File? =
@@ -199,17 +173,11 @@ class HttpSyncDeletedBookStateStore(
 
     private companion object {
         const val STATE_FILE_NAME = ".http_sync_deleted_books.json"
-        val serializer = MapSerializer(String.serializer(), HttpSyncDeletedBookRecord.serializer())
+        val serializer = MapSerializer(
+            String.serializer(), MapSerializer(String.serializer(), HttpSyncDeletedBookRecord.serializer()),
+        )
 
-        /**
-         * Process-wide lock for in-memory serialization of sidecar mutations.
-         * The sidecar file itself is per-app-process (single sync engine + single
-         * UI repository per process) so a JVM-level lock is sufficient. We avoid
-         * making this an instance-level lock because multiple
-         * `HttpSyncDeletedBookStateStore` instances are constructed across the
-         * app (one in V3Executor, one in V3LocalState, one in BookshelfRepository,
-         * etc.) and all of them operate on the same file.
-         */
+        /** Process-wide: several store instances operate on the same file. */
         val lock = Any()
     }
 }

@@ -29,7 +29,7 @@ class SasayakiPlaybackOrderingTest {
         val oldScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {
             val repository = BookRepository(files, ioDispatcher = dispatcher)
-            val bookRoot = files.resolve("book")
+            val bookRoot = files.resolve("book").apply { mkdirs() }
             val initial = SasayakiPlaybackData(lastPosition = 0.0, audioFileName = "audio.m4b")
             val old = SasayakiPlaybackPersistenceState(
                 BookSasayakiPlaybackRepository(bookRoot, repository),
@@ -64,7 +64,7 @@ class SasayakiPlaybackOrderingTest {
         val oldScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {
             val repository = BookRepository(files, ioDispatcher = dispatcher)
-            val bookRoot = files.resolve("book")
+            val bookRoot = files.resolve("book").apply { mkdirs() }
             val initial = SasayakiPlaybackData(lastPosition = 0.0, audioFileName = "audio.m4b")
             val old = SasayakiPlaybackPersistenceState(
                 BookSasayakiPlaybackRepository(bookRoot, repository),

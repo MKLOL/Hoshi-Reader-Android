@@ -36,6 +36,9 @@ class ImportFileTypeTest {
     @Test
     fun validatesExpectedFileExtensionsCaseInsensitively() {
         assertTrue(ImportFileType.Epub.matchesDisplayName("Book.EPUB"))
+        for (name in listOf("Books_2026-12-22_10-00-00.hoshi", "Books_2026-12-22_10-00-00.suimanga")) {
+            assertTrue(name, ImportFileType.HoshiBackup.matchesDisplayName(name))
+        }
         assertTrue(ImportFileType.SasayakiSubtitle.matchesDisplayName("subtitle.srt"))
         assertTrue(ImportFileType.SasayakiAudiobook.matchesDisplayName("audio.MP3"))
         assertTrue(ImportFileType.SasayakiAudiobook.matchesDisplayName("audio.m4b"))

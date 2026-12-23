@@ -39,6 +39,8 @@ REQUIRED_JVM_CLASSES = {
         "features.anki.AnkiConnectBackendTest",
         "navigation.ReaderRoutePayloadStabilityTest",
         "storage.AtomicSidecarTest",
+        "features.update.AppEditionTest",
+        "features.update.GitHubRedirectTest",
         "features.web.WebAddressTest",
         "features.web.WebLibraryTest",
         "features.web.WebReaderTest",
@@ -104,6 +106,7 @@ ANDROID_CLASSES = tuple(PREFIX + name for name in (
     "features.video.VideoShowBrowserTest",
     "features.video.VideoDownloadWorkerTest",
     "features.update.AboutUpdateLinkInstrumentedTest",
+    "features.update.AppEditionInstrumentedTest",
     "features.video.VideoSurfaceCropInstrumentedTest",
     "features.reader.sentence.SentenceTextTest",
 ))
@@ -205,6 +208,26 @@ def checked_study_abis(apk: Path) -> set[str]:
             if missing:
                 raise ValueError(f"{apk.name} is missing {', '.join(missing)} for {abi}")
     return abis
+
+
+def check_edition(apk: Path, edition: str, declared: str) -> None:
+    """The file must really be the edition its name promises, and say so to the in-app updater."""
+    if edition not in ("video", "no-video"):
+        raise ValueError(f"Unknown edition {edition!r}")
+    with zipfile.ZipFile(apk) as archive:
+        names = archive.namelist()
+        vlc = {name for name in names if name.startswith("lib/") and "vlc" in name.rsplit("/", 1)[-1].lower()}
+        classes = any(b"Lorg/videolan/" in archive.read(name)
+                      for name in names if re.fullmatch(r"classes\d*\.dex", name))
+    if edition == "video":
+        missing = sorted(path for abi in apk_native_abis(apk) for library in ("libvlc.so", "libvlcjni.so")
+                         if (path := f"lib/{abi}/{library}") not in vlc)
+        if missing or not vlc or not classes:
+            raise ValueError(f"The video edition {apk.name} is missing VLC: {missing or 'libraries or classes'}")
+    elif vlc or classes:
+        raise ValueError(f"The edition without video {apk.name} contains VLC: {sorted(vlc) or 'classes'}")
+    if declared != edition:
+        raise ValueError(f"{apk.name} declares itself the {declared} edition, not {edition}")
 
 
 def check_device_abi(apk_abis: set[str], device_abilist: str) -> None:

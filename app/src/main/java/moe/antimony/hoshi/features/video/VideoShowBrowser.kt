@@ -27,11 +27,21 @@ import androidx.compose.ui.unit.dp
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.ui.theme.LocalHoshiEInkMode
 
-private class LibraryEntry(val local: VideoMovie?, val remote: CloudVideo?) {
+internal class LibraryEntry(val local: VideoMovie?, val remote: CloudVideo?) {
     val id = remote?.id ?: requireNotNull(local).id
     val title = remote?.title ?: requireNotNull(local).title
     val series = if (remote != null) remote.series else local?.series
 }
+
+/**
+ * Keep a shortcut the user pressed in place through completion. Play must not start the next download.
+ * An active transfer comes next. A failed one stays in the show's folder with its Retry button.
+ */
+internal fun showShortcut(
+    episodes: List<LibraryEntry>, pinned: String?, downloads: Map<String, VideoDownload>, next: CloudVideo?,
+): LibraryEntry? = episodes.firstOrNull { it.id == pinned }
+    ?: episodes.firstOrNull { it.remote != null && downloads[it.id]?.error == null && it.id in downloads }
+    ?: episodes.firstOrNull { it.id == next?.id }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -60,8 +70,10 @@ internal fun VideoShowBrowser(
         videoFolders(entries, LibraryEntry::series)
     }
     val folder = folders.firstOrNull { it.key == selection && it.name != null }
-    val suggestions = remember(folders) {
-        if (!cloud) emptyMap() else folders.filter { it.name != null }.associate { group ->
+    // Cached folders stay browsable during a refresh or outage, but their recommendations may be stale.
+    val canSuggest = cloud && !state.listing && state.listError == null
+    val suggestions = remember(folders, canSuggest) {
+        if (!canSuggest) emptyMap() else folders.filter { it.name != null }.associate { group ->
             group.key to suggestedEpisode(group.episodes.mapNotNull { it.remote }, group.episodes.mapNotNull { it.local })
         }
     }
@@ -127,7 +139,8 @@ internal fun VideoShowBrowser(
             },
         )
         if (!state.ready || cloud && state.listing) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (cloud) state.listError?.let { VideoListingError(it, onBrowse) }
+        if (cloud) (state.listError ?: R.string.video_history_failed.takeIf { state.historyFailed })
+            ?.let { VideoListingError(it, onBrowse) }
         when {
             !state.ready -> return@Column
             !cloud && state.movies.isEmpty() -> {
@@ -156,11 +169,16 @@ internal fun VideoShowBrowser(
             val entries = remember(folders, folder, query) {
                 val needle = query.trim()
                 val scope = folder?.episodes ?: folders.filter { it.name == null || needle.isNotEmpty() }.flatMap { it.episodes }
-                scope.filter { it.title.contains(needle, true) || it.series?.show?.contains(needle, true) == true }
+                scope.filter { videoMatches(it.title, needle) || it.series?.show?.let { show -> videoMatches(show, needle) } == true }
             }
             val next = folder?.let { suggestions[it.key] }
             val initial = if (next == null) 0 else entries.indexOfFirst { it.id == next.id }.coerceAtLeast(0)
             val list = rememberLazyListState(initialFirstVisibleItemIndex = initial)
+            val opened = remember { next != null }
+            LaunchedEffect(next != null) {
+                // The suggestion can arrive after the rows. Do not move a list the user has scrolled.
+                if (!opened && next != null && !list.canScrollBackward) list.scrollToItem(initial)
+            }
             val showFolders = folder == null && query.isBlank()
             LazyColumn(Modifier.widthIn(max = 840.dp).fillMaxSize(), state = list,
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
@@ -206,11 +224,8 @@ private fun ShowRow(
     group: VideoFolder<LibraryEntry>, next: CloudVideo?, downloads: Map<String, VideoDownload>,
     play: (String) -> Unit, download: (CloudVideo) -> Unit, cancel: (String) -> Unit, open: () -> Unit,
 ) {
-    // Keep a shortcut the user pressed in place through completion. Play must not start the next download.
     var pinned by rememberSaveable { mutableStateOf<String?>(null) }
-    val shortcut = group.episodes.firstOrNull { it.id == pinned }
-        ?: group.episodes.firstOrNull { it.remote != null && it.id in downloads }
-        ?: group.episodes.firstOrNull { it.id == next?.id }
+    val shortcut = showShortcut(group.episodes, pinned, downloads, next)
     Card(modifier = Modifier.fillMaxWidth()) {
         Surface(onClick = open, color = Color.Transparent) {
             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
@@ -227,7 +242,11 @@ private fun ShowRow(
         }
         if (shortcut?.remote != null) {
             HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-            EpisodeContent(shortcut, shortcut.id == next?.id, downloads[shortcut.id], play, {
+            EpisodeContent(shortcut, shortcut.id == next?.id, downloads[shortcut.id], {
+                // On return, offer the next episode again.
+                pinned = null
+                play(it)
+            }, {
                 pinned = it.id
                 download(it)
             }, { pinned = null; cancel(it) })
@@ -318,7 +337,8 @@ private fun MovieRow(movie: VideoMovie, play: () -> Unit, remove: (VideoMovie) -
             Icon(if (movie.playable) Icons.Rounded.PlayCircle else Icons.Rounded.CloudDownload, null,
                 Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(movie.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                Text(movie.title.ifEmpty { stringResource(R.string.video_damaged) }, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                 val subs = when {
                     !movie.playable -> R.string.video_cloud_download
                     movie.translation != null -> R.string.video_bilingual

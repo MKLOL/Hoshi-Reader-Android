@@ -23,6 +23,8 @@ class PortableSettingsBackupTest {
             assertFalse(section.includes("file", "datastore/http-sync-settings.preferences_pb", transfer))
             assertFalse(section.includes("file", "datastore/ai-chat-settings.preferences_pb", transfer))
             assertFalse(section.includes("sharedpref", "google-drive-device-code-auth.xml", transfer))
+            // Holds this device's choice of the edition with or without the video player.
+            assertFalse(section.includes("file", "datastore/update-downloads.preferences_pb", transfer))
         }
     }
 

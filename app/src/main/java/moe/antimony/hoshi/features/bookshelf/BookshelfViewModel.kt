@@ -8,13 +8,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.BookSortOption
+import moe.antimony.hoshi.epub.BookUnavailableException
 import moe.antimony.hoshi.epub.bookContentType
 import moe.antimony.hoshi.features.sync.StatisticsSyncMode
 import moe.antimony.hoshi.features.sync.SyncDirection
@@ -38,6 +43,7 @@ internal class BookshelfViewModel(
     coroutineScope: CoroutineScope? = null,
     private val importGate: PendingImportGate<String> = PendingImportGate(),
     private val ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
+    private val librarySettleMillis: Long = 1_000,
 ) : ViewModel() {
     private val ownedScope = if (coroutineScope == null) {
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -49,17 +55,35 @@ internal class BookshelfViewModel(
     val uiState: StateFlow<BookshelfUiState> = _uiState
     private var openBookInFlight = false
     private var badgeRefresh: Job? = null
+    /** One change or load at a time, so [followLibrary] never repeats what a shelf action loads itself. */
+    private val loads = Mutex()
+    private var shownVersion: Long? = null
+
+    /**
+     * Keeps the shelf equal to the library while it is on screen: automatic sync adds and removes
+     * books without anyone touching it. Runs until cancelled. A pass often changes several books
+     * within moments, hence the pause. When the library reads the same as shown, the state is left
+     * alone, and an E-ink screen has nothing to redraw.
+     */
+    suspend fun followLibrary() {
+        repository.libraryVersion.collect {
+            delay(librarySettleMillis)
+            _uiState.first { !it.isLoading }
+            failed {
+                loads.withLock {
+                    if (repository.libraryVersion.value != shownVersion) loadShelf(_uiState.value.sortOption, onlyIfChanged = true)
+                }
+            }
+        }
+    }
 
     fun reloadBookEntries() {
         reloadBookEntries(_uiState.value.sortOption)
     }
 
-    fun changeSort(sortOption: BookSortOption) {
-        workScope.launch {
-            repository.changeSort(sortOption)
-            _uiState.update { it.copy(sortOption = sortOption) }
-            reloadBookEntriesSync(sortOption)
-        }
+    fun changeSort(sortOption: BookSortOption) = shelfAction {
+        repository.changeSort(sortOption)
+        _uiState.update { it.copy(sortOption = sortOption) }
     }
 
     fun openBook(entry: BookEntry) {
@@ -83,12 +107,9 @@ internal class BookshelfViewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                _uiState.update {
-                    it.copy(
-                        errorMessage = error.localizedMessage?.let(UiText::Literal)
-                            ?: UiText.Resource(R.string.bookshelf_open_failed),
-                    )
-                }
+                _uiState.update { it.copy(errorMessage = error.importErrorMessage(UiText.Resource(R.string.bookshelf_open_failed))) }
+                // Its cover must not stay behind the message.
+                if (error is BookUnavailableException) failed { reloadBookEntriesSync() }
             } finally {
                 openBookInFlight = false
             }
@@ -286,73 +307,68 @@ internal class BookshelfViewModel(
         }
     }
 
-    fun deleteBook(entry: BookEntry) {
-        workScope.launch {
-            repository.deleteBook(entry)
-            reloadBookEntriesSync()
-        }
-    }
+    fun deleteBook(entry: BookEntry) = shelfAction { repository.deleteBook(entry) }
 
     fun deleteSelectedBooks() {
         val selectedEntries = _uiState.value.bookEntries.filter { it.metadata.id in _uiState.value.selectedBookIds }
         if (selectedEntries.isEmpty()) return
-        workScope.launch {
+        shelfAction {
             repository.deleteBooks(selectedEntries)
             clearSelection()
-            reloadBookEntriesSync()
         }
     }
 
-    fun moveBook(entry: BookEntry, shelfName: String?) {
-        workScope.launch {
-            repository.moveBooks(setOf(entry.metadata.id), shelfName)
-            reloadBookEntriesSync()
-        }
+    fun moveBook(entry: BookEntry, shelfName: String?) = shelfAction {
+        repository.moveBooks(setOf(entry.metadata.id), shelfName)
     }
 
     fun moveSelectedBooks(shelfName: String?) {
         val selectedIds = _uiState.value.selectedBookIds
         if (selectedIds.isEmpty()) return
-        workScope.launch {
+        shelfAction {
             repository.moveBooks(selectedIds, shelfName)
             clearSelection()
-            reloadBookEntriesSync()
         }
     }
 
-    fun createShelf(name: String) {
+    fun createShelf(name: String) = shelfAction { repository.createShelf(name) }
+
+    fun deleteShelf(name: String) = shelfAction { repository.deleteShelf(name) }
+
+    fun moveShelf(fromIndex: Int, toIndex: Int) = shelfAction { repository.moveShelf(fromIndex, toIndex) }
+
+    fun markRead(entry: BookEntry) = shelfAction { repository.markRead(entry) }
+
+    fun renameBook(entry: BookEntry, title: String) = shelfAction {
+        repository.renameBook(entry, title.trim().takeIf { it.isNotEmpty() })
+    }
+
+    /**
+     * Runs one change to the library, then shows the library as it is now. These write files, which
+     * fails when the storage is full; that must be said, not close the app.
+     */
+    private fun shelfAction(reload: Boolean = true, change: suspend () -> Unit) {
         workScope.launch {
-            repository.createShelf(name)
-            reloadBookEntriesSync()
+            _uiState.update { it.copy(errorMessage = null) }
+            val problem = loads.withLock {
+                val changeProblem = failure(change)
+                val reloadProblem = if (reload) failure { loadShelf(_uiState.value.sortOption) } else null
+                changeProblem ?: reloadProblem
+            } ?: return@launch
+            val message = (problem as? BookUnavailableException)?.importMessageResource ?: R.string.bookshelf_change_failed
+            _uiState.update { it.copy(errorMessage = UiText.Resource(message)) }
         }
     }
 
-    fun deleteShelf(name: String) {
-        workScope.launch {
-            repository.deleteShelf(name)
-            reloadBookEntriesSync()
-        }
-    }
+    private suspend fun failed(action: suspend () -> Unit): Boolean = failure(action) != null
 
-    fun moveShelf(fromIndex: Int, toIndex: Int) {
-        workScope.launch {
-            repository.moveShelf(fromIndex, toIndex)
-            reloadBookEntriesSync()
-        }
-    }
-
-    fun markRead(entry: BookEntry) {
-        workScope.launch {
-            repository.markRead(entry)
-            reloadBookEntriesSync()
-        }
-    }
-
-    fun renameBook(entry: BookEntry, title: String) {
-        workScope.launch {
-            repository.renameBook(entry, title.trim().takeIf { it.isNotEmpty() })
-            reloadBookEntriesSync()
-        }
+    private suspend fun failure(action: suspend () -> Unit): Exception? = try {
+        action()
+        null
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        error
     }
 
     fun setRemoteActivity(activity: Map<String, Double>) {
@@ -363,22 +379,20 @@ internal class BookshelfViewModel(
         }
     }
 
-    fun changeShowReading(showReading: Boolean) {
-        workScope.launch {
-            repository.changeShowReading(showReading)
-            _uiState.update {
-                it.copy(
+    fun changeShowReading(showReading: Boolean) = shelfAction(reload = false) {
+        repository.changeShowReading(showReading)
+        _uiState.update {
+            it.copy(
+                showReading = showReading,
+                sections = bookshelfSections(
+                    entries = it.bookEntries,
+                    shelves = it.shelves,
+                    progressById = it.bookProgressById,
                     showReading = showReading,
-                    sections = bookshelfSections(
-                        entries = it.bookEntries,
-                        shelves = it.shelves,
-                        progressById = it.bookProgressById,
-                        showReading = showReading,
-                        sortOption = it.sortOption,
-                        remoteActivity = it.remoteActivity,
-                    ),
-                )
-            }
+                    sortOption = it.sortOption,
+                    remoteActivity = it.remoteActivity,
+                ),
+            )
         }
     }
 
@@ -456,17 +470,28 @@ internal class BookshelfViewModel(
 
     private fun reloadBookEntries(sortOption: BookSortOption) {
         workScope.launch {
-            reloadBookEntriesSync(sortOption)
+            // Loading repairs old records, which writes. The shelf keeps what it showed; with nothing
+            // shown yet, an empty screen would look as if the library were gone.
+            if (failed { reloadBookEntriesSync(sortOption) } && !_uiState.value.hasLoadedBooks) {
+                _uiState.update { it.copy(errorMessage = UiText.Resource(R.string.bookshelf_load_failed)) }
+            }
         }
     }
 
-    private suspend fun reloadBookEntriesSync(sortOption: BookSortOption = _uiState.value.sortOption) {
+    private suspend fun reloadBookEntriesSync(sortOption: BookSortOption = _uiState.value.sortOption) =
+        loads.withLock { loadShelf(sortOption) }
+
+    /** Call with [loads] held. Dialogs and messages on screen are not this function's to close. */
+    private suspend fun loadShelf(sortOption: BookSortOption, onlyIfChanged: Boolean = false) {
+        val version = repository.libraryVersion.value
         val firstResult = loadBookEntries(sortOption)
         val result = if (firstResult.settings.sortOption != sortOption) {
             loadBookEntries(firstResult.settings.sortOption)
         } else {
             firstResult
         }
+        shownVersion = version
+        if (onlyIfChanged && result.isShownBy(_uiState.value)) return
         _uiState.update {
             val bookIds = result.entries.mapTo(mutableSetOf()) { entry -> entry.metadata.id }
             val validSelectedIds = it.selectedBookIds.intersect(bookIds)
@@ -489,7 +514,6 @@ internal class BookshelfViewModel(
                 showReading = result.settings.showReading,
                 selectedBookIds = validSelectedIds,
                 hasLoadedBooks = true,
-                errorMessage = null,
             )
         }
         refreshTranslationBadges(result.entries)
@@ -549,6 +573,11 @@ internal class BookshelfViewModel(
         ownedScope?.cancel()
     }
 }
+
+private fun BookshelfLoadResult.isShownBy(state: BookshelfUiState): Boolean =
+    state.hasLoadedBooks && entries == state.bookEntries && progressById == state.bookProgressById &&
+        coverSourcesById == state.coverSourcesById && shelves == state.shelves &&
+        settings.sortOption == state.sortOption && settings.showReading == state.showReading
 
 private fun Throwable.importErrorMessage(fallback: UiText): UiText =
     importMessageResource?.let { UiText.Resource(it) } ?: localizedMessage?.let(UiText::Literal) ?: fallback

@@ -4,8 +4,6 @@ import android.os.Build
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.work.WorkInfo
-import androidx.work.WorkManager
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -23,7 +21,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
-import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 /** Opt in with -e disposableVideoGate true only on a newly created, empty test AVD. */
@@ -41,7 +38,7 @@ class VideoDownloadWorkerTest {
         assumeTrue(original.bearerToken.isBlank() && original.lastSyncedAt == null)
         val repository = app.appContainer.videoProgress.repository
         assumeTrue(repository.list().isEmpty())
-        val manager = WorkManager.getInstance(app)
+        val downloads = app.appContainer.videoDownloads
         StubKvServer().use { server ->
             server.start()
             val client = HttpSyncKvClient(server.baseUrl, server.token)
@@ -59,7 +56,6 @@ class VideoDownloadWorkerTest {
             }
             val selected = publish(13)
             val other = publish(14)
-            val key = videoDownloadKey(owner, selected.id)
             server.setBehavior(StubKvBehavior { method, path ->
                 if (method == "GET" && path.endsWith(".part")) BehaviorAction.Throttle(8192, 20)
                 else BehaviorAction.Passthrough
@@ -70,29 +66,18 @@ class VideoDownloadWorkerTest {
                     check(it == original)
                     it.copy(baseUrl = server.baseUrl, bearerToken = server.token)
                 }
-                manager.enqueueVideo(owner, selected.id)
-                val running = withTimeout(60_000) {
-                    manager.videoTransfers(owner).first { jobs ->
-                        jobs.any { job ->
-                            val fraction = job.videoTransfer()?.second?.progress ?: 0f
-                            fraction > 0f && fraction < 0.95f
-                        }
-                    }.single()
+                downloads.add(owner, selected.id)
+                withTimeout(60_000) {
+                    downloads.state.first { (it.items[selected.id]?.progress ?: 0f) in 0.01f..0.95f }
                 }
-                assertEquals(selected.id, running.videoTransfer()?.first)
                 assertNull(repository.movie(selected.id))
-                manager.cancelUniqueWork(key).result.get(10, TimeUnit.SECONDS)
-                assertEquals(WorkInfo.State.CANCELLED, manager.getWorkInfoById(running.id).get(10, TimeUnit.SECONDS)?.state)
+                downloads.cancel(selected.id)
+                assertTrue(downloads.state.value.items.isEmpty())
                 assertNull(repository.movie(selected.id))
 
-                manager.enqueueVideo(owner, selected.id)
-                val completed = withTimeout(60_000) {
-                    manager.videoTransfers(owner).first { jobs ->
-                        jobs.any { it.id != running.id && it.state.isFinished }
-                    }.single { it.id != running.id }
-                }
-                assertEquals(WorkInfo.State.SUCCEEDED, completed.state)
-                assertNull(completed.videoTransfer())
+                downloads.add(owner, selected.id)
+                withTimeout(120_000) { downloads.state.first { it.installed == 1 } }
+                assertTrue(downloads.state.value.items.isEmpty())
                 val movie = repository.list().single()
                 assertEquals(selected.id, movie.id)
                 assertEquals(selected.series, movie.series)
@@ -105,7 +90,7 @@ class VideoDownloadWorkerTest {
                 assertTrue(reads.none { it.path.contains(other.id) })
             } finally {
                 try {
-                    manager.cancelUniqueWork(key).result.get(10, TimeUnit.SECONDS)
+                    downloads.cancel(selected.id)
                     repository.remove(selected.id)
                 } finally {
                     settings.update { if (it.baseUrl == server.baseUrl && it.bearerToken == server.token) original else it }

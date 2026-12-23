@@ -2,6 +2,7 @@ package moe.antimony.hoshi.features.web
 
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.EpubBookParser
 import moe.antimony.hoshi.features.news.NewsArticleEpubWriter
 import moe.antimony.hoshi.features.reader.sentence.EpubSentenceSegmenter
@@ -53,10 +54,35 @@ class WebReaderTest {
         assertNotEquals(first.folder, webReaderArticle("https://another.example.org", "Site", raw).folder)
     }
 
+    @Test fun aLongNovelFitsInOneBook() {
+        // 吾輩は猫である and 明暗 have about 330,000 characters and up to 5,400 lines.
+        val novel = (1..5_400).joinToString("\n") { "吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所でニャーニャー泣いた。$it" }
+        assertTrue(novel.length > 330_000)
+        val article = webReaderArticle(url, "吾輩は猫である", Json.encodeToString("\n$novel"))
+        val root = temp.newFolder(article.folder)
+        NewsArticleEpubWriter.write(root, article.input)
+        val book = EpubBookParser().parse(root)
+        val chapter = root.resolve(book.chapters.single().href).readText()
+        assertEquals(5_400 + 1, Regex("<p[ >]").findAll(chapter).count())
+        assertTrue("泣いた。5400</p>" in chapter)
+    }
+
+    @Test fun refusedPagesSayWhatIsWrong() {
+        fun reason(result: String) = assertThrows(WebArticleException::class.java) { webReaderArticle(url, "", result) }.reason
+        for (long in listOf("too-long", "\n" + "字".repeat(430_000), "\n文".repeat(20_001))) {
+            assertEquals(R.string.web_reader_too_long, reason(Json.encodeToString(long)))
+        }
+        // Escaped as far as JSON allows, a page still cannot make the app read without end.
+        assertEquals(R.string.web_reader_too_long, reason("\"" + "\\u5b57".repeat(500_000) + "\""))
+        for (empty in listOf("null", Json.encodeToString("見出し\n "), Json.encodeToString("\n—・—"))) {
+            assertEquals(R.string.web_reader_no_text, reason(empty))
+        }
+    }
+
     @Test fun rejectsInvalidPagesOrOversizedResultsWithoutSavingAPartialArticle() {
         for (result in listOf(
-            "null", "{}", Json.encodeToString("headline\n "), Json.encodeToString("no delimiter"),
-            Json.encodeToString("\n" + "字".repeat(140_000)), Json.encodeToString("\n文".repeat(4097)),
+            "null", "{}", Json.encodeToString("headline\n "), Json.encodeToString("no delimiter"), "false",
+            Json.encodeToString("\n" + "字".repeat(430_000)), Json.encodeToString("\n文".repeat(20_001)),
         )) {
             assertThrows(IllegalArgumentException::class.java) { webReaderArticle(url, "", result) }
         }

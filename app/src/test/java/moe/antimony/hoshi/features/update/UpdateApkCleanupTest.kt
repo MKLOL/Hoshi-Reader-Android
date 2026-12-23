@@ -12,6 +12,7 @@ class UpdateApkCleanupTest {
                 archiveInfo = UpdateApkArchiveInfo(
                     packageName = "moe.antimony.hoshi",
                     versionName = "0.6.1",
+                    edition = AppEdition.installed,
                 ),
                 currentPackageName = "moe.antimony.hoshi",
                 currentVersionName = "0.6.1",
@@ -22,6 +23,7 @@ class UpdateApkCleanupTest {
                 archiveInfo = UpdateApkArchiveInfo(
                     packageName = "moe.antimony.hoshi",
                     versionName = "0.6.2",
+                    edition = AppEdition.installed,
                 ),
                 currentPackageName = "moe.antimony.hoshi",
                 currentVersionName = "0.6.1",
@@ -32,6 +34,7 @@ class UpdateApkCleanupTest {
                 archiveInfo = UpdateApkArchiveInfo(
                     packageName = "com.example.other",
                     versionName = "0.6.1",
+                    edition = AppEdition.installed,
                 ),
                 currentPackageName = "moe.antimony.hoshi",
                 currentVersionName = "0.6.1",

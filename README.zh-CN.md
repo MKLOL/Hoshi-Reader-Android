@@ -73,7 +73,7 @@ Seiun 读取由 [mokuro](https://github.com/kha-white/mokuro) 处理过的漫画
 
 ### 保存到 Anki
 
-- 在辞典卡片中一键添加单词，并附上读音、释义和例句。卡片还可以包含发音、音调和词频；从书籍制卡时，还可以加入封面和有声书的句子录音。
+- 在辞典卡片中一键添加单词，并附上读音、释义和例句。卡片还可以包含发音、音调和词频；从漫画和书籍制卡时，还可以加入封面；使用有声书时，也可以加入句子录音。
 - 支持本机的 [AnkiDroid](https://github.com/ankidroid/Anki-Android) 和 AnkiConnect。[Lapis](https://github.com/donkuri/lapis) 笔记类型会自动填好字段，并支持重复检查。
 
 ### 查看学习进度
@@ -99,14 +99,14 @@ Seiun 读取由 [mokuro](https://github.com/kha-white/mokuro) 处理过的漫画
 
 需要 Android 9 或更高版本，以及 64 位 ARM 设备。大多数 Android 手机、平板和电子书阅读器都符合要求。
 
-<!-- PLACEHOLDER 1.2.6: replace [[SMALL_APK_NAME]], [[FULL_APK_SIZE]] and [[SMALL_APK_SIZE]]. -->
+<!-- PLACEHOLDER: replace [[FULL_APK_SIZE]] and [[SMALL_APK_SIZE]] with the sizes of the release. -->
 
 1. 打开[最新版本](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest)页面，下载其中一个文件：
-   - `Hoshi-Manga-vX.Y.Z.apk`（**[[FULL_APK_SIZE]]**）：适用于手机和平板，包含全部功能。
-   - **[[SMALL_APK_NAME]]**（**[[SMALL_APK_SIZE]]**）：适用于墨水屏设备，或想要更小的应用。不含视频播放器。
+   - `Hoshi-Manga-vX.Y.Z.apk`（**[[FULL_APK_SIZE]]**）：包含全部功能。如果不确定，请选择这个。
+   - `Hoshi-Manga-vX.Y.Z-no-video.apk`（**[[SMALL_APK_SIZE]]**）：更小，不含视频播放器，适合墨水屏设备。
 2. 打开文件。如果 Android 提示，请允许浏览器或文件管理器安装应用。
 
-两个文件是同一个应用，可以互相覆盖安装，书库不会丢失，以后也可以随时更换。应用的更新页面有一个复选框，用来选择是否包含视频播放器。Seiun 也会检查新版本，并提示安装。
+两个文件是同一个应用，可以互相覆盖安装。之后可在 **设置 → 关于** 中通过 **包含视频播放器** 切换，书库和设置都会保留。Seiun 也会检查新版本，并提示安装。
 
 ## 开始使用
 
@@ -125,6 +125,10 @@ Seiun 读取由 [mokuro](https://github.com/kha-white/mokuro) 处理过的漫画
 - **ッツ 同步** 通过你的 Google Drive，与 [ッツ Ebook Reader](https://github.com/ttu-ttu/ebook-reader) 同步书籍的阅读进度和统计。
 - **备份** 可以把全部书籍或全部辞典保存为一个文件。
 
+## 问题与建议
+
+发现问题或有想法，请[提交 Issue](https://github.com/MKLOL/Hoshi-Reader-Android/issues)。在应用中点击 **设置 → 反馈问题** 也会打开同一页面。
+
 ## 隐私
 
 你的书籍、漫画、视频、辞典、阅读记录和设置都保存在**你的设备上**。应用没有广告，也不需要注册账号。应用会在以下情况联网：
@@ -142,7 +146,7 @@ Seiun 读取由 [mokuro](https://github.com/kha-white/mokuro) 处理过的漫画
 - JDK 21
 - Android SDK（platform 36、build-tools 36）、NDK 28.2.13676358 和 CMake 3.22.1
 - Rust 与 `cargo-ndk`
-- 支持子模块的 Git，以及私有仓库 [Sui Study Core](https://github.com/MKLOL/Sui-Study-Core) 的读取权限
+- 支持子模块的 Git。与 iOS 版共用的规则位于 [Seiun Core](https://github.com/MKLOL/Seiun-Core)
 
 ```bash
 git clone --recurse-submodules https://github.com/MKLOL/Hoshi-Reader-Android.git
@@ -150,6 +154,7 @@ cd Hoshi-Reader-Android
 ./bootstrap.sh                       # macOS（Homebrew）：安装上述工具
 source ./.bootstrap-env
 ./gradlew :app:assembleDebug         # app/build/outputs/apk/debug/app-debug.apk
+                                     # 加上 -PvideoPlayer=false 可以不包含视频播放器
 ```
 
 在 Linux 上请自行安装这些工具。`./install.sh` 会构建应用并安装到已连接的设备。

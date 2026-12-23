@@ -16,7 +16,7 @@ internal class AndroidUpdateDownloadManager(
     context: Context,
     store: UpdateDownloadStore,
     private val directoryOverride: File? = null,
-    private val verifiesArchive: (File, String) -> Boolean = { file, version -> context.isHoshiUpgrade(file, version) },
+    private val verifiesArchive: (File, UpdateDownloadRecord) -> Boolean = context::isHoshiUpgrade,
     private val acceptsUrl: (String) -> Boolean = ::isHttpsUpdateUrl,
     private val verified: File = File(context.filesDir, "verified-updates"),
 ) : UpdateDownloadController {
@@ -30,6 +30,7 @@ internal class AndroidUpdateDownloadManager(
     suspend fun retry(update: AvailableUpdate): Long = coordinator.retry(update)
     suspend fun cancel(downloadId: Long) = coordinator.cancel(downloadId)
     suspend fun refresh(downloadId: Long? = null): UpdateDownloadRecord? = coordinator.refresh(downloadId)
+    suspend fun chooseEdition(edition: AppEdition) = coordinator.chooseEdition(edition)
     suspend fun discardInstalledUpdate(currentVersionName: String) = coordinator.discardInstalledUpdate(currentVersionName)
 
     internal fun updateFile(fileName: String): File = File(verified, fileName)

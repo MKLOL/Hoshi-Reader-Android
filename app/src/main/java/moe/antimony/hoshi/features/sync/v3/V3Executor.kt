@@ -2,9 +2,7 @@ package moe.antimony.hoshi.features.sync.v3
 
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.features.sync.http.withHttpSyncTransferProgress
-import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
-import moe.antimony.hoshi.epub.BookShelf
 import moe.antimony.hoshi.epub.Bookmark
 import moe.antimony.hoshi.features.ai.AiChatEntry
 import moe.antimony.hoshi.features.ai.PretranslationStore
@@ -22,9 +20,11 @@ import moe.antimony.hoshi.features.sync.http.HttpSyncCloudBookListing
 import moe.antimony.hoshi.features.sync.http.HttpSyncCloudBooks
 import moe.antimony.hoshi.features.sync.http.MAX_COVER_BYTES
 import moe.antimony.hoshi.features.sync.http.fetchRemoteMangaCover
+import moe.antimony.hoshi.features.sync.http.mangaCoverKey
 import moe.antimony.hoshi.features.sync.http.HttpSyncChatEntryBlob
 import moe.antimony.hoshi.features.sync.http.checkedTranslationBase
 import moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookStateStore
+import moe.antimony.hoshi.features.sync.http.HttpSyncException
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
 import moe.antimony.hoshi.features.sync.http.HttpSyncTooLargeException
 import moe.antimony.hoshi.features.sync.http.HttpSyncPayloadCodec
@@ -33,11 +33,11 @@ import moe.antimony.hoshi.features.sync.http.syncMangaUpdates
 import moe.antimony.hoshi.features.sync.http.MangaPackChanges
 import moe.antimony.hoshi.epub.EpubBookParser
 import moe.antimony.hoshi.epub.bookContentType
+import moe.antimony.hoshi.epub.placing
 import moe.antimony.hoshi.features.sync.http.HttpSyncRevisionStore
 import moe.antimony.hoshi.features.sync.http.HttpSyncShelfPlacementRecord
-import moe.antimony.hoshi.features.sync.http.resolveSyncImportedCoverPath
 import moe.antimony.hoshi.features.sync.http.withSyncImportStagingDirectory
-import moe.antimony.hoshi.features.sync.http.publishSyncImportDirectory
+import moe.antimony.hoshi.features.sync.http.publishDownloadedBook
 import moe.antimony.hoshi.features.sync.http.HttpSyncShelfStateStore
 import moe.antimony.hoshi.features.sync.http.SyncComparison
 import moe.antimony.hoshi.features.sync.http.appleSecondsToRfc3339
@@ -46,7 +46,6 @@ import moe.antimony.hoshi.features.sync.http.compareRevisioned
 import moe.antimony.hoshi.features.sync.http.rfc3339ToAppleSeconds
 import moe.antimony.hoshi.storage.writeSidecarAtomically
 import java.io.File
-import java.util.UUID
 
 /**
  * Step 4 of the v3 algorithm. Applies a [V3Plan] against the transport.
@@ -83,18 +82,24 @@ class V3Executor(
     suspend fun run(
         plan: V3Plan,
         transport: HttpSyncKvTransport,
+        /** Whose staged deletions [plan] holds (see [HttpSyncDeletedBookStateStore]). */
+        account: String,
         onProgress: suspend (V3Progress) -> Unit,
     ): V3SyncResult {
         // Shelf-state mutations are tracked so the sidecar is saved exactly once.
-        val state = RunState(shelfStateStore.load(bookRepository.booksDirectory).toMutableMap())
+        val state = RunState(account, shelfStateStore.load(bookRepository.booksDirectory).toMutableMap())
         // Bug 3: the deleted-book sidecar must NOT be mutated through a
         // snapshot + dirty-flag + final-save pattern. The same file is also
-        // written by `BookshelfRepository.recordHttpSyncTombstone` on
+        // written by `HttpSyncAutoPush.stageBookDeletion` on
         // user-initiated deletes, which can happen during sync. If we held a
         // snapshot here and wrote it back at the end of sync, we'd clobber any
         // concurrent user delete recorded mid-sync. Instead, mutate via the
         // atomic per-key helpers (`recordDeletedBook` / `removeDeletedBook`),
         // which re-read the latest disk state under a process-wide lock.
+
+        for ((syncId, deletion) in plan.outdatedDeletions) {
+            deletedBookStateStore.removeDeletedBook(bookRepository.booksDirectory, account, syncId, judged = deletion)
+        }
 
         // Cloud manga are listed first, so the shelf shows them while any longer transfer below
         // is still running. Their covers come after the actions, so a tapped download never
@@ -136,7 +141,12 @@ class V3Executor(
                     syncId = action.syncId,
                     action = action::class.simpleName ?: "Unknown",
                     message = message,
-                    title = (action as? V3Action.ImportRemoteBook)?.manifest?.originalName?.takeIf { it.isNotBlank() },
+                    title = when (action) {
+                        is V3Action.ImportRemoteBook -> action.manifest.originalName
+                        is V3Action.PushPayload -> action.title
+                        else -> null
+                    }?.takeIf { it.isNotBlank() },
+                    messageResource = (e as? HttpSyncException)?.messageResource,
                 )
                 if (action is V3Action.ImportRemoteBook) {
                     cloudRequests[action.syncId]?.let { requestedAt ->
@@ -184,7 +194,7 @@ class V3Executor(
         // Bug 3: no final `save(pendingDeletions)` here — every mutation has
         // already gone through the atomic per-key store helpers. A trailing
         // full-map write would clobber any tombstone recorded concurrently by
-        // the user's delete path (BookshelfRepository.recordHttpSyncTombstone).
+        // the user's delete path (HttpSyncAutoPush.stageBookDeletion).
 
         onProgress(V3Progress(V3Phase.Done, "Sync complete"))
         return V3SyncResult(
@@ -211,6 +221,7 @@ class V3Executor(
             remoteOnlyBooks = plan.pendingRemoteOnlyBooks.size,
             errors = state.errors,
             newCloudBooks = newCloudBooks,
+            unavailableBooks = plan.unavailableBooks,
         )
     }
 
@@ -230,6 +241,7 @@ class V3Executor(
                 // key (Bug 3) survives.
                 deletedBookStateStore.removeDeletedBook(
                     bookRepository.booksDirectory,
+                    state.account,
                     action.syncId,
                 )
                 state.existingShelfState.remove(action.syncId)
@@ -305,11 +317,15 @@ class V3Executor(
                     }
                     // The shelf shows it once everything below has been applied to it.
                     cloudDownload?.reportProgress(action.syncId, 1f)
+                } else {
+                    // Imported by the user during the download: that is the book now.
+                    cloudDownload?.markDownloaded(action.syncId)
                 }
             }
             is V3Action.ReplaceRemotePayload -> {
                 if (replaceRemotePayload(transport, action, onProgress)) {
                     state.appliedPayloads += 1
+                    bookRepository.noteLibraryChange()
                 }
             }
             is V3Action.ApplyRemoteBookmark -> {
@@ -546,12 +562,15 @@ class V3Executor(
                 val hash = book.manifest.sha256.removePrefix("sha256:")
                 val stored = if (hash.matches(Regex("[0-9a-f]{64}"))) {
                     try {
-                        transport.getBounded("books/${book.syncId}/cover/$hash", MAX_COVER_BYTES)?.body?.takeIf { it.isNotEmpty() }
+                        transport.getBounded(mangaCoverKey(book.syncId, hash), MAX_COVER_BYTES)?.body?.takeIf { it.isNotEmpty() }
                     } catch (_: HttpSyncTooLargeException) {
                         null // Unreadable like a corrupt thumbnail: the archive's own page is used.
                     }
                 } else null
                 if (stored != null && store.trySaveCover(book.syncId, book.manifest.sha256, stored)) continue
+                // Parts have no archive to read a page from, and their cover is published last: the
+                // next sync asks again instead of recording that there is none.
+                if (book.payloadKeys.split) continue
                 val image = fetchRemoteMangaCover(transport, book.payloadKeys.zip, book.manifest.sizeBytes)
                 store.saveCover(book.syncId, book.manifest.sha256, image)
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -575,69 +594,42 @@ class V3Executor(
         cloudDownload: HttpSyncCloudBooks? = null,
     ): File? = withSyncImportStagingDirectory(bookRepository.booksDirectory) { stagingRoot ->
         cloudDownload?.reportProgress(syncId, null)
-        var publishedRoot: File? = null
-        try {
-            val manifest = withHttpSyncTransferProgress(
-                onProgress = onProgress,
-                makeProgress = { transfer ->
-                    V3Progress(
-                        phase = V3Phase.ImportingPayloads,
-                        message = "Downloading ${action.manifest.originalName.ifBlank { syncId }}",
-                        transfer = transfer,
-                    )
+        val manifest = withHttpSyncTransferProgress(
+            onProgress = onProgress,
+            makeProgress = { transfer ->
+                V3Progress(
+                    phase = V3Phase.ImportingPayloads,
+                    message = "Downloading ${action.manifest.originalName.ifBlank { syncId }}",
+                    transfer = transfer,
+                )
+            },
+        ) { onByteProgress ->
+            payloadCodec.downloadAndUnpack(
+                transport = transport,
+                syncId = syncId,
+                targetDir = stagingRoot,
+                onByteProgress = if (cloudDownload == null) {
+                    onByteProgress
+                } else {
+                    { transferred, total ->
+                        onByteProgress(transferred, total)
+                        if (total > 0) cloudDownload.reportProgress(syncId, transferred.toFloat() / total)
+                    }
                 },
-            ) { onByteProgress ->
-                payloadCodec.downloadAndUnpack(
-                    transport = transport,
-                    syncId = syncId,
-                    targetDir = stagingRoot,
-                    onByteProgress = if (cloudDownload == null) {
-                        onByteProgress
-                    } else {
-                        { transferred, total ->
-                            onByteProgress(transferred, total)
-                            if (total > 0) cloudDownload.reportProgress(syncId, transferred.toFloat() / total)
-                        }
-                    },
-                    keys = action.payloadKeys,
-                    expectedFormat = action.manifest.format,
-                )
-            }
-            val actualContentType = bookContentType(stagingRoot)
-            if (actualContentType != manifest.format.toLocal()) {
-                throw IllegalArgumentException(
-                    "Payload for $syncId declares ${manifest.format} but unpacked as $actualContentType.",
-                )
-            }
-            val parsedEpub = moe.antimony.hoshi.features.sync.http.validateSyncImportedBook(stagingRoot)
-            val targetRoot = publishSyncImportDirectory(stagingRoot, bookRepository.booksDirectory)
-            publishedRoot = targetRoot
-            // Parse/cover resolution is deliberately inside the cleanup boundary: malformed
-            // remote bytes must never leave a ghost shelf directory behind.
-            val coverPath = if (parsedEpub != null) {
-                bookRepository.syncedCoverPath(targetRoot, parsedEpub.coverHref)
-            } else {
-                resolveSyncImportedCoverPath(bookRepository, targetRoot)
-            }
-            parsedEpub?.let { bookRepository.saveBookInfo(targetRoot, it.bookInfo) }
-            bookRepository.saveMetadata(
-                targetRoot,
-                BookMetadata(
-                    id = UUID.randomUUID().toString(),
-                    title = manifest.originalName,
-                    cover = coverPath,
-                    folder = targetRoot.name,
-                    lastAccess = 0.0,
-                    syncId = action.syncId,
-                    // Download completion is not a deliberate re-import after a deletion.
-                    importedAt = action.importedAt,
-                ),
+                keys = action.payloadKeys,
+                expectedFormat = action.manifest.format,
             )
-            targetRoot
-        } catch (e: Exception) {
-            publishedRoot?.deleteRecursively()
-            throw e
         }
+        val actualContentType = bookContentType(stagingRoot)
+        if (actualContentType != manifest.format.toLocal()) {
+            throw IllegalArgumentException(
+                "Payload for $syncId declares ${manifest.format} but unpacked as $actualContentType.",
+            )
+        }
+        // Everything that can fail happens in staging: malformed remote bytes, or a stopped
+        // process, never leave a ghost book on the shelf.
+        val parsedEpub = moe.antimony.hoshi.features.sync.http.validateSyncImportedBook(stagingRoot)
+        publishDownloadedBook(bookRepository, stagingRoot, syncId, manifest.originalName, action.importedAt, parsedEpub)
     }
 
     private suspend fun replaceRemotePayload(
@@ -752,28 +744,7 @@ class V3Executor(
      */
     private suspend fun applyShelfPlacement(bookRoot: File, shelfName: String?): Boolean {
         val bookId = bookRepository.loadMetadata(bookRoot)?.id ?: return false
-        val normalized = shelfName?.trim()?.takeIf { it.isNotEmpty() }
-        val shelves = bookRepository.loadShelves()
-        var foundTarget = false
-        val updated = shelves.map { shelf ->
-            val withoutBook = shelf.bookIds.filterNot { it == bookId }
-            if (normalized != null && shelf.name == normalized) {
-                foundTarget = true
-                shelf.copy(bookIds = (withoutBook + bookId).distinct())
-            } else {
-                shelf.copy(bookIds = withoutBook)
-            }
-        }
-        val finalShelves = if (normalized != null && !foundTarget) {
-            updated + BookShelf(normalized, listOf(bookId))
-        } else {
-            updated
-        }
-        if (finalShelves != shelves) {
-            bookRepository.saveShelves(finalShelves)
-            return true
-        }
-        return false
+        return bookRepository.updateShelves { it.placing(setOf(bookId), shelfName) }
     }
 
     private fun phaseFor(action: V3Action): V3Phase = when (action) {
@@ -811,7 +782,7 @@ private fun V3CloudBook.toListing() = HttpSyncCloudBookListing(
  * ([V3Executor.runAction]): a single method holding every action grew past the 65,535 DEX code
  * units Android's runtime executes reliably, which crashed or mis-routed exceptions on a device.
  */
-private class RunState(val existingShelfState: MutableMap<String, HttpSyncShelfPlacementRecord>) {
+private class RunState(val account: String, val existingShelfState: MutableMap<String, HttpSyncShelfPlacementRecord>) {
     var appliedBookmarks = 0
     var appliedChatEntries = 0
     val translationTitles = mutableMapOf<String, String>()

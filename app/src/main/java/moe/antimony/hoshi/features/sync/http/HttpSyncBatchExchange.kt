@@ -61,6 +61,8 @@ private data class CachedMapState(
     val legacyEtags: Map<String, String> = emptyMap(),
     val initialized: Boolean = false,
     val reconciledLocalGeneration: String? = null,
+    /** Books the last full pass found on the server without a usable archive (see [HttpSyncResult.unavailableBooks]). */
+    val unavailableBooks: Set<String> = emptySet(),
 )
 
 /** Local shelf, chat and AI edits can be invisible to every remote ETag. A single durable
@@ -100,6 +102,8 @@ internal data class HttpSyncMapChanges(
     /** Bookmark keys whose queued local positions this pass published. */
     val uploadedBookmarkKeys: Set<String> = emptySet(),
     val positionErrors: List<String> = emptyList(),
+    /** Books of the server's map the last full pass could not get (see [HttpSyncResult.unavailableBooks]). */
+    val unavailableBooks: Set<String> = emptySet(),
 )
 
 /** Per-book reading statistics keys; the statistics lane owns them (see [HttpSyncStatisticsLane]). */
@@ -110,13 +114,14 @@ internal fun isStatisticsKey(key: String): Boolean = key.startsWith("books/") &&
 private fun isLegacyBookmarkKey(key: String): Boolean = key.startsWith("books/") && key.endsWith("/bookmark")
 
 /**
- * Keys whose change calls for the full reconcile. Map keys, statistics and per-book bookmark
- * keys each have their own exchange; letting their writes start full reconciles made two
- * devices trigger each other's full passes for as long as someone was reading.
+ * Keys whose change calls for the full reconcile: the books and the AI settings, which are all it
+ * reads. Statistics and per-book bookmark keys have their own exchange; letting their writes start
+ * full reconciles made two devices trigger each other's full passes for as long as someone was
+ * reading. Maps, reader settings, videos and the parts of a large archive never concern it: every
+ * part of a long upload used to make each open app read its whole library.
  */
 internal fun isReconcileKey(key: String): Boolean =
-    !key.startsWith(SYNC_MAP_PREFIX) && !key.startsWith(READER_SETTINGS_PREFIX) &&
-        !isStatisticsKey(key) && !isLegacyBookmarkKey(key)
+    key == AI_CHAT_SETTINGS_KEY || key.startsWith(ALL_BOOKS_PREFIX) && !isStatisticsKey(key) && !isLegacyBookmarkKey(key)
 
 // Older clients acknowledged unknown keys without applying them. Change the local
 // fingerprint once on upgrade so patches already present on the server are picked up.
@@ -130,6 +135,10 @@ private class HttpSyncWriteTrackingTransport(
     override val cacheIdentity: String? get() = delegate.cacheIdentity
     private data class Mutation(val key: String, val etag: String?)
     private val mutations = mutableListOf<Mutation>()
+    private val transfers = mutableSetOf<String>()
+
+    /** The keys sent or downloaded completely so far. */
+    val transferredKeys: Set<String> get() = synchronized(mutations) { transfers.toSet() }
 
     override suspend fun put(key: String, contentType: String, body: ByteArray): HttpSyncKvWriteResponse =
         delegate.put(key, contentType, body).also { response -> record(key, response.etag) }
@@ -143,6 +152,17 @@ private class HttpSyncWriteTrackingTransport(
         record(key, response.etag)
     }
 
+    override suspend fun putFileSlice(
+        key: String,
+        contentType: String,
+        file: File,
+        offset: Long,
+        length: Long,
+        onByteProgress: ((Long, Long) -> Unit)?,
+    ): HttpSyncKvWriteResponse = delegate.putFileSlice(key, contentType, file, offset, length, onByteProgress).also { response ->
+        record(key, response.etag)
+    }
+
     override suspend fun get(key: String): HttpSyncKvFetched? = delegate.get(key)
 
     override suspend fun getBounded(key: String, maxBytes: Int): HttpSyncKvFetched? =
@@ -152,7 +172,9 @@ private class HttpSyncWriteTrackingTransport(
         key: String,
         targetFile: File,
         onByteProgress: ((Long, Long) -> Unit)?,
-    ): HttpSyncKvFileFetched? = delegate.downloadToFile(key, targetFile, onByteProgress)
+    ): HttpSyncKvFileFetched? = delegate.downloadToFile(key, targetFile, onByteProgress).also { fetched ->
+        if (fetched != null) synchronized(mutations) { transfers += key }
+    }
 
     override suspend fun list(
         prefix: String?,
@@ -180,6 +202,7 @@ private class HttpSyncWriteTrackingTransport(
 
     private fun record(key: String, etag: String?) = synchronized(mutations) {
         mutations += Mutation(key, etag)
+        transfers += key
     }
 }
 
@@ -218,6 +241,13 @@ class HttpSyncBatchState(
 ) {
     internal val booksDirectory: java.io.File get() = bookRepository.booksDirectory
 
+    /** Ends a full pass, also a failed or stopped one: the shelf shows what it did change. */
+    internal suspend fun <T> showingLibraryChanges(pass: suspend () -> T): T = try {
+        pass()
+    } finally {
+        bookRepository.announceLibraryChanges()
+    }
+
     private val revisionStore = HttpSyncRevisionStore(json)
     private val syncMutex = Mutex()
     private val metadataIndex = HttpSyncMetadataIndex(bookRepository.booksDirectory)
@@ -225,7 +255,7 @@ class HttpSyncBatchState(
         bookRepository, bookLocks, statisticsPreferences, usageLane = usageLog?.let { HttpSyncUsageLane(it) },
     )
     private val statisticsMutex = Mutex()
-    private val readerPreferences = readerSettings?.let { HttpSyncReaderSettings(it, accountIsCurrent) }
+    private val readerPreferences = readerSettings?.let { HttpSyncReaderSettings(it, isCurrentTransport = accountIsCurrent) }
 
     internal suspend fun syncReaderSettings(
         transport: HttpSyncKvTransport,
@@ -614,19 +644,23 @@ class HttpSyncBatchState(
                     },
                     initialized = before.initialized,
                     reconciledLocalGeneration = before.reconciledLocalGeneration,
+                    unavailableBooks = before.unavailableBooks,
                 ),
                 previous = latest,
             )
         }
 
-        val localBookIds = localEntries.mapNotNull { syncIdForMetadata(it.metadata) }.toSet()
-        val cachedLocalHashes = readCachedLocalBookHashes(localEntries)
+        val syncedBooks = syncedBooks(localEntries, remoteBooks)
+        val localBookIds = syncedBooks.keys
+        val cachedLocalHashes = readCachedLocalBookHashes(syncedBooks)
         // A cloud manga still in the map counts as present; its archive changing is noticed
         // by the next full sync, which reads its manifest.
-        val knownBookIds = localBookIds + cloudBookHashes(localBookIds, remoteBooks, catalogueActive).keys
+        // Neither can a book whose archive is not there yet be fetched by another full sync.
+        val unavailable = before.unavailableBooks.intersect(remoteBooks.keys) - localBookIds
+        val knownBookIds = localBookIds + cloudBookHashes(localBookIds, remoteBooks, catalogueActive).keys + unavailable
         val localBookMismatch = knownBookIds != remoteBooks.keys ||
             (localBookIds - cachedLocalHashes.keys).any { !HttpSyncActiveBooks.contains(it) } ||
-            hasDirtyLocalPayload(localEntries) ||
+            hasDirtyLocalPayload(syncedBooks) ||
             cachedLocalHashes.any { (id, sha) ->
                 !HttpSyncActiveBooks.contains(id) && remoteBooks[id] != sha
             }
@@ -642,6 +676,7 @@ class HttpSyncBatchState(
             statisticsNeeded = statisticsNeeded(localEntries),
             listing = listing.keys,
             uploadedBookmarkKeys = uploadedKeys,
+            unavailableBooks = unavailable,
         )
     }
 
@@ -722,6 +757,8 @@ class HttpSyncBatchState(
         transport: HttpSyncKvTransport,
         acknowledgedLegacyEtags: Map<String, String> = emptyMap(),
         reconciledLocalGeneration: String? = null,
+        /** [HttpSyncResult.unavailableBooks] of that reconcile. */
+        unavailableBooks: Set<String> = emptySet(),
     ): HttpSyncMapChanges = BookCollectionAccess.use(ioDispatcher) {
         val generation = reconciledLocalGeneration ?: LocalReconcileEdits.generation(booksRoot)
         val catalogueActive = cloudCatalogueActive()
@@ -743,14 +780,17 @@ class HttpSyncBatchState(
             val owned = mergeBookmarkMaps(before.ownedBookmarks, localBookmarks) - ambiguous
             // A successful full reconcile has materialized a SHA sidecar for every live payload.
             // Use exactly that set so a deleted book does not remain in the server map forever.
-            val books = readCachedLocalBookHashes(localEntries).toMutableMap().apply {
+            val syncedBooks = syncedBooks(localEntries, before.books)
+            val books = readCachedLocalBookHashes(syncedBooks).toMutableMap().apply {
                 // A concurrently changed open payload was deliberately deferred. Preserve the
                 // server's new hash instead of publishing this reader's old local baseline.
                 for ((id, remoteSha) in before.books) {
                     if (HttpSyncActiveBooks.contains(id) && id in this) this[id] = remoteSha
                 }
-                val localIds = localEntries.mapNotNullTo(mutableSetOf()) { syncIdForMetadata(it.metadata) }
-                for ((id, sha) in cloudBookHashes(localIds, before.books, catalogueActive)) putIfAbsent(id, sha)
+                for ((id, sha) in cloudBookHashes(syncedBooks.keys, before.books, catalogueActive)) putIfAbsent(id, sha)
+                // Not installed only because this device could not get the archive. Dropping such a
+                // book from the map would tell the device that has it that it is gone.
+                for (id in unavailableBooks) before.books[id]?.let { putIfAbsent(id, it) }
             }
 
             requireCurrentAccount(transport)
@@ -784,6 +824,7 @@ class HttpSyncBatchState(
                         legacyEtags = acknowledgedLegacyEtags,
                         reconciledLocalGeneration = generation,
                         initialized = true,
+                        unavailableBooks = unavailableBooks,
                     ),
                     previous = latest,
                 )
@@ -916,12 +957,11 @@ class HttpSyncBatchState(
         return result
     }
 
-    private fun readCachedLocalBookHashes(entries: List<BookEntry>): Map<String, String> {
+    private fun readCachedLocalBookHashes(books: Map<String, File>): Map<String, String> {
         val hashes = linkedMapOf<String, String>()
-        for (entry in entries) {
-            val syncId = syncIdForMetadata(entry.metadata) ?: continue
+        for ((syncId, root) in books) {
             val raw = runCatching {
-                entry.root.resolve(PAYLOAD_SHA_CACHE_FILENAME).readText().trim()
+                root.resolve(PAYLOAD_SHA_CACHE_FILENAME).readText().trim()
             }.getOrNull()
             if (raw != null && SHA256_ETAG.matches(raw)) hashes[syncId] = raw
         }
@@ -947,10 +987,8 @@ class HttpSyncBatchState(
             .toMap()
     }
 
-    private fun hasDirtyLocalPayload(entries: List<BookEntry>): Boolean = entries.any { entry ->
-        val syncId = syncIdForMetadata(entry.metadata)
-        syncId != null && !HttpSyncActiveBooks.contains(syncId) &&
-            HttpSyncPayloadCodec().hasPayloadContentDirty(entry.root)
+    private fun hasDirtyLocalPayload(books: Map<String, File>): Boolean = books.any { (syncId, root) ->
+        !HttpSyncActiveBooks.contains(syncId) && HttpSyncPayloadCodec().hasPayloadContentDirty(root)
     }
 
     private fun mergeBookmarkMaps(
@@ -1106,26 +1144,30 @@ class HttpSyncFastSync(
         val result = if (!forceFullSync && !maps.needsBootstrap && !maps.booksChanged && !maps.otherChanged) {
             // Nothing left to download, so any remaining partial archive has no retry coming.
             HttpSyncDownloadSpool.pruneAfterSync(state.booksDirectory)
-            emptyResult()
+            emptyResult(maps)
         } else {
             onProgress(HttpSyncProgress(messageResource = R.string.http_sync_waiting_for_sync))
             // An existing flight may have snapshotted the server before this tap. Wait for it,
             // then validate fresh state ourselves; joining an old result is not proof of sync.
             fullCycleRunner.run(onProgress, requireOwnPass = true) { report ->
-                val work = state.syncMaps(client, report)
-                uploadedKeys = uploadedKeys + work.uploadedBookmarkKeys
-                bookmarkErrors = bookmarkErrors + work.positionErrors
-                if (!forceFullSync && !work.needsBootstrap && !work.booksChanged && !work.otherChanged) {
-                    return@run emptyResult()
+                state.showingLibraryChanges {
+                    val work = state.syncMaps(client, report)
+                    uploadedKeys = uploadedKeys + work.uploadedBookmarkKeys
+                    bookmarkErrors = bookmarkErrors + work.positionErrors
+                    if (!forceFullSync && !work.needsBootstrap && !work.booksChanged && !work.otherChanged) {
+                        return@showingLibraryChanges emptyResult(work)
+                    }
+                    val reconciled = fullSync(work.reconcileSettings(settings), client, report)
+                    if (reconciled.errors.isEmpty()) {
+                        report(HttpSyncProgress(messageResource = R.string.http_sync_finishing_maps))
+                        val after = state.observeLegacyEtags(client)
+                        val expected = client.expectedLegacyEtags(work.observedLegacyEtags)
+                        if (after == expected) {
+                            state.publishMaps(client, expected, work.localGeneration, reconciled.unavailableBooks)
+                        }
+                    }
+                    reconciled
                 }
-                val reconciled = fullSync(work.reconcileSettings(settings), client, report)
-                if (reconciled.errors.isEmpty()) {
-                    report(HttpSyncProgress(messageResource = R.string.http_sync_finishing_maps))
-                    val after = state.observeLegacyEtags(client)
-                    val expected = client.expectedLegacyEtags(work.observedLegacyEtags)
-                    if (after == expected) state.publishMaps(client, expected, work.localGeneration)
-                }
-                reconciled
             }
         }
         val positionsAfter = state.bookmarkPositions()
@@ -1141,14 +1183,15 @@ class HttpSyncFastSync(
         )
     }
 
-    private fun emptyResult() = HttpSyncResult(
+    private fun emptyResult(maps: HttpSyncMapChanges) = HttpSyncResult(
         uploadedBookmarks = 0,
         uploadedChatEntries = 0,
         uploadedMetadata = 0,
         downloadedBookmarks = 0,
         downloadedChatEntries = 0,
-        remoteOnlyBooks = 0,
+        remoteOnlyBooks = maps.unavailableBooks.size,
         errors = emptyList(),
+        unavailableBooks = maps.unavailableBooks,
     )
 }
 
@@ -1173,6 +1216,9 @@ class HttpSyncBookmarkScheduler(
     },
     initiallyForeground: Boolean = true,
     private val scheduleBackgroundFlush: () -> Unit = {},
+    private val fullRetry: FullSyncRetry = FullSyncRetry(),
+    /** Shares each pass's listing with lanes outside this package, so they need no request of their own. */
+    private val onListing: (account: String?, List<HttpSyncKvKeyMeta>) -> Unit = { _, _ -> },
 ) {
     private val jobLock = Any()
     private var pollingJob: Job? = null
@@ -1182,7 +1228,8 @@ class HttpSyncBookmarkScheduler(
     private var readerSettingsFlight: Job? = null
     private var readerSettingsEditJob: Job? = null
     private var fullRetryDeferredForReader = false
-    private var fullRetryAfterMillis = 0L
+    /** What a full pass has to do. */
+    private data class FullWork(val localGeneration: String, val booksChanged: Boolean, val remoteEtags: Map<String, String>)
 
     /**
      * Whether any of the app's screens is started. The five-second poll pauses in the background
@@ -1281,10 +1328,7 @@ class HttpSyncBookmarkScheduler(
     /** A reader just released a book: retry its deferred static mutation immediately. */
     fun refreshAfterReaderClosed() {
         synchronized(jobLock) {
-            if (fullRetryDeferredForReader) {
-                fullRetryDeferredForReader = false
-                fullRetryAfterMillis = 0L
-            }
+            if (fullRetryDeferredForReader) resetFullRetryLocked()
         }
         refreshNow()
     }
@@ -1399,14 +1443,12 @@ class HttpSyncBookmarkScheduler(
                 // Started before the history lane, so statistics and book transfers never wait for it.
                 if (changes.statisticsNeeded) launchStatistics(client, changes.listing)
                 launchReaderSettings(client, changes.listing)
+                onListing(client.cacheIdentity, changes.listing)
                 if (allowFullReconcile) {
                     if (changes.needsBootstrap || changes.booksChanged || changes.otherChanged) {
                         scheduleFullReconcile(changes, changes.reconcileSettings(settings), client)
                     } else {
-                        synchronized(jobLock) {
-                            fullRetryDeferredForReader = false
-                            fullRetryAfterMillis = 0L
-                        }
+                        synchronized(jobLock) { resetFullRetryLocked() }
                     }
                 }
             }
@@ -1449,22 +1491,25 @@ class HttpSyncBookmarkScheduler(
         client: HttpSyncWriteTrackingTransport,
     ) = synchronized(jobLock) {
         if (backgroundFullJob?.isActive == true) return
-        if (System.currentTimeMillis() < fullRetryAfterMillis) return
+        val work = FullWork(changes.localGeneration, changes.booksChanged, changes.observedLegacyEtags)
+        if (!fullRetry.isDue(work)) return
         if (fullRetryDeferredForReader) fullRetryDeferredForReader = false
 
         backgroundFullJob = scope.launch {
             val outcome = runCatching {
                 fullCycleRunner.run { report ->
-                    val result = syncBooksNow(settings, client, report)
-                    if (!result.hasErrors) {
-                        report(HttpSyncProgress(messageResource = R.string.http_sync_finishing_maps))
-                        val after = state.observeLegacyEtags(client)
-                        val expected = client.expectedLegacyEtags(changes.observedLegacyEtags)
-                        if (after == expected) {
-                            state.publishMaps(client, expected, changes.localGeneration)
+                    state.showingLibraryChanges {
+                        val result = syncBooksNow(settings, client, report)
+                        if (!result.hasErrors) {
+                            report(HttpSyncProgress(messageResource = R.string.http_sync_finishing_maps))
+                            val after = state.observeLegacyEtags(client)
+                            val expected = client.expectedLegacyEtags(changes.observedLegacyEtags)
+                            if (after == expected) {
+                                state.publishMaps(client, expected, changes.localGeneration, result.unavailableBooks)
+                            }
                         }
+                        result
                     }
-                    result
                 }
             }.getOrNull()
             val succeeded = outcome?.errors?.isEmpty() == true
@@ -1473,10 +1518,12 @@ class HttpSyncBookmarkScheduler(
             } == true && HttpSyncActiveBooks.hasAny()
 
             synchronized(jobLock) {
+                if (succeeded) {
+                    resetFullRetryLocked()
+                } else {
+                    fullRetry.failed(work, client.transferredKeys)
+                }
                 fullRetryDeferredForReader = readerDeletionDeferred
-                fullRetryAfterMillis = if (!succeeded) {
-                    System.currentTimeMillis() + FULL_SYNC_RETRY_BACKOFF_MS
-                } else 0L
             }
         }.also { created ->
             created.invokeOnCompletion {
@@ -1487,12 +1534,54 @@ class HttpSyncBookmarkScheduler(
         }
     }
 
+    private fun resetFullRetryLocked() {
+        fullRetryDeferredForReader = false
+        fullRetry.reset()
+    }
+
     companion object {
         const val BOOKMARK_SYNC_INTERVAL_MS: Long = 5_000L
 
         /** Longest a reader waits on the pre-open map refresh before opening on the local bookmark. */
         const val REFRESH_BEFORE_OPEN_TIMEOUT_MS: Long = 1_500L
-        private const val FULL_SYNC_RETRY_BACKOFF_MS: Long = 60_000L
+    }
+}
+
+/** When a failed full pass is tried again. */
+class FullSyncRetry(private val now: () -> Long = System::currentTimeMillis) {
+    private var failures = 0
+    private var failedAt = 0L
+    private var failedWork: Any? = null
+    private val transferred = mutableSetOf<String>()
+
+    /** An edit here or on another device is new [work] and does not wait out the longer pauses. */
+    fun isDue(work: Any): Boolean = failures == 0 || now() >= failedAt + pause(if (work == failedWork) failures else 1)
+
+    /**
+     * The same work failing again and again is tried less often, unless the pass got further than
+     * the ones before it: [transferredKeys] are those it sent or downloaded completely. An archive
+     * that is transferred again for nothing is no progress.
+     */
+    fun failed(work: Any, transferredKeys: Set<String>) {
+        if (work != failedWork) transferred.clear()
+        val progressed = transferred.addAll(transferredKeys)
+        failures = if (work == failedWork && !progressed) failures + 1 else 1
+        failedWork = work
+        failedAt = now()
+    }
+
+    fun reset() {
+        failures = 0
+        failedWork = null
+        transferred.clear()
+    }
+
+    companion object {
+        private const val SHORTEST_MILLIS = 60_000L
+        private const val LONGEST_MILLIS = 30 * 60_000L
+
+        /** One minute, doubling to half an hour: a retry can send hundreds of megabytes. */
+        fun pause(failures: Int): Long = (SHORTEST_MILLIS shl (failures - 1).coerceIn(0, 5)).coerceAtMost(LONGEST_MILLIS)
     }
 }
 

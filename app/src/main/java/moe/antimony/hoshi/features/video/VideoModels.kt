@@ -1,6 +1,8 @@
 package moe.antimony.hoshi.features.video
 
+import android.os.CancellationSignal
 import java.io.File
+import java.io.InputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 
@@ -17,6 +19,27 @@ internal data class VideoMovie(
     val playable: Boolean = true,
 )
 
+/** Imports a video opened from another app once, even if the request is still shown afterwards. */
+internal class IncomingVideo<T : Any> {
+    private var taken: T? = null
+
+    fun isWaiting(request: T?) = request != null && request != taken
+
+    fun take(request: T?, busy: Boolean): T? {
+        if (request == null) taken = null // The same file may be opened again later.
+        if (busy || !isWaiting(request)) return null
+        taken = request
+        return request
+    }
+}
+
+/** A picked file. Either call can block while a cloud provider fetches it. */
+internal interface VideoPick {
+    /** Display name and, when the provider knows it, the size in bytes. */
+    fun describe(signal: CancellationSignal): Pair<String, Long?>?
+    fun open(signal: CancellationSignal): InputStream?
+}
+
 internal data class VideoReading(val offset: Int, val surface: String, val reading: String)
 
 internal data class VideoCue(
@@ -32,8 +55,11 @@ internal enum class VideoProblem { VIDEO, SOURCE, TRANSLATION, STORAGE, DUPLICAT
 internal class VideoException(val problem: VideoProblem, cause: Throwable? = null) : Exception(cause)
 
 internal object VideoFormats {
+    // The last two rows are the other types iOS accepts as a movie. A copy uploaded there must show up here.
     private val containers = setOf(
         "mkv", "webm", "flv", "wmv", "ogv", "avi", "ts", "m2ts", "mp4", "mov", "m4v", "3gp", "3g2", "mpg", "mpeg",
+        "mts", "vob", "mpe", "m15", "m75", "m2v", "mpg4", "qt", "dv", "dif", "3gpp", "3gp2", "sdv",
+        "divx", "f4v", "mxf", "ogm", "rm", "rmvb", "vfw", "wm",
     )
     private val subtitles = setOf("srt", "ass", "ssa", "vtt")
     private val translated = Regex("""(?:^|[._ -])translated$""", RegexOption.IGNORE_CASE)

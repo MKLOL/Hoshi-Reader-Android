@@ -12,6 +12,7 @@ import moe.antimony.hoshi.features.ai.AiChatHistoryStore
 import moe.antimony.hoshi.features.ai.AiChatSettingsRepository
 import moe.antimony.hoshi.features.sync.http.HttpSyncBookLocks
 import moe.antimony.hoshi.features.sync.http.resolveLegacyBookAliases
+import moe.antimony.hoshi.features.sync.http.syncedCopy
 import moe.antimony.hoshi.features.sync.http.HttpSyncCloudBooks
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvClient
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
@@ -95,7 +96,7 @@ class V3SyncEngine(
             val transport = transportOverride ?: transportFactory(settings)
 
             onProgress(V3Progress(V3Phase.ReadingLocal, "Reading local books"))
-            val local = localState.read()
+            val local = localState.read(settings.account)
 
             onProgress(V3Progress(V3Phase.ListingRemote, "Listing remote state"))
             val remoteResult = remoteState.read(
@@ -107,24 +108,33 @@ class V3SyncEngine(
             onProgress(V3Progress(V3Phase.Planning, "Computing plan"))
             // Taps after this point are left for the next pass (see hasUnplannedRequests).
             val remote = remoteResult.snapshot
-            val roots = local.books.filter { it.pendingDeletion == null }.associate { it.syncId to it.root }
+            val roots = local.withOneCopyEach(remote).books.filter { it.pendingDeletion == null }.associate { it.syncId to it.root }
             val aliases = bookRepository.resolveLegacyBookAliases(
                 roots,
                 remote.books.mapNotNull { (id, book) -> book.metadata?.let { id to it } }.toMap(),
                 remote.books.filterValues { it.manifest != null }.keys,
                 bookLocks,
             ) { remote.books[it]?.manifest }
-            val updated = if (aliases.keys.any { it in roots }) localState.read() else local
-            val planned = updated.copy(cloudDownloadRequests = cloudBooks?.takeRequestsForPlan())
+            val updated = if (aliases.keys.any { it in roots }) localState.read(settings.account) else local
             val filtered = if (aliases.isEmpty()) remote else remote.copy(books = remote.books - aliases.keys)
+            val planned = updated.withOneCopyEach(filtered).copy(cloudDownloadRequests = cloudBooks?.takeRequestsForPlan())
             val plan = planner.compute(planned, filtered, legacyBookmarks = settings.exchangeLegacyBookmarks)
 
             // Per-key remote-listing errors (decoding failures, etc) and planner-level
             // conflicts (e.g. cross-content-type syncId collisions, Bug 6) accumulate
             // alongside any per-action executor errors so the UI surfaces them in one
             // place.
-            val executed = executor.run(plan.copy(updates = remoteResult.updates), transport, onProgress)
+            val executed = executor.run(plan.copy(updates = remoteResult.updates), transport, settings.account, onProgress)
             executed.copy(errors = remoteResult.errors + plan.errors + executed.errors)
         }
     }
+    /** The planner decides per identity, so it gets one of the books that share one (see [syncedCopy]). */
+    private suspend fun V3LocalSnapshot.withOneCopyEach(remote: V3RemoteSnapshot): V3LocalSnapshot =
+        copy(books = books.groupBy { it.syncId }.map { (syncId, copies) ->
+            copies.singleOrNull() ?: run {
+                copies.forEach { payloadCodec.ensurePayloadContentSha(it.root) }
+                val synced = syncedCopy(copies.map { it.root }, remote.books[syncId]?.manifest?.contentSha256)
+                copies.first { it.root == synced }
+            }
+        })
 }

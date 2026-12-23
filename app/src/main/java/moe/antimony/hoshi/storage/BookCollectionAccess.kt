@@ -32,7 +32,12 @@ internal object BookCollectionAccess {
         }
     }
 
-    suspend fun restore(block: () -> Unit) = admission.withLock {
+    /**
+     * Nothing new is admitted once this has begun. [stopSync] then ends the one user that can run
+     * for hours, a sync transferring books; it starts over with the restored library.
+     */
+    suspend fun restore(stopSync: () -> Unit = {}, block: () -> Unit) = admission.withLock {
+        stopSync()
         active.first { it == 0 }
         block()
         generation++

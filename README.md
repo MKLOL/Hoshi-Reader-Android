@@ -91,8 +91,8 @@ won't open.
 ### Save words to Anki
 
 - Add a word with its reading, meaning and sentence from the dictionary card. Cards can also hold
-  pronunciation audio, pitch accent and word frequency. From a book, they can include the cover
-  and the audiobook sentence.
+  pronunciation audio, pitch accent and word frequency. From manga and books, they can include the
+  cover, and with an audiobook also the spoken sentence.
 - Works with [AnkiDroid](https://github.com/ankidroid/Anki-Android) on the same device or with
   AnkiConnect. [Lapis](https://github.com/donkuri/lapis) note types are filled in for you, and
   Seiun checks for duplicates.
@@ -123,18 +123,18 @@ volume buttons. There is also a [smaller download](#install) without the video p
 You need Android 9 or later on a 64-bit ARM device. That covers most Android phones, tablets and
 e-readers.
 
-<!-- PLACEHOLDER 1.2.6: replace [[SMALL_APK_NAME]], [[FULL_APK_SIZE]] and [[SMALL_APK_SIZE]]. -->
+<!-- PLACEHOLDER: replace [[FULL_APK_SIZE]] and [[SMALL_APK_SIZE]] with the sizes of the release. -->
 
 1. Go to the [latest release](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest) and
    download one of these files:
-   - `Hoshi-Manga-vX.Y.Z.apk` (**[[FULL_APK_SIZE]]**) for phones and tablets. It has everything.
-   - **[[SMALL_APK_NAME]]** (**[[SMALL_APK_SIZE]]**) for e-ink devices, or if you want a smaller app.
-     It has no video player.
+   - `Hoshi-Manga-vX.Y.Z.apk` (**[[FULL_APK_SIZE]]**) has everything. Choose this one if you are not sure.
+   - `Hoshi-Manga-vX.Y.Z-no-video.apk` (**[[SMALL_APK_SIZE]]**) is smaller and has no video player. It
+     suits e-ink devices.
 2. Open it. If Android asks, allow your browser or file manager to install apps.
 
-Both files are the same app and install over each other, so you can change your mind later without
-losing your library. The app's update screen has a checkbox to include or leave out the video
-player. Seiun also checks for new versions and offers to install them.
+Both files are the same app and install over each other. To switch later, turn **Include the video
+player** on or off in **Settings → About**. Your library and settings stay in place. Seiun also checks
+for new versions and offers to install them.
 
 ## First steps
 
@@ -158,6 +158,11 @@ an internet connection. That needs a recent device and gives simpler results.
 - **ッツ Sync** shares reading progress and statistics for books with
   [ッツ Ebook Reader](https://github.com/ttu-ttu/ebook-reader) through your Google Drive.
 - **Backup** saves all your books or all your dictionaries to one file.
+
+## Problems and ideas
+
+Found a bug or missing something? [Open an issue](https://github.com/MKLOL/Hoshi-Reader-Android/issues).
+In the app, **Settings → Report an Issue** takes you to the same page.
 
 ## Privacy
 
@@ -191,8 +196,8 @@ You need:
 - JDK 21
 - Android SDK with platform 36 and build-tools 36, NDK 28.2.13676358 and CMake 3.22.1
 - Rust with `cargo-ndk`
-- Git with submodules, and read access to the private
-  [Sui Study Core](https://github.com/MKLOL/Sui-Study-Core) repository
+- Git with submodules. The rules shared with the iOS app live in
+  [Seiun Core](https://github.com/MKLOL/Seiun-Core).
 
 ```bash
 git clone --recurse-submodules https://github.com/MKLOL/Hoshi-Reader-Android.git
@@ -200,6 +205,7 @@ cd Hoshi-Reader-Android
 ./bootstrap.sh                       # macOS with Homebrew: installs the tools above
 source ./.bootstrap-env
 ./gradlew :app:assembleDebug         # app/build/outputs/apk/debug/app-debug.apk
+                                     # add -PvideoPlayer=false to leave out the video player
 ```
 
 On Linux, install the tools yourself. `./install.sh` builds the app and installs it on a connected

@@ -62,7 +62,7 @@ internal fun lookupTap(
         val definition = GlossaryEntry(studySource, JsonPrimitive(gloss).toString(), "", "")
         val term = TermResult(hint, reading, "", arrayOf(definition), emptyArray(), emptyArray())
         val matched = JapaneseTap.originalPrefix(scan, hint)
-        return (listOf(LookupResult(matched, hint, emptyArray(), term, 0)) + hits).take(settings.maxResults)
+        return (listOf(LookupResult(matched, hint, emptyArray(), term, 0)) + hits.inSource(scan)).take(settings.maxResults)
     }
     if (choice != null) {
         val base = choice.row
@@ -72,7 +72,19 @@ internal fun lookupTap(
                 ?: TransformGroup(name, JapaneseTap.description(name))
         }
         val winner = LookupResult(choice.surface, base.deinflected, steps.toTypedArray(), base.term, base.preprocessorSteps)
-        return (listOf(winner) + hits.filterNot { it === base }).take(settings.maxResults)
+        // A winner from a second query is a different object for an entry the first one may list too.
+        val listed = hits.firstOrNull { it === base } ?: hits.firstOrNull {
+            it.term.expression == base.term.expression && it.term.reading == base.term.reading
+        }
+        val others = hits.filterNot { it === listed }
+        return (listOf(winner) + others.inSource(scan)).take(settings.maxResults)
     }
-    return if (hits.size <= settings.maxResults) hits else hits.take(settings.maxResults)
+    return hits.inSource(scan).take(settings.maxResults)
+}
+
+/** Half-width and decomposed kana are looked up in composed form. Report the characters actually tapped. */
+private fun List<LookupResult>.inSource(scan: String): List<LookupResult> = map { row ->
+    val matched = JapaneseTap.originalPrefix(scan, row.matched)
+    if (matched == row.matched) row
+    else LookupResult(matched, row.deinflected, row.process, row.term, row.preprocessorSteps)
 }

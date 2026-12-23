@@ -77,6 +77,7 @@ remote imports preserve the server key exactly, and legacy metadata is backfille
 | `books/{syncId}/payload.manifest` | rare overwrite — Mokuro/legacy manifest |
 | `books/{syncId}/epub.zip` | rare overwrite — zipped EPUB directory |
 | `books/{syncId}/epub.manifest` | rare overwrite — canonical EPUB manifest |
+| `books/{syncId}/payload.parts.v1`, `epub.parts.v1` | rare overwrite — manifest of an archive stored in parts (`docs/HTTP_SYNC_KV.md`) |
 | `books/{syncId}/sentences` | download-only for the sync engines — validated EPUB sentence translations. The News tab's pre-translation is the one client-side writer (unconditional PUT, last writer wins); the engines still re-validate the listed blob on every sync |
 | `app/ai_chat_settings` | overwrite — global ChatGPT settings (model + prompts) |
 
@@ -245,7 +246,14 @@ Planner rules (deterministic):
 
 - **Tombstones win.** If `remote.metadata.deletedAt != null`, the only action for
   that syncId is `DeleteLocalBook` (if local exists). Skip everything else for it.
-- **Local pending-deletion wins.** If local has a pending tombstone, action is
+- **Dates from the future.** An `importedAt` later than now overrides no deletion, neither here nor
+  in the next rule (`ImportDates`).
+- **Records without files.** A local book with `hasContent == false` pushes neither metadata nor
+  payload while the server has no manifest. With one, `ReplaceRemotePayload` fills it.
+- **Outdated pending deletion.** A pending tombstone older than the server's `importedAt`, or
+  no newer than the server's own tombstone, goes to `V3Plan.outdatedDeletions` and is dropped;
+  the book is then planned as if it had not been staged.
+- **Local pending-deletion wins.** Otherwise, if local has a pending tombstone, action is
   `PushTombstone` (even if local book still exists on disk because deletion is
   staged but not pushed). Skip other actions for that syncId.
 - **Import remote-only books.** If `remote.manifest != null` and no local root for

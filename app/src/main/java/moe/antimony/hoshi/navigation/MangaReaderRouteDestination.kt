@@ -6,7 +6,6 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -132,7 +131,7 @@ internal fun MangaReaderRouteDestination(
             modifier = backgroundModifier,
             contentAlignment = Alignment.Center,
         ) {
-            Text(state.message)
+            ReaderOpenFailure(state.message, Color(readerSettings.textColor(systemDark)), onClose)
         }
         is MangaReaderLoadState.Ready -> key(state.positionSession) {
             MangaReaderScreen(

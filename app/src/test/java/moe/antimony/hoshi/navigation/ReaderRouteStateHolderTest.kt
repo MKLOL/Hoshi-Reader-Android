@@ -1,5 +1,8 @@
 package moe.antimony.hoshi.navigation
 
+import org.junit.Assert.assertFalse
+import moe.antimony.hoshi.ui.UiText
+import moe.antimony.hoshi.R
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CancellationException
 import moe.antimony.hoshi.epub.BookEntry
@@ -138,7 +141,22 @@ class ReaderRouteStateHolderTest {
 
         val state = stateHolder.load("missing")
 
-        assertEquals(ReaderRouteLoadState.Error("Book not found."), state)
+        assertEquals(ReaderRouteLoadState.Error(UiText.Resource(R.string.bookshelf_book_unavailable)), state)
+    }
+
+    /** Sync removes the book while its position is being checked; the parser then misses a file. */
+    @Test
+    fun aBookThatDisappearsWhileOpeningIsNotReportedAsAMissingFile() = runBlocking {
+        val repository = moe.antimony.hoshi.epub.BookRepository(java.nio.file.Files.createTempDirectory("vanishing-book").toFile())
+        val root = repository.createBookDirectory("book")
+        moe.antimony.hoshi.features.sync.integration.SyncCorpus.writeEpub(root, "Book", "Text")
+        repository.saveMetadata(root, BookMetadata("book-id", "Book", null, "book", 1.0))
+        val id = repository.loadBookEntries().single().metadata.id
+
+        val state = ReaderRouteStateHolder(repository).load(id, beforeBookmarkLoad = { repository.deleteBook(it.root) })
+
+        assertEquals(ReaderRouteLoadState.Error(UiText.Resource(R.string.bookshelf_book_unavailable)), state)
+        assertFalse("opening it does not bring an empty folder back", root.exists())
     }
 
     @Test

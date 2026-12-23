@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.mangareader
 
+import moe.antimony.hoshi.ui.UiText
 import kotlinx.coroutines.runBlocking
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
@@ -122,6 +123,16 @@ class MangaReaderLoaderTest {
 
         val state = MangaReaderLoader(repository).load("manga-id", beforeParse = { error("sync exploded") })
 
-        assertEquals(MangaReaderLoadState.Error("sync exploded"), state)
+        assertEquals(MangaReaderLoadState.Error(UiText.Literal("sync exploded")), state)
+    }
+
+    @Test
+    fun aMissingMangaIsReportedPlainly() = runBlocking {
+        val repository = BookRepository(temporaryFolder.newFolder())
+        val gone = MangaReaderLoadState.Error(UiText.Resource(moe.antimony.hoshi.R.string.bookshelf_book_unavailable))
+        assertEquals(gone, MangaReaderLoader(repository).load("missing"))
+
+        val (root, _) = repository.newManga()
+        assertEquals(gone, MangaReaderLoader(repository).load("manga-id", beforeParse = { repository.deleteBook(root) }))
     }
 }

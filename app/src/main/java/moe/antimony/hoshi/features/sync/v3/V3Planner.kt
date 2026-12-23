@@ -3,7 +3,9 @@ package moe.antimony.hoshi.features.sync.v3
 import moe.antimony.hoshi.features.sync.http.MAX_STATISTICS_BLOB_BYTES
 import moe.antimony.hoshi.features.sync.http.StatisticsSyncKind
 import moe.antimony.hoshi.features.sync.http.HttpSyncContentType
+import moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookRecord
 import moe.antimony.hoshi.features.sync.http.HttpSyncPayloadKeys
+import moe.antimony.hoshi.features.sync.http.ImportDates
 import moe.antimony.hoshi.features.sync.http.MAX_EPUB_SENTENCES_BLOB_BYTES
 import moe.antimony.hoshi.features.sync.http.SyncComparison
 import moe.antimony.hoshi.features.sync.http.appleSecondsToRfc3339
@@ -11,7 +13,6 @@ import moe.antimony.hoshi.features.sync.http.chatEntryKeySuffix
 import moe.antimony.hoshi.features.sync.http.chatKey
 import moe.antimony.hoshi.features.sync.http.compareRevisioned
 import moe.antimony.hoshi.features.sync.http.compareRfc3339
-import moe.antimony.hoshi.features.sync.http.localImportedAtOverridesRemoteDeletion
 import moe.antimony.hoshi.features.sync.http.maxRfc
 import moe.antimony.hoshi.features.sync.http.shouldApplyRemoteShelfPlacement
 
@@ -57,15 +58,31 @@ class V3Planner {
         val plannerErrors = mutableListOf<V3Error>()
 
         val pendingRemoteOnly = mutableSetOf<String>()
+        val unavailable = mutableSetOf<String>()
+        val outdatedDeletions = mutableMapOf<String, HttpSyncDeletedBookRecord>()
         val cloudRequests = local.cloudDownloadRequests
         val cloudBooks = mutableListOf<V3CloudBook>()
 
         val localBySyncId: Map<String, V3LocalBook> = local.books.associateBy { it.syncId }
         val allSyncIds = (localBySyncId.keys + remote.books.keys).toSortedSet()
+        val importDates = ImportDates(local.readAt, remote.books.values.flatMap { listOf(it.metadataLastModified, it.manifestLastModified) })
 
         for (syncId in allSyncIds) {
-            val l = localBySyncId[syncId]
+            val staged = localBySyncId[syncId]
             val r = remote.books[syncId]
+            // A deletion that waited here while the book was imported again elsewhere is about the
+            // earlier copy, and one the server already holds as recently has nothing to add.
+            // Publishing it would take the newer copy from every device.
+            val outdated = staged?.pendingDeletion?.let { deletion ->
+                importDates.importedSince(r?.metadata?.importedAt, deletion) ||
+                    r?.metadata?.deletedAt?.let { compareRfc3339(it, deletion.deletedAt) >= 0 } == true
+            } == true
+            if (outdated) staged?.pendingDeletion?.let { outdatedDeletions[syncId] = it }
+            var l = if (outdated) staged?.copy(pendingDeletion = null)?.takeIf { it.bookId.isNotEmpty() } else staged
+            // Without its files the record does not know its type; the archive that fills it does.
+            if (l?.hasContent == false && r?.manifest != null) {
+                l = l.copy(contentType = r.manifest.format.toLocal(), payloadSha = null)
+            }
 
             // Local pending-deletion wins over everything else for this syncId.
             val pending = l?.pendingDeletion
@@ -87,7 +104,7 @@ class V3Planner {
             // import stamp.
             val remoteDeletedAt = r?.metadata?.deletedAt
             val tombstoneOverridden = remoteDeletedAt != null &&
-                localImportedAtOverridesRemoteDeletion(l?.importedAt, remoteDeletedAt)
+                importDates.importedSince(l?.importedAt, remoteDeletedAt)
             if (r != null && remoteDeletedAt != null && !tombstoneOverridden) {
                 // Always apply the remote metadata (so we have the tombstone locally indexed).
                 applyRemoteMetadata += V3Action.ApplyRemoteMetadata(
@@ -198,6 +215,7 @@ class V3Planner {
                 } else {
                     // Manifest missing → can't import the book yet.
                     pendingRemoteOnly += syncId
+                    if (r.metadata != null) unavailable += syncId
                 }
                 continue
             }
@@ -322,7 +340,7 @@ class V3Planner {
                         action = "MalformedRemoteMetadata",
                         message = "remote metadata for syncId '$syncId' is malformed; skipping metadata push to avoid overwriting the only copy of corrupt remote data",
                     )
-                } else if (l.bookId.isNotEmpty()) {
+                } else if (l.bookId.isNotEmpty() && (l.hasContent || r?.manifest != null)) {
                     val uploadShelfName = if (r?.metadata != null && shouldApplyRemoteShelfPlacement(
                             remoteShelfUpdatedAt = r.metadata.shelfUpdatedAt,
                             localShelvesUpdatedAt = l.shelfUpdatedAt,
@@ -468,7 +486,7 @@ class V3Planner {
                         message = "remote manifest for syncId '$syncId' is malformed; skipping payload push to avoid overwriting the only copy of corrupt remote data",
                     )
                 } else if (
-                    l.bookId.isNotEmpty() &&
+                    l.bookId.isNotEmpty() && (l.hasContent || r?.manifest != null) &&
                     (
                         l.payloadDirty ||
                             r?.manifest == null ||
@@ -555,6 +573,8 @@ class V3Planner {
         return V3Plan(
             actions = actions,
             pendingRemoteOnlyBooks = pendingRemoteOnly,
+            unavailableBooks = unavailable,
+            outdatedDeletions = outdatedDeletions,
             errors = plannerErrors.toList(),
             cloudBooks = cloudRequests?.let { cloudBooks.toList() },
         )

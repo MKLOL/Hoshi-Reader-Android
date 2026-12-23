@@ -46,7 +46,7 @@
     <string name="import_archive_limit">The archive exceeds the available space or import limits.</string>
     <string name="backup_close_reader_first">Close the reader before restoring your books.</string>
     <string name="import_select_dictionary_archive">Select a .zip dictionary archive file.</string>
-    <string name="import_select_hoshi_backup">Select a .hoshi backup file.</string>
+    <string name="import_select_hoshi_backup">Select a .hoshi or .suimanga backup file.</string>
     <string name="import_select_font">Select a .ttf, .otf, .woff, or .woff2 font file.</string>
     <string name="main_tab_books" comment="Main navigation tab label, intentionally matching the backup Books section.">Books</string>
     <string name="main_tab_extra">Extra</string>
@@ -96,6 +96,9 @@
     <string name="settings_backup" comment="Advanced settings row label, intentionally matching the Backup action noun.">Backup</string>
     <string name="settings_title" comment="Shared label for settings page titles distinct from the main tab key.">Settings</string>
     <string name="bookshelf_open_failed">Failed to open book.</string>
+    <string name="bookshelf_book_unavailable">This book is no longer on this device. It may have been deleted on another device.</string>
+    <string name="bookshelf_load_failed">Your books could not be loaded. Check the free storage and open the app again.</string>
+    <string name="bookshelf_change_failed">The change could not be saved. Check the free storage and try again.</string>
     <string name="bookshelf_import_failed">Failed to import book.</string>
     <string name="bookshelf_import_failed_list_format">Failed to import:\n%1$s</string>
     <string name="bookshelf_importing_epub">Importing book...</string>
@@ -223,6 +226,8 @@
     <string name="dictionary_custom_css_selector">Selector</string>
     <string name="dictionary_search_placeholder">Search</string>
     <string name="dictionary_lookup_failed">Lookup failed.</string>
+    <string name="process_text_no_match">No dictionary match in the selected text.</string>
+    <string name="process_text_no_dictionary">Add or enable a term dictionary in Seiun to look up words.</string>
     <string name="dictionary_play_audio">Play Audio</string>
     <string name="dictionary_add_to_anki">Add to Anki</string>
     <string name="reader_behavior_disable_page_turn_animation">Disable Page-Turn Animation</string>
@@ -492,10 +497,20 @@
     <string name="backup_books_save_failed">Unable to save Books backup.</string>
     <string name="backup_dictionaries_saved">Dictionaries backup saved.</string>
     <string name="backup_dictionaries_save_failed">Unable to save Dictionaries backup.</string>
+    <string name="backup_saved_unchecked">Backup saved. Seiun could not check the file at this location.</string>
     <string name="backup_books_restored">Books restored.</string>
     <string name="backup_books_restore_failed">Unable to restore Books backup.</string>
     <string name="backup_dictionaries_restored">Dictionaries restored.</string>
     <string name="backup_dictionaries_restore_failed">Unable to restore Dictionaries backup.</string>
+    <string name="document_not_saved_completely">The file was not saved completely and cannot be used. Save it again under a new name.</string>
+    <string name="backup_restored_kept">Damaged in the backup, so the copies on this device were kept: %1$s</string>
+    <string name="backup_restored_lost">Damaged in the backup and not fully restored: %1$s</string>
+    <string name="backup_unusable">This file is damaged or is not a backup of this kind. Nothing was changed.</string>
+    <string name="backup_nothing_to_save">There is nothing to back up yet.</string>
+    <string name="backup_replace_books_title">Replace all books?</string>
+    <string name="backup_replace_dictionaries_title">Replace all dictionaries?</string>
+    <string name="backup_replace_books_message">The books, bookmarks and reading history on this device will be replaced by “%1$s”.</string>
+    <string name="backup_replace_dictionaries_message">The dictionaries on this device will be replaced by “%1$s”.</string>
     <string name="backup_restore_overwrites">Restoring will overwrite the current collection.</string>
     <string name="backup_action_backup" comment="Verb for creating a backup, intentionally matching the Backup settings noun.">Backup</string>
     <string name="backup_action_restore">Restore</string>
@@ -579,6 +594,8 @@
     <string name="anki_fetch_no_ankidroid_note_types">No AnkiDroid note types were found.</string>
     <string name="anki_fetch_no_ankiconnect_note_types">No AnkiConnect note types were found.</string>
     <string name="anki_connect_invalid_url">Invalid AnkiConnect URL.</string>
+    <string name="anki_not_set_up">Anki is not set up. Choose a deck and note type in Settings → Anki.</string>
+    <string name="anki_add_failed">Could not add the note to Anki.</string>
     <string name="diagnostics_saved">Diagnostics saved.</string>
     <string name="diagnostics_save_failed">Unable to save diagnostics.</string>
     <string name="diagnostics_save">Save Diagnostics</string>
@@ -603,7 +620,7 @@
     <string name="about_storage_category_dictionary_import_residue">Interrupted dictionary imports</string>
     <string name="about_storage_category_local_audio_import_residue">Interrupted local audio import</string>
     <string name="about_storage_category_orphan_sasayaki_audio">Unlinked Sasayaki audio</string>
-    <string name="about_storage_category_sync_download_residue">Interrupted sync downloads</string>
+    <string name="about_storage_category_sync_download_residue">Interrupted sync transfers</string>
     <string name="about_clean_up">Clean Up</string>
     <plurals name="about_item_count">
         <item quantity="one">%1$d item</item>
@@ -630,6 +647,17 @@
     <string name="about_update_checking_github">Checking GitHub Releases...</string>
     <string name="about_update_latest">You are running the latest version.</string>
     <string name="about_update_no_matching_apk">A newer release was found, but it does not include a single matching APK.</string>
+    <string name="update_available_with_video_format">Seiun %1$s with the video player is available.</string>
+    <string name="update_available_without_video_format">Seiun %1$s without the video player is available.</string>
+    <string name="about_update_no_video_apk">Version %1$s has no download with the video player. Your app is unchanged.</string>
+    <string name="about_update_no_plain_apk">Version %1$s has no download without the video player. Your app is unchanged.</string>
+    <string name="about_video_player">Include the video player</string>
+    <string name="about_video_player_desc">Turn this off for a smaller app without videos. This setting applies only to this device.</string>
+    <string name="about_video_player_leave_title">Leave out the video player?</string>
+    <plurals name="about_video_player_leave_message">
+        <item quantity="one">%1$d video (%2$s) will stay on this device. You cannot open it until you include the video player again.</item>
+        <item quantity="other">%1$d videos (%2$s) will stay on this device. You cannot open them until you include the video player again.</item>
+    </plurals>
     <string name="update_downloading_notification">Downloading update</string>
     <string name="sasayaki_title">Sasayaki</string>
     <string name="sasayaki_pause">Pause Sasayaki</string>
@@ -873,6 +901,10 @@
         <item quantity="one">%1$d new manga is on the shelf under Not downloaded. Tap it to download.</item>
         <item quantity="other">%1$d new manga are on the shelf under Not downloaded. Tap one to download it.</item>
     </plurals>
+    <plurals name="http_sync_unavailable_books">
+        <item quantity="one">%1$d book is on the server without its file. Sync the device that has it.</item>
+        <item quantity="other">%1$d books are on the server without their files. Sync the devices that have them.</item>
+    </plurals>
     <string name="http_sync_failed_format">Sync failed: %1$s</string>
     <string name="http_sync_unknown_error">Unable to complete sync.</string>
     <string name="main_tab_podcasts">Podcasts</string>
@@ -973,6 +1005,11 @@
     <string name="bookshelf_pretranslated">Pre-translations available</string>
     <string name="http_sync_background_start_failed">Could not start background sync. Open Seiun and try again.</string>
     <string name="http_sync_download_failed">The server could not provide this download. Check your sync settings and try again.</string>
+    <string name="http_sync_no_space">Not enough storage to download this book. Free up some space and sync again.</string>
+    <string name="http_sync_part_missing">Part of this large book is missing on the server. Sync again from the device that has it.</string>
+    <string name="http_sync_archive_too_large">The sync server does not accept a file this large. The book stays on this device and is tried again after a day.</string>
+    <string name="http_sync_storage_format_changed">This replacement changes the book\'s storage format on the server. Import it with a different title.</string>
+    <string name="http_sync_book_changed_elsewhere">This book changed on another device. Sync again.</string>
     <string name="http_sync_no_network">No network — try again when you\'re back online.</string>
     <string name="http_sync_stop">Stop sync</string>
 
@@ -1144,6 +1181,10 @@
     <string name="web_save_read">Save and read</string>
     <string name="web_reader_prompt">Save a text copy to Books and open it in the reader? Your usual Book Sync settings apply.</string>
     <string name="web_reader_failed">Could not save this page. Try a different article.</string>
+    <string name="web_reader_no_text">No article text found on this page.</string>
+    <string name="web_reader_too_long">This page is too long to save as a book. You can save it as a web archive instead.</string>
+    <string name="web_download_unsupported">This file cannot be downloaded here.</string>
+    <string name="web_open_browser">Open in browser</string>
     <string name="web_reader_working">Preparing article…</string>
     <string name="web_invalid">Enter a search or a public HTTPS address</string>
     <string name="web_blocked">This link cannot open here. Use a public HTTPS address.</string>
@@ -1163,7 +1204,8 @@
     <string name="video_actions">Video actions</string>
     <string name="video_upload">Upload to Book Sync</string>
     <string name="video_remove">Remove from device</string>
-    <string name="video_remove_message">Remove the local video and subtitles? Your position, original files and Book Sync copy will be kept.</string>
+    <string name="video_remove_message">Remove the video and its subtitles from this device? Your position is kept. The files you added it from and any Book Sync copy are left alone.</string>
+    <string name="video_damaged">Damaged video</string>
     <string name="video_sync_message">Upload the video, Japanese subtitles and translated SRT? If already uploaded, this replaces the copy for everyone sharing your Book Sync library.</string>
     <string name="video_missing_files">Add Japanese subtitles and a translated SRT in playback settings before uploading. Book Sync keeps all three files together.</string>
     <string name="video_open">Open video</string>
@@ -1204,6 +1246,7 @@
     <string name="video_sync_failed">Transfer failed. Check your connection and the original files, then try again.</string>
     <string name="video_importing">Importing…</string>
     <string name="video_removing">Removing…</string>
+    <string name="video_history_failed">Could not load your watch history. Some shows have no suggested episode until it loads.</string>
     <string name="video_listing">Checking Book Sync…</string>
     <string name="video_downloading">Downloading all three files…</string>
     <string name="video_uploading">Uploading all three files…</string>

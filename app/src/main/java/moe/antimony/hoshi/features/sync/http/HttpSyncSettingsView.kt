@@ -202,7 +202,11 @@ internal fun HttpSyncStatusLine(status: SyncStatus) {
         SyncStatus.Idle -> "" to MaterialTheme.colorScheme.onSurfaceVariant
         is SyncStatus.Running -> "" to MaterialTheme.colorScheme.onSurfaceVariant
         is SyncStatus.Done -> {
-            val errors = status.result.errors + status.result.readerSettingsErrors.map { stringResource(it.messageResource) }
+            val errors = status.result.errors.map { error ->
+                val localized = status.result.localizedErrors[error] ?: return@map error
+                val text = stringResource(localized.messageResource)
+                if (localized.book.isNullOrEmpty()) text else "${localized.book}: $text"
+            } + status.result.readerSettingsErrors.map { stringResource(it.messageResource) }
             status.result.onPacksShown?.let { acknowledge ->
                 LaunchedEffect(acknowledge) { withContext(Dispatchers.IO) { acknowledge() } }
             }
@@ -236,7 +240,10 @@ internal fun HttpSyncStatusLine(status: SyncStatus) {
                 else -> stringResource(R.string.http_sync_complete_format, summary) +
                     cloudLine?.let { "\n" + it }.orEmpty()
             }
-            val report = (listOfNotNull(text) + changes).joinToString("\n")
+            val unavailableLine = status.result.unavailableBooks.size.takeIf { it > 0 }?.let { count ->
+                pluralStringResource(R.plurals.http_sync_unavailable_books, count, count)
+            }
+            val report = (listOfNotNull(text) + changes + listOfNotNull(unavailableLine)).joinToString("\n")
             val errorText = when {
                 errors.isEmpty() -> ""
                 report.isEmpty() -> stringResource(R.string.http_sync_finished_with_errors) + "\n" + errorBullets

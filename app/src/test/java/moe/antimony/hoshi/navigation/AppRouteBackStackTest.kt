@@ -21,6 +21,17 @@ class AppRouteBackStackTest {
     }
 
     @Test
+    fun savedVideoScreensFallBackToBooksInTheEditionWithoutVideo() {
+        val player = AppRoute.VideoPlayerRoute("movie")
+        val settings = AppRoute.SettingsRoute
+        for ((saved, expected) in listOf(
+            listOf(AppRoute.VideosRoute) to listOf(AppRoute.BooksRoute),
+            listOf(AppRoute.VideosRoute, player) to listOf(AppRoute.BooksRoute),
+            listOf(settings) to listOf(settings),
+        )) assertEquals(expected, saved.toMutableList<NavKey>().apply { dropVideoRoutes() })
+    }
+
+    @Test
     fun restoringBooksStackDoesNotAddExtra() {
         val reader = AppRoute.ReaderRoute("book")
         val backStack = mutableListOf<NavKey>(AppRoute.BooksRoute, reader)

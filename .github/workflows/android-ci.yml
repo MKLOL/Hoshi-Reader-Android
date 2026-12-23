@@ -29,22 +29,9 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Initialize dictionary engine and read the pinned study core commit
-        id: study
+      - name: Initialize the dictionary engine and the shared study core
         shell: bash
-        run: |
-          set -euo pipefail
-          git submodule update --init --recursive third_party/hoshidicts-kotlin-bridge
-          echo "revision=$(git rev-parse HEAD:shared/sui-study-core)" >> "$GITHUB_OUTPUT"
-
-      - name: Check out private Sui Study Core
-        uses: actions/checkout@v4
-        with:
-          repository: MKLOL/Sui-Study-Core
-          ref: ${{ steps.study.outputs.revision }}
-          path: shared/sui-study-core
-          ssh-key: ${{ secrets.SUI_CORE_DEPLOY_KEY }}
-          persist-credentials: false
+        run: git submodule update --init --recursive third_party/hoshidicts-kotlin-bridge shared/sui-study-core
 
       - name: Set up JDK
         uses: actions/setup-java@v4

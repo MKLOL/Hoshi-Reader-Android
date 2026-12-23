@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.sync.http
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.features.sync.integration.SyncCorpus
 import moe.antimony.hoshi.epub.GENERATED_COVER_FILENAME
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.storage.writeSidecarAtomically
@@ -301,6 +302,26 @@ class HttpSyncPayloadTest {
         assertEquals(zipBytes.size.toLong(), zipFile.length())
     }
 
+    /** An upload in parts goes on where it stopped only if the archive comes out the same again. */
+    @Test
+    fun aBookZippedLaterOrFromACopyGivesTheSameBytes() = runBlocking {
+        val src = tempFolder.newFolder("stable-zip").apply {
+            resolve("mokuro.json").writeText("{}")
+            resolve("pages").mkdirs()
+            resolve("pages/0001.png").writeText("one")
+        }
+        val copy = tempFolder.root.resolve("stable-zip-copy").also { src.copyRecursively(it) }
+        copy.resolve("mokuro.json").setLastModified(1_000_000L)
+        val (_, first) = codec.zipDirectory(src)
+        val zone = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Tokyo"))
+            assertEquals(first, codec.zipDirectory(copy).second)
+        } finally {
+            java.util.TimeZone.setDefault(zone)
+        }
+    }
+
     @Test
     fun uploadUsesFileBackedPayloadZipInsteadOfByteArrayPut() = runBlocking {
         val src = tempFolder.newFolder("stream-upload-book").apply {
@@ -336,6 +357,7 @@ class HttpSyncPayloadTest {
     @Test
     fun epubUsesCanonicalIosKeysAndExcludesIosPerDeviceSidecars() = runBlocking {
         val src = tempFolder.newFolder("epub-wire-book").apply {
+            SyncCorpus.writeContainer(this)
             resolve("chapter.xhtml").writeText("<p>食べる。</p>")
             resolve("sentence_translations.json").writeText("do not package me")
             resolve("bookinfo.json").writeText("do not package me")

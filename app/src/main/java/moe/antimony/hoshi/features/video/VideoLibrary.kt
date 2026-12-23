@@ -35,14 +35,17 @@ internal fun VideoLibrary(
     val add = { picker.launch(arrayOf("*/*")) }
     // The retained tab may have switched Book Sync accounts in Settings.
     LaunchedEffect(model) { if (state.ready) model.refresh() }
+    val incoming = remember { IncomingVideo<Uri>() }
     LaunchedEffect(pending, state.operation) {
-        if (pending != null && state.operation == null) {
-            model.select(listOf(pending))
+        incoming.take(pending, busy = state.operation != null)?.let {
+            model.select(listOf(it))
             consume()
         }
     }
     LaunchedEffect(state.openId, pending, state.operation) {
-        if (pending == null && state.operation == null) state.openId?.let {
+        // The effect above may just have taken the next file. Only the model already knows.
+        val latest = model.state.value
+        if (!incoming.isWaiting(pending) && latest.operation == null) latest.openId?.let {
             model.consumed()
             onPlay(it)
         }
@@ -67,7 +70,8 @@ internal fun VideoLibrary(
         model.separate(video, source, translation)
     }
     remove?.let { movie ->
-        VideoConfirmation(movie.title, R.string.video_remove_message, R.string.video_remove, { remove = null }) {
+        VideoConfirmation(movie.title.ifEmpty { stringResource(R.string.video_damaged) },
+            R.string.video_remove_message, R.string.video_remove, { remove = null }) {
             remove = null
             model.remove(movie.id)
         }

@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -233,7 +232,7 @@ internal fun ReaderRouteDestination(
                 .then(readerLoadingBackground),
             contentAlignment = Alignment.Center,
         ) {
-            Text(state.message)
+            ReaderOpenFailure(state.message, Color(readerSettings.textColor(systemDarkTheme)), onClose)
         }
         is ReaderRouteLoadState.Ready -> {
             fun prepareBookmarkSave(chapterIndex: Int, progress: Double, onlyChanged: Boolean = false): ((List<moe.antimony.hoshi.epub.ReadingStatistics>?) -> Unit)? {

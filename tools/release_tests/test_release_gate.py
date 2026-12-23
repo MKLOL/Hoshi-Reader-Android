@@ -13,12 +13,25 @@ import release
 from tools import verify_release
 
 
-def record_smoke(root: Path, apk: Path, sha256: str | None = None) -> None:
-    """What `verify_release.py --smoke-apk` leaves behind after launching `apk`."""
+BUILDS = {"true": b"reviewed release build", "false": b"reviewed smaller build"}
+
+
+def built(args) -> bytes:
+    """What Gradle leaves in the one output path that both editions share."""
+    return BUILDS[next(item for item in args if item.startswith("-PvideoPlayer=")).partition("=")[2]]
+
+
+def published_bytes(args) -> list[bytes]:
+    return [Path(args[args.index(option) + 1]).read_bytes() for option in ("--apk", "--no-video-apk")]
+
+
+def record_smoke(root: Path, args: list[str], sha256: str | None = None) -> None:
+    """What `verify_release.py --smoke-apk` leaves behind after launching the given APKs."""
     from tools.release_artifacts import digest
     receipt = root / release.SMOKE_RECEIPT
     receipt.parent.mkdir(parents=True, exist_ok=True)
-    receipt.write_text(json.dumps({"apk_sha256": sha256 or digest(apk)}))
+    apks = args[args.index("--smoke-apk") + 1:]
+    receipt.write_text(json.dumps({"apks": [{"apk_sha256": sha256 or digest(Path(apk))} for apk in apks]}))
 
 
 class ReleaseEntryPointTest(unittest.TestCase):
@@ -41,17 +54,17 @@ class ReleaseEntryPointTest(unittest.TestCase):
 
             def command(args, env=None):
                 if args[0] == "./gradlew":
-                    apk.write_bytes(b"reviewed release build")
+                    apk.write_bytes(built(args))
                 elif "--smoke-apk" in args:
-                    record_smoke(root, Path(args[-1]))
+                    record_smoke(root, args)
                 elif args[:2] == ["git", "push"]:
                     apk.write_bytes(b"unrelated concurrent build")
                 elif "tools/release_artifacts.py" in args:
-                    published.append(Path(args[args.index("--apk") + 1]).read_bytes())
+                    published.append(published_bytes(args))
 
-            def verify(candidate, repo, tag, **kwargs):
+            def verify(candidates, repo, tag, **kwargs):
                 self.assertEqual("v0.12.0", tag)
-                verified.append(candidate.read_bytes())
+                verified.append([apk.read_bytes() for apk in candidates.values()])
 
             for field, value in (("REPO", root), ("BUILD_GRADLE", gradle),
                                  ("CHANGELOG", changelog), ("RELEASE_APK", apk)):
@@ -65,8 +78,17 @@ class ReleaseEntryPointTest(unittest.TestCase):
             stack.enter_context(patch.object(release, "run", side_effect=command))
             stack.enter_context(patch.object(release_artifacts, "verify_candidate", side_effect=verify))
             release.main()
-            self.assertEqual([b"reviewed release build"], verified)
+            self.assertEqual([[*BUILDS.values()]], verified)
             self.assertEqual(verified, published)
+
+    def test_a_renamed_repository_is_addressed_by_its_current_name(self):
+        def reply(args, **kwargs):
+            if args[:3] == ["git", "remote", "get-url"]:
+                return "git@github.com:owner/old-name.git"
+            self.assertEqual(["gh", "repo", "view", "owner/old-name"], args[:4])
+            return "owner/new-name"
+        with patch.object(release, "out", side_effect=reply):
+            self.assertEqual("owner/new-name", release.origin_repo())
 
     def test_source_or_head_changes_during_verification_are_blocking(self):
         for head, status in (("changed-head", ""), ("expected-head", " M app/src/main/Changed.kt\0"),
@@ -126,8 +148,8 @@ class FakeReleaseRepository:
         self.reachable = {"source-head"}
         self.tags: dict[str, str] = {}
         self.commands: list[list[str]] = []
-        self.published: list[tuple[bytes, bool]] = []
-        self.expected: list[str] = []
+        self.published: list[tuple[list[bytes], bool]] = []
+        self.expected: list[list[str]] = []
         self.failures: list = []
         self.smoke_sha: str | None = None
         self.edit_changelog_during_build = False
@@ -158,11 +180,11 @@ class FakeReleaseRepository:
             if matches(args):
                 raise error
         if args[0] == "./gradlew":
-            self.apk.write_bytes(b"reviewed release build")
+            self.apk.write_bytes(built(args))
             if self.edit_changelog_during_build:
                 self.changelog.write_text(self.changelog.read_text() + "- Someone else's edit.\n")
         elif "--smoke-apk" in args:
-            record_smoke(self.root, Path(args[-1]), self.smoke_sha)
+            record_smoke(self.root, args, self.smoke_sha)
         elif args[:2] == ["git", "commit"]:
             self.head = "release-commit"
             self.reachable.add("release-commit")
@@ -171,8 +193,9 @@ class FakeReleaseRepository:
         elif args[:2] == ["git", "push"]:
             self.apk.write_bytes(b"unrelated concurrent build")
         elif "tools/release_artifacts.py" in args:
-            self.published.append((Path(args[args.index("--apk") + 1]).read_bytes(), "--resume" in args))
-            self.expected.append(args[args.index("--expected-sha256") + 1])
+            self.published.append((published_bytes(args), "--resume" in args))
+            expected = args.index("--expected-sha256")
+            self.expected.append(args[expected + 1:expected + 3])
 
     def fail(self, matches, error=None):
         self.failures.append((matches, error or subprocess.CalledProcessError(1, ["failing"])))
@@ -218,13 +241,15 @@ class ReleaseRecoveryTest(unittest.TestCase):
         self.assertEqual(1, len(smoke))
         commit_index = self.repo.commands.index(self.repo.ran("git", "commit")[0])
         self.assertLess(self.repo.commands.index(smoke[0]), commit_index)
-        self.assertEqual([(b"reviewed release build", False)], self.repo.published)
+        self.assertEqual(2, len(smoke[0]) - smoke[0].index("--smoke-apk") - 1)  # Both editions.
+        self.assertEqual([([*BUILDS.values()], False)], self.repo.published)
         self.assertFalse(self.candidate.exists())  # Removed only after publication succeeded.
 
     def test_failures_after_the_version_edit_explain_how_to_undo_it_and_commit_nothing(self):
         cases = {
             "smoke": lambda repo: repo.fail(lambda args: "--smoke-apk" in args),
             "build": lambda repo: repo.fail(lambda args: args[0] == "./gradlew"),
+            "second build": lambda repo: repo.fail(lambda args: "-PvideoPlayer=false" in args),
             "commit hook": lambda repo: repo.fail(lambda args: args[:2] == ["git", "commit"]),
         }
         for label, arrange in cases.items():
@@ -261,7 +286,7 @@ class ReleaseRecoveryTest(unittest.TestCase):
         self.repo.failures.clear()
         self.repo.commands.clear()
         self.repo.main("--resume")
-        self.assertEqual([(b"reviewed release build", True)], self.repo.published)
+        self.assertEqual([([*BUILDS.values()], True)], self.repo.published)
         self.assertEqual([], self.repo.ran("./gradlew"))  # Nothing is rebuilt.
         self.assertEqual([], self.repo.ran("git", "tag"))  # The pushed tag is reused.
         self.assertEqual([["git", "push", "origin", "main"], ["git", "push", "origin", "v0.12.1"]],
@@ -288,15 +313,16 @@ class ReleaseRecoveryTest(unittest.TestCase):
 
     def test_publication_is_pinned_to_the_smoke_tested_bytes(self):
         self.repo.main()
-        self.assertEqual([hashlib.sha256(b"reviewed release build").hexdigest()], self.repo.expected)
-        self.assertEqual(self.repo.expected[0], hashlib.sha256(self.repo.published[0][0]).hexdigest())
+        self.assertEqual([[hashlib.sha256(build).hexdigest() for build in BUILDS.values()]], self.repo.expected)
+        self.assertEqual(self.repo.expected[0],
+                         [hashlib.sha256(apk).hexdigest() for apk in self.repo.published[0][0]])
 
     def test_a_smoke_test_of_other_bytes_blocks_the_commit(self):
         self.repo.smoke_sha = "0" * 64
         with self.assertRaises(SystemExit) as stopped:
             self.repo.main()
         message = str(stopped.exception.code)
-        self.assertIn("not the release candidate", message)
+        self.assertIn("not the release candidates", message)
         self.assertIn("git checkout HEAD --", message)
         self.assertEqual([], self.repo.ran("git", "commit"))
 
@@ -322,7 +348,7 @@ class ReleaseRecoveryTest(unittest.TestCase):
         self.assertEqual({"v0.12.1": "release-commit"}, self.repo.tags)  # The verified commit keeps the tag.
         self.assertEqual([["git", "push", "origin", "main"], ["git", "push", "origin", "v0.12.1"]],
                          self.repo.ran("git", "push"))
-        self.assertEqual([(b"reviewed release build", True)], self.repo.published)
+        self.assertEqual([([*BUILDS.values()], True)], self.repo.published)
 
     def test_a_missing_tag_is_recreated_on_the_release_commit_not_a_later_head(self):
         self.publish_fails_once(lambda args: args[:2] == ["git", "tag"])
@@ -390,12 +416,25 @@ class ReleaseRecoveryTest(unittest.TestCase):
             receipt = json.loads((self.candidate / "receipt.json").read_text())
             (self.candidate / "receipt.json").write_text(json.dumps(dict(receipt, smoke_passed=False)))
 
+        def lost_smaller_apk(repo):
+            (self.candidate / "app-release-no-video.apk").unlink()
+
+        def changed_smaller_apk(repo):
+            lost_smaller_apk(repo)
+            (self.candidate / "app-release-no-video.apk").write_bytes(b"different bytes")
+
+        def receipt_from_before_the_split(repo):
+            receipt = json.loads((self.candidate / "receipt.json").read_text())
+            (self.candidate / "receipt.json").write_text(json.dumps(dict(receipt, sha256=receipt["sha256"]["video"])))
+
         def missing(repo):
             import shutil
             shutil.rmtree(self.candidate)
 
         for label, tamper in (("head", moved_head), ("apk", changed_apk), ("tag", moved_tag),
-                              ("smoke", unsmoked), ("missing", missing)):
+                              ("smoke", unsmoked), ("missing", missing),
+                              ("no smaller apk", lost_smaller_apk), ("smaller apk", changed_smaller_apk),
+                              ("old receipt", receipt_from_before_the_split)):
             with self.subTest(label):
                 self.setUp()
                 self.repo.fail(lambda args: "tools/release_artifacts.py" in args)
@@ -480,8 +519,10 @@ class ReleaseApkSmokeTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.reports = Path(temp.name)
-        self.apk = self.reports / "Hoshi-Manga-v0.12.1.apk"
+        self.apk = self.reports / "app-release.apk"
         self.apk.write_bytes(b"release apk")
+        self.smaller = self.reports / "app-release-no-video.apk"
+        self.smaller.write_bytes(b"smaller release apk")
         self.abilist = "arm64-v8a\n"
         self.pids = ["4321\n", "4321\n"]
         self.logcat = "I ActivityManager: Start proc 4321:moe.antimony.hoshi.debug/u0a190\n"
@@ -518,24 +559,39 @@ class ReleaseApkSmokeTest(unittest.TestCase):
             return self.logcat
         return ""
 
-    def smoke(self):
+    def smoke(self, *apks):
         with patch.object(verify_release, "REPORTS", self.reports), \
                 patch.object(verify_release, "disposable_emulator", side_effect=self.emulator), \
                 patch.object(verify_release, "apk_identity", return_value=(self.PACKAGE, 1201, "0.12.1", "cert")), \
                 patch.object(verify_release, "checked_study_abis", return_value={"arm64-v8a"}), \
-                patch.object(verify_release, "digest", return_value="sha"), \
+                patch.object(verify_release, "digest", side_effect=lambda apk: f"sha of {apk.name}"), \
                 patch.object(verify_release.time, "sleep"), \
                 patch.object(verify_release.subprocess, "run", side_effect=self.adb_probe), \
                 patch.object(verify_release, "run", side_effect=self.logged_command):
-            return verify_release.smoke_release_apk(self.apk, {})
+            return verify_release.smoke_release_apks([*apks] or [self.apk], {})
 
     def test_exact_apk_is_installed_launched_and_recorded(self):
         result = self.smoke()
         self.assertEqual(1, self.emulators)
         install = [args for args in self.logged if "install" in args]
         self.assertEqual([["adb", "-s", "emulator-5570", "install", "-r", str(self.apk)]], install)
-        self.assertEqual("sha", result["apk_sha256"])
-        self.assertEqual("sha", json.loads((self.reports / "release-smoke.json").read_text())["apk_sha256"])
+        self.assertEqual(["sha of app-release.apk"], [item["apk_sha256"] for item in result])
+        self.assertEqual(result, json.loads((self.reports / "release-smoke.json").read_text())["apks"])
+
+    def test_the_second_edition_is_installed_over_the_first_on_the_same_emulator(self):
+        self.pids *= 2
+        result = self.smoke(self.apk, self.smaller)
+        self.assertEqual(1, self.emulators)
+        self.assertEqual([str(self.apk), str(self.smaller)], [args[-1] for args in self.logged if "install" in args])
+        self.assertEqual(2, sum("start" in args for args in self.logged))
+        self.assertEqual(["sha of app-release.apk", "sha of app-release-no-video.apk"],
+                         [item["apk_sha256"] for item in result])
+
+    def test_a_second_edition_that_dies_leaves_no_receipt(self):
+        self.pids = ["4321\n", "4321\n", "5555\n", ""]
+        with self.assertRaises(ValueError):
+            self.smoke(self.apk, self.smaller)
+        self.assertFalse((self.reports / "release-smoke.json").exists())
 
     def test_input_is_sent_while_the_app_holds_focus(self):
         self.smoke()
@@ -587,9 +643,10 @@ class ReleaseApkSmokeTest(unittest.TestCase):
                     self.smoke()
                 self.assertFalse((self.reports / "release-smoke.json").exists())
 
-    def test_smoke_mode_accepts_only_an_apk_path(self):
+    def test_smoke_mode_accepts_only_apk_paths(self):
         script = str(Path(verify_release.__file__))
-        for arguments in (["--smoke-apk"], ["--smoke-apk", "a.apk", "--skip"], ["--skip-android"]):
+        for arguments in (["--smoke-apk"], ["--smoke-apk", "a.apk", "--skip"], ["--skip-android"],
+                          ["--smoke-apk", "a.apk", "b.apk", "c.apk"]):
             with self.subTest(arguments=arguments):
                 completed = subprocess.run([sys.executable, script, *arguments], capture_output=True, text=True, timeout=60)
                 self.assertNotEqual(0, completed.returncode)

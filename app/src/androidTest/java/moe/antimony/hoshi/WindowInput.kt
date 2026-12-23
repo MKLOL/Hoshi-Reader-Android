@@ -1,5 +1,6 @@
 package moe.antimony.hoshi
 
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.graphics.PointF
 import android.view.InputDevice
@@ -73,6 +74,13 @@ internal fun swipeWindowAcross(surface: View, right: Boolean) {
         }
         if (step < 8) SystemClock.sleep(16)
     }
+}
+
+/** Android's first full-screen hint on a device takes the window focus, so Back would only close the hint. */
+internal fun skipFullScreenHint() {
+    val output = InstrumentationRegistry.getInstrumentation().uiAutomation
+        .executeShellCommand("settings put secure immersive_mode_confirmations confirmed")
+    ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes() }
 }
 
 private fun windowPoint(surface: View, fractionX: Double, fractionY: Double): PointF {

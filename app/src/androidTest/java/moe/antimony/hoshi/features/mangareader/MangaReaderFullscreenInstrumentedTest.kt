@@ -24,6 +24,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import de.manhhao.hoshi.HoshiDicts
 import java.io.ByteArrayOutputStream
 import java.util.UUID
@@ -43,6 +44,7 @@ import moe.antimony.hoshi.R
 import moe.antimony.hoshi.dictionary.DictionaryType
 import moe.antimony.hoshi.mokuro.MokuroPage
 import moe.antimony.hoshi.mokuro.MokuroTextBox
+import moe.antimony.hoshi.skipFullScreenHint
 import moe.antimony.hoshi.swipeWindowAcross
 import moe.antimony.hoshi.tapWindowAt
 import org.json.JSONArray
@@ -134,6 +136,7 @@ class MangaReaderFullscreenInstrumentedTest : MangaReaderTestHost() {
                     ["犬乙","いぬおつ","","",1,["definition 犬乙"],3,""]]""")
             }
         }
+        skipFullScreenHint()
         try {
             dictionary.importDictionary(archive.toByteArray().inputStream(), lowRamImport = true)
             val box = MokuroTextBox(210, 1010, 55, 380, 28, true, listOf("猫甲。鳥丙。犬乙。"), blockIndex = 0)
@@ -229,6 +232,15 @@ class MangaReaderFullscreenInstrumentedTest : MangaReaderTestHost() {
             compose.waitUntil(3_000) { evaluate(reader, "switchFrames.length") == "8" }
             assertEquals("Late lookup changed the active word, highlight or definition",
                 "true", evaluate(reader, "switchFrames.every(Boolean)"))
+            fun back() {
+                compose.waitForIdle()
+                InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            }
+            back()
+            compose.waitUntil(3_000) { evaluate(reader, "!popupFrame()[0] && !popupFrame()[3]") == "true" }
+            compose.runOnIdle { assertTrue("Back closes the card before the manga", opened.value) }
+            back()
+            compose.waitUntil(3_000) { !opened.value }
         } finally {
             dictionary.loadDictionaries(DictionaryType.Term).firstOrNull { it.index.title == title }?.let {
                 dictionary.deleteDictionary(DictionaryType.Term, it.path.name)

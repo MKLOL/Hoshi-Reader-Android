@@ -61,6 +61,19 @@ data class BookShelf(
     val bookIds: List<String>,
 )
 
+/** These shelves with [bookIds] on [shelfName] only, which is added when missing; null takes them off every shelf. */
+internal fun List<BookShelf>.placing(bookIds: Set<String>, shelfName: String?): List<BookShelf> {
+    val name = shelfName?.trim()?.takeIf { it.isNotEmpty() }
+    val placed = map { shelf ->
+        val others = shelf.bookIds.filterNot { it in bookIds }
+        shelf.copy(bookIds = if (shelf.name == name) others + bookIds else others)
+    }
+    return if (name == null || any { it.name == name }) placed else placed + BookShelf(name, bookIds.toList())
+}
+
+/** The book's folder is gone: deleted here or, through sync, on another device. */
+internal class BookUnavailableException : java.io.IOException("The book is no longer on this device.")
+
 data class BookEntry(
     val root: File,
     val metadata: BookMetadata,

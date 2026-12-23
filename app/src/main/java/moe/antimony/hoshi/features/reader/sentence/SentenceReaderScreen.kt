@@ -189,7 +189,7 @@ internal fun SentenceReaderScreen(
         sessionReloadBarrier.awaitWrites()
         autoSyncExportController.pauseExportsForImport()
         val loaded = runCatching {
-            withContext(Dispatchers.IO) { appContainer.dictionaryRepository.rebuildLookupQuery() }
+            withContext(Dispatchers.IO) { appContainer.dictionaryRepository.ensureLookupQueryReady() }
             SentenceReaderLoader(
                 readerStateHolder,
                 positionStore,
@@ -214,7 +214,7 @@ internal fun SentenceReaderScreen(
             )
         }.getOrElse { error ->
             if (error is CancellationException) throw error
-            SentenceReaderLoadState.Error(error.localizedMessage ?: error.javaClass.simpleName)
+            SentenceReaderLoadState.Error(moe.antimony.hoshi.navigation.readerOpenFailure(error))
         }
         (loaded as? SentenceReaderLoadState.Ready)?.let { lastLoadedEntry = it.readerState.entry }
         loadedKey = requestedKey
@@ -311,13 +311,9 @@ internal fun SentenceReaderScreen(
                 color = foreground,
                 modifier = Modifier.align(Alignment.Center),
             )
-            is SentenceReaderLoadState.Error -> Column(
-                modifier = Modifier.align(Alignment.Center).padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(state.message, color = foreground, textAlign = TextAlign.Center)
-                TextButton(onClick = onClose) { Text(stringResource(R.string.action_close)) }
-            }
+            is SentenceReaderLoadState.Error -> moe.antimony.hoshi.navigation.ReaderOpenFailure(
+                state.message, foreground, onClose, Modifier.align(Alignment.Center),
+            )
             is SentenceReaderLoadState.Ready -> key(loadedKey) { SentenceReaderContent(
                 bookId = bookId,
                 state = state,
@@ -472,6 +468,9 @@ private fun SentenceReaderContent(
         .collectAsState(initial = DictionarySettings())
     val audioSettings by appContainer.audioSettingsRepository.settings
         .collectAsState(initial = AudioSettings())
+    val coverPath by produceState<String?>(null, state.readerState.entry) {
+        value = appContainer.bookRepository.coverFile(state.readerState.entry)?.absolutePath
+    }
     val darkMode = background.luminance() < 0.5f
     val statusBarTop = with(density) { WindowInsets.statusBars.getTop(this).toDp().value }
     val lookupOptions = LookupPopupOptions(
@@ -493,6 +492,7 @@ private fun SentenceReaderContent(
         eInkMode = readerSettings.eInkMode,
         audioSettings = audioSettings,
         documentTitle = state.title,
+        coverPath = coverPath,
     )
     val fontFamily = remember(readerSettings.selectedFont) {
         appContainer.readerFontManager.storedFont(readerSettings.selectedFont)?.file
@@ -556,11 +556,7 @@ private fun SentenceReaderContent(
         }
     }
     BackHandler {
-        when {
-            popups.isNotEmpty() -> dismissPopups()
-            showAppearance -> showAppearance = false
-            else -> closeReader()
-        }
+        if (showAppearance) showAppearance = false else closeReader()
     }
     fun stepFontSize(delta: Int) {
         onReaderSettingsChange(readerSettings.copy(fontSize = (readerSettings.fontSize + delta).coerceIn(MIN_FONT_SIZE, MAX_FONT_SIZE)))
@@ -747,7 +743,7 @@ private fun SentenceReaderContent(
         }
         LookupPopupAndroidStack(
             popups = popups,
-            onPopupsChange = { popups = it },
+            onPopupsChange = { if (it.isEmpty()) dismissPopups() else popups = it },
             lookupChildPopup = { selection ->
                 createLookupPopupItem(selection = selection, options = lookupOptions).also { lookup ->
                     statisticsSession?.logLookup(selection, lookup?.first, UsageLookupSource.Popup)

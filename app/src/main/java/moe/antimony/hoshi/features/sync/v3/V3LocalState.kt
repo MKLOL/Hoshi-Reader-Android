@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.sync.v3
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.epub.BookRepository
+import moe.antimony.hoshi.epub.DamagedSidecarException
 import moe.antimony.hoshi.epub.bookContentType
 import moe.antimony.hoshi.features.ai.AiChatHistoryStore
 import moe.antimony.hoshi.features.ai.AiChatSettingsRepository
@@ -10,6 +11,7 @@ import moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookStateStore
 import moe.antimony.hoshi.features.sync.http.HttpSyncRevisionStore
 import moe.antimony.hoshi.features.sync.http.HttpSyncShelfStateStore
 import moe.antimony.hoshi.features.sync.http.bookmarkKey
+import moe.antimony.hoshi.features.sync.http.holdsBook
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import moe.antimony.hoshi.features.sync.http.metadataKey
 import java.time.Instant
@@ -70,7 +72,8 @@ class V3LocalState(
         etag
     }.getOrNull()
 
-    suspend fun read(): V3LocalSnapshot {
+    /** [account] selects the staged deletions to publish; another account's are left alone. */
+    suspend fun read(account: String): V3LocalSnapshot {
         val entries = bookRepository.loadBookEntries()
         for (entry in entries) {
             val resolved = syncIdForMetadata(entry.metadata) ?: continue
@@ -82,7 +85,7 @@ class V3LocalState(
         // Edit-depth revisions for every key this device has revisioned. Read once per
         // snapshot (the store re-reads the sidecar file on each call).
         val revisionRecords = revisionStore.load(bookRepository.booksDirectory)
-        val deletedRecords = deletedBookStateStore.load(bookRepository.booksDirectory)
+        val deletedRecords = deletedBookStateStore.load(bookRepository.booksDirectory, account)
             .let { records ->
                 // Bug 1: a live local book with the same syncId as a recorded
                 // tombstone means the user re-imported the title after deleting
@@ -100,17 +103,13 @@ class V3LocalState(
                 if (stale.isEmpty()) {
                     records
                 } else {
-                    // Bug 3 coordination: clear stale entries one at a time via
-                    // the atomic per-key store helper instead of a full-map
-                    // `save(pruned)`. The full-map save would clobber any
-                    // tombstone added concurrently by the user's delete path
-                    // (BookshelfRepository.recordHttpSyncTombstone) between this
-                    // load and the save. The per-key remove re-reads disk under
-                    // the store's lock and only touches the keys we want gone.
+                    // Bug 3 coordination: the per-key remove re-reads disk under the
+                    // store's lock, so a delete the user makes meanwhile is kept.
                     for (syncId in stale) {
                         runCatching {
                             deletedBookStateStore.removeDeletedBook(
                                 bookRepository.booksDirectory,
+                                account,
                                 syncId,
                             )
                         }
@@ -118,12 +117,18 @@ class V3LocalState(
                     records.filterKeys { it !in stale }
                 }
             }
-        val shelves = bookRepository.loadShelves()
+        // A damaged file does not say that no book is on a shelf. Publishing that emptied the
+        // shelves on every device; without any placement of its own, this one takes the server's.
+        val shelves = try {
+            bookRepository.readShelvesStrictly()
+        } catch (_: DamagedSidecarException) {
+            null
+        }
         val shelvesUpdatedAt: String? = bookRepository.shelvesLastModifiedMillis()
             ?.let { Instant.ofEpochMilli(it).toString() }
         // Build a quick bookId -> shelfName lookup.
         val shelfNameByBookId = linkedMapOf<String, String>()
-        for (shelf in shelves) {
+        for (shelf in shelves.orEmpty()) {
             for (bookId in shelf.bookIds) {
                 shelfNameByBookId.putIfAbsent(bookId, shelf.name)
             }
@@ -135,10 +140,9 @@ class V3LocalState(
             val title = entry.metadata.title.orEmpty()
             if (title.isBlank()) continue
             val syncId = syncIdForMetadata(entry.metadata) ?: continue
-            // Tolerate a syncId collision across multiple local books — keep the first
-            // (most-recently-read on disk per BookRepository sort) and silently drop the
-            // duplicate. The planner can only emit one action set per syncId anyway.
-            if (!seenSyncIds.add(syncId)) continue
+            // Several books can share an identity; which one is synced depends on the server
+            // (see `syncedCopy`).
+            seenSyncIds += syncId
 
             val bookmark = runCatching { bookRepository.loadBookmark(entry.root) }.getOrNull()
             val contentType = bookContentType(entry.root)
@@ -153,6 +157,7 @@ class V3LocalState(
             // the current shelf; otherwise fall back to the directory mtime so the planner
             // has a non-null stamp to compare against the remote shelfUpdatedAt.
             val shelfUpdatedAt: String? = when {
+                shelves == null -> null
                 sidecar != null && sidecar.shelfName == shelfName -> sidecar.updatedAt
                 sidecar != null || shelfName != null -> shelvesUpdatedAt ?: Instant.now().toString()
                 else -> null
@@ -180,6 +185,7 @@ class V3LocalState(
                     .hasPayloadContentDirty(entry.root),
                 pretranslationsEtag = translationEtag(entry.root.resolve(PRETRANSLATIONS_FILENAME)),
                 sentencesEtag = translationEtag(entry.root.resolve(EPUB_TRANSLATIONS_FILENAME)),
+                hasContent = holdsBook(entry.root),
             )
         }
 

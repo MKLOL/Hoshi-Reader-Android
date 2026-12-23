@@ -84,6 +84,8 @@ data class V3LocalBook(
     /** Content hashes of installed translation sidecars, matching the KV server ETag format. */
     val pretranslationsEtag: String? = null,
     val sentencesEtag: String? = null,
+    /** False for a record without its files: never uploaded, but filled from the server's archive. */
+    val hasContent: Boolean = true,
 )
 
 /**
@@ -236,6 +238,10 @@ data class V3Plan(
     val actions: List<V3Action>,
     /** Books that exist on the server but cannot be imported yet (e.g. manifest missing). */
     val pendingRemoteOnlyBooks: Set<String> = emptySet(),
+    /** Those of them that are books, and not only reading history a deleted one left behind. */
+    val unavailableBooks: Set<String> = emptySet(),
+    /** Staged deletions that must not be published any more; the executor drops them. */
+    val outdatedDeletions: Map<String, HttpSyncDeletedBookRecord> = emptyMap(),
     /**
      * Planner-level conflicts/errors discovered while building the plan (for example, a
      * syncId collision where local and remote disagree on content type). The engine
@@ -271,6 +277,8 @@ data class V3SyncResult(
     val errors: List<V3Error>,
     /** Manga this pass added to the cloud catalogue. */
     val newCloudBooks: Int = 0,
+    /** Live books that are neither installed here nor downloadable (yet). */
+    val unavailableBooks: Set<String> = emptySet(),
 ) {
     val totalActions: Int
         get() = applied.total + pushed.total
@@ -310,6 +318,8 @@ data class V3Error(
     val message: String,
     /** The book's title, which a user-facing error names instead of its sync id. */
     val title: String? = null,
+    /** [message] in the app's language, where the app has a text for it. */
+    @param:androidx.annotation.StringRes val messageResource: Int? = null,
 )
 
 // ─── Progress ────────────────────────────────────────────────────────────────────

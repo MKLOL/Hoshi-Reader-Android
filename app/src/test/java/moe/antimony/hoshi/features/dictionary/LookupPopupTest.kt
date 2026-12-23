@@ -28,6 +28,18 @@ import java.io.File
 
 class LookupPopupTest {
     @Test
+    fun aWordWithoutAnEntryClosesTheCardOfTheWordBeforeIt() {
+        fun card(id: String) = LookupPopupItem(id = id, state = LookupPopupState(
+            selection = ReaderSelectionData(id, id, ReaderSelectionRect(0.0, 0.0, 1.0, 1.0), null), results = emptyList(),
+        ))
+        val open = listOf(card("root"), card("child"), card("grandchild"))
+
+        assertEquals(listOf("root"), popupsAfterChildLookup(open, 0, null).map { it.id })
+        assertEquals(listOf("root", "child"), popupsAfterChildLookup(open, 1, null).map { it.id })
+        assertEquals(listOf("root", "next"), popupsAfterChildLookup(open, 0, card("next")).map { it.id })
+    }
+
+    @Test
     fun verticalLayoutChoosesLargerSideLikeIosPopupLayout() {
         val layout = LookupPopupLayout(
             selectionRect = ReaderSelectionRect(x = 100.0, y = 200.0, width = 20.0, height = 30.0),
@@ -1291,4 +1303,17 @@ class LookupPopupTest {
         ),
         0,
     )
+
+    @Test
+    fun theWordTappedOnAWebPageStandsOutOnLightAndDarkPages() {
+        fun over(fill: Int, background: Int): Int {
+            val alpha = fill ushr 24
+            return ((fill and 0xff) * alpha + background * (255 - alpha)) / 255
+        }
+        for (background in listOf(255, 245, 30, 18, 0)) {
+            val shown = over(popupSelectionFill(null), background)
+            assertTrue("$background becomes $shown", kotlin.math.abs(shown - background) >= 40)
+        }
+        assertEquals("Why the app's own theme cannot choose it", 255, over(popupSelectionFill(true), 255))
+    }
 }

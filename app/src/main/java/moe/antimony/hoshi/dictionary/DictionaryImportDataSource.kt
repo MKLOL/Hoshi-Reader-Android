@@ -17,10 +17,27 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.util.UUID
 import java.util.zip.ZipFile
 
+/** A converted archive that is not installed yet. Closing it removes whatever was not committed. */
+internal class StagedDictionaries(
+    val root: File,
+    val types: Set<DictionaryType>,
+    private val cleanupLease: AutoCloseable,
+) : AutoCloseable {
+    override fun close() {
+        root.deleteRecursively()
+        cleanupLease.close()
+    }
+}
+
 internal class DictionaryImportDataSource(
     private val nativeBridge: DictionaryNativeBridge = HoshiDictionaryNativeBridge,
     private val json: Json = Json { ignoreUnknownKeys = true },
 ) {
+    private companion object {
+        /** A large conversion needs hundreds of megabytes, so only one runs at a time. */
+        val conversionLock = Any()
+    }
+
     fun importDictionary(
         contentResolver: ContentResolver,
         uri: Uri,
@@ -40,84 +57,54 @@ internal class DictionaryImportDataSource(
         typeDirectory: File,
         lowRamImport: Boolean = false,
         shouldSkip: (DictionaryIndex) -> Boolean = { false },
-    ): Boolean = importDictionaryWithResult(
-        input = input,
-        typeDirectory = typeDirectory,
-        lowRamImport = lowRamImport,
-        shouldSkip = shouldSkip,
-    ).isNotEmpty()
+    ): Boolean = stageDictionary(input, typeDirectory, lowRamImport, shouldSkip)
+        ?.use { commitDictionaries(it, typeDirectory) }.orEmpty().isNotEmpty()
 
-    fun importDictionaryByDetectedTypes(
+    fun stageDictionary(
         contentResolver: ContentResolver,
         uri: Uri,
-        importRootDirectory: File,
-        typeDirectories: Map<DictionaryType, File>,
+        workDirectory: File,
         lowRamImport: Boolean = false,
-        shouldSkip: (DictionaryType, DictionaryIndex) -> Boolean = { _, _ -> false },
-    ): Map<DictionaryType, List<ImportedDictionary>> {
+    ): StagedDictionaries {
         contentResolver.validateImportFile(uri, ImportFileType.DictionaryArchive)
-        return contentResolver.openInputStream(uri).use { input ->
-            requireNotNull(input) { "Unable to open dictionary file." }
-            importDictionaryByDetectedTypes(input, importRootDirectory, typeDirectories, lowRamImport, shouldSkip)
-        }
+        val input = requireNotNull(contentResolver.openInputStream(uri)) { "Unable to open dictionary file." }
+        return requireNotNull(stageDictionary(input, workDirectory, lowRamImport))
     }
 
-    fun importDictionaryByDetectedTypes(
+    /**
+     * Copies and converts an archive beside the installed dictionaries, which can take minutes.
+     * Nothing is installed until the result is committed. Null when [shouldSkip] accepts its index.
+     */
+    fun stageDictionary(
         input: InputStream,
-        importRootDirectory: File,
-        typeDirectories: Map<DictionaryType, File>,
+        workDirectory: File,
         lowRamImport: Boolean = false,
-        shouldSkip: (DictionaryType, DictionaryIndex) -> Boolean = { _, _ -> false },
-    ): Map<DictionaryType, List<ImportedDictionary>> {
-        importRootDirectory.mkdirs()
+        shouldSkip: ((DictionaryIndex) -> Boolean)? = null,
+    ): StagedDictionaries? {
+        workDirectory.mkdirs()
         val importId = UUID.randomUUID()
-        val tempZip = importRootDirectory.resolve(".dictionary-import-$importId.zip")
-        val stagingRoot = importRootDirectory.resolve(".dictionary-import-$importId")
-        val cleanupLease = moe.antimony.hoshi.features.storage.StorageCleanupWork.hold(importRootDirectory)
+        val tempZip = workDirectory.resolve(".dictionary-import-$importId.zip")
+        val stagingRoot = workDirectory.resolve(".dictionary-import-$importId")
+        val cleanupLease = moe.antimony.hoshi.features.storage.StorageCleanupWork.hold(workDirectory)
+        var staged: StagedDictionaries? = null
         try {
             input.use { source ->
                 tempZip.outputStream().use { output -> source.copyTo(output) }
             }
+            if (shouldSkip?.invoke(readDictionaryIndexFromZip(tempZip)) == true) return null
             stagingRoot.mkdirs()
-            val result = nativeBridge.importDictionary(tempZip.absolutePath, stagingRoot.absolutePath, lowRamImport)
-            require(result.success) { "Failed to import dictionary." }
-            val targetTypes = result.detectedTypes()
-            require(targetTypes.isNotEmpty()) { "Failed to detect dictionary type." }
-            return commitStagedDictionariesByType(stagingRoot, typeDirectories, targetTypes, shouldSkip)
-        } finally {
-            tempZip.delete()
-            stagingRoot.deleteRecursively()
-            cleanupLease.close()
-        }
-    }
-
-    fun importDictionaryWithResult(
-        input: InputStream,
-        typeDirectory: File,
-        lowRamImport: Boolean = false,
-        shouldSkip: (DictionaryIndex) -> Boolean = { false },
-        beforeCommit: (List<String>) -> Unit = {},
-        activate: (ImportedDictionary) -> Unit = {},
-    ): List<ImportedDictionary> {
-        typeDirectory.mkdirs()
-        val importId = UUID.randomUUID()
-        val tempZip = typeDirectory.resolve(".dictionary-import-$importId.zip")
-        val stagingRoot = typeDirectory.resolve(".dictionary-import-$importId")
-        val cleanupLease = moe.antimony.hoshi.features.storage.StorageCleanupWork.hold(typeDirectory)
-        try {
-            input.use { source ->
-                tempZip.outputStream().use { output -> source.copyTo(output) }
+            val result = synchronized(conversionLock) {
+                nativeBridge.importDictionary(tempZip.absolutePath, stagingRoot.absolutePath, lowRamImport)
             }
-            val index = readDictionaryIndexFromZip(tempZip)
-            if (shouldSkip(index)) return emptyList()
-            stagingRoot.mkdirs()
-            val result = nativeBridge.importDictionary(tempZip.absolutePath, stagingRoot.absolutePath, lowRamImport)
             require(result.success) { "Failed to import dictionary." }
-            return commitStagedDictionaries(stagingRoot, typeDirectory, beforeCommit, activate)
+            staged = StagedDictionaries(stagingRoot, result.detectedTypes(), cleanupLease)
+            return staged
         } finally {
             tempZip.delete()
-            stagingRoot.deleteRecursively()
-            cleanupLease.close()
+            if (staged == null) {
+                stagingRoot.deleteRecursively()
+                cleanupLease.close()
+            }
         }
     }
 
@@ -131,59 +118,66 @@ internal class DictionaryImportDataSource(
         }
     }
 
-    private fun commitStagedDictionaries(
-        stagingRoot: File,
+    fun commitDictionaries(
+        staged: StagedDictionaries,
         typeDirectory: File,
-        beforeCommit: (List<String>) -> Unit,
-        activate: (ImportedDictionary) -> Unit,
+        shouldSkip: (DictionaryIndex) -> Boolean = { false },
+        beforeCommit: (List<String>) -> Unit = {},
+        activate: (ImportedDictionary) -> Unit = {},
     ): List<ImportedDictionary> {
-        val importedDictionaries = stagingRoot.listFiles()?.filter(File::isDirectory).orEmpty()
-        require(importedDictionaries.isNotEmpty()) { "Failed to import dictionary." }
+        val importedDictionaries = staged.directories()
         beforeCommit(importedDictionaries.map { it.name })
-        return importedDictionaries.map { stagedDictionary ->
-            val imported = ImportedDictionary(
-                fileName = stagedDictionary.name,
-                index = readDictionaryIndexFile(stagedDictionary.resolve("index.json")),
-            )
+        return importedDictionaries.mapNotNull { stagedDictionary ->
+            val imported = importedDictionary(stagedDictionary)
+            if (shouldSkip(imported.index)) return@mapNotNull null
             commitStagedDictionary(stagedDictionary, typeDirectory.resolve(stagedDictionary.name)) { activate(imported) }
             imported
         }
     }
 
-    private fun commitStagedDictionariesByType(
-        stagingRoot: File,
+    fun commitDictionariesByType(
+        staged: StagedDictionaries,
         typeDirectories: Map<DictionaryType, File>,
-        targetTypes: Set<DictionaryType>,
-        shouldSkip: (DictionaryType, DictionaryIndex) -> Boolean,
+        shouldSkip: (DictionaryType, DictionaryIndex) -> Boolean = { _, _ -> false },
     ): Map<DictionaryType, List<ImportedDictionary>> {
-        val stagedDictionaries = stagingRoot.listFiles()?.filter(File::isDirectory).orEmpty()
-        require(stagedDictionaries.isNotEmpty()) { "Failed to import dictionary." }
-        return targetTypes.associateWith { type ->
+        require(staged.types.isNotEmpty()) { "Failed to detect dictionary type." }
+        val stagedDictionaries = staged.directories()
+        return staged.types.associateWith { type ->
             val typeDirectory = requireNotNull(typeDirectories[type]) { "Missing ${type.directoryName} dictionary directory." }
             typeDirectory.mkdirs()
             stagedDictionaries.mapNotNull { stagedDictionary ->
-                val imported = ImportedDictionary(
-                    fileName = stagedDictionary.name,
-                    index = readDictionaryIndexFile(stagedDictionary.resolve("index.json")),
-                )
+                val imported = importedDictionary(stagedDictionary)
                 if (shouldSkip(type, imported.index)) {
                     null
                 } else {
-                    val copyRoot = typeDirectory.resolve(".${stagedDictionary.name}-copy-${UUID.randomUUID()}")
-                    copyDirectory(stagedDictionary.toPath(), copyRoot.toPath())
-                    commitStagedDictionary(copyRoot, typeDirectory.resolve(stagedDictionary.name))
+                    // Only an archive with several types needs copies. The last type takes the original.
+                    val source = if (type == staged.types.last()) stagedDictionary else {
+                        staged.root.resolve(".copy-${UUID.randomUUID()}").also {
+                            copyDirectory(stagedDictionary.toPath(), it.toPath())
+                        }
+                    }
+                    commitStagedDictionary(source, typeDirectory.resolve(stagedDictionary.name))
                     imported
                 }
             }
         }.filterValues { it.isNotEmpty() }
     }
 
+    private fun StagedDictionaries.directories(): List<File> =
+        root.listFiles()?.filter(File::isDirectory).orEmpty()
+            .also { require(it.isNotEmpty()) { "Failed to import dictionary." } }
+
+    private fun importedDictionary(directory: File) = ImportedDictionary(
+        fileName = directory.name,
+        index = readDictionaryIndexFile(directory.resolve("index.json")),
+    )
+
     private fun readDictionaryIndexFile(indexFile: File): DictionaryIndex =
         json.decodeFromString<DictionaryIndex>(indexFile.readText())
 
     private fun commitStagedDictionary(stagedDictionary: File, target: File, activate: () -> Unit = {}) {
         val replacementBackup = target.takeIf(File::exists)?.let { existing ->
-            requireNotNull(target.parentFile).resolve(".dictionary-replacement-${UUID.randomUUID()}")
+            requireNotNull(target.parentFile).resolve("$REPLACED_DICTIONARY_PREFIX${UUID.randomUUID()}")
                 .also { backup -> moveReplacing(existing, backup) }
         }
         try {

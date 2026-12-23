@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.sync.http
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,9 +24,9 @@ private const val TAG = "HttpSync"
  *    the metadata key's edit-depth rev, pushes the metadata blob.
  *  - [onBookImported] — bumps the rev and publishes the new book's metadata immediately
  *    (the large payload still uploads on manual sync only).
- *  - [onBookDeleted] — bumps the rev and pushes the tombstone immediately (the staged
- *    sidecar record from `BookshelfRepository.recordHttpSyncTombstone` stays as the retry
- *    path for the next manual sync).
+ *  - [stageBookDeletion], then [onBookDeleted] — records the tombstone for the connected
+ *    account, then bumps the rev and pushes it immediately (the staged record stays as the
+ *    retry path for the next sync).
  *  - [onAiSettingsChanged] — debounced ~2s, then runs the existing bidirectional
  *    app-settings LWW sync once (AI settings stay timestamp-LWW — a single small blob with
  *    no per-field merge to protect, so no rev bump; mirrors iOS).
@@ -59,6 +60,7 @@ class HttpSyncAutoPush(
     }
     private val shelfStateStore = HttpSyncShelfStateStore(json)
     private val revisionStore = HttpSyncRevisionStore(json)
+    private val deletedBookStateStore = HttpSyncDeletedBookStateStore(json)
     private val payloadCodec = HttpSyncPayloadCodec()
 
     private val booksRoot: File get() = bookRepository.booksDirectory
@@ -142,9 +144,34 @@ class HttpSyncAutoPush(
     }
 
     /**
-     * Call after a local delete has been staged in the deleted-book sidecar. Pushes the
-     * tombstone immediately (the staged record stays as the retry path for manual sync).
-     * Mirrors iOS `HttpSyncManager.onBookDeleted`.
+     * Call before removing a book the user deleted. Stages the tombstone for the connected
+     * account, so an interrupted or offline delete still reaches it. Null when no account is
+     * connected: the book then only leaves this device, and whichever account connects next
+     * keeps its copy. Mirrors iOS `HttpSyncManager.onBookDeleted`.
+     */
+    suspend fun stageBookDeletion(
+        syncId: String,
+        title: String,
+        contentType: HttpSyncContentType,
+        /** The date in the deleted copy's metadata. */
+        importedAt: String? = null,
+    ): HttpSyncDeletedBookRecord? {
+        val settings = try {
+            currentSettings()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        if (settings?.isConfigured != true) return null
+        val record = HttpSyncDeletedBookRecord(title = title, contentType = contentType, deletedAt = Instant.now().toString(), importedAt = importedAt)
+        deletedBookStateStore.recordDeletedBook(booksRoot, settings.account, syncId, record)
+        return record
+    }
+
+    /**
+     * Call after a delete staged by [stageBookDeletion]. Pushes the tombstone immediately (the
+     * staged record stays as the retry path for the next sync).
      */
     suspend fun onBookDeleted(
         syncId: String,

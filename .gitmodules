@@ -8,4 +8,4 @@
 	branch = main
 [submodule "shared/sui-study-core"]
 	path = shared/sui-study-core
-	url = ../Sui-Study-Core.git
+	url = ../Seiun-Core.git

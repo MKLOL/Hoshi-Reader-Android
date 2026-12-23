@@ -6,6 +6,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.features.sync.integration.SyncCorpus
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.BookShelf
@@ -39,6 +40,7 @@ class HttpSyncDurabilityTest {
             id = UUID.randomUUID().toString(), title = "Book", cover = null,
             folder = root.name, lastAccess = 0.0, syncId = "book",
         ))
+        SyncCorpus.writeContainer(root)
         return root
     }
 
@@ -306,7 +308,7 @@ class HttpSyncDurabilityTest {
             val entry = repo.loadBookEntries().single()
             assertEquals(stamp, entry.metadata.importedAt)
             openBookshelfBook(repo, entry) { root ->
-                repo.writeMokuroSidecars(root, MokuroBookParser(), importing = false)
+                repo.writeMokuroSidecars(root, MokuroBookParser())
             }
             assertEquals(stamp, repo.loadMetadata(entry.root)?.importedAt)
             assertEquals(1, repo.loadBookInfo(entry.root)?.characterCount)
@@ -333,6 +335,7 @@ class HttpSyncDurabilityTest {
             ): HttpSyncKvWriteResponse {
                 val replacement = files.resolve("replacement").apply { mkdirs() }
                 replacement.resolve("content.html").writeText("second")
+                SyncCorpus.writeContainer(replacement)
                 codec.markPayloadContentDirty(replacement)
                 codec.installReplacement(root, replacement, codec.computePayloadContentSha(replacement))
                 return server.putFile(key, contentType, file, onByteProgress)

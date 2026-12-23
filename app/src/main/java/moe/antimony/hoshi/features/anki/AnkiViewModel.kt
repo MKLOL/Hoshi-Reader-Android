@@ -2,11 +2,13 @@ package moe.antimony.hoshi.features.anki
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.ui.UiText
 
@@ -253,15 +255,20 @@ class AnkiViewModel(
 
     fun mineEntryAsync(rawPayload: String, context: AnkiMiningContext, onResult: (Boolean) -> Unit) {
         viewModelScope.launch {
-            val mined = runCatching {
-                repository.mineEntry(
-                    rawPayload = rawPayload,
-                    context = context,
-                    decks = _uiState.value.decks,
-                    noteTypes = _uiState.value.noteTypes,
-                )
-            }.getOrDefault(false)
+            // Closing the screen must not drop a note the user already asked for.
+            val attempt = withContext(NonCancellable) {
+                runCatching {
+                    repository.mineEntry(
+                        rawPayload = rawPayload,
+                        context = context,
+                        decks = _uiState.value.decks,
+                        noteTypes = _uiState.value.noteTypes,
+                    )
+                }
+            }
+            val mined = attempt.getOrDefault(false)
             onResult(mined)
+            if (!mined) repository.reportMiningFailure(attempt.exceptionOrNull())
         }
     }
 

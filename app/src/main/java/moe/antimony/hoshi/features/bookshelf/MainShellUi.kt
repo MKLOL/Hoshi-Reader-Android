@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.bookshelf
 
 import androidx.annotation.StringRes
+import moe.antimony.hoshi.BuildConfig
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.BookShelf
@@ -290,6 +291,7 @@ fun bookshelfProgressText(progress: Double): String {
 private val mainDestinations = listOf(MainTab.Books, MainTab.Video, MainTab.Extra, MainTab.Settings)
 private val extraDestinations = listOf(MainTab.News, MainTab.Podcasts, MainTab.Dictionary, MainTab.Web)
 
-internal fun visibleMainTabs(): List<MainTab> = mainDestinations
+internal fun visibleMainTabs(videoPlayer: Boolean = BuildConfig.VIDEO_PLAYER): List<MainTab> =
+    if (videoPlayer) mainDestinations else mainDestinations - MainTab.Video
 
 internal fun extraTabs(): List<MainTab> = extraDestinations

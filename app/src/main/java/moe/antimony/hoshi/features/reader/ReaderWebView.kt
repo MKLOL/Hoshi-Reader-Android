@@ -97,7 +97,9 @@ import moe.antimony.hoshi.features.dictionary.LookupPopupOptions
 import moe.antimony.hoshi.features.dictionary.PopupSelectionEInkStyle
 import moe.antimony.hoshi.features.dictionary.closeChildPopupsForScrolledParent
 import moe.antimony.hoshi.features.dictionary.clearPopupSelectionHighlights
+import moe.antimony.hoshi.features.dictionary.PopupLabels
 import moe.antimony.hoshi.features.dictionary.createLookupPopupItem
+import moe.antimony.hoshi.features.dictionary.popupsAfterChildLookup
 import moe.antimony.hoshi.features.dictionary.dismissPopupAt
 import moe.antimony.hoshi.features.dictionary.openPopupExternalLink
 import moe.antimony.hoshi.features.dictionary.withLookupPopupVisualOptions
@@ -410,6 +412,7 @@ fun ReaderWebView(
             popupScale = cardStyle.scale,
             fontScale = cardStyle.fontScale,
             uiScale = readerUiScale,
+            labels = PopupLabels.from(context),
         )
     }
     val currentReaderPopupIframeDocument = rememberUpdatedState(readerPopupIframeDocument)
@@ -423,6 +426,7 @@ fun ReaderWebView(
             fontManager = fontManager,
             audioRequestHandler = AudioRequestHandler(LocalAudioRepository.fromContext(context.applicationContext), settings = { audioSettings }),
             imageRequestHandler = DictionaryImageRequestHandler(),
+            labels = PopupLabels.from(context),
             iframeDocument = { currentReaderPopupIframeDocument.value },
         )
     }
@@ -763,6 +767,10 @@ fun ReaderWebView(
         clearReaderSelection()
         setLookupPopups(emptyList())
     }
+    fun dismissLookupPopup(index: Int) {
+        selectionLookups.cancel()
+        if (index == 0) dismissRootLookupPopup() else setLookupPopups(dismissPopupAt(stateHolder.lookupPopups, index))
+    }
     fun closeLookupPopupsAndSelection() {
         // Only a shown or pending lookup owns the page selection. Continuous scrolling calls this
         // on every progress sample, and must not drop a native selection made for a highlight.
@@ -930,13 +938,7 @@ fun ReaderWebView(
                 setLookupPopups(stateHolder.lookupPopups.take(index + 1))
             }
             is ReaderLookupPopupBridgeMessage.SwipeDismiss -> {
-                val index = popupIndex(message.popupId).takeIf { it >= 0 } ?: return
-                selectionLookups.cancel()
-                if (index == 0) {
-                    dismissRootLookupPopup()
-                } else {
-                    setLookupPopups(dismissPopupAt(stateHolder.lookupPopups, index))
-                }
+                dismissLookupPopup(popupIndex(message.popupId).takeIf { it >= 0 } ?: return)
             }
             is ReaderLookupPopupBridgeMessage.TextSelected -> {
                 if (popupIndex(message.popupId) < 0) return
@@ -944,13 +946,8 @@ fun ReaderWebView(
                     usageSession?.logLookup(message.selection, lookup?.first, UsageLookupSource.Popup)
                     // The parent may have been closed while the query ran.
                     val index = popupIndex(message.popupId).takeIf { it >= 0 } ?: return@launchPopupLookup
-                    if (lookup == null) {
-                        highlightReaderPopupSelection(message.popupId, 0)
-                        return@launchPopupLookup
-                    }
-                    val (childPopup, highlightCount) = lookup
-                    setLookupPopups(stateHolder.lookupPopups.take(index + 1) + childPopup)
-                    highlightReaderPopupSelection(message.popupId, highlightCount)
+                    setLookupPopups(popupsAfterChildLookup(stateHolder.lookupPopups, index, lookup?.first))
+                    highlightReaderPopupSelection(message.popupId, lookup?.second ?: 0)
                 }
             }
             is ReaderLookupPopupBridgeMessage.PlayWordAudio -> {
@@ -1389,7 +1386,7 @@ fun ReaderWebView(
     }
 
     BackHandler {
-        if (stateHolder.handleBackNavigation()) {
+        if (stateHolder.handleBackNavigation(::dismissLookupPopup)) {
             closeReader()
         }
     }
@@ -1647,6 +1644,7 @@ fun ReaderWebView(
                             jumpToPositionWithHistory(target.position, target.fragment)
                         },
                         scanNonJapaneseText = dictionarySettings.scanNonJapaneseText,
+                        scanLength = dictionarySettings.normalized().scanLength,
                         readerSettings = effectiveSettings,
                         chapterHighlightsJson = ReaderHighlights.chapterHighlightsJson(
                             highlights = highlights.orEmpty(),
@@ -1887,13 +1885,15 @@ fun ReaderWebView(
             )
         }
         sentenceTranslationPopup?.let { popup ->
+            fun dismissTranslation() {
+                detachSentenceTranslationRequest()
+                sentenceTranslationPopup = null
+            }
+            BackHandler(onBack = ::dismissTranslation)
             AiChatPopupView(
                 cardStyle = effectiveSettings.translationCard,
                 state = popup,
-                onDismiss = {
-                    detachSentenceTranslationRequest()
-                    sentenceTranslationPopup = null
-                },
+                onDismiss = ::dismissTranslation,
                 onRetry = { sentenceTranslationRetry?.invoke() },
                 onAskLive = if (popup is AiChatUiState.Loaded && popup.pretranslated) {
                     { sentenceTranslationRequest?.let(::askLiveSentenceTranslation) }

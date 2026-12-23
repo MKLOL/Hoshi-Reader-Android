@@ -2,6 +2,7 @@ package moe.antimony.hoshi.features.sync.http
 
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.features.sync.integration.SyncCorpus
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.BookShelf
@@ -1444,6 +1445,7 @@ class HttpSyncTest {
         HttpSyncRevisionStore(json).bumpForLocalEdit(repo.booksDirectory, metadataKey("locally_deleted"))
         HttpSyncDeletedBookStateStore(json).recordDeletedBook(
             booksRoot = repo.booksDirectory,
+            account = configured.account,
             syncId = "locally_deleted",
             record = HttpSyncDeletedBookRecord(
                 title = "Locally Deleted",
@@ -1464,7 +1466,7 @@ class HttpSyncTest {
         )
         assertEquals("2030-06-01T00:00:00Z", uploaded.deletedAt)
         assertEquals("pending tombstone push must preserve the local metadata rev", 1, uploaded.rev)
-        assertTrue(HttpSyncDeletedBookStateStore(json).load(repo.booksDirectory).isEmpty())
+        assertTrue(HttpSyncDeletedBookStateStore(json).load(repo.booksDirectory, configured.account).isEmpty())
     }
 
     /**
@@ -1493,11 +1495,12 @@ class HttpSyncTest {
         val syncId = "vanishing_volume"
         val title = "Vanishing Volume"
 
-        // Stage the tombstone the same way `BookshelfRepository.recordHttpSyncTombstone`
+        // Stage the tombstone the same way `HttpSyncAutoPush.stageBookDeletion`
         // does on a user-initiated delete. The local book root is intentionally absent —
         // the user already pressed delete.
         deletedStore.recordDeletedBook(
             booksRoot = repo.booksDirectory,
+            account = configured.account,
             syncId = syncId,
             record = HttpSyncDeletedBookRecord(
                 title = title,
@@ -1548,7 +1551,7 @@ class HttpSyncTest {
         // The pending-tombstone sidecar is cleared once the push succeeds.
         assertTrue(
             "pending tombstone must be cleared after a successful push",
-            deletedStore.load(repo.booksDirectory).isEmpty(),
+            deletedStore.load(repo.booksDirectory, configured.account).isEmpty(),
         )
     }
 
@@ -2251,7 +2254,6 @@ class HttpSyncTest {
         assertTrue(summary.contains("2 book payloads up"))
         assertTrue(summary.contains("2 chats down"))
         assertTrue(summary.contains("1 book payload down"))
-        assertTrue(summary.contains("1 remote-only book"))
     }
 
     @Test
@@ -2358,6 +2360,7 @@ class HttpSyncTest {
                 lastAccess = 0.0,
             ),
         )
+        SyncCorpus.writeContainer(root)
         return root to title
     }
 

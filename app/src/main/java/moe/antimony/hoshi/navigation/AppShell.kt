@@ -34,6 +34,7 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.scene.Scene
 import androidx.navigation3.ui.NavDisplay
+import moe.antimony.hoshi.BuildConfig
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.features.ai.AiChatSettingsScreen
 import moe.antimony.hoshi.features.anki.AnkiView
@@ -108,7 +109,10 @@ fun AppShell(
     val sasayakiMatchRequestStore = remember { SasayakiMatchRequestStore() }
     val initialRoute = AppRoute.BooksRoute
     val backStack = rememberNavBackStack(initialRoute)
-    LaunchedEffect(backStack) { backStack.restoreExtraParent() }
+    LaunchedEffect(backStack) {
+        backStack.restoreExtraParent()
+        if (!BuildConfig.VIDEO_PLAYER) backStack.dropVideoRoutes()
+    }
     val podcastAccess by appContainer.podcastRepository.access.collectAsStateWithLifecycle()
     LaunchedEffect(pendingPodcasts, podcastAccess) {
         if (pendingPodcasts && podcastAccess) {
@@ -124,7 +128,11 @@ fun AppShell(
     val currentReaderSettings by rememberUpdatedState(readerSettings)
     val currentOnReaderSettingsChange by rememberUpdatedState(onReaderSettingsChange)
     val currentOnReaderKeyEventHandlerChange by rememberUpdatedState(onReaderKeyEventHandlerChange)
+    // A navigation entry keeps the lambda it was created with. Read these through state, or a tab
+    // that is already open never sees that its request was handled.
     val currentPendingImportUri by rememberUpdatedState(pendingImportUri)
+    val currentPendingVideoUri by rememberUpdatedState(pendingVideoUri)
+    val currentPendingNewsUrl by rememberUpdatedState(pendingNewsUrl)
     val readerBookmarkRefreshState = remember { ReaderBookmarkRefreshState() }
     var bookshelfRefreshKey by remember { mutableIntStateOf(0) }
     var sasayakiSettings by remember { mutableStateOf(SasayakiSettings()) }
@@ -218,7 +226,7 @@ fun AppShell(
                 when (route) {
                     AppRoute.BooksRoute -> TopLevelRouteContent(
                         selectedTab = MainTab.Books,
-                        pendingImportUri = pendingImportUri,
+                        pendingImportUri = currentPendingImportUri,
                         onPendingImportConsumed = onPendingImportConsumed,
                         readerSettings = currentReaderSettings,
                         onReaderSettingsChange = currentOnReaderSettingsChange,
@@ -237,16 +245,16 @@ fun AppShell(
                             AppRoute.PodcastsRoute -> MainTab.Podcasts
                             else -> MainTab.News
                         },
-                        pendingVideoUri = pendingVideoUri,
+                        pendingVideoUri = currentPendingVideoUri,
                         onPendingVideoConsumed = onPendingVideoConsumed,
                         onOpenVideo = { backStack.add(AppRoute.VideoPlayerRoute(it)) },
                         onOpenArticle = { id ->
                             bookshelfRefreshKey++
                             backStack.add(AppRoute.ReaderRoute(id))
                         },
-                        pendingImportUri = pendingImportUri,
+                        pendingImportUri = currentPendingImportUri,
                         onPendingImportConsumed = onPendingImportConsumed,
-                        pendingNewsUrl = pendingNewsUrl,
+                        pendingNewsUrl = currentPendingNewsUrl,
                         onPendingNewsUrlConsumed = onPendingNewsUrlConsumed,
                         readerSettings = currentReaderSettings,
                         onReaderSettingsChange = currentOnReaderSettingsChange,
@@ -259,7 +267,7 @@ fun AppShell(
                     )
                     AppRoute.DictionaryRoute -> TopLevelRouteContent(
                         selectedTab = MainTab.Dictionary,
-                        pendingImportUri = pendingImportUri,
+                        pendingImportUri = currentPendingImportUri,
                         onPendingImportConsumed = onPendingImportConsumed,
                         readerSettings = currentReaderSettings,
                         onReaderSettingsChange = currentOnReaderSettingsChange,
@@ -270,7 +278,7 @@ fun AppShell(
                     )
                     AppRoute.SettingsRoute -> TopLevelRouteContent(
                         selectedTab = MainTab.Settings,
-                        pendingImportUri = pendingImportUri,
+                        pendingImportUri = currentPendingImportUri,
                         onPendingImportConsumed = onPendingImportConsumed,
                         readerSettings = currentReaderSettings,
                         onReaderSettingsChange = currentOnReaderSettingsChange,
@@ -327,7 +335,7 @@ fun AppShell(
                         onClose = ::popRoute,
                         modifier = Modifier.fillMaxSize(),
                     )
-                    is AppRoute.VideoPlayerRoute -> VideoPlayerScreen(route.movieId, ::popRoute)
+                    is AppRoute.VideoPlayerRoute -> if (BuildConfig.VIDEO_PLAYER) VideoPlayerScreen(route.movieId, ::popRoute)
                     is AppRoute.PodcastTranscriptRoute -> PodcastTranscriptScreen(
                         episodeId = route.episodeId,
                         readerSettings = currentReaderSettings,
@@ -373,7 +381,7 @@ fun AppShell(
                     }
                     AppRoute.MainRoute -> TopLevelRouteContent(
                         selectedTab = MainTab.Books,
-                        pendingImportUri = pendingImportUri,
+                        pendingImportUri = currentPendingImportUri,
                         onPendingImportConsumed = onPendingImportConsumed,
                         readerSettings = currentReaderSettings,
                         onReaderSettingsChange = currentOnReaderSettingsChange,
@@ -480,7 +488,9 @@ private fun TopLevelRouteContent(
                 onNavigateUp = backToExtra,
                 onOpenReader = onOpenArticle,
             )
-            MainTab.Video -> VideoLibrary(contentModifier, pendingVideoUri, onPendingVideoConsumed, onOpenVideo)
+            MainTab.Video -> if (BuildConfig.VIDEO_PLAYER) {
+                VideoLibrary(contentModifier, pendingVideoUri, onPendingVideoConsumed, onOpenVideo)
+            }
             MainTab.Podcasts -> if (podcastAccess) PodcastsView(
                 modifier = extraModifier,
                 onNavigateUp = backToExtra,

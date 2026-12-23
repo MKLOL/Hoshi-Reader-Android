@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import moe.antimony.hoshi.R
 import moe.antimony.hoshi.webview.applyHoshiWebViewSecurityDefaults
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -45,6 +46,24 @@ class WebReaderInstrumentedTest {
             val article = extractWebReaderArticle(view, address, "小説")
             assertEquals("小説", article.input.title)
             assertEquals("<p>吾輩は猫である。</p>\n<p>名前はまだ無い。</p>", article.input.bodyXhtml)
+        }
+    }
+
+    @Test fun aLongNovelIsSavedWholeAndALongerOneSaysWhy() = runBlocking {
+        document("""<div class="main_text" id="novel"></div><script>
+            document.getElementById('novel').innerHTML =
+                '<ruby>吾輩<rt>わがはい</rt></ruby>は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。<br>'.repeat(9000);
+        </script>""") { view ->
+            val article = extractWebReaderArticle(view, address, "小説")
+            assertEquals(9_000, article.input.bodyXhtml.count { it == '\n' } + 1)
+            assertTrue(article.input.bodyXhtml.length > 330_000)
+            view.evaluateJavascript("document.getElementById('novel').append('長'.repeat(400000))", null)
+            val error = runCatching { extractWebReaderArticle(view, address, "小説") }.exceptionOrNull()
+            assertEquals(R.string.web_reader_too_long, (error as WebArticleException).reason)
+        }
+        document("<nav>Menu</nav>") { view ->
+            val error = runCatching { extractWebReaderArticle(view, address, "") }.exceptionOrNull()
+            assertEquals(R.string.web_reader_no_text, (error as WebArticleException).reason)
         }
     }
 

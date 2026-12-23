@@ -44,6 +44,7 @@ import de.manhhao.hoshi.TermResult
 import moe.antimony.hoshi.HoshiApplication
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.features.mangareader.MangaFurigana
 import moe.antimony.hoshi.features.reader.ReaderSelectionRect
 import moe.antimony.hoshi.features.reader.sentence.SentenceRubyBaseBounds
 import org.junit.Assert.assertEquals
@@ -63,6 +64,7 @@ class VideoCaptionInstrumentedTest {
     private val transitions = mutableListOf<Boolean>()
     private val viewportWidth = mutableStateOf(380.dp)
     private val showFurigana = mutableStateOf(false)
+    private val fullWidthCards = mutableStateOf(false)
     private val popupBounds = AtomicReference<List<ReaderSelectionRect>>(emptyList())
     private val lookedUp = AtomicReference<String>()
     private val density get() = compose.activity.resources.displayMetrics.density
@@ -78,6 +80,7 @@ class VideoCaptionInstrumentedTest {
     ) {
         val container = (compose.activity.application as HoshiApplication).appContainer
         showFurigana.value = furigana
+        fullWidthCards.value = fullWidth
         val lookup: (String, Int, Int) -> List<LookupResult> = { query, _, _ ->
             val word = query.take(matchLength)
             lookedUp.set(word)
@@ -103,7 +106,7 @@ class VideoCaptionInstrumentedTest {
                                     headerBottomPx = (72 * density).toInt(),
                                     onLookupResize = { epoch.intValue++ },
                                     showFurigana = showFurigana.value,
-                                    fullWidthOverride = fullWidth,
+                                    fullWidthOverride = fullWidthCards.value,
                                     onPopupBoundsChanged = popupBounds::set,
                                     lookup = lookup,
                                 )
@@ -185,6 +188,39 @@ class VideoCaptionInstrumentedTest {
     }
 
     @Test
+    fun preparedLineHasItsReadingsInTheFirstFrame() {
+        val next = VideoCue(1000, 2000, "学校に行く")
+        captionSentence(listOf(next), MangaFurigana::annotations)
+        showCaption(furigana = true)
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        compose.runOnIdle { cue.value = next }
+        compose.mainClock.advanceTimeByFrame()
+        val base = compose.onNodeWithTag("sentence-ruby-0", useUnmergedTree = true).fetchSemanticsNode()
+            .config[SentenceRubyBaseBounds]
+        assertTrue("The reading needs its room above 学校 at once", base.top > 0f)
+    }
+
+    @Test
+    fun tappingPunctuationKeepsTheCardOpenAndTheVideoPaused() {
+        cue.value = VideoCue(0, 1000, "本(ほん)、猫(ねこ)", "A book, a cat.")
+        showCaption(furigana = true)
+        tapRuby(0)
+        awaitCardAboveRow("本")
+        val node = compose.onNodeWithTag("sentence-text", useUnmergedTree = true)
+        val layouts = mutableListOf<TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        node.performTouchInput { click(layouts.single().getBoundingBox(1).center) }
+        compose.runOnIdle {
+            assertEquals(listOf(true), transitions)
+            assertEquals("The card stays open", 1, popupBounds.get().size)
+        }
+        tapRuby(1)
+        awaitCardAboveRow("猫")
+        compose.runOnIdle { assertEquals(listOf(true), transitions) }
+    }
+
+    @Test
     fun mixedWordHighlightStopsAtTheBaseAboveKana() {
         cue.value = VideoCue(0, 1000, "近(ちか)いし", "It’s close.")
         showCaption(furigana = true, matchLength = 2)
@@ -231,6 +267,21 @@ class VideoCaptionInstrumentedTest {
         awaitCardAboveRow("本")
         compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.runOnIdle { assertEquals(listOf(true, false, true, false), transitions) }
+    }
+
+    /** Stored card settings load after the first caption is drawn. */
+    @Test
+    fun cardUsesSettingsThatArriveWhileTheCaptionIsShown() {
+        fun cardWidth() = popupBounds.get().single().width
+        showCaption(furigana = true)
+        tapRuby(0)
+        awaitCardAboveRow("本")
+        val before = cardWidth()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.runOnIdle { fullWidthCards.value = true }
+        tapRuby(0)
+        awaitCardAboveRow("本")
+        assertTrue("The card kept its old width of $before", cardWidth() > before)
     }
 
     @Test

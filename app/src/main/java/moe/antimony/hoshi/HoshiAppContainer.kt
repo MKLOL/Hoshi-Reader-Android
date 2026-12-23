@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.runtime.staticCompositionLocalOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -89,8 +90,12 @@ import moe.antimony.hoshi.features.sync.http.HttpSyncSettingsRepository
 import moe.antimony.hoshi.features.sync.http.followedBy
 import moe.antimony.hoshi.features.sync.http.httpSyncSettingsRepository
 import moe.antimony.hoshi.features.sync.v3.V3SyncEngine
+import moe.antimony.hoshi.features.video.VideoBookSync
+import moe.antimony.hoshi.features.video.VideoDownloadHost
+import moe.antimony.hoshi.features.video.VideoDownloads
 import moe.antimony.hoshi.features.video.VideoProgressSync
 import moe.antimony.hoshi.features.video.VideoRepository
+import moe.antimony.hoshi.features.video.retryVideoSyncLater
 import moe.antimony.hoshi.features.update.AndroidUpdateDownloadManager
 import moe.antimony.hoshi.features.update.GitHubReleaseUpdateRepository
 import moe.antimony.hoshi.features.update.UpdateCheckService
@@ -102,6 +107,7 @@ import moe.antimony.hoshi.mokuro.MokuroBookParser
 import moe.antimony.hoshi.navigation.ReaderRouteStateHolder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import moe.antimony.hoshi.ui.resolve
 
 internal class HoshiAppContainer(context: Context) {
     private val appContext = context.applicationContext
@@ -145,7 +151,16 @@ internal class HoshiAppContainer(context: Context) {
     val updateDownloadStore: UpdateDownloadStore = appContext.updateDownloadStore()
     val readerFontManager: ReaderFontManager = ReaderFontManager(appContext.filesDir)
     val localAudioRepository: LocalAudioRepository = LocalAudioRepository(appContext.filesDir)
-    val backupRepository: HoshiBackupRepository = HoshiBackupRepository(appContext.filesDir, dictionariesRestored = dictionaryRepository::rebuildLookupQuery)
+    val backupRepository: HoshiBackupRepository = HoshiBackupRepository(
+        appContext.filesDir,
+        dictionariesRestored = dictionaryRepository::rebuildLookupQuery,
+        stopSync = ::stopSyncForRestore,
+    )
+    private fun stopSyncForRestore() {
+        httpSyncManualSync.cancel()
+        // A pass the app started by itself is not the manual sync's to stop.
+        httpSyncFullCycleRunner.cancelActive()
+    }
     val storageCleanupRepository: StorageCleanupRepository = StorageCleanupRepository(appContext.filesDir, appContext.cacheDir)
     val deviceCodeDriveAuthorizer: DeviceCodeDriveAuthorizer = DeviceCodeDriveAuthorizer(appContext)
     val driveAuthorizer: DriveAuthorizer = deviceCodeDriveAuthorizer
@@ -158,6 +173,24 @@ internal class HoshiAppContainer(context: Context) {
     val videoProgress = VideoProgressSync(
         VideoRepository(appContext), client = { httpSyncSettingsRepository.currentTransport() },
     )
+    val videoDownloads: VideoDownloads by lazy {
+        VideoDownloads(
+            filesDir = appContext.filesDir,
+            file = java.io.File(appContext.noBackupFilesDir, "video-downloads.json"),
+            account = { httpSyncSettingsRepository.currentTransport()?.cacheIdentity },
+            transfer = { owner, id, partial, progress ->
+                // The request may be days old. Read the current entry and check the library again.
+                val sync = VideoBookSync(appContext)
+                val item = sync.fetch(id, owner)
+                videoProgress.repository.checkDownload(id)
+                // Fetch the saved place first. The device may go offline right after the last byte.
+                retryVideoSyncLater { videoProgress.sync(id, owner, create = true) }
+                sync.download(item, videoProgress.repository, partial, progress)
+                retryVideoSyncLater { videoProgress.sync(id, owner) }
+            },
+            start = { VideoDownloadHost.start(appContext) },
+        )
+    }
 
     /** First-launch default dictionaries: leaving or recreating setup does not cut the download off. */
     val defaultDictionaryDownload: moe.antimony.hoshi.features.dictionary.DefaultDictionaryDownload =
@@ -313,7 +346,7 @@ internal class HoshiAppContainer(context: Context) {
                 break
             }
         }
-        try {
+        if (BuildConfig.VIDEO_PLAYER) try {
             videoProgress.sync(expectedAccount = httpSyncSettingsRepository.transportFor(settings).cacheIdentity)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
@@ -353,6 +386,9 @@ internal class HoshiAppContainer(context: Context) {
         // HoshiApplication reports when a screen is visible; until then the poll waits.
         initiallyForeground = false,
         scheduleBackgroundFlush = { HttpSyncStatisticsFlushWorker.enqueue(appContext) },
+        onListing = { account, listing ->
+            if (BuildConfig.VIDEO_PLAYER) appScope.launch { retryVideoSyncLater { videoProgress.poll(account, listing) } }
+        },
     )
     // Fire-and-forget metadata writes plus a map refresh for new/replaced/deleted books.
     val httpSyncAutoPush: HttpSyncAutoPush = HttpSyncAutoPush(
@@ -380,6 +416,7 @@ internal class HoshiAppContainer(context: Context) {
         context = appContext,
         backend = AnkiDroidBackendAdapter(AndroidAnkiContentApi(appContext)),
         settingsRepository = ankiSettingsRepository,
+        showMessage = { Toast.makeText(appContext, it.resolve(appContext.resources), Toast.LENGTH_LONG).show() },
     )
     val updateDownloadManager: AndroidUpdateDownloadManager = AndroidUpdateDownloadManager(
         context = appContext,

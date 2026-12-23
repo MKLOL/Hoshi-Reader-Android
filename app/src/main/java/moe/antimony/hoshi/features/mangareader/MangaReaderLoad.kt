@@ -3,6 +3,9 @@ package moe.antimony.hoshi.features.mangareader
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import moe.antimony.hoshi.epub.BookUnavailableException
+import moe.antimony.hoshi.navigation.readerOpenFailure
+import moe.antimony.hoshi.ui.UiText
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.Bookmark
 import moe.antimony.hoshi.mokuro.MokuroBook
@@ -37,8 +40,10 @@ internal class MangaReaderLoader(
         beforeParse: suspend (String?) -> Unit = {},
         beforeBookmarkRead: () -> Unit = {},
     ): MangaReaderLoadState = withContext(ioDispatcher) {
+        var bookRoot: File? = null
         runCatching {
-            val entry = repository.loadBookEntry(bookId) ?: error("Book not found.")
+            val entry = repository.loadBookEntry(bookId) ?: throw BookUnavailableException()
+            bookRoot = entry.root
             val syncId = syncIdForMetadata(entry.metadata)
             beforeParse(syncId)
             val book = parser.parse(entry.root)
@@ -54,7 +59,8 @@ internal class MangaReaderLoader(
                     .coerceIn(0, book.pages.lastIndex.coerceAtLeast(0)),
             )
         }.getOrElse { error ->
-            MangaReaderLoadState.Error(error.localizedMessage ?: "Failed to open manga.")
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            MangaReaderLoadState.Error(readerOpenFailure(error, bookRoot))
         }
     }
 }
@@ -71,7 +77,7 @@ internal sealed interface MangaReaderLoadState {
     ) : MangaReaderLoadState
 
     data class Error(
-        val message: String,
+        val message: UiText,
     ) : MangaReaderLoadState
 }
 

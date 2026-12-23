@@ -59,6 +59,7 @@ data class ReaderSettingsSyncResult(
  */
 class HttpSyncReaderSettings(
     private val store: ReaderSettingsSyncStore,
+    private val nowMillis: () -> Long = System::currentTimeMillis,
     /** Reject an old in-flight response after the configured server/account changes. */
     private val isCurrentTransport: suspend (HttpSyncKvTransport) -> Boolean = { true },
 ) {
@@ -81,7 +82,18 @@ class HttpSyncReaderSettings(
         var downloaded = false
         var uploaded = false
         var canPublish = true
+        val deviceListing = try {
+            (listing ?: listAll(transport)).asSequence()
+                .filter { it.key.startsWith(READER_SETTINGS_PREFIX) }.sortedBy { it.key }.toList()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return@withLock ReaderSettingsSyncResult(errors = listOf(ReaderSettingsSyncError.Listing))
+        }
+        // Before the first look at the dates: a clock that is behind makes true ones look wrong.
+        val serverTime = deviceListing.maxOfOrNull { httpSyncTimeMillis(it.lastModified) } ?: 0L
         val initial = try {
+            store.noteServerTime(serverTime)
             store.snapshot()
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -92,14 +104,7 @@ class HttpSyncReaderSettings(
             return@withLock ReaderSettingsSyncResult(errors = listOf(ReaderSettingsSyncError.InvalidIdentity))
         }
         val ownKey = READER_SETTINGS_PREFIX + initial.deviceId
-        val deviceListing = try {
-            (listing ?: listAll(transport)).asSequence()
-                .filter { it.key.startsWith(READER_SETTINGS_PREFIX) }.sortedBy { it.key }.toList()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            return@withLock ReaderSettingsSyncResult(errors = listOf(ReaderSettingsSyncError.Listing))
-        }
+        val now = maxOf(nowMillis(), serverTime)
         val scope = transport.cacheIdentity
         val previous = lastSuccessful
         if (scope != null && previous?.scope == scope && previous.deviceId == initial.deviceId &&
@@ -139,7 +144,11 @@ class HttpSyncReaderSettings(
                     canPublish = false
                     continue
                 }
-                val records = ReaderSettingsSyncCodec.withoutLegacyDeviceSettings(blob.records)
+                // One device's wrong clock must not stop everybody's settings. This device's own
+                // key differs from its corrected journal then, and is replaced below.
+                val records = ReaderSettingsSyncCodec.withoutFutureRecords(
+                    ReaderSettingsSyncCodec.withoutLegacyDeviceSettings(blob.records), now,
+                )
                 if (records.isNotEmpty()) supported += records
                 if (key == ownKey) own = blob
             } catch (cancelled: CancellationException) {
@@ -203,6 +212,10 @@ class HttpSyncReaderSettings(
         }
         ReaderSettingsSyncResult(uploaded = uploaded, downloaded = downloaded, errors = errors)
     }
+
+    /** A listing without a readable date says nothing about the time. */
+    private fun httpSyncTimeMillis(stamp: String): Long =
+        runCatching { java.time.Instant.parse(stamp).toEpochMilli() }.getOrDefault(0L)
 
     private suspend fun listAll(transport: HttpSyncKvTransport): List<HttpSyncKvKeyMeta> {
         val keys = linkedMapOf<String, HttpSyncKvKeyMeta>()
