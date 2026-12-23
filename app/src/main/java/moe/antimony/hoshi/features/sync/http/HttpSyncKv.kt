@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.sync.http
 import moe.antimony.hoshi.network.readLimited
 import moe.antimony.hoshi.network.HttpEndpoints
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -127,6 +128,9 @@ private data class HttpSyncMultipartCompleteResponse(
 open class HttpSyncException(message: String, val httpCode: Int? = null) : Exception(message) {
     var messageResource: Int? = null
         private set
+
+    /** With status 429: how long the server asked to wait. */
+    internal var retryAfterMillis: Long? = null
 
     constructor(@androidx.annotation.StringRes messageResource: Int) : this("") {
         this.messageResource = messageResource
@@ -286,6 +290,7 @@ class HttpSyncKvClient(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val multipartPartSizeBytes: Long = DEFAULT_MULTIPART_PART_SIZE_BYTES,
     private val multipartThresholdBytes: Long = DEFAULT_MULTIPART_UPLOAD_THRESHOLD_BYTES,
+    private val gate: HttpSyncRequestGate = HttpSyncRequestGate.of(baseUrl),
     private val requireCurrentAccount: suspend () -> Unit = {},
 ) : HttpSyncKvTransport {
     override val cacheIdentity: String by lazy { httpSyncCacheIdentity(baseUrl, bearerToken) }
@@ -299,7 +304,7 @@ class HttpSyncKvClient(
         key: String,
         contentType: String,
         body: ByteArray,
-    ): HttpSyncKvWriteResponse = withContext(ioDispatcher) {
+    ): HttpSyncKvWriteResponse = attempts {
         val connection = openConnection(makeRequest("put") {
             put("key", key)
             put("contentType", contentType)
@@ -312,7 +317,7 @@ class HttpSyncKvClient(
                 context.ensureActive()
                 val (code, raw) = readBody(connection)
                 context.ensureActive()
-                if (code !in 200..299) throw HttpSyncException(parseError(code, raw), httpCode = code)
+                if (code !in 200..299) throw httpFailure(connection, code, raw)
                 json.decodeFromString(HttpSyncKvWriteResponse.serializer(), raw)
             }
         } catch (e: HttpSyncException) {
@@ -335,7 +340,7 @@ class HttpSyncKvClient(
         if (file.length() > multipartThresholdBytes) {
             return@withContext putFileMultipart(key, contentType, file, onByteProgress)
         }
-        putFileSingleRequest(key, contentType, file, 0, file.length(), onByteProgress)
+        attempts { putFileSingleRequest(key, contentType, file, 0, file.length(), onByteProgress) }
     }.also { requireCurrentAccount() }
 
     override suspend fun putFileSlice(
@@ -345,7 +350,7 @@ class HttpSyncKvClient(
         offset: Long,
         length: Long,
         onByteProgress: ((bytesTransferred: Long, totalBytes: Long) -> Unit)?,
-    ): HttpSyncKvWriteResponse = withContext(ioDispatcher) {
+    ): HttpSyncKvWriteResponse = attempts {
         putFileSingleRequest(key, contentType, file, offset, length, onByteProgress)
     }.also { requireCurrentAccount() }
 
@@ -385,7 +390,7 @@ class HttpSyncKvClient(
                 context.ensureActive()
                 val (code, raw) = readBody(connection)
                 context.ensureActive()
-                if (code !in 200..299) throw HttpSyncException(parseError(code, raw), httpCode = code)
+                if (code !in 200..299) throw httpFailure(connection, code, raw)
                 json.decodeFromString(HttpSyncKvWriteResponse.serializer(), raw)
             }
         } catch (e: HttpSyncException) {
@@ -410,7 +415,7 @@ class HttpSyncKvClient(
         }
         var uploadId: String? = null
         try {
-            val started = startMultipartUpload(key, contentType)
+            val started = attempts { startMultipartUpload(key, contentType) }
             uploadId = started.uploadId
             // Said before the parts are sent, not after all of them.
             if (started.maxBodyBytes != null && file.length() > started.maxBodyBytes) {
@@ -418,7 +423,7 @@ class HttpSyncKvClient(
             }
             val parts = uploadMultipartParts(uploadId, file, onByteProgress)
             currentCoroutineContext().ensureActive()
-            return completeMultipartUpload(uploadId, parts, fallbackContentType = contentType)
+            return attempts { completeMultipartUpload(uploadId, parts, fallbackContentType = contentType) }
         } catch (e: CancellationException) {
             uploadId?.let { cancelMultipartUploadQuietly(it) }
             throw e
@@ -447,7 +452,7 @@ class HttpSyncKvClient(
                 context.ensureActive()
                 val (code, raw) = readBody(connection)
                 context.ensureActive()
-                if (code !in 200..299) throw HttpSyncException(parseError(code, raw), httpCode = code)
+                if (code !in 200..299) throw httpFailure(connection, code, raw)
                 json.decodeFromString(HttpSyncMultipartStartResponse.serializer(), raw)
             }
         } finally {
@@ -469,20 +474,23 @@ class HttpSyncKvClient(
         // offset by this so the callback reports whole-file progress, not per-part.
         var transferredFileBytes = 0L
         onByteProgress?.invoke(0, totalFileBytes)
-        file.inputStream().buffered(DEFAULT_STREAM_BUFFER_SIZE).use { input ->
+        file.inputStream().use { input ->
             while (remainingFileBytes > 0L) {
                 currentCoroutineContext().ensureActive()
                 val partLength = minOf(multipartPartSizeBytes, remainingFileBytes)
-                uploadMultipartPart(
-                    uploadId,
-                    partNumber,
-                    input,
-                    partLength,
-                    buffer,
-                    transferredFileBytes,
-                    totalFileBytes,
-                    onByteProgress,
-                )
+                attempts {
+                    input.channel.position(transferredFileBytes)
+                    uploadMultipartPart(
+                        uploadId,
+                        partNumber,
+                        input,
+                        partLength,
+                        buffer,
+                        transferredFileBytes,
+                        totalFileBytes,
+                        onByteProgress,
+                    )
+                }
                 parts += partNumber
                 partNumber += 1
                 remainingFileBytes -= partLength
@@ -529,7 +537,7 @@ class HttpSyncKvClient(
                 context.ensureActive()
                 val (code, raw) = readBody(connection)
                 context.ensureActive()
-                if (code !in 200..299) throw HttpSyncException(parseError(code, raw), httpCode = code)
+                if (code !in 200..299) throw httpFailure(connection, code, raw)
             }
         } finally {
             connection.disconnect()
@@ -559,7 +567,7 @@ class HttpSyncKvClient(
                 context.ensureActive()
                 val (code, raw) = readBody(connection)
                 context.ensureActive()
-                if (code !in 200..299) throw HttpSyncException(parseError(code, raw), httpCode = code)
+                if (code !in 200..299) throw httpFailure(connection, code, raw)
                 val response = json.decodeFromString(HttpSyncMultipartCompleteResponse.serializer(), raw)
                 HttpSyncKvWriteResponse(
                     key = response.key,
@@ -593,16 +601,16 @@ class HttpSyncKvClient(
         return getWithLimit(key, maxBytes)
     }
 
-    private suspend fun getWithLimit(key: String, maxBytes: Int?): HttpSyncKvFetched? = withContext(ioDispatcher) {
+    private suspend fun getWithLimit(key: String, maxBytes: Int?): HttpSyncKvFetched? = attempts {
         val connection = openGet(makeRequest("get") { put("key", key) })
         try {
             val code = connection.responseCode
-            if (code == 404) return@withContext null
+            if (code == 404) return@attempts null
             if (code !in 200..299) {
                 val raw = (connection.errorStream ?: connection.inputStream)
                     ?.use { it.readLimited(8 * 1024 * 1024).toString(Charsets.UTF_8) }
                     .orEmpty()
-                throw HttpSyncException(parseError(code, raw), httpCode = code)
+                throw httpFailure(connection, code, raw)
             }
             // Defensive null check: per HTTP spec a 2xx with a body always has a non-null
             // inputStream, but a misbehaving proxy / Cloudflare worker could return 200 with
@@ -635,7 +643,7 @@ class HttpSyncKvClient(
         targetFile: File,
         onByteProgress: ((bytesTransferred: Long, totalBytes: Long) -> Unit)?,
     ): HttpSyncKvFileFetched? =
-        withContext(ioDispatcher) {
+        attempts {
             try {
                 downloadHttpSyncFile(
                     target = targetFile,
@@ -652,7 +660,7 @@ class HttpSyncKvClient(
             }
         }.also { requireCurrentAccount() }
 
-    override suspend fun getRange(key: String, start: Long?, length: Int): HttpSyncKvRange? = withContext(ioDispatcher) {
+    override suspend fun getRange(key: String, start: Long?, length: Int): HttpSyncKvRange? = attempts {
         require(length > 0) { "Range length must be positive." }
         require(start == null || start >= 0) { "Range start must not be negative." }
         val connection = openGet(makeRequest("range") {
@@ -663,12 +671,12 @@ class HttpSyncKvClient(
         try {
             val code = connection.runCancellable { connection.responseCode }
             // 200 means the range was ignored: closing here never reads the whole value.
-            if (code == 404 || code == 416 || code == 200) return@withContext null
+            if (code == 404 || code == 416 || code == 200) return@attempts null
             if (code != 206) {
                 val raw = (connection.errorStream ?: connection.inputStream)
                     ?.use { it.readLimited(8 * 1024 * 1024).toString(Charsets.UTF_8) }
                     .orEmpty()
-                throw HttpSyncException(parseError(code, raw), httpCode = code)
+                throw httpFailure(connection, code, raw)
             }
             val range = try {
                 HoshiCore.call("sync.content-range", buildJsonObject {
@@ -705,7 +713,7 @@ class HttpSyncKvClient(
         since: String?,
         cursor: String?,
         limit: Int?,
-    ): HttpSyncKvList = withContext(ioDispatcher) {
+    ): HttpSyncKvList = attempts {
         val connection = openGet(makeRequest("list") {
             put("prefix", prefix)
             put("since", since)
@@ -714,7 +722,7 @@ class HttpSyncKvClient(
         })
         try {
             val (code, raw) = readBody(connection)
-            if (code !in 200..299) throw HttpSyncException(parseError(code, raw), httpCode = code)
+            if (code !in 200..299) throw httpFailure(connection, code, raw)
             json.decodeFromString(HttpSyncKvList.serializer(), raw)
         } catch (e: HttpSyncException) {
             throw e
@@ -726,16 +734,16 @@ class HttpSyncKvClient(
     }.also { requireCurrentAccount() }
 
     override suspend fun delete(key: String) {
-        withContext(ioDispatcher) {
+        attempts {
             val connection = openConnection(makeRequest("delete") { put("key", key) })
             try {
                 val code = connection.responseCode
                 // 204 (deleted) and 404 (already gone) both satisfy the post-condition.
-                if (code == 204 || code == 404) return@withContext
+                if (code == 204 || code == 404) return@attempts
                 val raw = (connection.errorStream ?: connection.inputStream)
                     ?.use { it.readLimited(8 * 1024 * 1024).toString(Charsets.UTF_8) }
                     .orEmpty()
-                throw HttpSyncException(parseError(code, raw), httpCode = code)
+                throw httpFailure(connection, code, raw)
             } catch (e: HttpSyncException) {
                 throw e
             } catch (e: Exception) {
@@ -799,7 +807,24 @@ class HttpSyncKvClient(
         throw HttpSyncException("Too many sync redirects")
     }
 
+    /**
+     * Waits as long as a rate limit asks and tries again. Every other answer goes to the caller at
+     * once. In particular 413 is about the file, not the moment: the caller remembers it.
+     */
+    private suspend fun <T> attempts(request: suspend CoroutineScope.() -> T): T = withContext(ioDispatcher) {
+        repeat(RATE_LIMIT_RETRIES) { attempt ->
+            try {
+                return@withContext request()
+            } catch (limited: HttpSyncException) {
+                if (limited.httpCode != 429) throw limited
+                gate.block(limited.retryAfterMillis ?: (2_000L shl attempt).coerceAtMost(30_000L))
+            }
+        }
+        request()
+    }
+
     private suspend fun openConnection(request: Request): HttpURLConnection {
+        gate.await()
         requireCurrentAccount()
         val url = HttpEndpoints.configured(request.url) ?: throw IOException("Invalid sync endpoint")
         val connection = url.toURL().openConnection() as HttpURLConnection
@@ -836,6 +861,10 @@ class HttpSyncKvClient(
                 }
             }
         }
+
+    private fun httpFailure(connection: HttpURLConnection, code: Int, rawBody: String) =
+        HttpSyncException(parseError(code, rawBody), httpCode = code)
+            .also { if (code == 429) it.retryAfterMillis = retryAfterMillis(connection) }
 
     private fun parseError(code: Int, rawBody: String): String =
         HoshiCore.call("sync.error-message", buildJsonObject {
@@ -878,6 +907,7 @@ class HttpSyncKvClient(
 
 }
 
+private const val RATE_LIMIT_RETRIES = 5
 private const val DEFAULT_STREAM_BUFFER_SIZE = 64 * 1024
 private const val MULTIPART_COMPLETE_TIMEOUT_MS = 5 * 60_000
 private const val MAX_MULTIPART_PART_SIZE_BYTES = 64L * 1024L * 1024L

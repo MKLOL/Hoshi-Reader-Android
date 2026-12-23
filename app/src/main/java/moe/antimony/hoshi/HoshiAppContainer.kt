@@ -89,8 +89,12 @@ import moe.antimony.hoshi.features.sync.http.HttpSyncSettingsRepository
 import moe.antimony.hoshi.features.sync.http.followedBy
 import moe.antimony.hoshi.features.sync.http.httpSyncSettingsRepository
 import moe.antimony.hoshi.features.sync.v3.V3SyncEngine
+import moe.antimony.hoshi.features.video.VideoBookSync
+import moe.antimony.hoshi.features.video.VideoDownloadHost
+import moe.antimony.hoshi.features.video.VideoDownloads
 import moe.antimony.hoshi.features.video.VideoProgressSync
 import moe.antimony.hoshi.features.video.VideoRepository
+import moe.antimony.hoshi.features.video.retryVideoSyncLater
 import moe.antimony.hoshi.features.update.AndroidUpdateDownloadManager
 import moe.antimony.hoshi.features.update.GitHubReleaseUpdateRepository
 import moe.antimony.hoshi.features.update.UpdateCheckService
@@ -167,6 +171,24 @@ internal class HoshiAppContainer(context: Context) {
     val videoProgress = VideoProgressSync(
         VideoRepository(appContext), client = { httpSyncSettingsRepository.currentTransport() },
     )
+    val videoDownloads: VideoDownloads by lazy {
+        VideoDownloads(
+            filesDir = appContext.filesDir,
+            file = java.io.File(appContext.noBackupFilesDir, "video-downloads.json"),
+            account = { httpSyncSettingsRepository.currentTransport()?.cacheIdentity },
+            transfer = { owner, id, partial, progress ->
+                // The request may be days old. Read the current entry and check the library again.
+                val sync = VideoBookSync(appContext)
+                val item = sync.fetch(id, owner)
+                videoProgress.repository.checkDownload(id)
+                // Fetch the saved place first. The device may go offline right after the last byte.
+                retryVideoSyncLater { videoProgress.sync(id, owner, create = true) }
+                sync.download(item, videoProgress.repository, partial, progress)
+                retryVideoSyncLater { videoProgress.sync(id, owner) }
+            },
+            start = { VideoDownloadHost.start(appContext) },
+        )
+    }
 
     /** First-launch default dictionaries: leaving or recreating setup does not cut the download off. */
     val defaultDictionaryDownload: moe.antimony.hoshi.features.dictionary.DefaultDictionaryDownload =
@@ -362,6 +384,9 @@ internal class HoshiAppContainer(context: Context) {
         // HoshiApplication reports when a screen is visible; until then the poll waits.
         initiallyForeground = false,
         scheduleBackgroundFlush = { HttpSyncStatisticsFlushWorker.enqueue(appContext) },
+        onListing = { account, listing ->
+            if (BuildConfig.VIDEO_PLAYER) appScope.launch { retryVideoSyncLater { videoProgress.poll(account, listing) } }
+        },
     )
     // Fire-and-forget metadata writes plus a map refresh for new/replaced/deleted books.
     val httpSyncAutoPush: HttpSyncAutoPush = HttpSyncAutoPush(
