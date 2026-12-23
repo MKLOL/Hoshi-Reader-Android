@@ -2,37 +2,96 @@ package moe.antimony.hoshi.features.video
 
 import java.text.Collator
 import java.text.Normalizer
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.nullable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import moe.antimony.hoshi.core.shared.HoshiCore
 
 /** Display metadata only. Never use show names to identify, move or fetch a file. */
 internal data class VideoSeries(val show: String, val season: Int? = null, val episode: Int? = null) {
-    val key get() = Normalizer.normalize(show.lowercase(), Normalizer.Form.NFC)
+    val key get() = composed(show.lowercase())
 
     fun isValid() = show.isNotBlank() && show.trim() == show && show.encodeToByteArray().size <= 256 &&
         show.none { it.isISOControl() || it.category == CharCategory.FORMAT } &&
         (season == null || season in 0..9999) && (episode == null || episode in 0..9999)
 }
 
-// A show name can contain a number of its own ("Mob Psycho 100 - S01E01"), so an explicit episode
-// marker wins over a dashed number, and either wins over the first bare number in the title.
-private val numberedTitles = listOf(
-    """(?:s(\d{1,4})[ ._-]*)?e(?:p(?:isode)?)?[ ._-]*(\d{1,4})""" to "[ ._-]+",
-    """()(\d{1,3})""" to """ +[-–—] +""",
-    """()(\d{1,3})""" to "[ ._-]+",
-).map { (number, separator) ->
-    Regex("""^(.+?)$separator$number(?:[ ._-]+.*)?$""", RegexOption.IGNORE_CASE)
-}
-
 // Unmodified v1 uploads use the filename. An explicit empty name opts a movie out.
-internal fun videoSeries(title: String, show: String? = null, season: Int? = null, episode: Int? = null): VideoSeries? {
-    if (show != null) return VideoSeries(show, season, episode).takeIf { it.isValid() }
-    val match = numberedTitles.firstNotNullOfOrNull { it.matchEntire(title.trim()) } ?: return null
-    val (name, s, number) = match.destructured
-    return VideoSeries(name.trim(), s.toIntOrNull(), number.toIntOrNull()).takeIf { it.isValid() }
+internal fun videoSeries(title: String, show: String? = null, season: Int? = null, episode: Int? = null): VideoSeries? =
+    if (show != null) VideoSeries(show, season, episode).takeIf { it.isValid() } else VideoNames.series(title)
+
+/** Reads shows and episodes from file names, with the rules of the shared core. */
+internal object VideoNames {
+    @Serializable
+    private class Found(val show: String, val season: Int? = null, val episode: Int? = null)
+
+    // A row asks for its name again each time it is drawn.
+    private val known = object : LinkedHashMap<String, VideoSeries?>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, VideoSeries?>) = size > 4096
+    }
+
+    /** What the name says on its own. "Show 12" can also be a film, so it says nothing without neighbours. */
+    fun series(title: String): VideoSeries? = synchronized(known) {
+        if (title !in known) known[title] = read(listOf(title), emptyList()).single()
+        known[title]
+    }
+
+    /** Names of one list are each other's neighbours: "Show 12" is an episode beside "Show 11". */
+    fun <T> neighbours(items: List<T>, title: (T) -> String, show: (T) -> String?): Map<String, VideoSeries?> {
+        val titles = items.filter { show(it) == null }.map(title).distinct()
+        return titles.zip(read(titles, items.mapNotNull(show).distinct())).toMap()
+    }
+
+    /** Places in the list of files. */
+    @Serializable
+    class SubtitleFiles(val japanese: Int? = null, val translation: Int? = null)
+
+    @Serializable
+    private class Matches(val roles: List<String?> = emptyList(), val videos: List<SubtitleFiles> = emptyList())
+
+    /** `Video.translated.srt` holds a translation, never Japanese subtitles. */
+    fun isTranslation(file: String) = match(emptyList(), listOf(file)).roles.firstOrNull() == "translation"
+
+    /** The best Japanese file and the translation for each video, by their names alone. */
+    fun subtitleFiles(videos: List<String>, files: List<String>): List<SubtitleFiles> = match(videos, files).videos
+
+    private fun match(videos: List<String>, files: List<String>): Matches {
+        val request = buildJsonObject {
+            put("videos", Json.encodeToJsonElement(videos.map(::composed)))
+            // A provider's display name can hold a slash. It is not a path.
+            put("files", Json.encodeToJsonElement(files.map { composed(it).replace('/', '_') }))
+        }
+        return try {
+            HoshiCore.call("videos.subtitle-files", request, Matches.serializer())
+        } catch (_: IllegalStateException) {
+            Matches() // Never expected. Then no file matches.
+        }
+    }
+
+    private fun read(titles: List<String>, shows: List<String>): List<VideoSeries?> {
+        if (titles.isEmpty()) return emptyList()
+        val request = buildJsonObject {
+            put("titles", Json.encodeToJsonElement(titles.map(::composed)))
+            put("shows", Json.encodeToJsonElement(shows.map(::composed)))
+        }
+        return try {
+            HoshiCore.call("videos.episodes", request, ListSerializer(Found.serializer().nullable))
+                .map { found -> found?.let { VideoSeries(it.show, it.season, it.episode) }?.takeIf(VideoSeries::isValid) }
+                .also { check(it.size == titles.size) }
+        } catch (_: IllegalStateException) {
+            titles.map { null } // Never expected. Videos without a show stay in the list by their title.
+        }
+    }
 }
 
-/** Names from a Mac can store ガ as two characters. Typing it must still find them. */
-internal fun videoMatches(text: String, query: String) =
-    Normalizer.normalize(text, Normalizer.Form.NFC).contains(Normalizer.normalize(query, Normalizer.Form.NFC), true)
+/** Names from a Mac can store ガ as two characters. The shared core compares names as they are given. */
+internal fun composed(name: String): String = Normalizer.normalize(name, Normalizer.Form.NFC)
+
+/** Typing a name must find it however it is stored. */
+internal fun videoMatches(text: String, query: String) = composed(text).contains(composed(query), true)
 
 private val digits = Regex("[0-9]+")
 
@@ -50,11 +109,15 @@ private fun <T> episodeOrder(series: (T) -> VideoSeries?) = compareBy<T>(
 
 internal data class VideoFolder<T>(val name: String?, val key: String, val episodes: List<T>)
 
-internal fun <T> videoFolders(items: List<T>, series: (T) -> VideoSeries?): List<VideoFolder<T>> =
-    items.groupBy { series(it)?.key.orEmpty() }.map { (key, entries) ->
-        val ordered = if (key.isEmpty()) entries else entries.sortedWith(episodeOrder(series))
-        VideoFolder(series(entries.first())?.show, key, ordered)
+internal fun <T> videoFolders(
+    items: List<T>, title: (T) -> String = { "" }, series: (T) -> VideoSeries?,
+): List<VideoFolder<T>> {
+    val order = episodeOrder(series).then(videoTitleOrder(title))
+    return items.groupBy { series(it)?.key.orEmpty() }.map { (key, entries) ->
+        val ordered = if (key.isEmpty()) entries else entries.sortedWith(order)
+        VideoFolder(series(ordered.first())?.show, key, ordered)
     }.sortedWith(compareBy<VideoFolder<T>> { it.key.isEmpty() }.then(videoTitleOrder { it.key }))
+}
 
 /**
  * A download is not proof of watching. Use the furthest started episode as the cursor.

@@ -58,7 +58,7 @@ internal data class VideoCue(
     val readings: List<VideoReading> = emptyList(),
 )
 
-internal enum class VideoProblem { VIDEO, SOURCE, TRANSLATION, STORAGE, DUPLICATE }
+internal enum class VideoProblem { VIDEO, SOURCE, TRANSLATION, STORAGE, DUPLICATE, UNMATCHED }
 
 internal class VideoException(val problem: VideoProblem, cause: Throwable? = null) : Exception(cause)
 
@@ -70,12 +70,10 @@ internal object VideoFormats {
         "divx", "f4v", "mxf", "ogm", "rm", "rmvb", "vfw", "wm",
     )
     private val subtitles = setOf("srt", "ass", "ssa", "vtt")
-    private val translated = Regex("""(?:^|[._ -])translated$""", RegexOption.IGNORE_CASE)
 
     fun isVideo(name: String) = name.substringAfterLast('.', "").lowercase() in containers
     fun isSubtitle(name: String) = name.substringAfterLast('.', "").lowercase() in subtitles
-    fun isTranslation(name: String) =
-        isSubtitle(name) && translated.containsMatchIn(name.substringBeforeLast('.'))
+    fun isTranslation(name: String) = VideoNames.isTranslation(name)
 
     // iOS ContentHash.movie v1 samples up to three distinct 1 MiB ranges. This is a
     // library identifier only. Transfers additionally verify a complete file digest.

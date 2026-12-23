@@ -54,6 +54,28 @@ class VideoRepositoryTest {
         FilePick("lesson.translated.srt", srt(*lines, end = end))
     private fun VideoMovie.notes() = VideoSubtitles.read(checkNotNull(source), translation).map { it.translation }
 
+    @Test fun aTranslationChosenAsTheJapaneseFileIsStillATranslation() = runBlocking {
+        val movie = repository.add(video, japanese("食べる", "飲む"), null)
+        assertEquals(listOf("Eat", "Drink"), repository.attach(movie.id, translated("Eat", "Drink"), null).notes())
+        // Both chosen the wrong way round.
+        val other = repository.add(FilePick("Other.mkv", "other"), translated("Eat", "Drink"), japanese("食べる", "飲む"))
+        assertEquals(listOf("Eat", "Drink"), other.notes())
+        val both = runCatching { repository.attach(movie.id, translated("Eat"), translated("Drink")) }.exceptionOrNull()
+        assertEquals(VideoProblem.SOURCE, (both as? VideoException)?.problem)
+    }
+
+    @Test fun subtitlesOpenedAloneFindTheirVideo() = runBlocking {
+        val movie = repository.add(video, null, null)
+        repository.add(FilePick("Show-e10.mkv", "other"), null, null)
+        fun named(name: String, pick: String) = name to FilePick(name, srt(pick))
+        val files = listOf(named("Show-e1.en.srt", "Eat"), named("show-e1.translated.srt", "Eat"), named("Show-e1.ja.srt", "食べる"))
+        val attached = repository.attachByName(files).single()
+        assertEquals(movie.id, attached.id)
+        assertEquals(listOf("食べる" to "Eat"), VideoSubtitles.read(checkNotNull(attached.source), attached.translation).map { it.text to it.translation })
+        val failure = runCatching { repository.attachByName(listOf(named("Show-e2.srt", "食べる"))) }.exceptionOrNull()
+        assertEquals(VideoProblem.UNMATCHED, (failure as? VideoException)?.problem)
+    }
+
     /** Two lines are on screen together and the file is out of order, so "2" can mean either of them. */
     @Test fun firstImportRefusesATranslationThatFitsTwoLines() = runBlocking {
         fun cue(number: Int, start: Int, end: Int, text: String) = "$number\n00:00:0$start,000 --> 00:00:0$end,000\n$text\n"
