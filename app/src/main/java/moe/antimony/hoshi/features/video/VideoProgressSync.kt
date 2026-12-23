@@ -66,18 +66,24 @@ internal data class VideoProgressStamp(
     val comparedUntil: Map<String, Long> = emptyMap(),
     /** Positions other libraries already have. Shown again when one returns, also without a connection. */
     val otherSent: Map<String, VideoProgress> = emptyMap(),
+    /** Goes with [comparedUntil]: the furthest position made since. */
+    val reached: Map<String, Long> = emptyMap(),
 ) {
     /** What an inactive library holds here. */
     fun of(library: String) = otherPending[library] ?: otherSent[library]
 }
 
 /**
- * The later position wins. One exception: the video opened without reaching the server, so nobody
- * saw that another device had moved on since [comparedUntil]. This position then gives way while it
- * is short of that place. Playing or seeking past it is real progress and wins as usual.
+ * The rule: the later position wins, unless it was made without knowing of a newer place elsewhere
+ * and playback here never got as far as that place.
+ *
+ * Nobody here knew of a place newer than [comparedUntil], the last revision seen before the server
+ * could not be asked. [reached] is the furthest position made since then. Once that has passed the
+ * place, going back or starting over is a choice and counts like any other. A stamp without it
+ * comes from an earlier version.
  */
-internal fun VideoProgress.yieldsTo(remote: VideoProgress, comparedUntil: Long?) = remote >= this ||
-    comparedUntil != null && remote.updatedAtMs > comparedUntil && remote.startMs > positionMs
+internal fun VideoProgress.yieldsTo(remote: VideoProgress, comparedUntil: Long?, reached: Long?) = remote >= this ||
+    comparedUntil != null && remote.updatedAtMs > comparedUntil && remote.startMs > maxOf(positionMs, reached ?: 0L)
 
 /**
  * One small key per installation and episode. An offline save can only overwrite this
@@ -260,7 +266,7 @@ internal class VideoProgressSync(
                 val result = saves.withLock {
                     repository.mergeProgress(movie, owner, latest, now(), create).also {
                         if (unchecked.remove(owner to movie) && it.changed && !it.pending && latest != null) {
-                            ahead[owner to movie] = latest.startMs
+                            ahead[owner to movie] = it.startMs
                         }
                     }
                 }
@@ -362,7 +368,8 @@ internal class VideoProgressSync(
     }
 }
 
-internal data class VideoMerge(val changed: Boolean = false, val pending: Boolean = false)
+/** [startMs] is where the player begins after another device's position was taken over. */
+internal data class VideoMerge(val changed: Boolean = false, val pending: Boolean = false, val startMs: Long = 0L)
 
 // Playback stays available offline. The pending stamp survives failures and process death.
 internal suspend fun retryVideoSyncLater(block: suspend () -> Unit) {

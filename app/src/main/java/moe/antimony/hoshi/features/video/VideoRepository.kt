@@ -53,7 +53,9 @@ internal class VideoRepository(
 
         // Changing accounts must neither publish the old account's unsent position
         // to the new one nor discard it when the other account has a remote save.
-        fun stampFor(owner: String?, at: Long, pending: Boolean, comparedUntil: Long? = null): VideoProgressStamp {
+        fun stampFor(
+            owner: String?, at: Long, pending: Boolean, comparedUntil: Long? = null, position: Long = 0L,
+        ): VideoProgressStamp {
             val waiting = stamp?.otherPending.orEmpty().toMutableMap()
             val sent = stamp?.otherSent.orEmpty().toMutableMap()
             if (stamp?.account != null && stamp.account != owner) {
@@ -64,10 +66,17 @@ internal class VideoRepository(
                 sent.remove(owner)
             }
             val unchecked = stamp?.comparedUntil.orEmpty().toMutableMap()
+            val reached = stamp?.reached.orEmpty().toMutableMap()
             if (owner != null) {
-                if (comparedUntil == null) unchecked.remove(owner) else unchecked[owner] = comparedUntil
+                if (comparedUntil == null) {
+                    unchecked.remove(owner)
+                    reached.remove(owner)
+                } else {
+                    unchecked[owner] = comparedUntil
+                    reached[owner] = maxOf(position, reached[owner] ?: 0L)
+                }
             }
-            return VideoProgressStamp(at, owner, pending, waiting, unchecked, sent)
+            return VideoProgressStamp(at, owner, pending, waiting, unchecked, sent, reached)
         }
     }
 
@@ -517,7 +526,7 @@ internal class VideoRepository(
             val priorTime = if (prior?.account == owner) prior?.at else owner?.let { prior?.of(it) }?.updatedAtMs
             val last = priorTime?.takeIf { it in 1..(changedAtMs + 86_400_000L) } ?: 0L
             previous.resume().stampFor(owner, maxOf(changedAtMs, last + 1), true,
-                if (unchecked) prior?.comparedUntil?.get(owner) ?: last else null)
+                if (unchecked) prior?.comparedUntil?.get(owner) ?: last else null, position)
         } else prior
         val updated = previous.copy(
             positionMs = if (moved) position else previous.positionMs,
@@ -578,15 +587,16 @@ internal class VideoRepository(
             val stamp = before.stamp
             val waiting = stamp?.of(owner)?.takeIf { it.valid(now) }
             val local = waiting ?: before.progress()?.takeIf { (stamp?.account == null || stamp.account == owner) && it.valid(now) }
+            // Another device may save before it knows the length. Keep the one known here.
+            val there = remote?.let { if (it.durationMs > 0 || before.durationMs < it.positionMs) it else it.copy(durationMs = before.durationMs) }
             when {
-                remote != null && (local == null || local.yieldsTo(remote, stamp?.comparedUntil?.get(owner))) -> {
-                    // Another device may save before it knows the length. Keep the one known here.
-                    val duration = remote.durationMs.takeIf { it > 0 } ?: before.durationMs.takeIf { it >= remote.positionMs } ?: 0L
+                there != null && (local == null ||
+                    local.yieldsTo(there, stamp?.comparedUntil?.get(owner), stamp?.reached?.get(owner))) -> {
                     val after = before.copy(
-                        positionMs = remote.positionMs, durationMs = duration,
-                        stamp = before.stampFor(owner, remote.updatedAtMs, false),
+                        positionMs = there.positionMs, durationMs = there.durationMs,
+                        stamp = before.stampFor(owner, there.updatedAtMs, false),
                     )
-                    after to VideoMerge(changed = before != after)
+                    after to VideoMerge(changed = before != after, startMs = there.startMs)
                 }
                 waiting != null -> (owner in stamp?.otherPending.orEmpty()).let { unsent ->
                     before.copy(
@@ -599,7 +609,8 @@ internal class VideoRepository(
                 stamp == null && before.positionMs > 0L && VideoProgress(before.positionMs, before.durationMs, 1L).valid(now) ->
                     before.copy(stamp = VideoProgressStamp(1L, owner, true)) to VideoMerge(pending = true)
                 local != null && stamp?.pending == true ->
-                    before.copy(stamp = stamp.copy(account = owner, comparedUntil = stamp.comparedUntil - owner)) to VideoMerge(pending = true)
+                    before.copy(stamp = stamp.copy(account = owner, comparedUntil = stamp.comparedUntil - owner,
+                        reached = stamp.reached - owner)) to VideoMerge(pending = true)
                 else -> before to VideoMerge()
             }
         }
