@@ -169,7 +169,9 @@ private fun payloadLock(root: File) = payloadLocks[root.canonicalPath.hashCode()
  * One fixed local time for every entry, so zipping the same book twice gives the same bytes: an
  * upload stopped halfway then finds the parts it already sent.
  */
-private val ZIP_ENTRY_TIME: Long get() = java.util.GregorianCalendar(2000, 0, 1, 12, 0, 0).timeInMillis
+private val ZIP_ENTRY_TIME: Long
+    get() = java.time.LocalDateTime.of(2000, 1, 1, 12, 0)
+        .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
 
 /** Small cover of a manga, bound to the archive it was made from. */
 internal fun mangaCoverKey(syncId: String, archiveSha256: String): String =
