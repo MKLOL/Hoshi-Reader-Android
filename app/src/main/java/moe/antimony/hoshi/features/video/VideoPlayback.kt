@@ -73,9 +73,6 @@ internal class VideoPreferences(context: Context, private val id: String) {
     }
 }
 
-internal data class VideoAudio(val name: String, val selected: Boolean,
-    val group: Tracks.Group? = null, val track: Int = 0, val id: Int = -1)
-
 /**
  * A theme, font size or language change and a restarted process all rebuild the screen. They must
  * not start a paused video, so only opening one plays by itself. iOS also comes back paused.
@@ -206,8 +203,9 @@ internal class VideoPlayback(
 
     fun softwareState(play: Boolean, buffer: Boolean, failed: Boolean = false, ended: Boolean = false) {
         this.failed = failed
-        this.ended = ended
         if (play) brokeOff = false
+        // Opening a panel pauses again after the end. Play must still know to start over.
+        this.ended = ended || this.ended && !play
         val paused = playing && !play
         playing = play
         waiting = buffer
@@ -241,9 +239,13 @@ internal class VideoPlayback(
     }
 
     fun selectAudio(choice: VideoAudio) {
-        options.audioIndex = audio.indexOf(choice)
+        options.audioIndex = audio.indexOfFirst(choice::isSameTrack)
         if (choice.group == null) {
             software?.selectAudio(choice.id)
+            return
+        }
+        if (!choice.supported) {
+            fallback()
             return
         }
         val engine = player ?: return
@@ -254,19 +256,19 @@ internal class VideoPlayback(
 
     override fun onTracksChanged(tracks: Tracks) {
         val groups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
-        audio = groups.flatMap { group -> (0 until group.length).filter { group.isTrackSupported(it) }
-            .map {
-                val format = group.getTrackFormat(it)
-                val label = listOfNotNull(format.language, format.label, format.codecs).joinToString(" · ")
-                VideoAudio(label, group.isTrackSelected(it), group, it)
-            } }
-        audioUnavailable = groups.isNotEmpty() && audio.isEmpty()
+        audio = groups.flatMap { group -> (0 until group.length).map {
+            val format = group.getTrackFormat(it)
+            val label = listOfNotNull(format.language, format.label, format.codecs).joinToString(" · ")
+            VideoAudio(label, group.isTrackSelected(it), group, it, language = format.language,
+                supported = group.isTrackSupported(it))
+        } }
+        audioUnavailable = audio.isNotEmpty() && audio.none { it.supported }
         if (!restoredAudio && options.audioIndex in audio.indices) {
             restoredAudio = true
             selectAudio(audio[options.audioIndex])
         }
         if (tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO } &&
-            (!tracks.isTypeSupported(C.TRACK_TYPE_VIDEO) || audioUnavailable)) fallback()
+            (!tracks.isTypeSupported(C.TRACK_TYPE_VIDEO) || needsSoftwareAudio(audio, options.audioIndex))) fallback()
     }
 
     override fun onEvents(player: Player, events: Player.Events) {

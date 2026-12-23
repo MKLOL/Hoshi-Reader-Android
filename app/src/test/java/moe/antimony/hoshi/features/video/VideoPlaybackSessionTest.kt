@@ -1,9 +1,6 @@
 package moe.antimony.hoshi.features.video
 
-import android.content.ContextWrapper
-import android.content.SharedPreferences
 import java.io.File
-import java.lang.reflect.Proxy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -16,7 +13,7 @@ class VideoPlaybackSessionTest {
 
     private fun session(at: Long = 0, autoplay: Boolean = true) = VideoPlayback(
         VideoMovie("a", "Lesson", File("a.mkv"), positionMs = at, durationMs = LENGTH),
-        VideoPreferences(emptyPreferences(), "a"), autoplay) { _, checkpoint -> saved += checkpoint }
+        VideoPreferences(MemoryPreferences(), "a"), autoplay) { _, checkpoint -> saved += checkpoint }
 
     private fun VideoPlayback.play(range: LongProgression) {
         softwareState(play = true, buffer = false)
@@ -33,6 +30,18 @@ class VideoPlaybackSessionTest {
         assertFalse(session.failed)
         session.stop()
         assertEquals(81_000L, moved.last())
+    }
+
+    @Test fun pausingAgainAfterTheEndStillStartsOver() {
+        val session = session(at = 170_000)
+        session.play(170_000L..179_000L step 250)
+        session.softwareState(play = false, buffer = false, ended = true)
+        session.softwareState(play = false, buffer = false) // A panel opens.
+        session.save(true)
+        assertEquals(listOf(LENGTH), moved)
+        session.play(250L..3_000L step 250) // The new playback before any choice was recorded.
+        session.softwareState(play = false, buffer = false)
+        assertEquals("Playback alone never goes back", listOf(LENGTH), moved)
     }
 
     @Test fun aFinishedFileIsSavedAsFinished() {
@@ -72,17 +81,5 @@ class VideoPlaybackSessionTest {
 
     private companion object {
         const val LENGTH = 180_000L
-
-        fun emptyPreferences() = object : ContextWrapper(null) {
-            override fun getSharedPreferences(name: String?, mode: Int) = preferences
-        }
-
-        private val editor: SharedPreferences.Editor = Proxy.newProxyInstance(
-            SharedPreferences.Editor::class.java.classLoader, arrayOf(SharedPreferences.Editor::class.java),
-        ) { proxy, method, _ -> if (method.name == "commit") true else if (method.name == "apply") null else proxy }
-            as SharedPreferences.Editor
-        private val preferences = Proxy.newProxyInstance(
-            SharedPreferences::class.java.classLoader, arrayOf(SharedPreferences::class.java),
-        ) { _, method, arguments -> if (method.name == "edit") editor else arguments?.getOrNull(1) } as SharedPreferences
     }
 }

@@ -38,8 +38,9 @@ internal class VideoSoftwarePlayer(
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
-        .setOnAudioFocusChangeListener { if (it < 0 && !closed) pause() }
+        .setOnAudioFocusChangeListener { if (!closed) focusChanged(it) }
         .build()
+    private val hold = VideoFocus()
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && !closed) pause()
@@ -107,10 +108,33 @@ internal class VideoSoftwarePlayer(
         }
         engine.videoScale = MediaPlayer.ScaleType.SURFACE_BEST_FIT
         if (startPlaying) play()
-        else {
-            // Decode a still after returning from the background, without playing audio.
-            engine.setVolume(0)
-            engine.play()
+        // Decode a still after returning from the background, or during a call.
+        if (!wantsPlay) playMuted()
+    }
+
+    /** Runs the decoder until the picture to show is there. */
+    private fun playMuted() {
+        renderStill = true
+        engine.setVolume(0)
+        engine.play()
+        // After a stop, play() replaces the audio output, which starts at full volume again.
+        engine.setVolume(0)
+    }
+
+    /** The next start creates a new input, which knows nothing of the rate, the place or the audio track. */
+    private fun reopen() {
+        engine.stop()
+        initialized = false
+        appliedAudio = false
+        ended = false
+    }
+
+    private fun focusChanged(change: Int) {
+        when (hold.change(change, wantsPlay)) {
+            VideoFocus.Step.Pause -> pause()
+            VideoFocus.Step.Resume -> play()
+            VideoFocus.Step.Wait -> suspendPlayback()
+            VideoFocus.Step.Nothing -> Unit
         }
     }
 
@@ -132,16 +156,15 @@ internal class VideoSoftwarePlayer(
 
     fun play() {
         if (closed || !attached) return
-        renderStill = false
         wantsPlay = manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         if (!wantsPlay) {
-            session.softwareState(false, false)
+            session.softwareState(false, renderStill)
             return
         }
+        hold.decided()
+        renderStill = false
         if (ended) {
-            engine.stop()
-            initialized = false
-            ended = false
+            reopen()
             if (pendingSeek == null) pendingSeek = session.position
         }
         engine.setVolume(100)
@@ -151,10 +174,17 @@ internal class VideoSoftwarePlayer(
 
     fun pause() {
         if (closed) return
-        wantsPlay = false
-        if (attached && engine.isPlaying) engine.pause()
+        hold.decided()
+        suspendPlayback()
         manager.abandonAudioFocusRequest(focus)
-        session.softwareState(false, false)
+    }
+
+    /** Keeps the audio focus request, so that the end of a call is reported. */
+    private fun suspendPlayback() {
+        wantsPlay = false
+        // The muted decoder stops by itself once the picture is there.
+        if (attached && !renderStill && engine.isPlaying) engine.pause()
+        session.softwareState(false, renderStill)
     }
 
     fun seek(time: Long) {
@@ -164,13 +194,9 @@ internal class VideoSoftwarePlayer(
         if (ended) {
             initial = time
             // Seeking the completed timeline reopens at the requested cue, still paused.
-            engine.stop()
-            initialized = false
-            ended = false
+            reopen()
             wantsPlay = false
-            renderStill = true
-            engine.setVolume(0)
-            engine.play()
+            playMuted()
             return
         }
         if (!initialized) return
