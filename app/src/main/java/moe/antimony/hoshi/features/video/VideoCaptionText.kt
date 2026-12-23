@@ -77,6 +77,38 @@ private fun MangaFuriganaSpan.beside(supplied: RubyAnnotation?): RubyAnnotation?
     return RubyAnnotation(if (supplied.start == start) start + supplied.length else start, rest, kana)
 }
 
+/**
+ * Overlapping lines share one caption. Annotate each alone, so a line prepared ahead of time is ready in any
+ * overlap. Null when [annotate] has no answer for a line yet.
+ */
+internal fun captionSentence(lines: List<VideoCue>, annotate: (String) -> List<MangaFuriganaSpan>?): ReaderSentence? {
+    val text = StringBuilder()
+    val readings = mutableListOf<RubyAnnotation>()
+    for (cue in lines) {
+        if (text.isNotEmpty()) text.append('\n')
+        val plain = videoCaptionSentence(cue)
+        plain.withVideoReadings(annotate(plain.text) ?: return null).ruby.mapTo(readings) { it.copy(start = it.start + text.length) }
+        text.append(plain.text)
+    }
+    return ReaderSentence(0, 0, text.length, text.toString(), 0, readings)
+}
+
+/** The lookup and its Anki card belong to the tapped line, not to another speaker shown with it. */
+internal fun ReaderSelectionData.inLine(lines: List<VideoCue>): ReaderSelectionData {
+    var offset = sentenceOffset ?: return this
+    for (cue in lines) {
+        val line = videoCaptionSentence(cue).text
+        if (offset < line.length) return copy(sentence = line, sentenceOffset = offset)
+        offset -= line.length + 1
+    }
+    return this
+}
+
+/** Search the text the list shows, also across a line break. The original text keeps readings searchable. */
+internal fun VideoCue.matches(query: String): Boolean = listOf(videoCaptionSentence(this).text, text).any {
+    it.contains(query, ignoreCase = true) || it.replace("\n", "").contains(query, ignoreCase = true)
+}
+
 internal fun ReaderSelectionData.videoHighlight(count: Int): IntRange? {
     val start = sentenceOffset?.takeIf { it in sentence.indices } ?: return null
     val end = sentence.offsetByCodePoints(start, count.coerceIn(1, sentence.codePointCount(start, sentence.length)))

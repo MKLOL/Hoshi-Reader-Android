@@ -72,6 +72,7 @@ import moe.antimony.hoshi.features.dictionary.LookupPopupAndroidStack
 import moe.antimony.hoshi.features.dictionary.LookupPopupItem
 import moe.antimony.hoshi.features.dictionary.LookupPopupOptions
 import moe.antimony.hoshi.features.dictionary.createLookupPopupItem
+import moe.antimony.hoshi.features.mangareader.MangaFurigana
 import moe.antimony.hoshi.features.reader.ReaderSelectionData
 import moe.antimony.hoshi.features.reader.ReaderSelectionRect
 import moe.antimony.hoshi.features.reader.ReaderSettings
@@ -117,13 +118,16 @@ internal fun VideoCaption(
     var notes by remember { mutableStateOf(false) }
     var viewport by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     val snapshot = pinned ?: frame
-    val shown = snapshot.source
-    val original = remember(shown) { videoCaptionSentence(shown) }
-    // Pin the cue, not the initial rendering. A tap can precede the reading lookup.
-    var sentence by remember(original, showFurigana) { mutableStateOf(original) }
-    LaunchedEffect(original, showFurigana) {
-        if (showFurigana) {
-            sentence = withContext(Dispatchers.Default) { original.withVideoReadings() }
+    val shown = snapshot.lines
+    // The player prepares nearby lines, so their readings are there from the first frame. After a
+    // long seek they can follow, even once a tap has pinned the line.
+    val prepared = remember(shown, showFurigana) { if (showFurigana) captionSentence(shown, MangaFurigana::known) else null }
+    var sentence by remember(shown, showFurigana) {
+        mutableStateOf(prepared ?: checkNotNull(captionSentence(shown) { emptyList() }))
+    }
+    LaunchedEffect(shown, showFurigana) {
+        if (showFurigana && prepared == null) {
+            withContext(Dispatchers.Default) { captionSentence(shown, MangaFurigana::annotations) }?.let { sentence = it }
         }
     }
 
@@ -164,7 +168,7 @@ internal fun VideoCaption(
         highlight = selection.videoHighlight(1)
         request = scope.launch {
             val result = withContext(Dispatchers.IO) {
-                createLookupPopupItem(selection, options, lookup = lookup)
+                createLookupPopupItem(selection.inLine(shown), options, lookup = lookup)
             }
             if (result == null) {
                 val hasTerms = withContext(Dispatchers.IO) {
@@ -219,6 +223,7 @@ internal fun VideoCaption(
                         showFurigana = showFurigana,
                         screenOrigin = { origin },
                         onTapOutside = ::dismiss,
+                        onTapSeparator = {}, // A near miss must not close the card and resume the video.
                         onWordTap = ::select,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.captionActions(sentence, { origin }, ::select),

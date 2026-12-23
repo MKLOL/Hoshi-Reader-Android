@@ -48,9 +48,12 @@ import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.features.mangareader.MangaFurigana
 
 @Composable
 internal fun VideoPlayerScreen(movieId: String, exit: () -> Unit, model: VideoLibraryModel = viewModel()) {
@@ -142,6 +145,18 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
             }
         }
         prepared = true
+    }
+    // Read ahead, so the next lines and the ones the step buttons reach show furigana at once.
+    LaunchedEffect(cues, options.furigana) {
+        val track = cues
+        if (options.furigana) snapshotFlow { VideoSubtitles.nearby(track, session.position - session.delayMs) }.collectLatest { near ->
+            withContext(Dispatchers.Default) {
+                for (index in near) {
+                    ensureActive()
+                    captionSentence(listOf(track[index]), MangaFurigana::annotations)
+                }
+            }
+        }
     }
     LaunchedEffect(session.player, session.software) {
         if (session.player == null && session.software == null) return@LaunchedEffect

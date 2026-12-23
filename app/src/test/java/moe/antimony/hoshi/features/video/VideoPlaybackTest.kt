@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.video
 
+import moe.antimony.hoshi.features.reader.sentence.RubyAnnotation
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -34,12 +35,13 @@ class VideoPlaybackTest {
     private val cues = listOf(first, second)
     @Test fun overlappingCaptionsKeepBothReadingsAndNotes() {
         val caption = requireNotNull(captionFor(cues, listOf(0, 1)))
-        assertEquals("🍣\n本", caption.source.text)
-        assertEquals(3, caption.source.readings.single().offset)
+        val sentence = requireNotNull(captionSentence(caption.lines) { emptyList() })
+        assertEquals("🍣\n本", sentence.text)
+        assertEquals(listOf(RubyAnnotation(3, 1, "ほん")), sentence.ruby)
         assertEquals(listOf(first, second), caption.translations)
         val partial = requireNotNull(captionFor(listOf(first.copy(translation = null), second), listOf(0, 1)))
         assertEquals(listOf(second), partial.translations)
-        assertSame(second, captionFor(cues, listOf(1))?.source)
+        assertEquals(listOf(second), captionFor(cues, listOf(1))?.lines)
         assertNull(captionFor(cues, emptyList()))
     }
 

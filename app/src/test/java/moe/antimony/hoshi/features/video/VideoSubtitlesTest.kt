@@ -248,6 +248,15 @@ class VideoSubtitlesTest {
         )
     }
 
+    @Test fun nearbyLinesCoverTheScreenAndBothStepButtonsWithoutTheWholeTrack() {
+        val sign = "1\n00:00:00,000 --> 01:00:00,000\n看板\n\n"
+        val cues = VideoSubtitles.read(sub(sign + (2..500).joinToString("\n") { "$it\n${"00:%02d:%02d,000".format(it / 60, it % 60)} --> ${"00:%02d:%02d,500".format(it / 60, it % 60)}\n$it 行\n" }))
+        assertEquals(listOf(0, 299) + listOf(297, 298) + (300..307), VideoSubtitles.nearby(cues, 300_200))
+        assertEquals((0..7).toList(), VideoSubtitles.nearby(cues, -1))
+        assertEquals(cues.lastIndex, VideoSubtitles.nearby(cues, 499_100).max())
+        assertTrue(VideoSubtitles.nearby(emptyList(), 0).isEmpty())
+    }
+
     @Test fun readsUtf16AndShiftJisAndRejectsInvalidOrOversizeFiles() {
         val body = "1\r\n00:00:01,111 --> 00:00:02,222\r\n<i>言葉</i>"
         val file = sub("")

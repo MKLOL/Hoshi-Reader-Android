@@ -309,6 +309,12 @@ internal object VideoSubtitles {
         }
     }.toByteArray()
 
+    /** Lines to prepare before they are needed: any on screen, then those around the clock. */
+    fun nearby(cues: List<VideoCue>, timeMs: Long): List<Int> {
+        val latest = latest(cues, timeMs)
+        return (activeIndices(cues, timeMs, keepLast = true) + (latest - 2..latest + 8)).filter { it in cues.indices }.distinct()
+    }
+
     private fun latest(cues: List<VideoCue>, timeMs: Long): Int {
         var low = 0
         var high = cues.size
