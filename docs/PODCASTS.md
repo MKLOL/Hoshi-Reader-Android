@@ -1,7 +1,8 @@
 # Listening lessons
 
-Open **Extra → Podcasts** to browse the catalogue with a validated HTTP Book Sync token.
-Without access, the same entry opens sync setup. No separate login or OpenAI/Google key
+Open **Extra → Podcasts** to browse the catalogue with a validated Book Sync token.
+Without a setup or with a refused token, the same entry opens the sync settings; if only the
+server cannot be reached, it says so and a tap tries again. No separate login or OpenAI/Google key
 is needed in Android. A previously validated, unchanged account can use saved listings
 and downloads offline. A rejected or removed token hides the catalogue and stops
 playback and downloads. Changing the server or token isolates its local files.

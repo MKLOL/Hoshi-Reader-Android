@@ -28,6 +28,7 @@ import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import moe.antimony.hoshi.mokuro.MokuroBookParser
 import moe.antimony.hoshi.storage.ArchiveBudget
 import moe.antimony.hoshi.storage.PickedDocument
+import moe.antimony.hoshi.storage.STORAGE_RESERVE_BYTES
 import moe.antimony.hoshi.storage.UserDocument
 import moe.antimony.hoshi.storage.isSidecarTemporaryFile
 import moe.antimony.hoshi.storage.replaceContent
@@ -332,7 +333,7 @@ class HoshiBackupRepository(
             val cleanupLease = StorageCleanupWork.hold(tempRoot, archiveFile)
             try {
                 val job = currentCoroutineContext()
-                val budget = ArchiveBudget(1, Long.MAX_VALUE, (filesDir.usableSpace - 32L * 1024 * 1024).coerceIn(0, 256L shl 30)) { job.ensureActive() }
+                val budget = ArchiveBudget(1, Long.MAX_VALUE, (filesDir.usableSpace - STORAGE_RESERVE_BYTES).coerceIn(0, 256L shl 30)) { job.ensureActive() }
                 archiveFile.outputStream().use { output -> budget.copy(input, output) }
                 try {
                     unzipInto(archiveFile, tempRoot)

@@ -102,17 +102,42 @@ class ReadingPositionSyncTest {
         assertEquals(4, peak.get())
     }
 
-    @Test fun malformedHistoryCannotVerifyAReaderPosition() = runBlocking {
+    /** Retry could never help, so "Couldn't check your bookmark" would appear on every open. */
+    @Test fun anUnusableHistoryNeitherFailsNorChangesAnOpen() = runBlocking {
         val server = ContentAddressedKv()
         val (phone, root) = fixture("phone")
-        server.put("${READING_POSITION_PREFIX}example/tablet.json", "application/json", "{}".toByteArray())
-        val failure = runCatching {
-            ReadingPositionSync(phone).pullBook(server, "example", phone.loadBookEntries().single()) {
-                fail("An unreadable history must not move the reader")
-            }
-        }.exceptionOrNull()
-        assertTrue(failure is HttpSyncException)
-        assertEquals(100, phone.loadBookmark(root)?.chapterIndex)
+        val (tablet, t) = fixture("tablet")
+        move(tablet, t, 120, 200.0)
+        exchange(tablet, server)
+        val invalid = tablet.readingPositions.export("example")!!.let { it.copy(deviceId = "invalid", heads = it.heads) }
+        val bodies = mapOf(
+            "damaged" to "not json", "empty" to "{}", "invalid" to json.encodeToString(invalid),
+            "newer" to """{"version":2,"bookId":"example","deviceId":"newer"}""",
+            "phone" to "{\"truncated", // This device's own, damaged on the server.
+        )
+        for ((writer, body) in bodies) {
+            server.put("${READING_POSITION_PREFIX}example/$writer.json", "application/json", body.toByteArray())
+        }
+        ReadingPositionSync(phone).pullBook(server, "example", phone.loadBookEntries().single()) {}
+        assertEquals("the readable history still arrives", 120, phone.loadBookmark(root)!!.chapterIndex)
+        for ((writer, body) in bodies) {
+            assertEquals(body, server.body("${READING_POSITION_PREFIX}example/$writer.json").toString(Charsets.UTF_8))
+        }
+        // The poll remembers them, and an open does not even ask for them again.
+        exchange(phone, server)
+        server.resetCounts()
+        ReadingPositionSync(phone).pullBook(server, "example", phone.loadBookEntries().single()) { fail("Nothing is new") }
+        assertEquals(0, server.gets)
+    }
+
+    @Test fun aDamagedOwnHistoryNeverMovesThisDevicesOwnPlace() = runBlocking {
+        val server = ContentAddressedKv()
+        val (phone, root) = fixture("phone")
+        move(phone, root, 130, 300.0)
+        server.put("${READING_POSITION_PREFIX}example/phone.json", "application/json", "not json".toByteArray())
+        ReadingPositionSync(phone).pullBook(server, "example", phone.loadBookEntries().single()) { fail("Nothing to receive") }
+        assertEquals(130, phone.loadBookmark(root)!!.chapterIndex)
+        assertEquals("the unsent turn is still to be sent", 1, phone.readingPositions.snapshot(root).pending.size)
     }
 
     @Test fun releasedMapOnlyClientStillSendsAndReceivesPositions() = runBlocking {

@@ -8,6 +8,7 @@ import android.provider.OpenableColumns
 import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.FileInputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.catch
@@ -44,7 +45,7 @@ internal fun <T> videoSelection(items: List<T>, name: (T) -> String): VideoSelec
 
 internal data class VideoDocument(val uri: Uri, val name: String)
 
-private class ContentPick(private val resolver: ContentResolver, private val uri: Uri) : VideoPick {
+internal class ContentPick(private val resolver: ContentResolver, private val uri: Uri) : VideoPick {
     override fun describe(signal: CancellationSignal): Pair<String, Long?>? {
         if (uri.scheme != ContentResolver.SCHEME_CONTENT) return null
         val projection = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
@@ -61,6 +62,13 @@ private class ContentPick(private val resolver: ContentResolver, private val uri
 
     override fun open(signal: CancellationSignal) =
         resolver.openAssetFileDescriptor(uri, "r", signal)?.createInputStream()
+
+    override fun movieId(signal: CancellationSignal): String? =
+        resolver.openFileDescriptor(uri, "r", signal)?.use { file ->
+            // A provider that streams the file hands out a pipe, whose size is not known.
+            if (file.statSize <= 0L) return null
+            FileInputStream(file.fileDescriptor).use { VideoFormats.movieId(it.channel) }
+        }
 }
 
 internal data class VideoLibraryState(

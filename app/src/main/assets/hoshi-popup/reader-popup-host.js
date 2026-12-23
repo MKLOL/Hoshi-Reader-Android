@@ -99,7 +99,7 @@
             shell.insertBefore(
                 buildBar('hoshi-reader-popup-bar hoshi-reader-popup-action-bar', [
                     button('arrow_back', payload.backCount > 0, () => {
-                        iframe.contentWindow?.postMessage({ type: 'navigateBack' }, ORIGIN);
+                        navigateBack(payload.id);
                         postNative({ name: 'navigateBack', popupId: payload.id });
                     }, labels.back ?? 'Back'),
                     button('arrow_forward', payload.forwardCount > 0, () => {
@@ -600,6 +600,11 @@
         record?.iframe.contentWindow?.postMessage({ type: 'reply', id, body }, ORIGIN);
     }
 
+    /** The system's Back has already counted this step; only the card's button reports it. */
+    function navigateBack(popupId) {
+        frames.get(popupId)?.iframe.contentWindow?.postMessage({ type: 'navigateBack' }, ORIGIN);
+    }
+
     function highlightSelection(popupId, count) {
         const record = frames.get(popupId);
         record?.iframe.contentWindow?.postMessage({ type: 'highlightSelection', count }, ORIGIN);
@@ -765,6 +770,7 @@
     window.hoshiReaderPopupHost = {
         renderStack,
         resolveMessage,
+        navigateBack,
         highlightSelection,
         renderSasayakiHighlight,
         clearSasayakiHighlight,

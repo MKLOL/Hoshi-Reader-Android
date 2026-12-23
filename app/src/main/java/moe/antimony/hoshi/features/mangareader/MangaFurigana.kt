@@ -42,10 +42,12 @@ internal object MangaFurigana {
         known(text)?.let { return it }
         val result = try {
             val tokens = tokenizer?.tokenize(text).orEmpty()
+            var annotated = 0
             tokens.flatMapIndexed { index, token ->
-                if (countsPeople(tokens, index - 1)) return@flatMapIndexed emptyList()
-                if (countsPeople(tokens, index)) {
-                    return@flatMapIndexed listOf(MangaFuriganaSpan(token.position, 2, if (token.surface == "一") "ひとり" else "ふたり"))
+                if (token.position < annotated) return@flatMapIndexed emptyList()
+                splitWord(tokens, index)?.let { (word, reading) ->
+                    annotated = token.position + word.length
+                    return@flatMapIndexed listOf(MangaFuriganaSpan(token.position, word.length, reading))
                 }
                 val surface = token.surface
                 val start = token.position
@@ -70,11 +72,32 @@ internal object MangaFurigana {
         return immutableResult
     }
 
-    // The dictionary splits 一人 and 二人 into a number and a counter. In 十一人 that is how they are read.
-    private fun countsPeople(tokens: List<Token>, index: Int): Boolean =
-        (tokens.getOrNull(index)?.surface == "一" || tokens.getOrNull(index)?.surface == "二") &&
-            tokens.getOrNull(index + 1)?.surface == "人" &&
-            tokens.getOrNull(index - 1)?.surface.orEmpty().lastOrNull().let { it == null || it !in NUMERALS }
+    /**
+     * Words the dictionary does not have. It splits them and reads each part by itself: 王都 as おう and
+     * みやこ, 一人 as いち and にん. (鍛冶 it has, but only as たんや.) Each has one usual reading, and counts
+     * only where the tokens begin and end with it.
+     */
+    private val SPLIT_WORDS = mapOf(
+        "一人" to "ひとり", "二人" to "ふたり",
+        "王都" to "おうと", "王弟" to "おうてい", "公都" to "こうと", "公女" to "こうじょ",
+        "聖都" to "せいと", "聖剣" to "せいけん", "聖剣士" to "せいけんし", "聖騎士" to "せいきし",
+        "聖杯" to "せいはい", "聖獣" to "せいじゅう", "剣聖" to "けんせい", "剣技" to "けんぎ",
+        "魔導" to "まどう", "獣人" to "じゅうじん", "黒竜" to "こくりゅう", "堕天使" to "だてんし",
+        "大賢者" to "だいけんじゃ", "鍛冶" to "かじ",
+    )
+    private val LONGEST_SPLIT_WORD = SPLIT_WORDS.keys.maxOf(String::length)
+
+    private fun splitWord(tokens: List<Token>, index: Int): Pair<String, String>? {
+        val before = tokens.getOrNull(index - 1)?.surface.orEmpty().lastOrNull()
+        var word = ""
+        for (next in index until tokens.size) {
+            word += tokens[next].surface
+            if (word.length > LONGEST_SPLIT_WORD) return null
+            // In 十一人 the number and the counter are read as they are.
+            SPLIT_WORDS[word]?.let { return if (word[0] in NUMERALS && before != null && before in NUMERALS) null else word to it }
+        }
+        return null
+    }
 
     private data class Part(val start: Int, val text: String, val kana: Boolean)
 

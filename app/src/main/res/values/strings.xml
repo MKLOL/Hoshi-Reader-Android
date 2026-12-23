@@ -24,6 +24,7 @@
     <string name="action_copy">Copy</string>
     <string name="action_clear">Clear</string>
     <string name="action_save">Save</string>
+    <string name="action_discard">Discard</string>
     <string name="action_edit">Edit</string>
     <string name="action_choose">Choose</string>
     <string name="action_open">Open</string>
@@ -52,7 +53,10 @@
     <string name="main_tab_extra">Extra</string>
     <string name="extra_news">Read news in easy Japanese</string>
     <string name="extra_podcasts">Listen with transcripts</string>
-    <string name="extra_podcasts_setup">Podcasts need a working HTTP Sync connection</string>
+    <string name="extra_podcasts_setup">Set up Book Sync to use podcasts</string>
+    <string name="extra_podcasts_checking">Checking your Book Sync server…</string>
+    <string name="extra_podcasts_unreachable">Your Book Sync server cannot be reached. Tap to try again.</string>
+    <string name="extra_podcasts_refused">Your Book Sync server does not offer podcasts for this token. Tap to check the settings.</string>
     <string name="extra_dictionary">Search your dictionaries</string>
     <string name="extra_web">Tap words on a page to look them up</string>
     <string name="main_tab_dictionary">Dictionary</string>
@@ -310,7 +314,7 @@
     <string name="statistics_today_title">Today</string>
     <string name="statistics_today_date_active_format">%1$s · Active %2$s–%3$s</string>
     <string name="statistics_today_timeline_description_format">Reading timeline from %1$s to %2$s</string>
-    <string name="statistics_today_device_note">Lookups, bubbles and the timeline include your other devices once they sync over HTTP.</string>
+    <string name="statistics_today_device_note">Lookups, bubbles and the timeline include your other devices once they use Book Sync.</string>
     <string name="statistics_today_reading_time">Reading time</string>
     <string name="statistics_today_characters_format">%1$s characters read</string>
     <string name="statistics_today_words">Words looked up</string>
@@ -520,7 +524,7 @@
     <string name="advanced_sasayaki_audiobooks">Sasayaki (Audiobooks)</string>
     <string name="advanced_sasayaki_subtitle">Read along with matched audiobook subtitles</string>
     <string name="advanced_ttu_sync">ッツ Sync</string>
-    <string name="advanced_http_sync">HTTP Sync</string>
+    <string name="advanced_http_sync">Book Sync</string>
     <string name="advanced_http_sync_subtitle">Sync books, reading progress, shelves, and reader data to your own server</string>
     <string name="anonymous_stats_share">Share anonymous usage statistics</string>
     <string name="anonymous_stats_share_subtitle">A random install ID, app and Android version, device model, screen size, language, library counts, sync on/off and reader layout, at most once a day. No personal data. The first report waits a day; turning this off deletes the ID.</string>
@@ -854,19 +858,21 @@
     <string name="news_source_chip_error_format">%1$s !</string>
     <string name="news_meta_separator" translatable="false"> · </string>
     <string name="news_pretranslate_channel_name">Article translation</string>
-    <string name="http_sync_not_configured">Add a base URL and token in Settings → Advanced → HTTP Sync.</string>
-    <string name="http_sync_title">HTTP Sync</string>
+    <string name="http_sync_not_configured">Add a base URL and token in Settings → Advanced → Book Sync.</string>
+    <string name="http_sync_title">Book Sync</string>
     <string name="http_sync_base_url">Base URL</string>
     <string name="http_sync_base_url_hint">Default: %1$s</string>
     <string name="http_sync_bearer_token">Bearer token</string>
     <string name="http_sync_hide_token">Hide token</string>
     <string name="http_sync_show_token">Show token</string>
     <string name="http_sync_token_hint">Use the access token provided by your sync server.</string>
+    <string name="http_sync_unsaved_title">Save your changes?</string>
+    <string name="http_sync_unsaved_message">The server address or token you entered has not been saved.</string>
     <string name="http_sync_onboarding_title">Do you have a sync token?</string>
     <string name="http_sync_onboarding_description">Paste a token shared with you to sync your books and reading data. No account is needed.</string>
     <string name="http_sync_onboarding_without_token">I don’t have a token</string>
     <string name="http_sync_onboarding_later_title">Set up sync later</string>
-    <string name="http_sync_onboarding_later_description">When you have a token, open Settings → Advanced → HTTP Sync, paste it into Bearer token, then tap Sync now.</string>
+    <string name="http_sync_onboarding_later_description">When you have a token, open Settings → Advanced → Book Sync, paste it into Bearer token, then tap Sync now.</string>
     <string name="http_sync_onboarding_save_failed">Could not save your sync setup. Please try again.</string>
     <string name="http_sync_onboarding_edit_token">Edit token</string>
     <string name="onboarding_dictionaries_title">Add the default dictionaries?</string>
@@ -1006,6 +1012,8 @@
     <string name="http_sync_background_start_failed">Could not start background sync. Open Seiun and try again.</string>
     <string name="http_sync_download_failed">The server could not provide this download. Check your sync settings and try again.</string>
     <string name="http_sync_no_space">Not enough storage to download this book. Free up some space and sync again.</string>
+    <string name="http_sync_no_space_to_upload">Not enough storage to prepare this book for upload. Free up some space and sync again.</string>
+    <string name="http_sync_own_bookmarks_unreadable">The bookmarks this device saved on the server cannot be read, so they were left unchanged. Your place in each book is still saved here and still syncs.</string>
     <string name="http_sync_part_missing">Part of this large book is missing on the server. Sync again from the device that has it.</string>
     <string name="http_sync_archive_too_large">The sync server does not accept a file this large. The book stays on this device and is tried again after a day.</string>
     <string name="http_sync_storage_format_changed">This replacement changes the book\'s storage format on the server. Import it with a different title.</string>
@@ -1072,7 +1080,7 @@
     <string name="manga_small_text_result">Your settings</string>
     <string name="manga_small_text_preview_accessibility">%1$d image pixels becomes %2$d image pixels</string>
     <string name="manga_small_text_preview_note">Preview shows relative size changes. Actual text scales with the manga page and zoom.</string>
-    <string name="manga_small_text_sync_note">With HTTP sync enabled, these choices sync between Android devices. iOS keeps its own choices.</string>
+    <string name="manga_small_text_sync_note">With Book Sync enabled, these choices sync between Android devices. iOS keeps its own choices.</string>
     <string name="manga_small_text_sample" translatable="false">文字</string>
     <string name="manga_preview_title">Preview text size</string>
     <string name="manga_preview_open">Preview on a manga page</string>
@@ -1137,7 +1145,7 @@
     <string name="web_go">Go</string>
     <string name="web_edit">Edit address</string>
     <string name="web_lookup">Tap to look up</string>
-    <string name="web_lookup_on">Tap a Japanese word to open its dictionary card.</string>
+    <string name="web_lookup_on">Tap a Japanese word to open its dictionary card. Words inside embedded frames cannot be looked up.</string>
     <string name="web_lookup_links">Look up linked words</string>
     <string name="web_lookup_links_detail">Tap Japanese words in links without opening the links.</string>
     <string name="web_lookup_links_on">Tap linked words to look them up. Turn off lookup to follow links.</string>
@@ -1184,6 +1192,7 @@
     <string name="web_reader_no_text">No article text found on this page.</string>
     <string name="web_reader_too_long">This page is too long to save as a book. You can save it as a web archive instead.</string>
     <string name="web_download_unsupported">This file cannot be downloaded here.</string>
+    <string name="web_upload_unsupported">Files cannot be uploaded from here.</string>
     <string name="web_open_browser">Open in browser</string>
     <string name="web_reader_working">Preparing article…</string>
     <string name="web_invalid">Enter a search or a public HTTPS address</string>
@@ -1241,7 +1250,7 @@
     <string name="video_bad_translation">Choose a translated SRT with the same cue numbers and timestamps as the Japanese subtitles.</string>
     <string name="video_bad_storage">Could not read or save the files. Check access and free space, then try again.</string>
     <string name="video_duplicate">This video is already on this device.</string>
-    <string name="video_no_account">To transfer videos and both subtitle files, set up Settings → Advanced → HTTP Sync.</string>
+    <string name="video_no_account">To transfer videos and both subtitle files, set up Settings → Advanced → Book Sync.</string>
     <string name="video_positions_sync_failed">Video positions did not sync. Sync again to retry.</string>
     <string name="video_sync_failed">Transfer failed. Check your connection and the original files, then try again.</string>
     <string name="video_importing">Importing…</string>

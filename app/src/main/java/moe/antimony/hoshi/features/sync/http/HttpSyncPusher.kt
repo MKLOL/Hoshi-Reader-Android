@@ -59,7 +59,7 @@ class HttpSyncPusher(
         settings: HttpSyncSettings,
         persistedSyncId: String?,
     ) {
-        require(settings.isConfigured) { "HTTP sync is not configured." }
+        require(settings.isConfigured) { "Book Sync is not configured." }
         val syncId = persistedSyncId ?: deriveSyncId(title)
             ?: throw HttpSyncException("Book '$title' has no title to derive a syncId from.")
         val transport = transportFactory(settings)
@@ -144,7 +144,7 @@ class HttpSyncPusher(
      * correctly skipped" outcome is a normal (successful) return.
      */
     suspend fun pushMetadata(upload: HttpSyncMetadataUpload, settings: HttpSyncSettings) {
-        require(settings.isConfigured) { "HTTP sync is not configured." }
+        require(settings.isConfigured) { "Book Sync is not configured." }
         val transport = transportFactory(settings)
         val key = metadataKey(upload.syncId)
         val booksRoot = bookRepository.booksDirectory
@@ -237,7 +237,7 @@ class HttpSyncPusher(
         settings: HttpSyncSettings,
         persistedSyncId: String?,
     ) {
-        require(settings.isConfigured) { "HTTP sync is not configured." }
+        require(settings.isConfigured) { "Book Sync is not configured." }
         val syncId = persistedSyncId ?: deriveSyncId(title)
             ?: throw HttpSyncException("Book '$title' has no title to derive a syncId from.")
         val blob = entry.toBlob()

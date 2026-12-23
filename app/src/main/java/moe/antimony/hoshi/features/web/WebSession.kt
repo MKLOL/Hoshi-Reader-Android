@@ -1,12 +1,14 @@
 package moe.antimony.hoshi.features.web
 
 import android.graphics.Bitmap
+import android.net.Uri
 import android.net.http.SslError
 import android.os.Bundle
 import android.os.Message
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -42,6 +44,8 @@ internal sealed interface WebNotice {
     data object Failed : WebNotice
     /** [url] is null when only the page itself could have opened the file. */
     data class Download(val url: String?) : WebNotice
+    /** The page asked for a file to upload. */
+    data class Upload(val url: String?) : WebNotice
 }
 
 /** The parts of a WebView that decide which page is showing. */
@@ -232,6 +236,11 @@ internal class WebSession(private val saved: SavedStateHandle = SavedStateHandle
             onNotice(WebNotice.Download(safeWebUrl(address)))
         }
 
+        fun uploading() {
+            val state = current() ?: return
+            onNotice(WebNotice.Upload(state.url))
+        }
+
         fun lost() {
             fail()
             begin(null, byApp = false)
@@ -370,6 +379,15 @@ internal class WebSession(private val saved: SavedStateHandle = SavedStateHandle
         view.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, newProgress: Int) = events.progressed(newProgress)
             override fun onReceivedTitle(view: WebView, title: String?) = events.titled(title)
+
+            // Without an answer the page's button would stay dead, so tell it that nothing was chosen.
+            override fun onShowFileChooser(
+                view: WebView, files: ValueCallback<Array<Uri>>, params: FileChooserParams,
+            ): Boolean {
+                files.onReceiveValue(null)
+                events.uploading()
+                return true
+            }
         }
         view.setDownloadListener { url, _, _, _, _ -> events.downloading(url) }
         val restore = history

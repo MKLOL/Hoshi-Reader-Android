@@ -13,6 +13,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -22,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +31,8 @@ import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
@@ -45,9 +49,9 @@ import moe.antimony.hoshi.ui.asString
 import moe.antimony.hoshi.network.HttpEndpoints
 
 /**
- * Settings screen for the Android-only HTTP sync — base URL, bearer token, and a manual
+ * Settings screen for Book Sync (the v2 KV HTTP sync) — base URL, bearer token, and a manual
  * "Sync now" button. Sync (including auto-push) is active whenever both fields are set.
- * Lives under Settings → Advanced → HTTP Sync alongside (but independent of) the
+ * Lives under Settings → Advanced → Book Sync alongside (but independent of) the
  * iOS-shared Google Drive sync.
  */
 @Composable
@@ -63,26 +67,95 @@ fun HttpSyncSettingsView(
 
     val status by manualSync.status.collectAsStateWithLifecycle()
 
-    SettingsDetailScaffold(title = stringResource(R.string.http_sync_title), onClose = onClose, modifier = modifier) { innerPadding ->
-        val loaded = settings ?: return@SettingsDetailScaffold
-        HttpSyncSettingsContent(
-            settings = loaded,
-            status = status,
-            innerPadding = innerPadding,
-            onSave = { baseUrl, token ->
-                scope.launch { repository.update { it.copy(baseUrl = baseUrl, bearerToken = token) } }
+    HttpSyncSettingsScreen(
+        settings = settings,
+        status = status,
+        onSave = { baseUrl, token ->
+            scope.launch { repository.update { it.copy(baseUrl = baseUrl, bearerToken = token) } }
+        },
+        onSync = { baseUrl, token ->
+            scope.launch {
+                // Persist the text visible at the tap before sync reads its settings.
+                repository.update { it.copy(baseUrl = baseUrl, bearerToken = token) }
+                manualSync.start()
+            }
+        },
+        onStop = manualSync::cancel,
+        onClose = onClose,
+        modifier = modifier,
+    )
+}
+
+/** Other settings are saved as they change. These wait for Save, so leaving with a change asks first. */
+@Composable
+internal fun HttpSyncSettingsScreen(
+    settings: HttpSyncSettings?,
+    status: SyncStatus,
+    onSave: (String, String) -> Unit,
+    onSync: (String, String) -> Unit,
+    onStop: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val draft = settings?.let { rememberHttpSyncDraft(it) }
+    var leaving by rememberSaveable { mutableStateOf(false) }
+    SettingsDetailScaffold(
+        title = stringResource(R.string.http_sync_title),
+        onClose = { if (settings != null && draft?.differsFrom(settings) == true) leaving = true else onClose() },
+        modifier = modifier,
+    ) { innerPadding ->
+        if (settings == null || draft == null) return@SettingsDetailScaffold
+        HttpSyncSettingsContent(settings, status, onSave, onSync, onStop, innerPadding, draft)
+        if (leaving) AlertDialog(
+            onDismissRequest = { leaving = false },
+            title = { Text(stringResource(R.string.http_sync_unsaved_title)) },
+            text = { Text(stringResource(R.string.http_sync_unsaved_message)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        leaving = false
+                        onSave(draft.baseUrl, draft.token)
+                        onClose()
+                    },
+                    enabled = draft.canBeSaved(settings),
+                ) { Text(stringResource(R.string.action_save)) }
             },
-            onSync = { baseUrl, token ->
-                scope.launch {
-                    // Persist the text visible at the tap before sync reads its settings.
-                    repository.update { it.copy(baseUrl = baseUrl, bearerToken = token) }
-                    manualSync.start()
-                }
+            dismissButton = {
+                TextButton(onClick = { leaving = false; onClose() }) { Text(stringResource(R.string.action_discard)) }
             },
-            onStop = manualSync::cancel,
         )
     }
 }
+
+/**
+ * The address and token as typed. They stay private to this screen until a deliberate Save or Sync
+ * now. In particular, never send an existing token to a newly typed origin.
+ */
+internal class HttpSyncDraft(baseUrl: String, token: String) {
+    var baseUrl by mutableStateOf(baseUrl)
+        private set
+    var token by mutableStateOf(token)
+
+    fun editUrl(value: String) {
+        token = tokenForEditedUrl(baseUrl, value, token)
+        baseUrl = value
+    }
+
+    fun differsFrom(settings: HttpSyncSettings): Boolean =
+        baseUrl.trim().trimEnd('/') != settings.baseUrl || token.trim() != settings.bearerToken
+
+    fun isComplete(settings: HttpSyncSettings): Boolean = settings.copy(baseUrl = baseUrl, bearerToken = token).isConfigured
+
+    fun canBeSaved(settings: HttpSyncSettings): Boolean = isComplete(settings) || token.isBlank()
+
+    companion object {
+        val Saver = listSaver<HttpSyncDraft, String>({ listOf(it.baseUrl, it.token) }, { HttpSyncDraft(it[0], it[1]) })
+    }
+}
+
+@Composable
+internal fun rememberHttpSyncDraft(settings: HttpSyncSettings): HttpSyncDraft =
+    rememberSaveable(saver = HttpSyncDraft.Saver) { HttpSyncDraft(settings.baseUrl, settings.bearerToken) }
 
 internal fun tokenForEditedUrl(oldUrl: String, newUrl: String, token: String): String =
     if (HttpEndpoints.sameOrigin(oldUrl.trim(), newUrl.trim())) token else ""
@@ -95,13 +168,11 @@ internal fun HttpSyncSettingsContent(
     onSync: (String, String) -> Unit,
     onStop: () -> Unit,
     innerPadding: PaddingValues = PaddingValues(),
+    draft: HttpSyncDraft = rememberHttpSyncDraft(settings),
 ) {
-    // Keep both fields private to this screen until a deliberate Save or Sync now.
-    // In particular, never send an existing token to a newly typed origin.
-    var baseUrl by remember { mutableStateOf(settings.baseUrl) }
-    var token by remember { mutableStateOf(settings.bearerToken) }
     var tokenVisible by remember { mutableStateOf(false) }
-    val configured = settings.copy(baseUrl = baseUrl, bearerToken = token).isConfigured
+    val changed = draft.differsFrom(settings)
+    val configured = draft.isComplete(settings)
     Column(
         modifier = Modifier.fillMaxSize().padding(innerPadding).verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -112,11 +183,8 @@ internal fun HttpSyncSettingsContent(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         OutlinedTextField(
-            value = baseUrl,
-            onValueChange = { value ->
-                token = tokenForEditedUrl(baseUrl, value, token)
-                baseUrl = value
-            },
+            value = draft.baseUrl,
+            onValueChange = draft::editUrl,
             label = { Text(stringResource(R.string.http_sync_base_url)) },
             placeholder = { Text(HttpSyncSettings.DEFAULT_BASE_URL) },
             singleLine = true,
@@ -124,8 +192,8 @@ internal fun HttpSyncSettingsContent(
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
-            value = token,
-            onValueChange = { token = it },
+            value = draft.token,
+            onValueChange = { draft.token = it },
             label = { Text(stringResource(R.string.http_sync_bearer_token)) },
             singleLine = true,
             visualTransformation = if (tokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -142,10 +210,10 @@ internal fun HttpSyncSettingsContent(
             supportingText = { Text(stringResource(R.string.http_sync_token_hint)) },
             modifier = Modifier.fillMaxWidth(),
         )
-        if (baseUrl.trim().trimEnd('/') != settings.baseUrl || token.trim() != settings.bearerToken) {
+        if (changed) {
             OutlinedButton(
-                onClick = { onSave(baseUrl, token) },
-                enabled = configured || token.isBlank(),
+                onClick = { onSave(draft.baseUrl, draft.token) },
+                enabled = draft.canBeSaved(settings),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(stringResource(R.string.action_save))
@@ -154,14 +222,14 @@ internal fun HttpSyncSettingsContent(
         SyncNowButton(
             enabled = configured && status !is SyncStatus.Running,
             running = status is SyncStatus.Running,
-            onClick = { onSync(baseUrl, token) },
+            onClick = { onSync(draft.baseUrl, draft.token) },
         )
         if (status is SyncStatus.Running) {
             OutlinedButton(onClick = onStop, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.http_sync_stop))
             }
         }
-        if (status !is SyncStatus.Done || (baseUrl.trim().trimEnd('/') == settings.baseUrl && token.trim() == settings.bearerToken)) {
+        if (status !is SyncStatus.Done || !changed) {
             HttpSyncStatusLine(status.forAccount(settings))
         }
     }

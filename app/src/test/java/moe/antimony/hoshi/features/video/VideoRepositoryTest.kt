@@ -127,6 +127,46 @@ class VideoRepositoryTest {
         assertTrue(known.containsAll(keys))
     }
 
+    /** Opening an episode from the Files app again copied all of it once more. */
+    @Test fun aVideoAlreadyInTheLibraryIsNotCopiedAgain() = runBlocking {
+        val bytes = ByteArray(3_500_000) { (it * 31 / 7).toByte() }
+        var copies = 0
+        var samples = 0
+        fun pick(name: String, content: ByteArray = bytes) = object : VideoPick {
+            private val file = temp.newFile().apply { writeBytes(content) }
+            override fun describe(signal: CancellationSignal) = name to file.length()
+            override fun open(signal: CancellationSignal): InputStream { copies++; return file.inputStream() }
+            override fun movieId(signal: CancellationSignal): String {
+                samples++
+                return file.inputStream().use { VideoFormats.movieId(it.channel) }
+            }
+        }
+        val movie = repository.add(pick("Show-e1.mkv"), null, null)
+        assertEquals("a new file is opened only once", 0, samples)
+        assertEquals("the name kept by the copy is the name found in place", VideoFormats.movieId(movie.file), movie.id)
+        repository.save(movie.id, 900, 3_000, 0)
+        assertEquals(1, copies)
+
+        val again = repository.add(pick("Another name.mkv"), null, null)
+        assertEquals(movie.id to 900L, again.id to again.positionMs)
+        assertEquals(1, copies)
+        // Subtitles opened with it are still attached.
+        assertEquals("字幕", VideoSubtitles.read(checkNotNull(repository.add(pick("Show-e1.mkv"), japanese("字幕"), null).source)).single().text)
+        assertEquals(1, copies)
+
+        // The same name and size are not enough: one sampled byte differs.
+        val other = repository.add(pick("Show-e1.mkv", bytes.copyOf().also { it[0]++ }), null, null)
+        assertTrue(other.id != movie.id)
+        assertEquals(2, copies)
+        // A copy whose media is gone is imported again, and one that was removed as well.
+        assertTrue(movie.file.delete())
+        assertTrue(repository.add(pick("Show-e1.mkv"), null, null).file.isFile)
+        assertEquals(3, copies)
+        repository.remove(movie.id)
+        repository.add(pick("Show-e1.mkv"), null, null)
+        assertEquals(4, copies)
+    }
+
     @Test fun stalledProviderNeitherLocksTheLibraryNorOutlivesCancel() = runBlocking {
         val opened = CountDownLatch(1)
         val release = CountDownLatch(1)

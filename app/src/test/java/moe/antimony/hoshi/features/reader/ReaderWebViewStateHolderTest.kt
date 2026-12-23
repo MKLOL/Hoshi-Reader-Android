@@ -558,7 +558,10 @@ class ReaderWebViewStateHolderTest {
     fun backClosesTheNewestCardThenTheMenuThenShowsTheControlsBeforeClosingTheReader() {
         val holder = stateHolder()
         val closedCards = mutableListOf<Int>()
-        fun back() = holder.handleBackNavigation { index ->
+        val steps = mutableMapOf<String, Int>()
+        fun back() = holder.handleBackNavigation({ id ->
+            (steps[id] ?: 0).also { if (it > 0) steps[id] = it - 1 } > 0
+        }) { index ->
             closedCards += index
             holder.setLookupPopups(holder.lookupPopups.take(index))
         }
@@ -572,7 +575,13 @@ class ReaderWebViewStateHolderTest {
         holder.showReaderMenu()
         holder.setLookupPopups(listOf(card("猫"), card("鳥")))
 
+        // Two links were followed in the first card, none in the one above it.
+        steps[holder.lookupPopups.first().id] = 2
+
         assertFalse(back())
+        assertEquals(listOf(1), closedCards)
+        repeat(2) { assertFalse(back()) }
+        assertEquals("the links are undone before the card closes", listOf(1), closedCards)
         assertFalse(back())
         assertEquals(listOf(1, 0), closedCards)
         assertTrue(holder.showReaderMenu)

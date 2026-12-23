@@ -195,7 +195,12 @@ internal class ReadingPositionSync(
         return ReadingPositionExchange(moved, published, errors)
     }
 
-    /** A reader can receive its book even if another library exchange is waiting on the network. */
+    /**
+     * A reader can receive its book even if another library exchange is waiting on the network.
+     * Only a failed request is an error, which the reader can retry. A history this build cannot use
+     * is passed over as in [exchange]: no retry changes it, and it would hold up every open. That
+     * loses nothing. This only reads the server, and the place saved on this device stays.
+     */
     suspend fun pullBook(transport: HttpSyncKvTransport, id: String, entry: BookEntry, moved: suspend () -> Unit) {
         val (stored, _) = store.loadSyncIndex()
         val index = indexForAccount(stored, transport)
@@ -203,15 +208,19 @@ internal class ReadingPositionSync(
         val failures = coroutineScope {
             transport.listReaderKeys("$READING_POSITION_PREFIX$id/").mapNotNull { meta ->
                 val (book, writer) = parseKey(meta.key) ?: return@mapNotNull null
-                if (book != id || index.applied[meta.key] == meta.etag) {
+                if (book != id || index.applied[meta.key] == meta.etag || index.unusable[meta.key] == meta.etag) {
                     return@mapNotNull null
                 }
                 async {
                     try {
                         permits.withPermit {
                             val journal = readJournal(transport, meta, id, writer).first
-                                ?: throw HttpSyncException("Unreadable reading position history")
-                            if (store.merge(journal, entry.root) { requireCurrentAccount(transport) }) moved()
+                            val changed = journal != null && try {
+                                store.merge(journal, entry.root) { requireCurrentAccount(transport) }
+                            } catch (_: IllegalArgumentException) {
+                                false // Decoded, but no valid history: refused before anything was written.
+                            }
+                            if (changed) moved()
                         }
                         null
                     } catch (cancelled: CancellationException) {

@@ -87,7 +87,7 @@ class StorageCleanupRepository(
             category(
                 id = StorageCleanupCategoryId.SyncDownloadResidue,
                 title = "Interrupted sync transfers",
-                description = "Partly downloaded books, packed uploads and unpacking folders that HTTP sync left behind.",
+                description = "Partly downloaded books, packed uploads and unpacking folders that Book Sync left behind.",
                 targets = syncDownloadResidues() + syncUploadResidues(),
             ),
         )

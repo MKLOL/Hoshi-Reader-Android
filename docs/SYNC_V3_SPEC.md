@@ -392,7 +392,7 @@ hook will later be migrated to call `V3PushOps.pushBookmarkConditional` and
 
 - Per-action errors caught in the executor → `V3Error` in the result.
 - The engine itself only throws on:
-  - `IllegalStateException("HTTP sync is not configured")` if settings.isConfigured is false.
+  - `IllegalStateException("Book Sync is not configured")` if settings.isConfigured is false.
   - Fatal transport errors that prevent the entire sync (e.g. 401, DNS failure on
     the LIST). Per-book GET/PUT failures are non-fatal.
 - The executor never silently swallows. Every caught exception is added to

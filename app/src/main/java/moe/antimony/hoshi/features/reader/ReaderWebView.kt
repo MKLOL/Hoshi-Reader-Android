@@ -923,6 +923,12 @@ fun ReaderWebView(
             null,
         )
     }
+    fun stepBackInLookupPopup(popupId: String): Boolean {
+        val history = readerPopupHistories[popupId]?.takeIf { it.backCount > 0 } ?: return false
+        readerPopupHistories = readerPopupHistories + (popupId to history.steppedBack())
+        webView?.evaluateJavascript("window.hoshiReaderPopupHost?.navigateBack(${readerJavaScriptStringLiteral(popupId)})", null)
+        return true
+    }
     fun popupIndex(popupId: String): Int =
         stateHolder.lookupPopups.indexOfFirst { it.id == popupId }
 
@@ -1029,14 +1035,7 @@ fun ReaderWebView(
             }
             is ReaderLookupPopupBridgeMessage.NavigateBack -> {
                 val current = readerPopupHistories[message.popupId] ?: return
-                if (current.backCount > 0) {
-                    readerPopupHistories = readerPopupHistories + (
-                        message.popupId to current.copy(
-                            backCount = current.backCount - 1,
-                            forwardCount = current.forwardCount + 1,
-                        )
-                        )
-                }
+                if (current.backCount > 0) readerPopupHistories = readerPopupHistories + (message.popupId to current.steppedBack())
             }
             is ReaderLookupPopupBridgeMessage.NavigateForward -> {
                 val current = readerPopupHistories[message.popupId] ?: return
@@ -1386,7 +1385,7 @@ fun ReaderWebView(
     }
 
     BackHandler {
-        if (stateHolder.handleBackNavigation(::dismissLookupPopup)) {
+        if (stateHolder.handleBackNavigation(::stepBackInLookupPopup, ::dismissLookupPopup)) {
             closeReader()
         }
     }

@@ -5,10 +5,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
+import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -55,6 +61,54 @@ class HttpSyncSettingsInputTest {
         compose.onNodeWithText("Sync now").assertIsNotEnabled()
         compose.onNodeWithText("Save").performClick()
         compose.runOnIdle { assertEquals("https://new.test" to "", edits.last()) }
+    }
+
+    /** Going back used to drop a pasted token without a word, and sync kept using the old one. */
+    @Test
+    fun leavingWithAnUnsavedChangeAsksFirst() {
+        val stored = HttpSyncSettings(baseUrl = "https://old.test", bearerToken = "old")
+        val saved = mutableListOf<Pair<String, String>>()
+        var closed = 0
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
+            MaterialTheme {
+                HttpSyncSettingsScreen(
+                    settings = stored, status = SyncStatus.Idle, onSave = { url, token -> saved += url to token },
+                    onSync = { _, _ -> }, onStop = {}, onClose = { closed++ },
+                )
+            }
+        }
+        val back = compose.onNodeWithContentDescription("Back")
+        back.performClick()
+        compose.runOnIdle { assertEquals("nothing changed, nothing to ask", 1, closed) }
+
+        compose.onNodeWithText("Bearer token").performTextReplacement("new-token")
+        // A changed font size or theme rebuilds the screen, and must not drop the text either.
+        restoration.emulateSavedInstanceStateRestore()
+        back.performClick()
+        compose.onNodeWithText("Save your changes?").assertExists()
+        compose.onNode(hasText("new-token", substring = true) and hasAnyAncestor(isDialog())).assertDoesNotExist()
+        compose.runOnIdle { assertEquals(1, closed) }
+        compose.onNodeWithText("Discard").performClick()
+        compose.runOnIdle {
+            assertEquals(2, closed)
+            assertEquals(0, saved.size)
+        }
+
+        Espresso.pressBack()
+        compose.onNode(hasText("Save") and hasAnyAncestor(isDialog())).performClick()
+        compose.runOnIdle {
+            assertEquals(3, closed)
+            assertEquals(listOf("https://old.test" to "new-token"), saved)
+        }
+        // What cannot be used is not saved from here either. Tapping outside goes on editing.
+        compose.onNodeWithText("Base URL").performTextReplacement("https://old.test:not a port")
+        compose.onNodeWithText("Bearer token").performTextReplacement("other")
+        back.performClick()
+        compose.onNode(hasText("Save") and hasAnyAncestor(isDialog())).assertIsNotEnabled()
+        Espresso.pressBack()
+        compose.onNodeWithText("Save your changes?").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(3, closed) }
     }
 
     @Test

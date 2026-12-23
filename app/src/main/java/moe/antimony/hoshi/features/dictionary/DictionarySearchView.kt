@@ -4,6 +4,7 @@ import moe.antimony.hoshi.ui.theme.currentLargeScreenUiScale
 import moe.antimony.hoshi.features.reader.dictionaryCardStyle
 import moe.antimony.hoshi.ui.theme.currentPopupReadability
 import android.annotation.SuppressLint
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -328,6 +329,8 @@ fun DictionarySearchView(
                 modifier = Modifier.weight(1f),
             )
         }
+        // The results are one card that fills the screen. Cards above it handle Back first.
+        BackHandler(enabled = uiState.backCount > 0, onBack = searchViewModel::navigateBack)
         LookupPopupAndroidStack(
             popups = themedPopups,
             onPopupsChange = { next ->

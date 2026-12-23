@@ -45,7 +45,6 @@ class HttpSyncEngineDispatcherTest {
                 payloads = 0,
                 aiSettings = 0,
             ),
-            remoteOnlyBooks = 0,
             errors = emptyList(),
         )
 
@@ -87,7 +86,6 @@ class HttpSyncEngineDispatcherTest {
             uploadedPayloads = 0,
             downloadedBookmarks = 0,
             downloadedChatEntries = 0,
-            remoteOnlyBooks = 0,
             errors = emptyList(),
             newLastSyncedAt = "2025-01-01T00:00:00Z",
         )
@@ -128,8 +126,8 @@ class HttpSyncEngineDispatcherTest {
                 payloads = 9,
                 aiSettings = 1,
             ),
-            remoteOnlyBooks = 2,
             errors = emptyList(),
+            unavailableBooks = setOf("lost", "elsewhere"),
         )
 
         val result = HttpSyncEngineDispatcher.syncOnce(
@@ -157,7 +155,7 @@ class HttpSyncEngineDispatcherTest {
         assertEquals(4, result.downloadedChatEntries)
         assertEquals(5, result.downloadedPayloads)
         assertTrue(result.downloadedAppSettings)
-        assertEquals(2, result.remoteOnlyBooks)
+        assertEquals(setOf("lost", "elsewhere"), result.unavailableBooks)
         // v3 doesn't use the v2 ?since= cursor — adapter must drop it so the UI never
         // persists a stale v3 cursor into the v2 cursor slot.
         assertNull("v3 sync must not advance the v2 cursor", result.newLastSyncedAt)
@@ -169,7 +167,6 @@ class HttpSyncEngineDispatcherTest {
         val v3Result = V3SyncResult(
             applied = V3AppliedCounts(),
             pushed = V3PushedCounts(),
-            remoteOnlyBooks = 0,
             errors = emptyList(),
         )
 
