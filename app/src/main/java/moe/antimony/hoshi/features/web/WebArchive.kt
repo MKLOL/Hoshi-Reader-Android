@@ -13,7 +13,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import java.io.File
-import java.io.OutputStream
 import java.util.UUID
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resume
@@ -25,6 +24,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import moe.antimony.hoshi.storage.PickedDocument
+import moe.antimony.hoshi.storage.UserDocument
+import moe.antimony.hoshi.storage.replaceContent
 
 /** Capture before leaving for the system picker. Its result must never export a later navigation. */
 @Composable
@@ -50,10 +52,8 @@ internal fun rememberWebArchiveDownload(
                 if (uri == null) {
                     finishWebArchive(file, null)
                 } else {
-                    finishWebArchive(file) {
-                        require(uri.scheme == ContentResolver.SCHEME_CONTENT)
-                        app.contentResolver.openOutputStream(uri)
-                    }
+                    require(uri.scheme == ContentResolver.SCHEME_CONTENT)
+                    finishWebArchive(file, PickedDocument(app.contentResolver, uri))
                     onResult(true)
                 }
             } catch (e: CancellationException) {
@@ -130,14 +130,15 @@ internal suspend fun captureWebArchive(
 }
 
 /** A null destination means the user cancelled. Finish an approved write even if the screen closes. */
-internal suspend fun finishWebArchive(file: File, destination: (() -> OutputStream?)?) {
+internal suspend fun finishWebArchive(file: File, destination: UserDocument?) {
     withContext(NonCancellable + Dispatchers.IO) {
         try {
             if (destination != null) {
                 val length = file.length()
                 check(length > 0)
-                file.inputStream().use { input ->
-                    checkNotNull(destination()).use { output -> check(input.copyTo(output) == length) }
+                // A page saved over a longer one must not carry the end of that page along.
+                destination.replaceContent { output ->
+                    file.inputStream().use { input -> check(input.copyTo(output) == length) }
                 }
             }
         } finally {
