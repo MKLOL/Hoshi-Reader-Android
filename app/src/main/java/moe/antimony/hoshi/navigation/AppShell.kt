@@ -34,6 +34,7 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.scene.Scene
 import androidx.navigation3.ui.NavDisplay
+import moe.antimony.hoshi.BuildConfig
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.features.ai.AiChatSettingsScreen
 import moe.antimony.hoshi.features.anki.AnkiView
@@ -108,7 +109,10 @@ fun AppShell(
     val sasayakiMatchRequestStore = remember { SasayakiMatchRequestStore() }
     val initialRoute = AppRoute.BooksRoute
     val backStack = rememberNavBackStack(initialRoute)
-    LaunchedEffect(backStack) { backStack.restoreExtraParent() }
+    LaunchedEffect(backStack) {
+        backStack.restoreExtraParent()
+        if (!BuildConfig.VIDEO_PLAYER) backStack.dropVideoRoutes()
+    }
     val podcastAccess by appContainer.podcastRepository.access.collectAsStateWithLifecycle()
     LaunchedEffect(pendingPodcasts, podcastAccess) {
         if (pendingPodcasts && podcastAccess) {
@@ -327,7 +331,7 @@ fun AppShell(
                         onClose = ::popRoute,
                         modifier = Modifier.fillMaxSize(),
                     )
-                    is AppRoute.VideoPlayerRoute -> VideoPlayerScreen(route.movieId, ::popRoute)
+                    is AppRoute.VideoPlayerRoute -> if (BuildConfig.VIDEO_PLAYER) VideoPlayerScreen(route.movieId, ::popRoute)
                     is AppRoute.PodcastTranscriptRoute -> PodcastTranscriptScreen(
                         episodeId = route.episodeId,
                         readerSettings = currentReaderSettings,
@@ -480,7 +484,9 @@ private fun TopLevelRouteContent(
                 onNavigateUp = backToExtra,
                 onOpenReader = onOpenArticle,
             )
-            MainTab.Video -> VideoLibrary(contentModifier, pendingVideoUri, onPendingVideoConsumed, onOpenVideo)
+            MainTab.Video -> if (BuildConfig.VIDEO_PLAYER) {
+                VideoLibrary(contentModifier, pendingVideoUri, onPendingVideoConsumed, onOpenVideo)
+            }
             MainTab.Podcasts -> if (podcastAccess) PodcastsView(
                 modifier = extraModifier,
                 onNavigateUp = backToExtra,

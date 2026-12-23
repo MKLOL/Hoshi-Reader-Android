@@ -41,6 +41,8 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.HoshiReader"
         tools:replace="android:label">
+        <!-- Which edition this APK is. The updater reads it from a download before offering it. -->
+        <meta-data android:name="moe.antimony.hoshi.VIDEO_PLAYER" android:value="${videoPlayer}" />
         <provider
             android:name="moe.antimony.hoshi.features.anki.HoshiFileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -124,6 +126,7 @@
         <!-- Providers can supply the MIME type during resolution without setting Intent.type. -->
         <activity-alias
             android:name="${applicationId}.OpenVideo"
+            android:enabled="${videoPlayer}"
             android:exported="true"
             android:targetActivity=".MainActivity">
             <intent-filter>

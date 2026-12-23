@@ -49,6 +49,15 @@ class VideoRepositoryTest {
         assertFalse(movie.translation!!.exists())
     }
 
+    @Test fun storedVideosCountTheMediaAndSubtitlesThatStayBehind() = runBlocking {
+        assertEquals(null, repository.storedVideos())
+        val movies = listOf(install(), install("another episode"))
+        val files = movies.flatMap { listOfNotNull(it.file, it.source, it.translation) }
+        assertEquals(StoredVideos(2, files.sumOf { it.length() }), repository.storedVideos())
+        movies.forEach { repository.remove(it.id) }
+        assertEquals("Kept positions are not videos", null, repository.storedVideos())
+    }
+
     @Test fun removedMoviesRestoreOnlyTheirOwnProgressAfterReinstall() = runBlocking {
         val movie = install()
         repository.save(movie.id, 1690, 3500, -80)

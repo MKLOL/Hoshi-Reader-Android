@@ -313,7 +313,7 @@ internal class HoshiAppContainer(context: Context) {
                 break
             }
         }
-        try {
+        if (BuildConfig.VIDEO_PLAYER) try {
             videoProgress.sync(expectedAccount = httpSyncSettingsRepository.transportFor(settings).cacheIdentity)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled

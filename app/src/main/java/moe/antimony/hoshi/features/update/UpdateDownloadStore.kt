@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -67,9 +68,30 @@ internal fun Context.updateDownloadStore(): UpdateDownloadStore =
 
 internal class UpdateDownloadStore(
     private val dataStore: DataStore<Preferences>,
+    val installedEdition: AppEdition = AppEdition.installed,
 ) {
-    val record: Flow<UpdateDownloadRecord?> = dataStore.data.map { it.toRecord() }
+    /**
+     * The edition this device wants: the installed one until the user chooses. The choice lives
+     * here because this file is excluded from every backup and transfer to another device.
+     */
+    val edition: Flow<AppEdition> = dataStore.data.map { it.edition() }
 
+    /** What the UI may offer. A record of the edition the user did not choose is never shown. */
+    val record: Flow<UpdateDownloadRecord?> = dataStore.data.map { preferences ->
+        preferences.toRecord()?.takeIf { it.edition == preferences.edition() }
+    }
+
+    /** Saves the choice and forgets an update of the other edition in the same write. */
+    suspend fun chooseEdition(edition: AppEdition) {
+        dataStore.edit { preferences ->
+            preferences[KEY_VIDEO_PLAYER] = edition == AppEdition.WithVideo
+            if (preferences.toRecord()?.edition != edition) preferences.removeRecord()
+        }
+    }
+
+    private fun Preferences.edition(): AppEdition = this[KEY_VIDEO_PLAYER]?.let(AppEdition::of) ?: installedEdition
+
+    /** The persisted record, whichever edition it is for, so that its transfer can be cleaned up. */
     suspend fun load(): UpdateDownloadRecord? = dataStore.data.map { it.toRecord() }.first()
 
     suspend fun saveDownloading(
@@ -107,6 +129,8 @@ internal class UpdateDownloadStore(
 
     suspend fun saveAvailableIfUnchanged(update: AvailableUpdate, expected: UpdateDownloadRecord?) {
         dataStore.edit { preferences ->
+            // The choice can change while a check is waiting for GitHub.
+            if (update.edition != preferences.edition()) return@edit
             val current = preferences.toRecord()
             // Preserve an active transfer even when this check found a newer release.
             if (current != expected || current?.status?.isInFlight == true) return@edit
@@ -166,19 +190,23 @@ internal class UpdateDownloadStore(
     suspend fun clear(expected: UpdateDownloadRecord? = null) {
         dataStore.edit { preferences ->
             if (expected != null && preferences.toRecord() != expected) return@edit
-            preferences.remove(KEY_VERSION_NAME)
-            preferences.remove(KEY_RELEASE_URL)
-            preferences.remove(KEY_ASSET_NAME)
-            preferences.remove(KEY_FILE_NAME)
-            preferences.remove(KEY_DOWNLOAD_ID)
-            preferences.remove(KEY_DOWNLOAD_URL)
-            preferences.remove(KEY_FALLBACK_DOWNLOAD_URLS)
-            preferences.remove(KEY_SHA256)
-            preferences.remove(KEY_STATUS)
-            preferences.remove(KEY_BYTES_DOWNLOADED)
-            preferences.remove(KEY_TOTAL_BYTES)
-            preferences.remove(KEY_PAUSE_REASON)
+            preferences.removeRecord()
         }
+    }
+
+    private fun MutablePreferences.removeRecord() {
+        remove(KEY_VERSION_NAME)
+        remove(KEY_RELEASE_URL)
+        remove(KEY_ASSET_NAME)
+        remove(KEY_FILE_NAME)
+        remove(KEY_DOWNLOAD_ID)
+        remove(KEY_DOWNLOAD_URL)
+        remove(KEY_FALLBACK_DOWNLOAD_URLS)
+        remove(KEY_SHA256)
+        remove(KEY_STATUS)
+        remove(KEY_BYTES_DOWNLOADED)
+        remove(KEY_TOTAL_BYTES)
+        remove(KEY_PAUSE_REASON)
     }
 
     private fun Preferences.toRecord(): UpdateDownloadRecord? {
@@ -211,6 +239,7 @@ internal class UpdateDownloadStore(
     }
 
     companion object {
+        private val KEY_VIDEO_PLAYER = booleanPreferencesKey("videoPlayer")
         private val KEY_VERSION_NAME = stringPreferencesKey("versionName")
         private val KEY_RELEASE_URL = stringPreferencesKey("releaseUrl")
         private val KEY_ASSET_NAME = stringPreferencesKey("assetName")

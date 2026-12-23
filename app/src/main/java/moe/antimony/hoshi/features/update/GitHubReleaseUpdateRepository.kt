@@ -68,21 +68,26 @@ internal fun AvailableUpdate.downloadUrlAfterFailed(failedDownloadUrl: String?):
 internal fun GitHubRelease.availableUpdateOrNull(
     currentVersionName: String,
     supportedAbis: List<String> = AndroidSupportedAbis.current(),
+    edition: AppEdition = AppEdition.installed,
+    installedEdition: AppEdition = AppEdition.installed,
 ): AvailableUpdate? {
     val releaseVersion = AppVersion.parse(tagName) ?: return null
     val currentVersion = AppVersion.parse(currentVersionName) ?: return null
-    if (releaseVersion <= currentVersion) return null
+    if (!releaseVersion.replaces(currentVersion, edition, installedEdition)) return null
 
     val normalizedVersion = releaseVersion.toString()
     val apkAssets = assets.filter {
-        it.name.endsWith(".apk", ignoreCase = true) && isHttpsUpdateUrl(it.browserDownloadUrl)
+        it.name.endsWith(".apk", ignoreCase = true) && isHttpsUpdateUrl(it.browserDownloadUrl) &&
+            AppEdition.ofAsset(it.name) == edition
     }
     // Manga-era APK name (v1.0.0+) takes priority. We fall back to upstream's split-ABI
     // selector (matches "Hoshi-Reader-v…-<abi>.apk") so the app stays compatible if a
     // release ever ships ABI-split assets, then to the legacy single "Hoshi-Reader-v…"
     // name for releases predating the rename, then to a lone APK asset. This keeps users
     // on 0.8.x auto-updating across the boundary as long as the release ships a single APK.
-    val expectedManga = "Hoshi-Manga-v$normalizedVersion.apk"
+    // Only this one name is ever the edition without video, and the filter above keeps it away
+    // from every fallback. A release without the wanted edition has no update for this device.
+    val expectedManga = edition.assetName(normalizedVersion)
     val expectedReaderLegacy = "Hoshi-Reader-v$normalizedVersion.apk"
     val selectedAsset = apkAssets.firstOrNull { it.name == expectedManga }
         ?: apkAssets.selectCompatibleAbiAsset(normalizedVersion, supportedAbis)

@@ -28,6 +28,11 @@ class MainShellUiTest {
     }
 
     @Test
+    fun theEditionWithoutVideoHasNoVideoTab() {
+        assertEquals(listOf(MainTab.Books, MainTab.Extra, MainTab.Settings), visibleMainTabs(videoPlayer = false))
+    }
+
+    @Test
     fun extraListsTheRemainingDestinationsInOrder() {
         assertEquals(listOf(MainTab.News, MainTab.Podcasts, MainTab.Dictionary, MainTab.Web), extraTabs())
         assertEquals(
