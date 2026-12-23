@@ -13,6 +13,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -50,6 +51,64 @@ class VideoRepositoryTest {
     private fun translated(vararg lines: String, end: String = "900") =
         FilePick("lesson.translated.srt", srt(*lines, end = end))
     private fun VideoMovie.notes() = VideoSubtitles.read(checkNotNull(source), translation).map { it.translation }
+
+    @Test fun replacedTrackKeepsItsTranslationAndNotesUntilTheVideoIsRemoved() = runBlocking {
+        val movie = repository.add(video, japanese("食べる", "飲む"), translated("Eat\nMy note", "Drink"))
+        val revised = repository.attach(movie.id, japanese("食べる。", "飲む"), null)
+        assertNull(revised.translation)
+        assertEquals("食べる。", VideoSubtitles.read(revised.source!!).first().text)
+        // Study the revised track too, then go back and forth across a restart.
+        repository.attach(movie.id, null, translated("Eat.", "Drink."))
+        val again = VideoRepository(root)
+        assertEquals(listOf("Eat\nMy note", "Drink"), again.attach(movie.id, japanese("食べる", "飲む"), null).notes())
+        assertEquals(listOf("Eat.", "Drink."), again.attach(movie.id, japanese("食べる。", "飲む"), null).notes())
+        // Opening the same video with a different track is a replacement as well.
+        assertNull(again.add(video, japanese("別の字幕"), null).translation)
+        assertEquals(listOf("Eat\nMy note", "Drink"), again.add(video, japanese("食べる", "飲む"), null).notes())
+        assertEquals(again.list().single().notes(), listOf("Eat\nMy note", "Drink"))
+        again.remove(movie.id)
+        assertTrue(root.listFiles()!!.isEmpty())
+    }
+
+    @Test fun returningToAnEarlierTrackMergesASelectedTranslationIntoItsNotes() = runBlocking {
+        val movie = repository.add(video, japanese("食べる", "飲む"), translated("Eat\nMy note", "Drink"))
+        repository.attach(movie.id, japanese("食べる", "飲む", end = "800"), null)
+        val partial = FilePick("fix.srt", "2\n00:00:02,000 --> 00:00:02,900\nTo drink\n")
+        val merged = repository.add(video, japanese("食べる", "飲む"), partial)
+        assertEquals(listOf("Eat\nMy note", "To drink"), merged.notes())
+        repository.attach(movie.id, japanese("食べる", "飲む", end = "800"), null)
+        assertEquals(merged.notes(), repository.attach(movie.id, japanese("食べる", "飲む"), null).notes())
+    }
+
+    @Test fun rejectedReplacementChangesNothing() = runBlocking {
+        val movie = repository.add(video, japanese("食べる"), translated("Eat"))
+        val failure = runCatching { repository.attach(movie.id, japanese("飲む"), translated("Drink", end = "800")) }
+        assertEquals(VideoProblem.TRANSLATION, (failure.exceptionOrNull() as VideoException).problem)
+        assertEquals(movie, repository.list().single())
+        assertEquals(listOf("Eat"), repository.list().single().notes())
+    }
+
+    @Test fun indexesFromEarlierReleasesLoadAndTheirFormatIsUnchanged() = runBlocking {
+        val movie = repository.add(video, japanese("食べる"), translated("Eat"))
+        val index = File(movie.file.parentFile, "movie.json")
+        val files = """"media":"${movie.file.name}","source":"${movie.source!!.name}","translation":"${movie.translation!!.name}""""
+        for (text in listOf(
+            """{"title":"Show-e1",$files,"positionMs":900,"durationMs":3000,"delayMs":-50,"added":5}""", // 1.2.0
+            """{"title":"Show-e1",$files,"positionMs":900,"durationMs":3000,"delayMs":-50,"added":5,"show":"Show","season":1,""" +
+                """"episode":1,"stamp":{"at":7,"account":"a","pending":true}}""", // 1.2.5
+        )) {
+            index.writeText(text)
+            val loaded = repository.list().single()
+            assertEquals(listOf(900L, 3000L, -50L), listOf(loaded.positionMs, loaded.durationMs, loaded.delayMs))
+            assertEquals(listOf("Eat"), loaded.notes())
+        }
+        // Earlier releases drop index fields they do not know, so kept notes are listed elsewhere.
+        repository.attach(movie.id, japanese("別の字幕"), null)
+        val known = setOf("title", "media", "source", "translation", "positionMs", "durationMs", "delayMs", "added",
+            "show", "season", "episode", "stamp")
+        val keys = (kotlinx.serialization.json.Json.parseToJsonElement(index.readText()) as Map<*, *>).keys
+        assertTrue(known.containsAll(keys))
+    }
 
     @Test fun stalledProviderNeitherLocksTheLibraryNorOutlivesCancel() = runBlocking {
         val opened = CountDownLatch(1)

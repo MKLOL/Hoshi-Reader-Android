@@ -35,6 +35,7 @@ internal class VideoRepository(
         // Staging folders of running imports. After a restart it is empty, so leftovers are swept.
         val staging: MutableSet<File> = ConcurrentHashMap.newKeySet()
         const val INDEX = "movie.json"
+        const val KEPT = "kept.json"
         const val RESUME_LIMIT = 32 * 1024L
     }
 
@@ -133,17 +134,44 @@ internal class VideoRepository(
         return entry
     }
 
-    private fun write(dir: File, entry: Entry) {
-        val temp = File(dir, "$INDEX.tmp")
+    private fun write(dir: File, entry: Entry) = write(dir, INDEX, json.encodeToString(entry))
+
+    private fun write(dir: File, name: String, text: String) {
+        val temp = File(dir, "$name.tmp")
         try {
             temp.outputStream().use {
-                it.write(json.encodeToString(entry).toByteArray())
+                it.write(text.toByteArray())
                 it.fd.sync()
             }
-            Files.move(temp.toPath(), File(dir, INDEX).toPath(), StandardCopyOption.ATOMIC_MOVE)
+            Files.move(temp.toPath(), File(dir, name).toPath(), StandardCopyOption.ATOMIC_MOVE)
         } finally {
             temp.delete()
         }
+    }
+
+    /**
+     * Subtitles that were replaced while they had a translation. They stay in the movie's folder
+     * until the movie is removed, and return with their Japanese track. The list has its own file
+     * because an older version drops fields it does not know when it rewrites the index.
+     */
+    @Serializable
+    private data class Track(val source: String?, val translation: String?)
+
+    private fun kept(dir: File): List<Track> =
+        runCatching { json.decodeFromString<List<Track>>(File(dir, KEPT).readText()) }.getOrDefault(emptyList())
+            .filter { (source, translation) ->
+                listOf(source, translation).all { it != null && File(it).name == it && VideoFormats.isSubtitle(it) } &&
+                    File(dir, checkNotNull(translation)).isFile
+            }
+
+    private fun Track.notes(dir: File) = translation?.let { File(dir, it) }?.takeIf { it.isFile }
+
+    /** The track these Japanese subtitles belong to: the current one, or one that was replaced. */
+    private fun matching(dir: File, entry: Entry, sub: File): Track? {
+        val earlier = kept(dir).filter { it.source != entry.source }.asReversed()
+        val same = (listOf(Track(entry.source, entry.translation)) + earlier).asSequence()
+            .filter { track -> sameTrack(track.source?.let { File(dir, it) }, sub) }
+        return same.firstOrNull { it.notes(dir) != null } ?: same.firstOrNull()
     }
 
     suspend fun list(account: String? = null): List<VideoMovie> = io {
@@ -304,10 +332,10 @@ internal class VideoRepository(
         if (prior != null) {
             // Prefer any local notes to an older cloud copy. Only add a missing
             // translation to an existing track if the Japanese cues match.
-            val old = prior.movie(dir)
-            val keep = old.source?.isFile == true
-            val useTranslation = !keep || (old.translation?.isFile != true && sameTrack(old.source, source))
-            return@io replace(dir, prior.organized(series), source.takeIf { useTranslation }, translation.takeIf { useTranslation }, file)
+            val old = prior.movie(dir).source
+            val useSource = old?.isFile != true || sameTrack(old, source)
+            val useTranslation = useSource && matching(dir, prior, source)?.notes(dir) == null
+            return@io replace(dir, prior.organized(series), source.takeIf { useSource }, translation.takeIf { useTranslation }, file)
         }
         staged { stage ->
             val media = "movie.${file.extension.lowercase()}"
@@ -343,30 +371,34 @@ internal class VideoRepository(
 
     private suspend fun replace(dir: File, entry: Entry, sub: File?, tr: File?, media: File? = null): VideoMovie {
         val old = entry.movie(dir)
-        val same = sub == null || sameTrack(old.source, sub)
+        val track = if (sub == null) Track(entry.source, entry.translation) else matching(dir, entry, sub)
+        val current = track?.source?.let { File(dir, it) }
+        val notes = track?.notes(dir)
         if (sub != null || tr != null) {
-            val source = sub ?: old.source ?: throw VideoException(VideoProblem.SOURCE)
-            if (same && tr != null && old.translation?.isFile == true) {
-                tr.writeBytes(VideoSubtitles.mergeTranslation(source, old.translation, tr, checkNotNull(old.source)))
-            } else if (same && tr != null && sub != null) {
+            val source = sub ?: current ?: throw VideoException(VideoProblem.SOURCE)
+            if (tr != null && notes != null) {
+                tr.writeBytes(VideoSubtitles.mergeTranslation(source, notes, tr, checkNotNull(current)))
+            } else if (tr != null && sub != null && current != null) {
                 // Equivalent tracks can list overlapping cues in a different order.
                 val selected = VideoSubtitles.read(sub, tr)
                 tr.writeBytes(VideoSubtitles.export(selected, translated = true))
-                VideoSubtitles.read(checkNotNull(old.source), tr)
+                VideoSubtitles.read(current, tr)
             } else {
                 VideoSubtitles.read(source, tr)
             }
         }
         // Downloads use fixed names in their private staging directory. Generate
         // fresh destinations so the previous index remains intact until commit.
-        val incoming = listOfNotNull(media, sub?.takeUnless { same }, tr).associateWith { input ->
+        val incoming = listOfNotNull(media, sub?.takeIf { track == null }, tr).associateWith { input ->
             File(dir, "${UUID.randomUUID()}.${input.extension.lowercase()}")
         }
         val updated = entry.copy(
             media = media?.let { incoming.getValue(it).name } ?: entry.media,
-            source = if (same) entry.source else incoming.getValue(checkNotNull(sub)).name,
-            translation = tr?.let { incoming.getValue(it).name } ?: entry.translation?.takeIf { same },
+            source = if (track != null) track.source else incoming.getValue(checkNotNull(sub)).name,
+            translation = tr?.let { incoming.getValue(it).name } ?: track?.translation,
         )
+        val switched = updated.source != entry.source
+        val keep = switched && old.translation?.isFile == true
         val moved = mutableListOf<File>()
         try {
             for ((input, target) in incoming) {
@@ -374,15 +406,18 @@ internal class VideoRepository(
                 moved.add(target)
             }
             currentCoroutineContext().ensureActive()
+            // List the notes before the index stops naming them. While both do, the index counts.
+            if (keep) Track(entry.source, entry.translation).let { replaced ->
+                write(dir, KEPT, json.encodeToString(kept(dir) - replaced + replaced))
+            }
             write(dir, updated)
         } catch (e: Exception) {
             moved.forEach { it.delete() }
             throw e
         }
-        val movie = updated.movie(dir)
-        if (old.source != movie.source) old.source?.delete()
-        if (old.translation != movie.translation) old.translation?.delete()
-        return movie
+        if (switched && !keep) old.source?.delete()
+        if (tr != null) notes?.delete() // Merged into the new file.
+        return updated.movie(dir)
     }
 
     suspend fun remove(id: String) = io {
