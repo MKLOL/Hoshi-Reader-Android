@@ -124,7 +124,11 @@ fun AppShell(
     val currentReaderSettings by rememberUpdatedState(readerSettings)
     val currentOnReaderSettingsChange by rememberUpdatedState(onReaderSettingsChange)
     val currentOnReaderKeyEventHandlerChange by rememberUpdatedState(onReaderKeyEventHandlerChange)
+    // A navigation entry keeps the lambda it was created with. Read these through state, or a tab
+    // that is already open never sees that its request was handled.
     val currentPendingImportUri by rememberUpdatedState(pendingImportUri)
+    val currentPendingVideoUri by rememberUpdatedState(pendingVideoUri)
+    val currentPendingNewsUrl by rememberUpdatedState(pendingNewsUrl)
     val readerBookmarkRefreshState = remember { ReaderBookmarkRefreshState() }
     var bookshelfRefreshKey by remember { mutableIntStateOf(0) }
     var sasayakiSettings by remember { mutableStateOf(SasayakiSettings()) }
@@ -218,7 +222,7 @@ fun AppShell(
                 when (route) {
                     AppRoute.BooksRoute -> TopLevelRouteContent(
                         selectedTab = MainTab.Books,
-                        pendingImportUri = pendingImportUri,
+                        pendingImportUri = currentPendingImportUri,
                         onPendingImportConsumed = onPendingImportConsumed,
                         readerSettings = currentReaderSettings,
                         onReaderSettingsChange = currentOnReaderSettingsChange,
@@ -237,16 +241,16 @@ fun AppShell(
                             AppRoute.PodcastsRoute -> MainTab.Podcasts
                             else -> MainTab.News
                         },
-                        pendingVideoUri = pendingVideoUri,
+                        pendingVideoUri = currentPendingVideoUri,
                         onPendingVideoConsumed = onPendingVideoConsumed,
                         onOpenVideo = { backStack.add(AppRoute.VideoPlayerRoute(it)) },
                         onOpenArticle = { id ->
                             bookshelfRefreshKey++
                             backStack.add(AppRoute.ReaderRoute(id))
                         },
-                        pendingImportUri = pendingImportUri,
+                        pendingImportUri = currentPendingImportUri,
                         onPendingImportConsumed = onPendingImportConsumed,
-                        pendingNewsUrl = pendingNewsUrl,
+                        pendingNewsUrl = currentPendingNewsUrl,
                         onPendingNewsUrlConsumed = onPendingNewsUrlConsumed,
                         readerSettings = currentReaderSettings,
                         onReaderSettingsChange = currentOnReaderSettingsChange,
@@ -259,7 +263,7 @@ fun AppShell(
                     )
                     AppRoute.DictionaryRoute -> TopLevelRouteContent(
                         selectedTab = MainTab.Dictionary,
-                        pendingImportUri = pendingImportUri,
+                        pendingImportUri = currentPendingImportUri,
                         onPendingImportConsumed = onPendingImportConsumed,
                         readerSettings = currentReaderSettings,
                         onReaderSettingsChange = currentOnReaderSettingsChange,
@@ -270,7 +274,7 @@ fun AppShell(
                     )
                     AppRoute.SettingsRoute -> TopLevelRouteContent(
                         selectedTab = MainTab.Settings,
-                        pendingImportUri = pendingImportUri,
+                        pendingImportUri = currentPendingImportUri,
                         onPendingImportConsumed = onPendingImportConsumed,
                         readerSettings = currentReaderSettings,
                         onReaderSettingsChange = currentOnReaderSettingsChange,
@@ -373,7 +377,7 @@ fun AppShell(
                     }
                     AppRoute.MainRoute -> TopLevelRouteContent(
                         selectedTab = MainTab.Books,
-                        pendingImportUri = pendingImportUri,
+                        pendingImportUri = currentPendingImportUri,
                         onPendingImportConsumed = onPendingImportConsumed,
                         readerSettings = currentReaderSettings,
                         onReaderSettingsChange = currentOnReaderSettingsChange,

@@ -38,12 +38,17 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.intl.Locale
+import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
 import moe.antimony.hoshi.features.reader.ReaderSelectionData
 import moe.antimony.hoshi.features.reader.ReaderSelectionRect
 import moe.antimony.hoshi.ui.theme.LocalPlatformDensity
+
+/** Without this a device in another language draws characters such as 直 and 誤 with their Chinese shapes. */
+internal val JapaneseGlyphs = LocaleList(Locale("ja-JP"))
 
 /**
  * Native paragraph layout with each complete ruby base in one inline placeholder. Alternate
@@ -83,6 +88,7 @@ internal fun SentenceText(
         fontSize = fontSizeSp.sp,
         fontWeight = FontWeight.Normal,
         textAlign = TextAlign.Start,
+        localeList = JapaneseGlyphs,
     )
     val readingStyle = plainStyle.copy(fontSize = (fontSizeSp * 0.5f).sp)
 

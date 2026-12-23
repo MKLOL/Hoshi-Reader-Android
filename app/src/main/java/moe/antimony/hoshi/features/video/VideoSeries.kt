@@ -54,7 +54,7 @@ internal fun <T> videoFolders(items: List<T>, series: (T) -> VideoSeries?): List
     items.groupBy { series(it)?.key.orEmpty() }.map { (key, entries) ->
         val ordered = if (key.isEmpty()) entries else entries.sortedWith(episodeOrder(series))
         VideoFolder(series(entries.first())?.show, key, ordered)
-    }
+    }.sortedWith(compareBy<VideoFolder<T>> { it.key.isEmpty() }.then(videoTitleOrder { it.key }))
 
 /**
  * A download is not proof of watching. Use the furthest started episode as the cursor.

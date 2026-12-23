@@ -77,6 +77,25 @@ class VideoSeriesTest {
         assertNull(folders.last().name)
     }
 
+    @Test fun foldersAreSortedByNameHoweverTheyWereAdded() {
+        val rows = listOf("Yuru Camp", "Show 10", "angel beats", "Show 2").mapIndexed { i, name -> episode(i + 1, name = name) }
+        val loose = episode(9).copy(show = "", season = null, episode = null)
+        assertEquals(listOf("angel beats", "Show 2", "Show 10", "Yuru Camp", null), videoFolders(listOf(loose) + rows) { it.series }.map { it.name })
+    }
+
+    /** A tab can keep showing a request that was already handled. It must not import the file again. */
+    @Test fun videoOpenedFromAnotherAppIsImportedOnce() {
+        val incoming = IncomingVideo<String>()
+        assertNull(incoming.take("a", busy = true))
+        assertTrue(incoming.isWaiting("a"))
+        assertEquals("a", incoming.take("a", busy = false))
+        repeat(3) { assertNull(incoming.take("a", busy = false)) }
+        assertFalse(incoming.isWaiting("a"))
+        assertEquals("b", incoming.take("b", busy = false))
+        assertNull(incoming.take(null, busy = false))
+        assertEquals("b", incoming.take("b", busy = false))
+    }
+
     @Test fun progressIsNotTheSameAsAlreadyDownloaded() {
         val episodes = (12..16).map { episode(it) }
         val current = episodes[1]
