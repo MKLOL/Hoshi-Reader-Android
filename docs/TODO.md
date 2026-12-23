@@ -14,6 +14,7 @@
 - A saved place moves forward through playback and back only when the viewer seeks (`VideoCheckpointsTest`, `VideoPlaybackSessionTest`). Places from other devices win only under the rule in `VideoProgressSync` (`VideoProgressSyncTest`, `VideoHandoffTest`, `VideoProgressRecordsTest`). Records live under `sync/maps/video-progress/v1/`.
 - Playback uses Media3 and hands over to libVLC when Media3 cannot play the picture, the Japanese sound or a file without an index. `VideoPlayersInstrumentedTest` plays short damaged and unusual clips in both.
 - Downloads run in `VideoDownloadWorker` and continue from verified parts (`VideoDownloadsTest`). Run `VideoDownloadWorkerTest` with `-e disposableVideoGate true` only on an empty disposable emulator; the release check does this.
+- The shared core reads subtitle files and matches translations to them. Change those rules there, and run its cases with `SharedVideoCasesTest`.
 - Only Japanese captions are live. Translate holds the cue until the sheet closes. Regression entries: `VideoCaptionInstrumentedTest`, `VideoSeriesTest`, `VideoShowBrowserTest`, `VideoEntryTest`, `VideoSubtitlesTest`.
 - Check on a real phone: HDR, 4K, AC-3, E-AC-3 and DTS sound, a call during playback, a full storage, and handing an episode to an iPhone and back. Not done yet: several videos in one import, uploads outside a blocking dialog, folders on external drives, and automatic speech transcription.
 

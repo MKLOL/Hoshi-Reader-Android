@@ -413,6 +413,7 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     dependsOn(buildRustHost)
     systemProperty("jna.library.path", rustProjectDir.resolve("target/debug").absolutePath)
     inputs.file(sharedRustDir.resolve("tests/fixtures/statistics_merge_android.json"))
+    inputs.dir(sharedRustDir.resolve("fixtures"))
     // Opting into external deployment tests changes coverage; never reuse a result from
     // a differently configured invocation. The release gate explicitly sets this to 0.
     val liveSyncOptIn = providers.environmentVariable("HOSHI_ENABLE_LIVE_SYNC_TESTS").orElse("0")

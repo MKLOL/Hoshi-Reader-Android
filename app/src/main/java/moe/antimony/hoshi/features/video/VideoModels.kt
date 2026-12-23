@@ -8,6 +8,7 @@ import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.security.MessageDigest
+import kotlinx.serialization.Serializable
 
 internal data class VideoMovie(
     val id: String,
@@ -46,6 +47,7 @@ internal interface VideoPick {
     fun movieId(signal: CancellationSignal): String? = null
 }
 
+@Serializable
 internal data class VideoReading(val offset: Int, val surface: String, val reading: String)
 
 internal data class VideoCue(
