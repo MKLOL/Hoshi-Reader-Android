@@ -7,6 +7,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [v1.2.6] - 2026-12-22
+
 ### Fixed
 
 - Up Next follows numbered episodes across seasons, even if you watched a bonus clip. Extras stay in the show folder after the episodes.
