@@ -7,6 +7,14 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [v1.2.6] - 2026-12-22
+
+### Fixed
+
+- Up Next follows numbered episodes across seasons, even if you watched a bonus clip. Extras stay in the show folder after the episodes.
+- Book Sync keeps videos available for download when watch history is offline and hides suggestions for affected shows until the next successful refresh.
+- Imports recognize episode numbers in titles such as Mob Psycho 100 - S01E06.
+
 ## [v1.2.5] - 2026-12-22
 
 ### Added

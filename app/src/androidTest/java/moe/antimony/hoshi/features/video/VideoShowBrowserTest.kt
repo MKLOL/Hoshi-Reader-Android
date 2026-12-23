@@ -91,6 +91,26 @@ class VideoShowBrowserTest {
     }
 
     @Test
+    fun failedRefreshKeepsTheFolderAndTransferWithoutStaleUpNext() {
+        show()
+        compose.onNodeWithContentDescription(text(R.string.video_sync)).performClick()
+        val upNext = compose.onNodeWithText(text(R.string.video_up_next), substring = true)
+        upNext.assertIsDisplayed()
+        compose.runOnIdle { state = state.copy(listing = true) }
+        upNext.assertDoesNotExist()
+        compose.runOnIdle { state = state.copy(listing = false, listError = R.string.video_sync_failed) }
+        compose.onNodeWithText("Frieren").assertIsDisplayed()
+        action(R.string.video_download_named, episodes[1]).assertDoesNotExist()
+        upNext.assertDoesNotExist()
+        compose.runOnIdle { state = state.copy(listError = null) }
+        upNext.assertIsDisplayed()
+        action(R.string.video_download_named, episodes[1]).performClick()
+        compose.runOnIdle { state = state.copy(listError = R.string.video_sync_failed) }
+        action(R.string.video_cancel_named, episodes[1]).assertIsDisplayed()
+        upNext.assertDoesNotExist()
+    }
+
+    @Test
     fun bothFoldersOpenAndCancellationAndRetryStayInsideTheShow() {
         val item = episodes.last()
         show()

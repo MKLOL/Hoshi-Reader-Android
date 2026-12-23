@@ -82,23 +82,23 @@ internal data class VideoLibraryState(
 
 /**
  * Publishes the rows first. Watch history takes a request for each started episode, and can fail
- * on its own. Until an episode's history is known its show has no suggestion.
+ * on its own. Until an episode's history is read again its show has no suggestion, but the last
+ * position seen stays on its row.
  */
 internal suspend fun loadVideoCatalogue(
     entries: List<CloudVideo>, shown: List<CloudVideo>?,
     history: suspend (List<CloudVideo>) -> List<CloudVideo>, publish: (List<CloudVideo>, failed: Boolean) -> Unit,
 ) {
     val previous = shown.orEmpty().associateBy { it.id }
-    val rows = entries.map { item ->
-        val old = previous[item.id]
-        if (old == null) item.copy(historyKnown = false) else item.copy(positionMs = old.positionMs,
-            durationMs = old.durationMs, updatedAtMs = old.updatedAtMs, historyKnown = old.historyKnown)
+    fun CloudVideo.withShownPosition() = previous[id].let { old ->
+        copy(positionMs = old?.positionMs ?: 0L, durationMs = old?.durationMs ?: 0L,
+            updatedAtMs = old?.updatedAtMs ?: 0L, historyKnown = false)
     }
-    publish(rows, false)
-    var latest: List<CloudVideo>? = null
+    publish(entries.map { it.withShownPosition() }, false)
+    var latest = entries.map { it.copy(historyKnown = false) }
     retryVideoSyncLater { latest = history(entries) }
-    val result = latest
-    publish(result ?: rows, result == null || result.any { !it.historyKnown })
+    publish(latest.map { if (!it.historyKnown && it.updatedAtMs == 0L) it.withShownPosition() else it },
+        latest.any { !it.historyKnown })
 }
 
 /** Full storage fails every checkpoint. Say so once each time the player starts, not every five seconds. */

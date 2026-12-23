@@ -70,8 +70,10 @@ internal fun VideoShowBrowser(
         videoFolders(entries, LibraryEntry::series)
     }
     val folder = folders.firstOrNull { it.key == selection && it.name != null }
-    val suggestions = remember(folders) {
-        if (!cloud) emptyMap() else folders.filter { it.name != null }.associate { group ->
+    // Cached folders stay browsable during a refresh or outage, but their recommendations may be stale.
+    val canSuggest = cloud && !state.listing && state.listError == null
+    val suggestions = remember(folders, canSuggest) {
+        if (!canSuggest) emptyMap() else folders.filter { it.name != null }.associate { group ->
             group.key to suggestedEpisode(group.episodes.mapNotNull { it.remote }, group.episodes.mapNotNull { it.local })
         }
     }

@@ -43,24 +43,29 @@ internal fun <T> videoTitleOrder(title: (T) -> String): Comparator<T> {
     return Comparator { a, b -> order.compare(key(a), key(b)) }
 }
 
+// Bonus clips and movies belong below the numbered run, even for multi-season shows.
+private fun <T> episodeOrder(series: (T) -> VideoSeries?) = compareBy<T>(
+    { series(it)?.episode == null }, { series(it)?.season ?: 1 }, { series(it)?.episode },
+)
+
 internal data class VideoFolder<T>(val name: String?, val key: String, val episodes: List<T>)
 
 internal fun <T> videoFolders(items: List<T>, series: (T) -> VideoSeries?): List<VideoFolder<T>> =
     items.groupBy { series(it)?.key.orEmpty() }.map { (key, entries) ->
-        val ordered = if (key.isEmpty()) entries else entries.sortedWith(
-            compareBy({ series(it)?.season ?: 1 }, { series(it)?.episode ?: Int.MAX_VALUE }),
-        )
+        val ordered = if (key.isEmpty()) entries else entries.sortedWith(episodeOrder(series))
         VideoFolder(series(entries.first())?.show, key, ordered)
     }
 
 /**
  * A download is not proof of watching. Use the furthest started episode as the cursor.
  * Suggest nothing while part of the show's history is unknown. Specials follow the seasons.
+ * Bonus clips have no number, so they neither advance the cursor nor hold it back.
  */
 internal fun suggestedEpisode(entries: List<CloudVideo>, movies: List<VideoMovie>): CloudVideo? {
-    if (entries.any { !it.historyKnown }) return null
     val local = movies.associateBy { it.id }
-    val ordered = entries.sortedWith(compareBy({ it.series?.season ?: 1 }, { it.series?.episode ?: Int.MAX_VALUE }))
+    val numbered = entries.filter { it.series?.episode != null }.ifEmpty { entries }
+    if (numbered.any { !it.historyKnown }) return null
+    val ordered = numbered.sortedWith(episodeOrder(CloudVideo::series))
     fun position(item: CloudVideo) = if (item.updatedAtMs > 0) item.positionMs else local[item.id]?.positionMs ?: item.positionMs
     fun missing(item: CloudVideo) = local[item.id]?.playable != true
     fun List<CloudVideo>.unstarted() = drop(indexOfLast { position(it) > 0 } + 1)
