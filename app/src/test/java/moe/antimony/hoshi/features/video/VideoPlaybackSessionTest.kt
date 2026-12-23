@@ -62,6 +62,16 @@ class VideoPlaybackSessionTest {
         assertEquals(listOf(30_000L), moved)
     }
 
+    @Test fun aPausedClockNearZeroDoesNotMoveTheViewer() {
+        val session = session(at = 90_000, autoplay = false)
+        session.softwareState(play = false, buffer = false)
+        assertFalse(session.softwareTime(10, LENGTH))
+        assertEquals("The place on screen", 90_000L, session.position)
+        session.seek(session.position + 10_000)
+        assertEquals(listOf(100_000L), moved)
+        assertTrue("The clock near the place counts", session.softwareTime(99_700, LENGTH))
+    }
+
     @Test fun aHandoverThatStartsAtZeroKeepsTheSavedPlace() {
         val session = session(at = 43_296)
         session.play(0L..5_000L step 250)

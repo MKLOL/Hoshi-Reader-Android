@@ -115,7 +115,6 @@ class VideoPlayersInstrumentedTest {
         open("ten-bit.mkv")
         until("Ending") { moved.lastOrNull() == session.duration }
         assertFalse(session.brokeOff)
-        assertFalse("The platform rejects this picture", session.hardware)
         onUi { session.toggle() }
         until("Starting over") { session.playing && session.position in 300L..3_000L }
     }
@@ -126,7 +125,6 @@ class VideoPlayersInstrumentedTest {
         assumeTrue("This device decodes AC-3", session.software != null || session.audio.any { !it.supported })
         until("Japanese") { session.software != null && session.audio.indexOfFirst { it.selected } == 0 }
         until("Playing") { session.position > 500 }
-        assertTrue("Only the sound needs software", session.hardware)
     }
 
     @Test fun aPausedPlaceIsShownAgainAfterReturning() {

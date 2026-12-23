@@ -18,6 +18,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import java.util.Locale
+import kotlin.math.abs
 
 internal fun videoTime(ms: Long): String {
     val s = ms.coerceAtLeast(0) / 1000
@@ -98,9 +99,6 @@ internal class VideoPlayback(
     var software by mutableStateOf<VideoSoftwarePlayer?>(null)
         private set
     private var useSoftware = false
-    // The platform can decode this picture. Media3 was given up for the sound or the container.
-    var hardware = false
-        private set
     private var ended = false
     private var blocked = false
     private var restoredAudio = false
@@ -173,7 +171,6 @@ internal class VideoPlayback(
         engine.playWhenReady = startPlaying && !blocked
     }
 
-    /** libVLC reads every container and decodes sound itself, and pictures too unless [hardware] is set. */
     private fun startSoftware(autoplay: Boolean) {
         val context = app ?: return
         useSoftware = true
@@ -184,7 +181,7 @@ internal class VideoPlayback(
         waiting = true
         playing = autoplay
         try {
-            software = VideoSoftwarePlayer(context, this, autoplay, hardware)
+            software = VideoSoftwarePlayer(context, this, autoplay)
         } catch (_: RuntimeException) {
             softwareState(false, false, failed = true)
         } catch (_: UnsatisfiedLinkError) {
@@ -194,11 +191,10 @@ internal class VideoPlayback(
 
     // Never release an engine from inside its own event dispatch. A route may be
     // closed before this runs; identity guards prevent starting off-screen audio.
-    private fun fallback(pictureWorks: Boolean = false) {
+    private fun fallback() {
         val old = player ?: return
         if (leaving) return
         leaving = true
-        hardware = pictureWorks
         val autoplay = old.playWhenReady
         old.volume = 0f
         main.post {
@@ -211,7 +207,6 @@ internal class VideoPlayback(
     }
 
     fun softwareState(play: Boolean, buffer: Boolean, failed: Boolean = false, ended: Boolean = false) {
-        if (failed && hardware && retryWithoutHardware()) return
         this.failed = failed
         if (play) brokeOff = false
         // Opening a panel pauses again after the end. Play must still know to start over.
@@ -230,25 +225,17 @@ internal class VideoPlayback(
         }
     }
 
-    /** The platform's decoder can still fail inside libVLC, which then does everything itself. */
-    private fun retryWithoutHardware(): Boolean {
-        val old = software ?: return false
-        hardware = false
-        val autoplay = playing
-        main.post {
-            if (old !== software) return@post
-            old.close()
-            startSoftware(autoplay && !blocked)
-        }
-        return true
-    }
-
-    fun softwareTime(ms: Long, length: Long) {
+    /** Returns whether the clock could be believed. */
+    fun softwareTime(ms: Long, length: Long): Boolean {
         if (length > 0L) duration = length
         // A clock past the end is a glitch. Clamping it would record the video as finished.
-        if (ms < 0L || length > 0L && ms > length) return
+        if (ms < 0L || length > 0L && ms > length) return false
+        // Nothing moves while paused. After a paused seek, libVLC can go on reporting the start of
+        // the file, and the next jump would count from there instead of from the place on screen.
+        if (!playing && abs(ms - position) > 500L) return false
         position = ms
         checkpoints.observe(ms)
+        return true
     }
 
     fun softwarePicture(aspect: Float) { pictureAspect = aspect }
@@ -270,7 +257,7 @@ internal class VideoPlayback(
             return
         }
         if (!choice.supported) {
-            fallback(pictureWorks = player?.currentTracks?.isTypeSupported(C.TRACK_TYPE_VIDEO) == true)
+            fallback()
             return
         }
         val engine = player ?: return
@@ -292,19 +279,15 @@ internal class VideoPlayback(
             restoredAudio = true
             selectAudio(audio[options.audioIndex])
         }
-        if (tracks.groups.none { it.type == C.TRACK_TYPE_VIDEO }) return
-        if (!tracks.isTypeSupported(C.TRACK_TYPE_VIDEO)) fallback()
-        else if (needsSoftwareAudio(audio, options.audioIndex)) fallback(pictureWorks = true)
+        if (tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO } &&
+            (!tracks.isTypeSupported(C.TRACK_TYPE_VIDEO) || needsSoftwareAudio(audio, options.audioIndex))) fallback()
     }
 
     override fun onEvents(player: Player, events: Player.Events) {
         if (this.player !== player || leaving) return
         // Media3 answers every seek in a file without an index by starting over.
-        if (player.cannotSeek() && !player.currentTracks.isEmpty) {
-            fallback(pictureWorks = player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO))
-            return
-        }
-        if (player.playbackState == Player.STATE_READY && !player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
+        if (player.cannotSeek() ||
+            player.playbackState == Player.STATE_READY && !player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
             fallback()
             return
         }
