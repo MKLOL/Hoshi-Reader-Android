@@ -120,6 +120,9 @@ internal class VideoPlayback(
     /** The file ran out of data before its end. */
     var brokeOff by mutableStateOf(false)
         private set
+    /** Width by height as the software player shows the picture. 0 until it is known. */
+    var pictureAspect by mutableFloatStateOf(0f)
+        private set
     var audio by mutableStateOf<List<VideoAudio>>(emptyList())
         private set
     var audioUnavailable by mutableStateOf(false)
@@ -172,6 +175,7 @@ internal class VideoPlayback(
         useSoftware = true
         leaving = false
         position = checkpoints.place
+        pictureAspect = 0f
         audio = emptyList()
         waiting = true
         playing = autoplay
@@ -227,6 +231,8 @@ internal class VideoPlayback(
         position = ms
         checkpoints.observe(ms)
     }
+
+    fun softwarePicture(aspect: Float) { pictureAspect = aspect }
 
     fun softwareAudio(tracks: List<VideoAudio>) {
         audio = tracks

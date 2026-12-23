@@ -68,7 +68,12 @@ internal class VideoSoftwarePlayer(
                     if (!wantsPlay && !renderStill) engine.pause()
                     session.softwareState(wantsPlay, renderStill)
                 }
-                MediaPlayer.Event.Vout -> if (event.voutCount > 0) frames = true
+                MediaPlayer.Event.Vout -> if (event.voutCount > 0) {
+                    frames = true
+                    engine.currentVideoTrack?.let {
+                        shownAspect(it.width, it.height, it.sarNum, it.sarDen, it.orientation)
+                    }?.let(session::softwarePicture)
+                }
                 MediaPlayer.Event.TimeChanged -> {
                     // VLC reports Playing before any decoded image is visible. Let the
                     // muted decoder produce the saved frame before pausing a restored view.
