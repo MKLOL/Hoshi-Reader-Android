@@ -1139,7 +1139,7 @@
     <string name="web_go">Go</string>
     <string name="web_edit">Edit address</string>
     <string name="web_lookup">Tap to look up</string>
-    <string name="web_lookup_on">Tap a Japanese word to open its dictionary card.</string>
+    <string name="web_lookup_on">Tap a Japanese word to open its dictionary card. Words inside embedded frames cannot be looked up.</string>
     <string name="web_lookup_links">Look up linked words</string>
     <string name="web_lookup_links_detail">Tap Japanese words in links without opening the links.</string>
     <string name="web_lookup_links_on">Tap linked words to look them up. Turn off lookup to follow links.</string>

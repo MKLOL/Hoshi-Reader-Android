@@ -1137,7 +1137,7 @@
     <string name="web_go">前往</string>
     <string name="web_edit">编辑网址</string>
     <string name="web_lookup">点按查词</string>
-    <string name="web_lookup_on">点按日语单词即可打开辞典卡片。</string>
+    <string name="web_lookup_on">点按日语单词即可打开辞典卡片。无法查询嵌入框架中的单词。</string>
     <string name="web_lookup_links">点按链接查词</string>
     <string name="web_lookup_links_detail">点按链接中的日语单词时只查词，不打开链接。</string>
     <string name="web_lookup_links_on">点按链接中的单词即可查词。关闭查词后可打开链接。</string>
