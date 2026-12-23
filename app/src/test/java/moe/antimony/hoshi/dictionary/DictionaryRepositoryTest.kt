@@ -255,6 +255,76 @@ class DictionaryRepositoryTest {
     }
 
     @Test
+    fun updateDictionariesRebuildsNativeQueryBeforeDeletingRenamedOldFolder() {
+        val filesDir = temporaryFolder.newFolder("rename-order-files")
+        val storage = DictionaryStorageDataSource(filesDir)
+        val installedIndex = updatableTestDictionaryIndex()
+        val remoteIndex = installedIndex.copy(
+            title = "JMdict [2099-01-01]",
+            revision = "JMdict.2099-01-01",
+            downloadUrl = "https://example.invalid/JMdict_renamed.zip",
+        )
+        val oldDir = storage.typeDirectory(DictionaryType.Term).resolve(installedIndex.title)
+        val oldDirExistedAtRebuild = mutableListOf<Boolean>()
+        val termPathsHistory = mutableListOf<List<String>>()
+        val bridge = object : ImportingDictionaryNativeBridge() {
+            override fun rebuildQuery(
+                termPaths: Array<String>,
+                freqPaths: Array<String>,
+                pitchPaths: Array<String>,
+            ) {
+                super.rebuildQuery(termPaths, freqPaths, pitchPaths)
+                oldDirExistedAtRebuild += oldDir.exists()
+                termPathsHistory += termPaths.toList()
+            }
+        }
+        val remote = FakeDictionaryRemoteDataSource(
+            indexes = mapOf(installedIndex.indexUrl to remoteIndex),
+            archives = mapOf(remoteIndex.downloadUrl to dictionaryArchive(remoteIndex)),
+        )
+        val repository = DictionaryRepository(
+            filesDir,
+            storage,
+            DictionaryImportDataSource(bridge),
+            DictionaryLookupQueryService(bridge),
+            remote,
+        )
+        writeDictionary(storage.typeDirectory(DictionaryType.Term), "First", "First")
+        writeDictionary(storage.typeDirectory(DictionaryType.Term), installedIndex.title, installedIndex)
+        writeDictionary(storage.typeDirectory(DictionaryType.Term), "Third", "Third")
+        storage.saveConfig(
+            DictionaryConfig(
+                termDictionaries = listOf(
+                    DictionaryConfig.DictionaryEntry("First", isEnabled = true, order = 0),
+                    DictionaryConfig.DictionaryEntry(installedIndex.title, isEnabled = true, order = 1),
+                    DictionaryConfig.DictionaryEntry("Third", isEnabled = true, order = 2),
+                ),
+                frequencyDictionaries = emptyList(),
+                pitchDictionaries = emptyList(),
+            ),
+        )
+
+        val summary = repository.updateDictionaries()
+
+        assertEquals(1, summary.updatedCount)
+        assertEquals(listOf(true), oldDirExistedAtRebuild)
+        assertFalse(oldDir.exists())
+        val expectedNewPath = filesDir.resolve("Dictionaries/Term/${remoteIndex.title}").absolutePath
+        assertEquals(
+            listOf(
+                filesDir.resolve("Dictionaries/Term/First").absolutePath,
+                expectedNewPath,
+                filesDir.resolve("Dictionaries/Term/Third").absolutePath,
+            ),
+            termPathsHistory.single(),
+        )
+        val updated = repository.loadDictionaries(DictionaryType.Term)
+        assertEquals(listOf("First", remoteIndex.title, "Third"), updated.map { it.index.title })
+        assertEquals(listOf(true, true, true), updated.map { it.isEnabled })
+        assertEquals(listOf(0, 1, 2), updated.map { it.order })
+    }
+
+    @Test
     fun importRecommendedDictionariesDownloadsSelectedIndexesByType() {
         val filesDir = temporaryFolder.newFolder("recommended-files")
         val storage = DictionaryStorageDataSource(filesDir)

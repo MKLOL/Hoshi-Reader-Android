@@ -129,9 +129,7 @@ object OfflineLlmManager {
      */
     fun startDownload(appContext: Context, model: LlmModel) {
         if (_downloadState.value is ModelDownloadState.Downloading) return
-        try {
-            ModelDownloadService.start(appContext.applicationContext, model.id)
-        } catch (e: RuntimeException) {
+        if (!ModelDownloadService.start(appContext.applicationContext, model.id)) {
             downloadFailed(appContext, model)
         }
     }

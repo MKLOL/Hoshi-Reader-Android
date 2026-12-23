@@ -11,7 +11,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -62,7 +62,7 @@ class UpdateDownloadDestinationTest {
             val verified = (fixture.manager.statusFor(update) as UpdateDownloadStatus.Downloaded).file
             assertNotEquals(legacyFile, verified)
             assertArrayEquals(bytes, verified.readBytes())
-            assertTrue(legacyFile.isFile)
+            assertFalse("Verified legacy downloads release their staging file", legacyFile.exists())
         }
     }
 

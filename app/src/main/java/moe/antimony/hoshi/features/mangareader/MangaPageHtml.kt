@@ -1138,6 +1138,7 @@ internal object MangaPageHtml {
                 }) || text.scrollLeft !== anchor.scrollLeft || text.scrollTop !== anchor.scrollTop;
                 if (moved) {
                   manga.lookupAnchor = null;
+                  window.hoshiMangaDictionary?.discardSelection();
                   window.hoshiSelection.clearSelection();
                   if (window.HoshiMangaTap) window.HoshiMangaTap.selectedNothing(window.hoshiMangaLoadSequence || 0);
                 }

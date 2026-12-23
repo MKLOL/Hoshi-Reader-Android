@@ -214,8 +214,9 @@ private fun File.readGuideTocHrefs(): Set<String> =
             }
             .firstOrNull()
             ?: return@runCatching emptySet()
+        val canonicalRoot = canonicalFile
         val packageFile = resolveContainedResource(packagePath) ?: return@runCatching emptySet()
-        val packageDir = packageFile.parentFile ?: this
+        val packageDir = packageFile.parentFile ?: canonicalRoot
         val packageDocument = documentBuilder.parse(packageFile)
         val references = packageDocument.getElementsByTagNameNS("*", "reference")
         buildSet {
@@ -225,7 +226,7 @@ private fun File.readGuideTocHrefs(): Set<String> =
                 if (!type.equals("toc", ignoreCase = true)) continue
                 val href = attributes.getNamedItem("href")?.nodeValue?.normalizeResourceHref() ?: continue
                 val target = resolveContainedResource(packageDir.resolve(href).absolutePath) ?: continue
-                target.relativeHref(this@readGuideTocHrefs)?.let {
+                target.relativeHref(canonicalRoot)?.let {
                     add(href)
                     add(it)
                 }

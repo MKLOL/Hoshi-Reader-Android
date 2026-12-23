@@ -462,6 +462,7 @@ internal fun MangaReaderScreen(
     }
 
     fun clearSelectionAndPopups() {
+        popupPage?.bridge?.discardPendingTap()
         lookupScope.coroutineContext.cancelChildren()
         webView?.clearMangaSelection()
         lookupPopups.value = emptyList()
@@ -1204,6 +1205,7 @@ internal fun MangaReaderScreen(
                     // Clear the in-page selection highlight, then return false so the stack view
                     // still removes the dismissed popup from the list (the manga reader has no
                     // separate root-popup teardown to own the dismissal).
+                    popupPage?.bridge?.discardPendingTap()
                     webView?.clearMangaSelection()
                     false
                 },

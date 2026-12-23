@@ -340,6 +340,55 @@ class LookupPopupHtmlTest {
         assertTrue(html.contains("""<div class="overlay-close" onclick="closeOverlay()">×</div>"""))
     }
 
+    @Test
+    fun escapesClosingScriptTagsInInlineScriptJsonLiterals() {
+        val stylesPayload = """.a { content: "</script><script>alert(1)</script>"; }"""
+        val collapsedTitle = """Dict </ScRiPt><img src=x>"""
+        val customCss = """/* </script><script>alert(2)</script> */ .entry { color: red; }"""
+        val audioUrl = """https://audio.example/?q=</script><script>alert(3)</script>"""
+        val settings = DictionarySettings(
+            collapsedDictionaries = setOf(collapsedTitle),
+            customCSS = customCss,
+        )
+        val audioSettings = AudioSettings(
+            audioSources = listOf(AudioSource(name = "Custom", url = audioUrl)),
+            enableLocalAudio = false,
+        )
+        val documents = listOf(
+            LookupPopupHtml.render(
+                results = listOf(lookupResult(expression = "食べる", reading = "たべる", glossary = "to eat")),
+                dictionaryStyles = mapOf(collapsedTitle to stylesPayload),
+                settings = settings,
+                audioSettings = audioSettings,
+            ),
+            LookupPopupHtml.renderIframeDocument(
+                dictionaryStyles = mapOf(collapsedTitle to stylesPayload),
+                settings = settings,
+                audioSettings = audioSettings,
+            ),
+        )
+
+        for (html in documents) {
+            fun inlineValue(name: String) = html.substringAfter("window.$name = ")
+                .substringBefore(";\n").trim().let { value ->
+                    assertFalse("Closing tag in $name script data", value.contains("</script", ignoreCase = true))
+                    Json.parseToJsonElement(value)
+                }
+
+            val parsedStyles = inlineValue("dictionaryStyles").jsonObject
+            assertEquals(stylesPayload, parsedStyles.getValue(collapsedTitle).jsonPrimitive.content)
+
+            val parsedCollapsed = inlineValue("collapsedDictionaries").jsonArray
+            assertEquals(listOf(collapsedTitle), parsedCollapsed.map { it.jsonPrimitive.content })
+
+            val parsedCustomCss = inlineValue("customCSS").jsonPrimitive.content
+            assertEquals(customCss, parsedCustomCss)
+
+            val parsedAudio = inlineValue("audioSources").jsonArray
+            assertEquals(listOf(audioUrl), parsedAudio.map { it.jsonPrimitive.content })
+        }
+    }
+
     private fun lookupResult(
         expression: String,
         reading: String,

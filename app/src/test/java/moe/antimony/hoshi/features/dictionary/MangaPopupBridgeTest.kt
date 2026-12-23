@@ -75,4 +75,53 @@ class MangaPopupBridgeTest {
         assertTrue(runCatching { bridge.resolved(first) }.exceptionOrNull() is CancellationException)
         assertEquals(listOf("一", "三"), queries)
     }
+
+    @Test fun discardPendingTapCancelsUnresolvedTapWithoutUninstallingLookup() = runBlocking {
+        val bridge = MangaPopupBridge()
+        val first = selection("食べる", 1)
+        val second = selection("飲む", 2)
+        val firstPopup = LookupPopupItem(state = LookupPopupState(selection = first, results = emptyList()))
+        val secondPopup = LookupPopupItem(state = LookupPopupState(selection = second, results = emptyList()))
+        // A cached hit is synchronous, so a busy build machine cannot miss the tap's 8 ms budget.
+        val hit = { sel: ReaderSelectionData ->
+            if (sel == first) MangaTapLookup(sel, firstPopup, 2, "[2]")
+            else MangaTapLookup(sel, secondPopup, 3, "[3]")
+        }
+        bridge.installTapLookups(cached = hit, lookup = hit)
+
+        assertEquals("[2]", bridge.resolveWord(first))
+        bridge.discardPendingTap()
+
+        assertTrue(runCatching { bridge.resolved(first) }.exceptionOrNull() is CancellationException)
+        assertNull(bridge.claimTap(firstPopup))
+
+        assertEquals("[3]", bridge.resolveWord(second))
+        assertEquals(second, bridge.resolved(second)?.selection)
+        assertEquals(3L, bridge.claimTap(secondPopup)?.generation)
+    }
+
+    @Test fun resolveWordExceptionFallsBackCleanlyInsteadOfThrowingAcrossBridge() = runBlocking {
+        val bridge = MangaPopupBridge()
+        val word = selection("異常", 1)
+        bridge.lookupAtTap = { error("native bridge error") }
+
+        assertNull(bridge.resolveWord(word))
+        assertNull(bridge.resolved(word))
+    }
+
+    @Test fun slowTapExceptionAfterTimeoutFallsBackInsteadOfCrashingResolved() = runBlocking {
+        val bridge = MangaPopupBridge()
+        val word = selection("遅延", 1)
+        val release = CountDownLatch(1)
+        bridge.lookupAtTap = {
+            check(release.await(5, TimeUnit.SECONDS))
+            error("late native failure")
+        }
+        try {
+            assertNull(bridge.resolveWord(word))
+        } finally {
+            release.countDown()
+        }
+        assertNull(bridge.resolved(word))
+    }
 }

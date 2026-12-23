@@ -66,6 +66,7 @@ internal class UpdateDownloadCoordinator(
         ) {
             if (record.status != downloaded) {
                 store.updateTransfer(record, UpdateTransferSnapshot(downloaded, target.length(), target.length()))
+                staging?.delete()
             }
             return store.load()
         }
@@ -83,7 +84,8 @@ internal class UpdateDownloadCoordinator(
             }
         }
         store.updateTransfer(record, snapshot)
-        if (completed && snapshot.status == UpdateDownloadRecordStatus.Failed) staging?.delete()
+        // Either copied to private storage or unusable. Do not keep a second full APK.
+        if (completed) staging?.delete()
         return store.load()
     }
 

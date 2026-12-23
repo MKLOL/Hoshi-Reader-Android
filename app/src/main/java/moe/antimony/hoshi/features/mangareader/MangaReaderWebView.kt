@@ -433,9 +433,12 @@ private fun MotionEvent.toMangaTouchAction(): MangaTouchAction =
         else -> MangaTouchAction.Other
     }
 
-/** Clears any active in-page text selection (mirrors the EPUB reader's clear command). */
+/** Clears any active in-page text selection and hides an unadopted manga popup card. */
 internal fun WebView.clearMangaSelection() {
-    evaluateJavascript(ReaderSelectionCommand.ClearSelection.source, null)
+    evaluateJavascript(
+        "window.hoshiMangaDictionary?.discardSelection();${ReaderSelectionCommand.ClearSelection.source}",
+        null,
+    )
 }
 
 /** Hides any revealed OCR bubble plates/action buttons before taking a raw page crop. */

@@ -6,6 +6,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlinx.coroutines.CancellationException
@@ -48,18 +49,31 @@ internal class MangaPopupBridge {
         var presented: MangaTapLookup? = null
     }
     private var latestSelection: ReaderSelectionData? = null
+    private var tapDismissed = false
     private var currentTap: Tap? = null
 
     suspend fun resolved(selection: ReaderSelectionData): MangaTapLookup? {
         val tap = synchronized(this) {
-            // A newer WebView tap can already be queued while Android handles the older message.
-            // Returning a cache miss here would make the reader repeat a superseded query.
-            if (latestSelection != null && latestSelection != selection) throw CancellationException("Selection changed")
+            // A newer WebView tap or an explicit dismissal can already be queued while Android
+            // handles the older message. Returning a cache miss here would repeat a superseded query.
+            if (tapDismissed || (latestSelection != null && latestSelection != selection)) {
+                throw CancellationException("Selection changed")
+            }
             currentTap ?: return null
         }
-        val result = tap.result.await()
+        val result = try {
+            tap.result.await()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            synchronized(this) {
+                if (tapDismissed || currentTap !== tap) throw CancellationException("Selection changed")
+                currentTap = null
+            }
+            return null
+        }
         synchronized(this) {
-            if (currentTap !== tap) throw CancellationException("Selection changed")
+            if (tapDismissed || currentTap !== tap) throw CancellationException("Selection changed")
             if (tap.presented?.popup == null) currentTap = null
         }
         return result
@@ -67,6 +81,7 @@ internal class MangaPopupBridge {
 
     // Only the matching native popup may bind actions to what the tap already drew.
     @Synchronized fun claimTap(popup: LookupPopupItem): MangaTapLookup? {
+        if (tapDismissed) return null
         val tap = currentTap?.presented?.takeIf { it.popup?.id == popup.id && it.selection == popup.state.selection }
             ?: return null
         currentTap = null
@@ -78,6 +93,7 @@ internal class MangaPopupBridge {
     fun resolveWord(selection: ReaderSelectionData): String? {
         val tap = synchronized(this) {
             latestSelection = selection
+            tapDismissed = false
             currentTap?.result?.cancel(false)
             currentTap = null
             val lookup = lookupAtTap ?: return null
@@ -92,9 +108,15 @@ internal class MangaPopupBridge {
             return null
         } catch (_: CancellationException) {
             return null
+        } catch (_: ExecutionException) {
+            synchronized(this) { if (currentTap === tap) currentTap = null }
+            return null
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return null
         } ?: return null
         return synchronized(this) {
-            if (currentTap !== tap) return@synchronized null
+            if (tapDismissed || currentTap !== tap) return@synchronized null
             tap.presented = result
             result.arguments
         }
@@ -106,10 +128,18 @@ internal class MangaPopupBridge {
         active = bridge
     }
 
+    /** Invalidates any in-flight or just-completed tap without uninstalling [lookupAtTap]. */
+    @Synchronized fun discardPendingTap() {
+        if (latestSelection != null) tapDismissed = true
+        currentTap?.result?.cancel(false)
+        currentTap = null
+    }
+
     @Synchronized fun clearTapLookup() {
         lookupAtTap = null
         cachedLookupAtTap = null
         latestSelection = null
+        tapDismissed = false
         currentTap?.result?.cancel(false)
         currentTap = null
     }

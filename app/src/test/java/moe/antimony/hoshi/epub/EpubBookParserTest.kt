@@ -240,6 +240,24 @@ class EpubBookParserTest {
         assertEquals("OPS/text/chapter-1.xhtml#part-1", book.toc.single().href)
     }
 
+    // Android 9 and 10 reach app storage through a symlink, so the book root is not canonical.
+    @Test
+    fun findsGuideContentsThroughSymlinkedStorage() {
+        val real = tempFolder.newFolder("data-data")
+        writeExtractedEpub(real)
+        val packageFile = real.resolve("OPS/package.opf")
+        packageFile.writeText(packageFile.readText().replace(
+            "</package>",
+            """<guide><reference type="toc" href="./text/chapter-2.xhtml"/></guide></package>""",
+        ))
+        val root = tempFolder.root.resolve("data-user-0")
+        java.nio.file.Files.createSymbolicLink(root.toPath(), real.canonicalFile.toPath())
+
+        val book = EpubBookParser().parse(root)
+
+        assertEquals(listOf(true, false), book.chapters.map { it.isGuideToc })
+    }
+
     private fun writeExtractedEpub(
         root: File,
         title: String = "Sample Book",

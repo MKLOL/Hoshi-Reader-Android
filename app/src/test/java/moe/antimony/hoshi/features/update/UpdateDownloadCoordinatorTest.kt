@@ -81,9 +81,8 @@ class UpdateDownloadCoordinatorTest {
                 val id = f.manager.enqueue(update)
                 if (systemRow) f.backend.rows[id] = UpdateTransferSnapshot(UpdateDownloadRecordStatus.Downloaded)
                 else f.backend.rows.remove(id)
-                val staging = f.backend.targets.getValue(id)
-                val verifiedDir = File(staging.parentFile!!.parentFile, "verified").apply { mkdirs() }
-                val target = File(verifiedDir, staging.name)
+                f.verifiedDir.mkdirs()
+                val target = File(f.verifiedDir, f.backend.targets.getValue(id).name)
                 target.writeBytes(bytes)
                 assertFalse(f.backend.targets.getValue(id).exists())
                 assertEquals(UpdateDownloadRecordStatus.Downloaded, f.manager.refresh()?.status)
@@ -127,6 +126,7 @@ class UpdateDownloadCoordinatorTest {
             assertEquals(UiText.Resource(R.string.about_update_downloaded_format, update.versionName), aboutUpdateStatus(started, completed))
             assertTrue(f.manager.statusFor(update) is UpdateDownloadStatus.Downloaded)
             val verified = (f.manager.statusFor(update) as UpdateDownloadStatus.Downloaded).file
+            assertFalse("External staging APK is removed after promotion", f.backend.targets.getValue(id).exists())
             f.backend.targets.getValue(id).writeText("external file changed")
             assertArrayEquals(bytes, verified.readBytes())
             f.backend.targets.getValue(id).delete()
@@ -265,8 +265,9 @@ class UpdateDownloadCoordinatorTest {
             assertEquals(UpdateDownloadRecordStatus.Downloaded, f.store.load()?.status)
             assertEquals(id, f.store.load()?.downloadId)
             assertTrue(f.backend.removed.isEmpty())
-            assertArrayEquals(bytes, f.backend.targets.getValue(id).readBytes())
-            assertTrue(f.manager.statusFor(update) is UpdateDownloadStatus.Downloaded)
+            assertFalse(f.backend.targets.getValue(id).exists())
+            val downloaded = f.manager.statusFor(update) as UpdateDownloadStatus.Downloaded
+            assertArrayEquals(bytes, downloaded.file.readBytes())
         }
     }
 
@@ -286,7 +287,9 @@ class UpdateDownloadCoordinatorTest {
             assertEquals(UpdateDownloadRecordStatus.Downloaded, f.store.load()?.status)
             assertTrue(f.backend.removed.isEmpty())
             assertEquals(1, f.backend.targets.size)
-            assertArrayEquals(bytes, f.backend.targets.getValue(id).readBytes())
+            assertFalse(f.backend.targets.getValue(id).exists())
+            val downloaded = f.manager.statusFor(update) as UpdateDownloadStatus.Downloaded
+            assertArrayEquals(bytes, downloaded.file.readBytes())
         }
     }
 
@@ -389,10 +392,23 @@ class UpdateDownloadCoordinatorTest {
         val scope = CoroutineScope(Dispatchers.IO + Job())
         val store = UpdateDownloadStore(PreferenceDataStoreFactory.create(scope = scope) { File(directory, "state.preferences_pb") })
         val backend = FakeBackend()
-        return Fixture(store, backend, UpdateDownloadCoordinator(store, backend, File(directory, "downloads"), File(directory, "verified"), { _, _ -> true }) { "Storage unavailable" }, scope)
+        val verifiedDir = File(directory, "verified")
+        return Fixture(
+            store,
+            backend,
+            UpdateDownloadCoordinator(store, backend, File(directory, "downloads"), verifiedDir, { _, _ -> true }) { "Storage unavailable" },
+            verifiedDir,
+            scope,
+        )
     }
 
-    private class Fixture(val store: UpdateDownloadStore, val backend: FakeBackend, val manager: UpdateDownloadCoordinator, val scope: CoroutineScope) : AutoCloseable {
+    private class Fixture(
+        val store: UpdateDownloadStore,
+        val backend: FakeBackend,
+        val manager: UpdateDownloadCoordinator,
+        val verifiedDir: File,
+        val scope: CoroutineScope,
+    ) : AutoCloseable {
         override fun close() { scope.cancel() }
     }
 

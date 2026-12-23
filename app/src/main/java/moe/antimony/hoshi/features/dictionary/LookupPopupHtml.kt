@@ -78,11 +78,11 @@ internal object LookupPopupHtml {
         // and leave subsequent entries on the lazy bridge. Escape '<' inside inline script data.
         val initialEntries = if (assets == null) results.take(1) else results
         val entries = initialEntries.joinToString(prefix = "[", postfix = "]") {
-            entryJsonString(it).replace("<", "\\u003c")
+            entryJsonString(it).escapeInlineScriptJson()
         }
-        val styles = dictionaryStylesJson(dictionaryStyles)
+        val styles = dictionaryStylesJson(dictionaryStyles).toString().escapeInlineScriptJson()
         val normalizedSettings = settings.normalized()
-        val collapsedDictionaries = dictionaryNamesJson(normalizedSettings.collapsedDictionaries)
+        val collapsedDictionaries = dictionaryNamesJson(normalizedSettings.collapsedDictionaries).escapeInlineScriptJson()
         val effectiveSwipeThreshold = if (swipeToDismiss) swipeThreshold.coerceAtLeast(0) else 0
         val effectiveReducedMotionScrollScale = reducedMotionScrollPercent.coerceIn(40, 100) / 100.0
         val effectiveReducedMotionSwipeThreshold = reducedMotionSwipeThreshold.coerceAtLeast(0)
@@ -240,7 +240,7 @@ internal object LookupPopupHtml {
                     window.harmonicFrequency = ${normalizedSettings.harmonicFrequency};
                     window.deduplicatePitchAccents = ${normalizedSettings.deduplicatePitchAccents};
                     window.compactPitchAccents = ${normalizedSettings.compactPitchAccents};
-                    window.audioSources = ${audioSourcesJson(audioSettings)};
+                    window.audioSources = ${audioSourcesJson(audioSettings).escapeInlineScriptJson()};
                     window.audioRequestEndpoint = "https://hoshi.local/audio";
                     window.dictionaryMediaRequestEndpoint = "https://hoshi.local/image";
                     window.disablePopupImageViewportMaxHeight = true;
@@ -251,7 +251,7 @@ internal object LookupPopupHtml {
                     window.useAnkiConnect = ${ankiSettings.useAnkiConnect};
                     window.embedMedia = ${ankiSettings.embedMedia};
                     window.compactGlossariesAnki = ${ankiSettings.compactGlossaries};
-                    window.customCSS = ${JsonPrimitive(normalizedSettings.customCSS)};
+                    window.customCSS = ${JsonPrimitive(normalizedSettings.customCSS).toString().escapeInlineScriptJson()};
                     window.swipeThreshold = $effectiveSwipeThreshold;
                     window.reducedMotionScrolling = $reducedMotionScrolling;
                     window.reducedMotionScrollScale = $effectiveReducedMotionScrollScale;
@@ -443,12 +443,12 @@ internal object LookupPopupHtml {
         fontScale: Double = 1.0,
     ): String {
         val normalizedSettings = settings.normalized()
-        val collapsedDictionaries = dictionaryNamesJson(normalizedSettings.collapsedDictionaries)
+        val collapsedDictionaries = dictionaryNamesJson(normalizedSettings.collapsedDictionaries).escapeInlineScriptJson()
         val effectiveSwipeThreshold = if (swipeToDismiss) swipeThreshold.coerceAtLeast(0) else 0
         val effectiveReducedMotionScrollScale = reducedMotionScrollPercent.coerceIn(40, 100) / 100.0
         val effectiveReducedMotionSwipeThreshold = reducedMotionSwipeThreshold.coerceAtLeast(0)
         val colorScheme = if (darkMode) "dark" else "light"
-        val styles = dictionaryStylesJson(dictionaryStyles)
+        val styles = dictionaryStylesJson(dictionaryStyles).toString().escapeInlineScriptJson()
         val popupCss = assets?.let { """<style>${it.popupCss}</style>""" }
             ?: """<link rel="stylesheet" href="$PopupAssetBaseUrl/popup.css">"""
         val popupTypographyCss = """
@@ -549,7 +549,7 @@ internal object LookupPopupHtml {
                     window.harmonicFrequency = ${normalizedSettings.harmonicFrequency};
                     window.deduplicatePitchAccents = ${normalizedSettings.deduplicatePitchAccents};
                     window.compactPitchAccents = ${normalizedSettings.compactPitchAccents};
-                    window.audioSources = ${audioSourcesJson(audioSettings)};
+                    window.audioSources = ${audioSourcesJson(audioSettings).escapeInlineScriptJson()};
                     window.audioRequestEndpoint = "https://hoshi.local/audio";
                     window.dictionaryMediaRequestEndpoint = "https://hoshi.local/image";
                     window.disablePopupImageViewportMaxHeight = true;
@@ -560,7 +560,7 @@ internal object LookupPopupHtml {
                     window.useAnkiConnect = ${ankiSettings.useAnkiConnect};
                     window.embedMedia = ${ankiSettings.embedMedia};
                     window.compactGlossariesAnki = ${ankiSettings.compactGlossaries};
-                    window.customCSS = ${JsonPrimitive(normalizedSettings.customCSS)};
+                    window.customCSS = ${JsonPrimitive(normalizedSettings.customCSS).toString().escapeInlineScriptJson()};
                     window.swipeThreshold = $effectiveSwipeThreshold;
                     window.reducedMotionScrolling = $reducedMotionScrolling;
                     window.reducedMotionScrollScale = $effectiveReducedMotionScrollScale;
@@ -678,6 +678,10 @@ internal object LookupPopupHtml {
 
     private fun String.styleElementContentEscaped(): String =
         replace(Regex("</style", RegexOption.IGNORE_CASE), "<\\/style")
+
+    /** Escape `<` inside JSON literals embedded in inline `<script>` elements so `</script>` cannot break out. */
+    private fun String.escapeInlineScriptJson(): String =
+        replace("<", "\\u003c")
 
     private fun popupFontPrewarmScript(): String = """
         (function() {

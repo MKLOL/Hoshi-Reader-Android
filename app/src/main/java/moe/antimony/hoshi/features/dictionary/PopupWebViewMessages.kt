@@ -253,15 +253,18 @@ internal fun dictionaryImageMimeType(path: String): String =
     }
 
 internal class PopupWebViewBridge(
-    private val webView: WebView,
+    private val webView: WebView?,
     private val callbackHolder: PopupWebViewCallbackHolder,
     private val selectionOffsetHolder: PopupSelectionOffsetHolder = PopupSelectionOffsetHolder(),
-    private val evaluatePopup: (String, android.webkit.ValueCallback<String>?) -> Unit = webView::evaluateJavascript,
+    private val evaluatePopup: (String, android.webkit.ValueCallback<String>?) -> Unit = { script, reply ->
+        webView?.evaluateJavascript(script, reply)
+    },
+    callbackDispatcher: PopupCallbackDispatcher? = null,
 ) {
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val callbackDispatcher = PopupCallbackDispatcher(
-        enqueue = { action -> mainHandler.post { action() } },
-        clearQueue = { mainHandler.removeCallbacksAndMessages(null) },
+    private val mainHandler = if (callbackDispatcher == null) Handler(Looper.getMainLooper()) else null
+    private val callbackDispatcher = callbackDispatcher ?: PopupCallbackDispatcher(
+        enqueue = { action -> mainHandler!!.post { action() } },
+        clearQueue = { mainHandler!!.removeCallbacksAndMessages(null) },
     )
     private var buttonFrameVisualStateRequestId = 0L
 
@@ -279,10 +282,11 @@ internal class PopupWebViewBridge(
     @JavascriptInterface
     fun lookupRedirect(query: String, generation: Long): Int {
         if (callbackDispatcher.isReleased) return 0
-        val callbacks = callbackHolder.callbacks
-        val count = callbackHolder.redirect(generation) { callbacks.onLookupRedirect(query) }
+        val count = callbackHolder.redirect(generation) { callbackHolder.callbacks.onLookupRedirect(query) }
         if (count > 0) callbackDispatcher.post {
-            if (generation == callbackHolder.documentGeneration) callbacks.onLookupRedirected(count)
+            if (generation == callbackHolder.documentGeneration) {
+                callbackHolder.callbacks.onLookupRedirected(count)
+            }
         }
         return count
     }
@@ -291,28 +295,27 @@ internal class PopupWebViewBridge(
     fun postMessage(message: String) {
         if (callbackDispatcher.isReleased) return
         val payload = runCatching { JSONObject(message) }.getOrNull() ?: return
-        val callbacks = callbackHolder.callbacks
         val generation = payload.optLong("documentGeneration", 0L)
-        fun postCurrent(action: () -> Unit) = callbackDispatcher.post {
-            if (generation == callbackHolder.documentGeneration) action()
+        fun postCurrent(action: (PopupWebViewCallbacks) -> Unit) = callbackDispatcher.post {
+            if (generation == callbackHolder.documentGeneration) action(callbackHolder.callbacks)
         }
         when (payload.optString("name")) {
             "openLink" -> payload.optString("body").takeIf { it.isNotBlank() }?.let { url ->
-                postCurrent { callbacks.onOpenLink(url) }
+                postCurrent { it.onOpenLink(url) }
             }
-            "tapOutside" -> postCurrent {
+            "tapOutside" -> postCurrent { callbacks ->
                 callbacks.onTapOutside()
                 evaluatePopup("window.hoshiSelection.clearSelection()", null)
             }
-            "swipeDismiss" -> postCurrent(callbacks.onSwipeDismiss)
-            "contentReady" -> postCurrent {
+            "swipeDismiss" -> postCurrent { it.onSwipeDismiss() }
+            "contentReady" -> postCurrent { callbacks ->
                 if (payload.optLong("documentGeneration") != callbackHolder.documentGeneration) return@postCurrent
                 val frames = popupButtonFramesFromMessageJson(message)
                 buttonFrameVisualStateRequestId += 1
                 updateActionButtonFrames(frames)
-                callbackHolder.callbacks.onContentReady(payload.optDouble("viewportWidth", 0.0))
+                callbacks.onContentReady(payload.optDouble("viewportWidth", 0.0))
             }
-            "popupScrolled" -> postCurrent(callbacks.onScroll)
+            "popupScrolled" -> postCurrent { it.onScroll() }
             "buttonFrames" -> {
                 val frames = popupButtonFramesFromMessageJson(message)
                 postCurrent {
@@ -326,15 +329,15 @@ internal class PopupWebViewBridge(
             "visualStateButtonFrames" -> {
                 val frames = popupButtonFramesFromMessageJson(message)
                 postCurrent {
-                    val generation = payload.optLong("documentGeneration")
-                    if (generation != callbackHolder.documentGeneration) return@postCurrent
+                    val currentGeneration = payload.optLong("documentGeneration")
+                    if (currentGeneration != callbackHolder.documentGeneration) return@postCurrent
                     val requestId = buttonFrameVisualStateRequestId + 1
                     buttonFrameVisualStateRequestId = requestId
-                    webView.postVisualStateCallback(
+                    webView?.postVisualStateCallback(
                         requestId,
                         object : WebView.VisualStateCallback() {
                             override fun onComplete(requestId: Long) {
-                                if (!callbackDispatcher.isReleased && generation == callbackHolder.documentGeneration &&
+                                if (!callbackDispatcher.isReleased && currentGeneration == callbackHolder.documentGeneration &&
                                     buttonFrameVisualStateRequestId == requestId) {
                                     updateActionButtonFrames(frames)
                                 }
@@ -346,23 +349,23 @@ internal class PopupWebViewBridge(
             "playWordAudio" -> payload.optJSONObject("body")?.let { body ->
                 val url = body.optString("url").takeIf { it.isNotBlank() } ?: return
                 val mode = AudioPlaybackMode.fromRawValue(body.optString("mode"))
-                postCurrent { callbacks.onPlayWordAudio(url, mode) }
+                postCurrent { it.onPlayWordAudio(url, mode) }
             }
             "textSelected" -> payload.optJSONObject("body")?.toSelectionData(selectionOffsetHolder.offsetX, selectionOffsetHolder.offsetY)?.let { selection ->
-                postCurrent {
+                postCurrent { callbacks ->
                     // onTextSelected reports its highlight count asynchronously: the reader runs the
                     // native lookup on a background thread and replies on the main thread, so the
                     // highlight is applied here once the popup lookup completes.
                     callbacks.onTextSelected(selection) { highlightCount ->
                         if (!callbackDispatcher.isReleased && generation == callbackHolder.documentGeneration && highlightCount != null) {
-                            val onSelectionRectsLoaded = callbacks.onSelectionRectsLoaded
+                            val onSelectionRectsLoaded = callbackHolder.callbacks.onSelectionRectsLoaded
                             if (onSelectionRectsLoaded == null) {
                                 evaluatePopup("window.hoshiSelection.highlightSelection($highlightCount)", null)
                             } else {
                                 evaluatePopup("JSON.stringify(window.hoshiSelection.selectionRects($highlightCount))") { result ->
                                     callbackDispatcher.runIfActive {
                                         if (generation != callbackHolder.documentGeneration) return@runIfActive
-                                        onSelectionRectsLoaded(
+                                        callbackHolder.callbacks.onSelectionRectsLoaded?.invoke(
                                             ReaderSelectionBridgePayload.rectsFromJavascriptResult(result).map { rect ->
                                                 ReaderSelectionRect(
                                                     x = selectionOffsetHolder.highlightOffsetX + rect.x,
@@ -382,7 +385,7 @@ internal class PopupWebViewBridge(
             "duplicateCheck" -> {
                 val messageId = payload.optString("id").takeIf { it.isNotBlank() } ?: return
                 val expression = payload.optString("body").takeIf { it.isNotBlank() } ?: return
-                postCurrent {
+                postCurrent { callbacks ->
                     callbacks.onDuplicateCheck(expression) { isDuplicate ->
                         postCurrent {
                             evaluatePopup(
@@ -396,7 +399,7 @@ internal class PopupWebViewBridge(
             "mineEntry" -> {
                 val messageId = payload.optString("id").takeIf { it.isNotBlank() } ?: return
                 val body = payload.opt("body").takeIf { it != null && it != JSONObject.NULL } ?: return
-                postCurrent {
+                postCurrent { callbacks ->
                     callbacks.onMineEntry(body.toString()) { mined ->
                         postCurrent {
                             evaluatePopup(

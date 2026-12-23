@@ -13,7 +13,6 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import moe.antimony.hoshi.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,12 +50,6 @@ class ModelDownloadService : Service() {
         if (job?.isActive == true) return START_NOT_STICKY
         val model = intent?.getStringExtra(EXTRA_MODEL_ID)?.let { LlmModelCatalog.byId(it) }
         if (model == null) {
-            // This start arrived via startForegroundService (see [start]), so Android 8+ demands
-            // a startForeground() call within a few seconds even on this dead-end path — skipping
-            // it risks a RemoteServiceException. Post a minimal foreground notification, then tear
-            // the foreground state down immediately before stopping.
-            runCatching { startForegroundCompat(buildPlaceholderNotification()) }
-            stopForegroundCompat()
             stopSelfResult(startId)
             return START_NOT_STICKY
         }
@@ -64,7 +57,9 @@ class ModelDownloadService : Service() {
         try {
             startForegroundCompat(buildNotification(model, 0L, model.sizeBytes))
             acquireWakeLock()
-        } catch (e: RuntimeException) {
+        } catch (_: RuntimeException) {
+            releaseWakeLock()
+            stopForegroundCompat()
             OfflineLlmManager.downloadFailed(this, model)
             stopSelfResult(startId)
             return START_NOT_STICKY
@@ -96,6 +91,7 @@ class ModelDownloadService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         job?.cancel()
+        releaseWakeLock()
         stopForegroundCompat()
         stopSelf()
     }
@@ -165,21 +161,6 @@ class ModelDownloadService : Service() {
             .build()
     }
 
-    /**
-     * A bare foreground notification for the invalid-model early return in [onStartCommand],
-     * where there is no [LlmModel] to describe. Only exists to satisfy the startForeground()
-     * obligation before the service stops itself.
-     */
-    private fun buildPlaceholderNotification(): Notification {
-        ensureChannel()
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(getString(R.string.offline_download_notification_title))
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setOngoing(false)
-            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .build()
-    }
-
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(NotificationManager::class.java) ?: return
@@ -202,11 +183,21 @@ class ModelDownloadService : Service() {
         private const val WAKE_LOCK_TAG = "hoshi:model-download"
         private const val WAKE_LOCK_TIMEOUT_MS = 3L * 60L * 60L * 1000L // 3 hours
 
-        /** Starts (or resumes) the download of [modelId] as a foreground service. */
-        fun start(context: Context, modelId: String) {
+        /**
+         * Starts (or resumes) the download of [modelId]. The settings screen is visible, so a plain
+         * start is allowed and carries no deadline for [startForegroundCompat]. [onStartCommand]
+         * promotes the service itself. Returns false if Android refused the start.
+         */
+        fun start(context: Context, modelId: String): Boolean {
             val intent = Intent(context, ModelDownloadService::class.java)
                 .putExtra(EXTRA_MODEL_ID, modelId)
-            ContextCompat.startForegroundService(context, intent)
+            return try {
+                context.startService(intent) != null
+            } catch (_: IllegalStateException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            }
         }
 
         /** Signals the running service to stop the current download (keeping the `.part` file). */

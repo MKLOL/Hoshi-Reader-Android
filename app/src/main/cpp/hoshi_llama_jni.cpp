@@ -173,7 +173,9 @@ Java_moe_antimony_hoshi_features_ai_offline_LlamaBridge_nativeFreeModel(
 extern "C" JNIEXPORT void JNICALL
 Java_moe_antimony_hoshi_features_ai_offline_LlamaBridge_nativeSetCancelled(
     JNIEnv *, jobject, jlong handle, jboolean cancelled) {
-    reinterpret_cast<HoshiLlamaSession *>(handle)->cancelled.store(cancelled == JNI_TRUE);
+    auto *session = reinterpret_cast<HoshiLlamaSession *>(handle);
+    if (session == nullptr) return;
+    session->cancelled.store(cancelled == JNI_TRUE);
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
@@ -234,8 +236,10 @@ Java_moe_antimony_hoshi_features_ai_offline_LlamaBridge_nativeTranslate(
 
     if (prompt_tokens.size() > static_cast<size_t>(session->n_ctx)) {
         llama_sampler_free(sampler);
-        const jdouble overflow = -1;
-        env->SetDoubleArrayRegion(metrics_out, 1, 1, &overflow);
+        if (metrics_out != nullptr && env->GetArrayLength(metrics_out) >= 2) {
+            const jdouble overflow = -1;
+            env->SetDoubleArrayRegion(metrics_out, 1, 1, &overflow);
+        }
         return std_string_to_jbytes(env, "");
     }
 
