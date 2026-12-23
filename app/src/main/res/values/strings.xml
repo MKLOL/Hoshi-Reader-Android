@@ -53,6 +53,9 @@
     <string name="extra_news">Read news in easy Japanese</string>
     <string name="extra_podcasts">Listen with transcripts</string>
     <string name="extra_podcasts_setup">Podcasts need a working HTTP Sync connection</string>
+    <string name="extra_podcasts_checking">Checking your Book Sync server…</string>
+    <string name="extra_podcasts_unreachable">Your Book Sync server cannot be reached. Tap to try again.</string>
+    <string name="extra_podcasts_refused">Your Book Sync server does not offer podcasts for this token. Tap to check the settings.</string>
     <string name="extra_dictionary">Search your dictionaries</string>
     <string name="extra_web">Tap words on a page to look them up</string>
     <string name="main_tab_dictionary">Dictionary</string>

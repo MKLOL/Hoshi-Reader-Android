@@ -53,6 +53,9 @@
     <string name="extra_news">阅读简明日语新闻</string>
     <string name="extra_podcasts">边听边看文字稿</string>
     <string name="extra_podcasts_setup">播客需要可用的 HTTP 同步连接</string>
+    <string name="extra_podcasts_checking">正在检查图书同步服务器…</string>
+    <string name="extra_podcasts_unreachable">无法连接图书同步服务器。点按重试。</string>
+    <string name="extra_podcasts_refused">图书同步服务器未向此令牌提供播客。点按检查设置。</string>
     <string name="extra_dictionary">在已安装的辞典中查词</string>
     <string name="extra_web">轻点网页上的单词即可查词</string>
     <string name="main_tab_dictionary">查词</string>
