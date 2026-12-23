@@ -1173,6 +1173,8 @@ class HttpSyncBookmarkScheduler(
     },
     initiallyForeground: Boolean = true,
     private val scheduleBackgroundFlush: () -> Unit = {},
+    /** Shares each pass's listing with lanes outside this package, so they need no request of their own. */
+    private val onListing: (account: String?, List<HttpSyncKvKeyMeta>) -> Unit = { _, _ -> },
 ) {
     private val jobLock = Any()
     private var pollingJob: Job? = null
@@ -1399,6 +1401,7 @@ class HttpSyncBookmarkScheduler(
                 // Started before the history lane, so statistics and book transfers never wait for it.
                 if (changes.statisticsNeeded) launchStatistics(client, changes.listing)
                 launchReaderSettings(client, changes.listing)
+                onListing(client.cacheIdentity, changes.listing)
                 if (allowFullReconcile) {
                     if (changes.needsBootstrap || changes.booksChanged || changes.otherChanged) {
                         scheduleFullReconcile(changes, changes.reconcileSettings(settings), client)

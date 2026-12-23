@@ -33,6 +33,7 @@ internal class VideoRepository(
         val idPattern = Regex("[0-9a-f]{64}")
         val json = Json { ignoreUnknownKeys = true }
         const val INDEX = "movie.json"
+        const val RECORDS = ".progress-records.json"
         const val RESUME_LIMIT = 32 * 1024L
     }
 
@@ -448,6 +449,15 @@ internal class VideoRepository(
             val name = if (it.isDirectory) it.name else it.name.removePrefix(".resume-").removeSuffix(".json")
             name.takeIf(idPattern::matches)
         }
+    }
+
+    /** Other devices' records as last read. Only ever saves requests, so any damage means none. */
+    suspend fun progressRecords(): VideoProgressRecords = io {
+        runCatching { json.decodeFromString<VideoProgressRecords>(File(root, RECORDS).readText()) }.getOrDefault(emptyMap())
+    }
+
+    suspend fun saveProgressRecords(records: VideoProgressRecords) = io {
+        writeSidecarAtomically(File(root, RECORDS), json.encodeToString(records))
     }
 
     // Survives local-copy removal. Subtitles, their delay and player settings never
