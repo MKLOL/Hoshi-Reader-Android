@@ -350,8 +350,8 @@ class VideoProgressSyncTest {
 
     @Test fun finishingAdvancesSuggestionOnFreshDeviceButReplayingStartsAtZero() = runBlocking {
         val movie = install()
-        val session = VideoCheckpoints(VideoResume(movie, "account-a"))
-        val end = checkNotNull(session.capture(0, 12000, 0, false, true, true, NOW))
+        val session = VideoCheckpoints(VideoResume(movie, "account-a")).apply { active = true }
+        val end = checkNotNull(session.capture(11900, 12000, 0, false, true, true, NOW))
         sync.save(movie.id, end)
         assertEquals(12000L, saved(movie).positionMs)
         val other = VideoProgressSync(VideoRepository(temp.newFolder()), { NOW }) { server }
@@ -360,7 +360,7 @@ class VideoProgressSyncTest {
         val entries = other.catalogue(listOf(first, next))
         assertEquals(next, suggestedEpisode(entries, emptyList()))
         assertEquals(0L, videoResumePosition(entries.first().positionMs, entries.first().durationMs))
-        session.seeking = true
+        session.seek(0, NOW + 5)
         val rewind = checkNotNull(session.capture(0, 12000, 0, false, false, true, NOW + 5))
         sync.save(movie.id, rewind)
         assertEquals(first.id, suggestedEpisode(other.catalogue(listOf(first, next)), emptyList())?.id)
@@ -421,7 +421,7 @@ class VideoProgressSyncTest {
         val initialZero = checkNotNull(live.capture(0, 9000, 0, false, false, true, NOW))
         assertEquals(4000L, initialZero.positionMs)
         assertNull(initialZero.changedAtMs)
-        live.seeking = true
+        live.seek(0, NOW)
         val deliberate = checkNotNull(live.capture(0, 9000, 0, false, false, true, NOW))
         assertEquals(0L, deliberate.positionMs)
         assertEquals(NOW, deliberate.changedAtMs)

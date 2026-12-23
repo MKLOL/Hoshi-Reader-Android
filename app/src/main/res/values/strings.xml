@@ -1250,6 +1250,7 @@
     <string name="video_missing">Video unavailable. Return to Videos</string>
     <string name="video_delta">%+d seconds</string>
     <string name="video_unsupported">This device could not play the video. Check the file or try another format.</string>
+    <string name="video_broke_off">The video stopped before its end. The file may be incomplete.</string>
     <string name="video_transcript">Subtitle list</string>
     <string name="video_add_source">Add or replace Japanese subtitles</string>
     <string name="video_add_translation">Add translated SRT</string>

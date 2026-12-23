@@ -142,7 +142,7 @@ internal class VideoSoftwarePlayer(
             engine.stop()
             initialized = false
             ended = false
-            if (pendingSeek == null) pendingSeek = 0L
+            if (pendingSeek == null) pendingSeek = session.position
         }
         engine.setVolume(100)
         engine.play()

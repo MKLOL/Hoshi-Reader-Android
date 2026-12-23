@@ -11,6 +11,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -74,45 +75,6 @@ internal class VideoPreferences(context: Context, private val id: String) {
 internal data class VideoAudio(val name: String, val selected: Boolean,
     val group: Tracks.Group? = null, val track: Int = 0, val id: Int = -1)
 
-internal data class VideoResume(val movie: VideoMovie, val account: String?)
-
-internal data class VideoCheckpoint(
-    val positionMs: Long,
-    val durationMs: Long,
-    val delayMs: Long,
-    val account: String?,
-    val changedAtMs: Long?,
-    val flush: Boolean,
-)
-
-/** Pure checkpoint policy shared by Media3 and the software fallback. A paused
- * surface may report zero while it is preparing a still image. Only real playback,
- * a completed episode, or an explicit seek can create a new position timestamp. */
-internal class VideoCheckpoints(resume: VideoResume) {
-    private val account = resume.account
-    private var last = resume.movie.positionMs
-    private var lastFlush = System.currentTimeMillis()
-    var active = false
-    var seeking = false
-
-    fun capture(
-        position: Long, duration: Long, delay: Long, failed: Boolean, ended: Boolean,
-        force: Boolean, now: Long = System.currentTimeMillis(),
-    ): VideoCheckpoint? {
-        // Retain completion for other devices. Only the player maps the final second
-        // to the beginning, so finishing and intentionally rewinding stay distinct.
-        val next = if (ended && duration > 0) duration
-            else position.coerceIn(0L, duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
-        val changed = !failed && (seeking || ended || active && position > 0) && next != last
-        seeking = false
-        if (!changed && !force) return null
-        if (changed) last = next
-        val flush = force || now - lastFlush >= 30_000L
-        if (flush) lastFlush = now
-        return VideoCheckpoint(last, duration, delay, account, now.takeIf { changed }, flush)
-    }
-}
-
 /** This session is owned by one visible player route. The codec and surface never survive ON_STOP. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class VideoPlayback(
@@ -130,6 +92,7 @@ internal class VideoPlayback(
     private val main = Handler(Looper.getMainLooper())
     var player by mutableStateOf<ExoPlayer?>(null)
         private set
+    /** What the player shows. The place to save is decided by [VideoCheckpoints]. */
     var position by mutableLongStateOf(videoResumePosition(movie.positionMs, movie.durationMs))
         private set
     var duration by mutableLongStateOf(movie.durationMs)
@@ -141,6 +104,9 @@ internal class VideoPlayback(
         private set
     var failed by mutableStateOf(false)
         private set
+    /** The file ran out of data before its end. */
+    var brokeOff by mutableStateOf(false)
+        private set
     var audio by mutableStateOf<List<VideoAudio>>(emptyList())
         private set
     var audioUnavailable by mutableStateOf(false)
@@ -148,14 +114,20 @@ internal class VideoPlayback(
     private var startPlaying = true
     private var resumePanel = false
     private var checkpoints = VideoCheckpoints(VideoResume(movie, null))
+    private val supply = VideoSupply()
+    // Media3 is being replaced. Its clock no longer counts.
+    private var leaving = false
 
     fun start(context: Context, resume: VideoResume) {
         if (player != null || software != null) return
         checkpoints = VideoCheckpoints(resume)
         duration = resume.movie.durationMs
-        position = videoResumePosition(resume.movie.positionMs, duration)
+        position = checkpoints.place
         delayMs = resume.movie.delayMs
         ended = false
+        brokeOff = false
+        leaving = false
+        supply.reset()
         app = context.applicationContext
         failed = false
         waiting = true
@@ -183,6 +155,8 @@ internal class VideoPlayback(
     private fun startSoftware(autoplay: Boolean) {
         val context = app ?: return
         useSoftware = true
+        leaving = false
+        position = checkpoints.place
         audio = emptyList()
         waiting = true
         playing = autoplay
@@ -199,7 +173,10 @@ internal class VideoPlayback(
     // closed before this runs; identity guards prevent starting off-screen audio.
     private fun fallback() {
         val old = player ?: return
+        if (leaving) return
+        leaving = true
         val autoplay = old.playWhenReady
+        old.volume = 0f
         main.post {
             if (old !== player) return@post
             old.removeListener(this)
@@ -212,7 +189,7 @@ internal class VideoPlayback(
     fun softwareState(play: Boolean, buffer: Boolean, failed: Boolean = false, ended: Boolean = false) {
         this.failed = failed
         this.ended = ended
-        if (ended) position = duration
+        if (play) brokeOff = false
         val paused = playing && !play
         playing = play
         waiting = buffer
@@ -221,11 +198,18 @@ internal class VideoPlayback(
             save(true)
             checkpoints.active = false
         }
+        if (ended) {
+            position = checkpoints.place
+            brokeOff = !failed && duration > 0L && position < duration
+        }
     }
 
     fun softwareTime(ms: Long, length: Long) {
         if (length > 0L) duration = length
-        if (ms >= 0L) position = ms
+        // A clock past the end is a glitch. Clamping it would record the video as finished.
+        if (ms < 0L || length > 0L && ms > length) return
+        position = ms
+        checkpoints.observe(ms)
     }
 
     fun softwareAudio(tracks: List<VideoAudio>) {
@@ -268,8 +252,10 @@ internal class VideoPlayback(
     }
 
     override fun onEvents(player: Player, events: Player.Events) {
-        if (this.player !== player) return
-        if (player.playbackState == Player.STATE_READY && !player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
+        if (this.player !== player || leaving) return
+        // Media3 answers every seek in a file without an index by starting over.
+        if (player.cannotSeek() ||
+            player.playbackState == Player.STATE_READY && !player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
             fallback()
             return
         }
@@ -282,6 +268,15 @@ internal class VideoPlayback(
             save(true)
             checkpoints.active = false
         }
+        if (player.playbackState == Player.STATE_ENDED) brokeOff = duration > 0L && checkpoints.place < duration
+    }
+
+    private fun Player.cannotSeek(): Boolean = !currentTimeline.isEmpty &&
+        currentTimeline.getWindow(currentMediaItemIndex, Timeline.Window()).let { !it.isPlaceholder && !it.isSeekable }
+
+    private fun ExoPlayer.output(): Long = listOfNotNull(videoDecoderCounters, audioDecoderCounters).sumOf {
+        it.ensureUpdated()
+        it.renderedOutputBufferCount.toLong() + it.skippedOutputBufferCount + it.droppedBufferCount
     }
 
     override fun onPlayerError(error: PlaybackException) {
@@ -291,9 +286,12 @@ internal class VideoPlayback(
     fun tick() {
         software?.tick()
         val engine = player ?: return
-        if (failed || engine.playbackState == Player.STATE_IDLE) return
+        if (failed || leaving || engine.playbackState == Player.STATE_IDLE) return
         if (engine.duration > 0) duration = engine.duration
         position = engine.currentPosition.coerceAtLeast(0)
+        val gap = supply.gap(engine.output(), position)
+        if (gap <= VideoSupply.PAUSE_MS) checkpoints.observe(position)
+        else if (gap > VideoSupply.MISSING_MS && engine.isPlaying) fallback()
     }
 
     fun seek(ms: Long) {
@@ -302,10 +300,12 @@ internal class VideoPlayback(
             // Rewinding an ended item must not replay until the user chooses Play.
             if (engine.playbackState == Player.STATE_ENDED) engine.pause()
             engine.seekTo(position)
+            supply.reset()
         }
         if (software != null) ended = false
+        brokeOff = false
         software?.seek(position)
-        checkpoints.seeking = true
+        checkpoints.seek(position)
         if (!playing || position == 0L) {
             save(true)
             if (!playing) checkpoints.active = false
@@ -314,12 +314,19 @@ internal class VideoPlayback(
 
     fun toggle() {
         software?.let {
-            if (playing) it.pause() else it.play()
+            if (playing) it.pause() else {
+                // Start over after the end. Where a damaged file broke off, only try again.
+                if (ended && !brokeOff) {
+                    position = 0L
+                    checkpoints.seek(0L)
+                }
+                it.play()
+            }
             return
         }
         val engine = player ?: return
         if (playing) engine.pause() else {
-            if (engine.playbackState == Player.STATE_ENDED) seek(0)
+            if (engine.playbackState == Player.STATE_ENDED) seek(if (brokeOff) checkpoints.place else 0L)
             engine.play()
         }
     }
@@ -344,7 +351,8 @@ internal class VideoPlayback(
 
     fun save(force: Boolean = false) {
         val completed = ended || player?.playbackState == Player.STATE_ENDED
-        checkpoints.capture(position, duration, delayMs, failed, completed, force)?.let { savePosition(movie.id, it) }
+        // tick() and softwareTime() have already judged the clock, so it is not read again here.
+        checkpoints.capture(checkpoints.place, duration, delayMs, failed, completed, force)?.let { savePosition(movie.id, it) }
     }
 
     fun stop() {

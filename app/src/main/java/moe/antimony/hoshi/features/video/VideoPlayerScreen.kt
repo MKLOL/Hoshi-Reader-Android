@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -286,6 +287,9 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
                 }
             }
             if (session.waiting) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
+            if (session.brokeOff && !blocked) Text(stringResource(R.string.video_broke_off), color = Color.White, textAlign = TextAlign.Center,
+                modifier = Modifier.align(Alignment.Center).padding(28.dp).widthIn(max = 380.dp)
+                    .background(Color.Black.copy(alpha = 0.8f), MaterialTheme.shapes.medium).padding(14.dp))
             feedback?.let { amount ->
                 Text(stringResource(R.string.video_delta, amount), color = Color.White,
                     modifier = Modifier.align(if (amount > 0) Alignment.CenterEnd else Alignment.CenterStart)

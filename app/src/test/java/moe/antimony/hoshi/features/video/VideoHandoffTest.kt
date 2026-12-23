@@ -56,7 +56,7 @@ class VideoHandoffTest {
         val opened = sync.resume(movie, this)
         val player = VideoCheckpoints(opened)
         if (seek != null) {
-            player.seeking = true
+            player.seek(seek, at - 1)
             sync.save(movie.id, checkNotNull(player.capture(seek, LENGTH, 0, false, false, true, at - 1)))
         }
         player.active = true
@@ -157,7 +157,7 @@ class VideoHandoffTest {
         stalled.complete(Unit)
         sync.sync()
         suspend fun save(position: Long, seek: Boolean = false) {
-            player.seeking = seek
+            if (seek) player.seek(position, NOW)
             sync.save(movie.id, checkNotNull(player.capture(position, LENGTH, 0, false, false, true, NOW)))
         }
         save(5_000)
