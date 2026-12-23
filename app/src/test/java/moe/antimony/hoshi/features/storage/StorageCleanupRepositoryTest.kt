@@ -99,6 +99,31 @@ class StorageCleanupRepositoryTest {
         assertEquals(7, report.totalItemCount)
     }
 
+    /** An import from a file works directly in the dictionary folder. */
+    @Test
+    fun whatAnInterruptedImportFromAFileLeftIsFoundAndTheRestOfTheFolderKept() {
+        val filesDir = temporaryFolder.newFolder("import-files")
+        val dictionaries = filesDir.resolve("Dictionaries")
+        val archive = dictionaries.resolve(".dictionary-import-deadbeef.zip")
+        val folder = dictionaries.resolve(".dictionary-import-deadbeef/JMdict")
+        val installed = dictionaries.resolve("Term/JMdict/index.json")
+        val config = dictionaries.resolve("config.json")
+        for (file in listOf(archive, folder.resolve("blobs.bin"), installed, config)) {
+            file.parentFile!!.mkdirs()
+            file.writeBytes(ByteArray(10))
+        }
+        val repository = StorageCleanupRepository(filesDir, temporaryFolder.newFolder("import-cache"), now = { System.currentTimeMillis() + 3_600_000 })
+
+        StorageCleanupWork.hold(dictionaries).use { assertFalse("an import is running", repository.scan().hasCleanableItems) }
+        val report = repository.scan()
+        assertEquals(listOf(StorageCleanupCategoryId.DictionaryImportResidue), report.categories.map { it.id })
+        assertEquals(20L, report.totalSizeBytes)
+        repository.clean(report)
+
+        assertEquals(setOf("Term", "config.json"), dictionaries.list()!!.toSet())
+        assertTrue(installed.isFile)
+    }
+
     @Test
     fun cleanDeletesOnlyScannedTargets() {
         val filesDir = temporaryFolder.newFolder("clean-files")

@@ -134,9 +134,15 @@ internal fun isReconcileKey(key: String): Boolean =
     key == AI_CHAT_SETTINGS_KEY || key.startsWith(ALL_BOOKS_PREFIX) && !isStatisticsKey(key) && !isLegacyBookmarkKey(key)
 
 // Older clients acknowledged unknown keys without applying them. Change the local
-// fingerprint once on upgrade so patches already present on the server are picked up.
-private fun HttpSyncKvKeyMeta.reconcileEtag() =
-    if (key.contains("/updates/") && isMangaUpdateKey(key)) "manga-v1/$etag" else etag
+// fingerprint once on upgrade so patches, and books stored in parts, that are already on the
+// server are picked up.
+private fun reconcileEtag(key: String, etag: String): String = when {
+    key.contains("/updates/") && isMangaUpdateKey(key) -> "manga-v1/$etag"
+    HttpSyncPayloadKeys.isSplitManifest(key) -> "parts-v1/$etag"
+    else -> etag
+}
+
+private fun HttpSyncKvKeyMeta.reconcileEtag() = reconcileEtag(key, etag)
 
 /** Tracks exact legacy-key mutations authored by one full reconcile. */
 private class HttpSyncWriteTrackingTransport(
@@ -205,7 +211,7 @@ private class HttpSyncWriteTrackingTransport(
         after.toMutableMap().apply {
             for (mutation in mutations) {
                 if (!isReconcileKey(mutation.key)) continue
-                if (mutation.etag == null) remove(mutation.key) else this[mutation.key] = mutation.etag
+                if (mutation.etag == null) remove(mutation.key) else this[mutation.key] = reconcileEtag(mutation.key, mutation.etag)
             }
         }
     }
@@ -344,9 +350,9 @@ class HttpSyncBatchState(
     internal fun hasPending(): Boolean = synchronized(stateLock) { loadPendingLocked().isNotEmpty() }
 
     /** Check the opened book against a fresh server listing, independent of the library poll. */
-    internal suspend fun pullReaderBookmark(transport: HttpSyncKvTransport, bookId: String) = BookCollectionAccess.use(ioDispatcher) {
+    internal suspend fun pullReaderBookmark(transport: HttpSyncKvTransport, bookId: String) = BookCollectionAccess.useUntilRestore(ioDispatcher) {
         val entry = bookRepository.loadBookEntry(bookId) ?: throw IllegalStateException("Reader book disappeared")
-        val id = syncIdForMetadata(entry.metadata) ?: return@use
+        val id = syncIdForMetadata(entry.metadata) ?: return@useUntilRestore
         // The two representations are independently published. A late or failed request on
         // either must not prevent the other from delivering a newer position to an open reader.
         supervisorScope {
@@ -440,7 +446,7 @@ class HttpSyncBatchState(
         transport: HttpSyncKvTransport,
         onProgress: suspend (HttpSyncProgress) -> Unit = {},
         onMapsApplied: (HttpSyncMapChanges) -> Unit = {},
-    ): HttpSyncMapChanges = BookCollectionAccess.use(ioDispatcher) {
+    ): HttpSyncMapChanges = BookCollectionAccess.useUntilRestore(ioDispatcher) {
         onProgress(HttpSyncProgress(messageResource = R.string.http_sync_checking_changes))
         val catalogueActive = cloudCatalogueActive()
         var listed: List<HttpSyncKvKeyMeta>? = null
@@ -716,7 +722,7 @@ class HttpSyncBatchState(
         flush: Boolean = false,
         retryFailed: Boolean = false,
         onProgress: suspend (HttpSyncProgress) -> Unit = {},
-    ): StatisticsLaneResult = BookCollectionAccess.use(ioDispatcher) {
+    ): StatisticsLaneResult = BookCollectionAccess.useUntilRestore(ioDispatcher) {
         statisticsMutex.withLock {
             try {
                 statisticsLane.run(transport, listing, flush, retryFailed, onProgress)

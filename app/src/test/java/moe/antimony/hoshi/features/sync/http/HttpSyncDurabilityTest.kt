@@ -1,10 +1,14 @@
 package moe.antimony.hoshi.features.sync.http
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.features.sync.integration.SyncCorpus
@@ -28,6 +32,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipInputStream
 
 class HttpSyncDurabilityTest {
@@ -268,6 +274,70 @@ class HttpSyncDurabilityTest {
         assertTrue(result.errors.toString(), result.errors.isEmpty())
         assertEquals("Reading", server.metadata().shelfName)
         fast.syncNow(settings) { _, _, _ -> error("The successful pass should have cleared the pending edit") }
+    }
+
+    /** Every request waits for its turn at the paced rate, so a book opened now would wait for all of these. */
+    @Test
+    fun movingManyBooksAtOnceKeepsOnlyAFewRequestsInFrontOfTheOthers() = runBlocking<Unit> {
+        val server = ContentAddressedKv()
+        val running = AtomicInteger()
+        val most = AtomicInteger()
+        val crowded = object : HttpSyncKvTransport by server {
+            private val storage = Mutex()
+            private suspend fun <T> counted(request: suspend () -> T): T {
+                most.accumulateAndGet(running.incrementAndGet(), ::maxOf)
+                delay(5)
+                return storage.withLock { request() }.also { running.decrementAndGet() }
+            }
+            override suspend fun get(key: String) = counted { server.get(key) }
+            override suspend fun put(key: String, contentType: String, body: ByteArray) = counted { server.put(key, contentType, body) }
+        }
+        val repo = BookRepository(tmp.newFolder())
+        val books = List(60) { "book_$it" }
+        coroutineScope {
+            val hooks = HttpSyncAutoPush(repo, HttpSyncPusher(repo, transportFactory = { crowded }), HttpSyncReconciler(repo), { settings }, this)
+            for (book in books) hooks.onShelfPlacementChanged(book, ContentType.Epub, null, "Reading", book)
+        }
+        assertTrue("${most.get()} requests at once", most.get() <= 4)
+        assertEquals("every move arrives", books.toSet(), books.filterTo(mutableSetOf()) { book ->
+            json.decodeFromString(HttpSyncMetadataBlob.serializer(), server.body(metadataKey(book)).decodeToString()).shelfName == "Reading"
+        })
+    }
+
+    @Test
+    fun pushesThatWaitedKeepTheOrderOfTheEditsToOneBook() = runBlocking<Unit> {
+        val server = ContentAddressedKv()
+        val sent = CopyOnWriteArrayList<String>()
+        val open = CompletableDeferred<Unit>()
+        val held = object : HttpSyncKvTransport by server {
+            private val storage = Mutex()
+            override suspend fun get(key: String): HttpSyncKvFetched? {
+                open.await()
+                return storage.withLock { server.get(key) }
+            }
+            override suspend fun put(key: String, contentType: String, body: ByteArray): HttpSyncKvWriteResponse = storage.withLock {
+                sent += key
+                server.put(key, contentType, body)
+            }
+        }
+        val repo = BookRepository(tmp.newFolder())
+        val root = repo.book()
+        val past = "2026-12-20T00:00:00Z"
+        coroutineScope {
+            val hooks = HttpSyncAutoPush(repo, HttpSyncPusher(repo, transportFactory = { held }), HttpSyncReconciler(repo), { settings }, this)
+            repeat(20) { hooks.onShelfPlacementChanged("other_$it", ContentType.Epub, null, "Reading", "other_$it") }
+            // Deleted and imported again; the other one moved, then deleted.
+            hooks.onBookDeleted("book", "Book", HttpSyncContentType.Epub, past)
+            hooks.onBookImported(root, "Book", ContentType.Epub, "2026-12-21T00:00:00Z", "book")
+            hooks.onShelfPlacementChanged("Gone", ContentType.Epub, null, "Reading", "gone")
+            hooks.onBookDeleted("gone", "Gone", HttpSyncContentType.Epub, past)
+            open.complete(Unit)
+        }
+        assertNull("the import stands", server.metadata().deletedAt)
+        assertEquals("the deletion stands", past,
+            json.decodeFromString(HttpSyncMetadataBlob.serializer(), server.body(metadataKey("gone")).decodeToString()).deletedAt)
+        assertEquals("each book ends with its last edit, and nothing older is sent after it",
+            listOf(1, 1), listOf("book", "gone").map { id -> sent.count { it == metadataKey(id) } })
     }
 
     @Test

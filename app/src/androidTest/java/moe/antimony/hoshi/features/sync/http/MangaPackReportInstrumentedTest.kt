@@ -45,4 +45,18 @@ class MangaPackReportInstrumentedTest {
         compose.onNodeWithText("nothing to sync", substring = true).assertDoesNotExist()
         compose.waitUntil(5_000) { shown.get() }
     }
+
+    @Test fun aBookTheServerCannotDeliverYetIsNotCalledNothingToSync() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val result = HttpSyncResult(
+            uploadedBookmarks = 0, uploadedChatEntries = 0, uploadedMetadata = 0,
+            downloadedBookmarks = 0, downloadedChatEntries = 0,
+            errors = emptyList(), unavailableBooks = setOf("elsewhere"),
+        )
+        compose.setContent {
+            MaterialTheme { HttpSyncStatusDialog(SyncStatus.Done(result), onDismiss = {}, onStop = {}) }
+        }
+        compose.onNodeWithText(context.resources.getQuantityString(R.plurals.http_sync_unavailable_books, 1, 1)).assertIsDisplayed()
+        compose.onNodeWithText("nothing to sync", substring = true).assertDoesNotExist()
+    }
 }

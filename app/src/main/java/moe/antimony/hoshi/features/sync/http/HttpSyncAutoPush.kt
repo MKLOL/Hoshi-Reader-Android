@@ -90,7 +90,7 @@ class HttpSyncAutoPush(
         val localRev = revisionStore.bumpForLocalEdit(booksRoot, metadataKey(syncId))
         LocalReconcileEdits.mark(booksRoot)
         val settings = activeSettings() ?: return
-        launchPush("metadata") {
+        launchPush("metadata", syncId) {
             pusher.pushMetadata(
                 HttpSyncMetadataUpload(
                     syncId = syncId,
@@ -126,7 +126,7 @@ class HttpSyncAutoPush(
         LocalReconcileEdits.mark(booksRoot)
         onBooksChanged()
         val settings = activeSettings() ?: return
-        launchPush("metadata") {
+        launchPush("metadata", syncId) {
             pusher.pushMetadata(
                 HttpSyncMetadataUpload(
                     syncId = syncId,
@@ -183,7 +183,7 @@ class HttpSyncAutoPush(
         LocalReconcileEdits.mark(booksRoot)
         onBooksChanged()
         val settings = activeSettings() ?: return
-        launchPush("tombstone") {
+        launchPush("tombstone", syncId) {
             pusher.pushMetadata(
                 HttpSyncMetadataUpload(
                     syncId = syncId,
@@ -239,8 +239,21 @@ class HttpSyncAutoPush(
     private val aiJobLock = Any()
     private var aiSettingsPushJob: Job? = null
 
-    private fun launchPush(kind: String, block: suspend () -> Unit) {
-        scope.launch(pushDispatcher) {
+    /**
+     * Requests are let through at a fixed rate in the order they were asked for. Moving or deleting
+     * a few hundred books at once must not put all of theirs in front of the next book's opening,
+     * so there are only this many lanes, each with the last push that joined it. A book keeps to
+     * one lane and its pushes to the order of the edits.
+     */
+    private val pushLanes = arrayOfNulls<Job>(PARALLEL_PUSHES)
+
+    private fun launchPush(kind: String, syncId: String, block: suspend () -> Unit) = synchronized(pushLanes) {
+        val lane = Math.floorMod(syncId.hashCode(), pushLanes.size)
+        val previous = pushLanes[lane]
+        pushLanes[lane] = scope.launch(pushDispatcher) {
+            previous?.join()
+            // The server stopped answering while this one waited: the next sync brings the edit.
+            if (breakerOpen()) return@launch
             runCatching { block() }
                 .onSuccess { notePushOutcome(kind, success = true, error = null) }
                 .onFailure { notePushOutcome(kind, success = false, error = it.message) }
@@ -299,5 +312,6 @@ class HttpSyncAutoPush(
 
     private companion object {
         const val AI_SETTINGS_DEBOUNCE_MS: Long = 2_000L
+        const val PARALLEL_PUSHES = 4
     }
 }

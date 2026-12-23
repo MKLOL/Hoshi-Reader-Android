@@ -7,7 +7,13 @@ import moe.antimony.hoshi.features.sync.http.HttpSyncKvKeyMeta
 import moe.antimony.hoshi.storage.writeSidecarAtomically
 import java.io.File
 
-/** Small planner inputs, reused only after the current server listing verifies their version. */
+/**
+ * Small planner inputs, reused only after the current server listing verifies their version.
+ *
+ * The first reading of a large library takes minutes, so it is also saved on the way: a process that
+ * ends meanwhile goes on from there. What an unfinished reading saved is only missing entries, and a
+ * missing entry is a request. Which books exist is always the listing's to say, never this file's.
+ */
 internal class V3RemoteBodyCache(private val directory: File?) {
     @Serializable
     private data class Entry(
@@ -24,6 +30,7 @@ internal class V3RemoteBodyCache(private val directory: File?) {
     private var identity: String? = null
     private var entries = mutableMapOf<String, Entry>()
     private var dirty = false
+    private var fetchedSinceSave = 0
 
     fun begin(serverIdentity: String?, keys: Set<String>) {
         // A transport without a stable account identity cannot safely share a persisted cache.
@@ -64,9 +71,12 @@ internal class V3RemoteBodyCache(private val directory: File?) {
         } else if (entries.put(meta.key, value) != value) {
             dirty = true
         }
+        // Writing the whole file for every body would write a large library hundreds of times.
+        if (++fetchedSinceSave >= SAVE_EVERY) save()
     }
 
     fun save() {
+        fetchedSinceSave = 0
         val serverIdentity = identity ?: return
         if (directory == null || !dirty) return
         // Losing this cache only costs downloads; it must never fail a successful sync.
@@ -84,5 +94,8 @@ internal class V3RemoteBodyCache(private val directory: File?) {
     private companion object {
         const val CACHE_FILENAME = ".http_sync_v3_remote_cache.json"
         const val MAX_CACHED_BODY_BYTES = 512 * 1024
+
+        /** At most about 15 seconds of reading at the rate the requests are let through. */
+        const val SAVE_EVERY = 100
     }
 }
