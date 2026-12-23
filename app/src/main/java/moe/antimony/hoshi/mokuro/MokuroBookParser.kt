@@ -84,6 +84,34 @@ class MokuroBookParser {
     )
 }
 
+/** Whether two book folders hold the same scans with the same recognized text. */
+@OptIn(ExperimentalSerializationApi::class)
+internal fun sameMokuroVolume(one: File, other: File): Boolean = runCatching {
+    val json = Json { ignoreUnknownKeys = true }
+    fun pages(root: File) = root.resolve(MOKURO_SIDECAR_FILE).inputStream().buffered().use { json.decodeFromStream<RawMokuro>(it) }.pages
+    val pages = pages(one)
+    pages == pages(other) && pages.all { page -> sameBytes(one.resolve(page.imgPath), other.resolve(page.imgPath)) }
+}.getOrDefault(false)
+
+private fun sameBytes(one: File, other: File): Boolean {
+    if (!one.isFile || !other.isFile || one.length() != other.length()) return false
+    val left = ByteArray(64 * 1024)
+    val right = ByteArray(left.size)
+    java.io.DataInputStream(one.inputStream()).use { a ->
+        java.io.DataInputStream(other.inputStream()).use { b ->
+            var remaining = one.length()
+            while (remaining > 0) {
+                val count = minOf(remaining, left.size.toLong()).toInt()
+                a.readFully(left, 0, count)
+                b.readFully(right, 0, count)
+                if (!left.contentEquals(right)) return false
+                remaining -= count
+            }
+        }
+    }
+    return true
+}
+
 private fun RawMokuroPage.toMokuroPage(
     index: Int,
     defaultSizes: Map<Int, Int>,

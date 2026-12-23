@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.dictionary.DictionaryRepository
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.BOOKINFO_FILE_NAME
+import moe.antimony.hoshi.epub.BookImport
 import moe.antimony.hoshi.epub.BookInfo
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
@@ -19,7 +20,6 @@ import moe.antimony.hoshi.epub.BookShelf
 import moe.antimony.hoshi.epub.BookSortOption
 import moe.antimony.hoshi.epub.Bookmark
 import moe.antimony.hoshi.epub.ContentType
-import moe.antimony.hoshi.epub.EpubBook
 import moe.antimony.hoshi.epub.EpubBookParser
 import moe.antimony.hoshi.epub.MOKURO_SIDECAR_FILE
 import moe.antimony.hoshi.epub.bookContentType
@@ -32,11 +32,9 @@ import moe.antimony.hoshi.features.sync.http.HttpSyncAutoPush
 import moe.antimony.hoshi.features.sync.http.HttpSyncContentType
 import moe.antimony.hoshi.features.sync.http.deriveSyncId
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
-import moe.antimony.hoshi.importing.importDisplayName
 import moe.antimony.hoshi.mokuro.MokuroBookParser
 import moe.antimony.hoshi.mokuro.MokuroImportException
 import java.io.File
-import java.time.Instant
 import java.util.UUID
 
 internal interface BookshelfRepository {
@@ -105,52 +103,32 @@ internal class AndroidBookshelfRepository(
 
     override suspend fun openBook(entry: BookEntry): String = withContext(ioDispatcher) {
         openBookshelfBook(bookRepository, entry) { root ->
-            bookRepository.writeMokuroSidecars(root, mokuroParser, importing = false)
+            bookRepository.writeMokuroSidecars(root, mokuroParser)
         }
     }
 
     override suspend fun importBook(uri: Uri): String = BookCollectionAccess.use(ioDispatcher) {
-        val root = bookRepository.importBook(contentResolver, uri)
-        when (bookContentType(root)) {
-            ContentType.Epub -> {
-                val fallbackTitle = contentResolver.importDisplayName(uri).substringBeforeLast('.')
-                val parsedBook = bookParser.parse(root, fallbackTitle = fallbackTitle)
-                saveMetadata(root, parsedBook, bookRepository.loadMetadata(root))
-                saveBookInfo(root, parsedBook)
-            }
-            ContentType.Mokuro -> bookRepository.writeMokuroSidecars(root, mokuroParser, importing = true)
-        }
-        // Publish the new book's metadata immediately (payload still uploads on manual sync).
-        notifyBookImported(root)
-        readerBookId(root)
+        announce(bookRepository.importBook(contentResolver, uri))
     }
 
     override suspend fun importExtractedEpubDirectory(tempRoot: File, folderName: String): String = BookCollectionAccess.use(ioDispatcher) {
-        val parsedBook = runCatching { bookParser.parse(tempRoot) }
-            .onFailure { tempRoot.deleteRecursively() }
-            .getOrThrow()
-        val root = bookRepository.createBookDirectory(folderName)
-        if (root.listFiles()?.isNotEmpty() == true) {
+        try {
+            announce(BookImport(bookRepository.installWrittenEpub(tempRoot, folderName, bookParser.parse(tempRoot))))
+        } finally {
             tempRoot.deleteRecursively()
-            error("A book directory named $folderName already exists")
         }
-        root.deleteRecursively()
-        check(tempRoot.renameTo(root)) { "Unable to move the article into Books/${root.name}" }
-        saveMetadata(root, parsedBook, bookRepository.loadMetadata(root))
-        saveBookInfo(root, parsedBook)
-        // Publish the new book's metadata immediately (payload still uploads on manual sync).
-        notifyBookImported(root)
-        readerBookId(root)
     }
 
     override suspend fun importMokuroFolder(treeUri: Uri): String = BookCollectionAccess.use(ioDispatcher) {
         val tree = DocumentFile.fromTreeUri(context, treeUri)
             ?: throw MokuroImportException("Unable to open the selected folder.")
-        val root = bookRepository.importMokuroFolder(tree, contentResolver::openInputStream)
-        bookRepository.writeMokuroSidecars(root, mokuroParser, importing = true)
-        // Publish the new book's metadata immediately (payload still uploads on manual sync).
-        notifyBookImported(root)
-        readerBookId(root)
+        announce(bookRepository.importMokuroFolder(tree, contentResolver::openInputStream))
+    }
+
+    /** Publishes a new book's metadata immediately; its payload uploads with the next full sync. */
+    private suspend fun announce(book: BookImport): String {
+        if (!book.alreadyInstalled) notifyBookImported(book.root)
+        return readerBookId(book.root)
     }
 
     override suspend fun deleteBook(entry: BookEntry) = deleteBooks(listOf(entry))
@@ -276,28 +254,6 @@ internal class AndroidBookshelfRepository(
         )
     }
 
-    private suspend fun saveMetadata(root: File, parsedBook: EpubBook, previous: BookMetadata? = null) {
-        val metadata = BookMetadata(
-            id = previous?.id?.takeIf { it.isUuidString() } ?: UUID.randomUUID().toString(),
-            title = parsedBook.title,
-            cover = bookRepository.metadataCoverPath(root, parsedBook.coverHref),
-            folder = root.name,
-            lastAccess = previous?.lastAccess ?: bookRepository.currentAppleReferenceDateSeconds(),
-            syncId = previous?.syncId ?: deriveSyncId(parsedBook.title, root.name),
-            // Preserve an existing import stamp on re-save (cover-parse fill-in, migrations, etc.).
-            // First-time imports get a fresh RFC 3339 stamp so a server-side tombstone with an
-            // older `deletedAt` can no longer wipe the fresh local copy on the next sync.
-            importedAt = previous?.importedAt ?: Instant.now().toString(),
-            renamedTitle = previous?.renamedTitle,
-            lastOpenedAt = previous?.lastOpenedAt,
-        )
-        bookRepository.saveMetadata(root, metadata)
-    }
-
-    private suspend fun saveBookInfo(root: File, parsedBook: EpubBook) {
-        bookRepository.saveBookInfo(root, parsedBook.bookInfo)
-    }
-
     private suspend fun readerBookId(root: File): String =
         bookRepository.loadMetadata(root)?.id ?: root.name
 
@@ -355,8 +311,13 @@ internal suspend fun BookRepository.deleteBookFromShelf(
 ) {
     val title = entry.metadata.title?.takeIf { it.isNotBlank() }
     val syncId = syncIdForMetadata(entry.metadata)
+    // Another copy with the same identity is still the synced book: publishing a deletion would
+    // remove it here and on every other device.
+    val anotherCopy = loadAllBooks().any { root ->
+        root.canonicalPath != entry.root.canonicalPath && loadMetadata(root)?.let(::syncIdForMetadata) == syncId
+    }
     // Staged before the files go, so an interrupted delete still reaches the other devices.
-    val staged = if (title == null || syncId == null) null else {
+    val staged = if (title == null || syncId == null || anotherCopy) null else {
         autoPush?.stageBookDeletion(syncId, title, HttpSyncContentType.fromLocal(bookContentType(entry.root)))
     }
     deleteBook(entry.root, releasePersistedSasayakiAudioUri)
@@ -367,7 +328,7 @@ internal suspend fun BookRepository.deleteBookFromShelf(
 }
 
 /** Repairing book info on first open must not turn a passive download into a new import. */
-internal suspend fun BookRepository.writeMokuroSidecars(root: File, parser: MokuroBookParser, importing: Boolean) {
+internal suspend fun BookRepository.writeMokuroSidecars(root: File, parser: MokuroBookParser) {
     val book = parser.parse(root)
     val previous = loadMetadata(root)
     val metadata = BookMetadata(
@@ -377,7 +338,7 @@ internal suspend fun BookRepository.writeMokuroSidecars(root: File, parser: Moku
         folder = root.name,
         lastAccess = previous?.lastAccess ?: currentAppleReferenceDateSeconds(),
         syncId = previous?.syncId ?: deriveSyncId(book.title, root.name),
-        importedAt = previous?.importedAt ?: if (importing) Instant.now().toString() else null,
+        importedAt = previous?.importedAt,
         renamedTitle = previous?.renamedTitle,
         lastOpenedAt = previous?.lastOpenedAt,
     )

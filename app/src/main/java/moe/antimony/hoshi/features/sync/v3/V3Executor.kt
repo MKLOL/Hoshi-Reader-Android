@@ -2,7 +2,6 @@ package moe.antimony.hoshi.features.sync.v3
 
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.features.sync.http.withHttpSyncTransferProgress
-import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.BookShelf
 import moe.antimony.hoshi.epub.Bookmark
@@ -35,9 +34,8 @@ import moe.antimony.hoshi.epub.EpubBookParser
 import moe.antimony.hoshi.epub.bookContentType
 import moe.antimony.hoshi.features.sync.http.HttpSyncRevisionStore
 import moe.antimony.hoshi.features.sync.http.HttpSyncShelfPlacementRecord
-import moe.antimony.hoshi.features.sync.http.resolveSyncImportedCoverPath
 import moe.antimony.hoshi.features.sync.http.withSyncImportStagingDirectory
-import moe.antimony.hoshi.features.sync.http.publishSyncImportDirectory
+import moe.antimony.hoshi.features.sync.http.publishDownloadedBook
 import moe.antimony.hoshi.features.sync.http.HttpSyncShelfStateStore
 import moe.antimony.hoshi.features.sync.http.SyncComparison
 import moe.antimony.hoshi.features.sync.http.appleSecondsToRfc3339
@@ -46,7 +44,6 @@ import moe.antimony.hoshi.features.sync.http.compareRevisioned
 import moe.antimony.hoshi.features.sync.http.rfc3339ToAppleSeconds
 import moe.antimony.hoshi.storage.writeSidecarAtomically
 import java.io.File
-import java.util.UUID
 
 /**
  * Step 4 of the v3 algorithm. Applies a [V3Plan] against the transport.
@@ -308,6 +305,9 @@ class V3Executor(
                     }
                     // The shelf shows it once everything below has been applied to it.
                     cloudDownload?.reportProgress(action.syncId, 1f)
+                } else {
+                    // Imported by the user during the download: that is the book now.
+                    cloudDownload?.markDownloaded(action.syncId)
                 }
             }
             is V3Action.ReplaceRemotePayload -> {
@@ -578,69 +578,42 @@ class V3Executor(
         cloudDownload: HttpSyncCloudBooks? = null,
     ): File? = withSyncImportStagingDirectory(bookRepository.booksDirectory) { stagingRoot ->
         cloudDownload?.reportProgress(syncId, null)
-        var publishedRoot: File? = null
-        try {
-            val manifest = withHttpSyncTransferProgress(
-                onProgress = onProgress,
-                makeProgress = { transfer ->
-                    V3Progress(
-                        phase = V3Phase.ImportingPayloads,
-                        message = "Downloading ${action.manifest.originalName.ifBlank { syncId }}",
-                        transfer = transfer,
-                    )
+        val manifest = withHttpSyncTransferProgress(
+            onProgress = onProgress,
+            makeProgress = { transfer ->
+                V3Progress(
+                    phase = V3Phase.ImportingPayloads,
+                    message = "Downloading ${action.manifest.originalName.ifBlank { syncId }}",
+                    transfer = transfer,
+                )
+            },
+        ) { onByteProgress ->
+            payloadCodec.downloadAndUnpack(
+                transport = transport,
+                syncId = syncId,
+                targetDir = stagingRoot,
+                onByteProgress = if (cloudDownload == null) {
+                    onByteProgress
+                } else {
+                    { transferred, total ->
+                        onByteProgress(transferred, total)
+                        if (total > 0) cloudDownload.reportProgress(syncId, transferred.toFloat() / total)
+                    }
                 },
-            ) { onByteProgress ->
-                payloadCodec.downloadAndUnpack(
-                    transport = transport,
-                    syncId = syncId,
-                    targetDir = stagingRoot,
-                    onByteProgress = if (cloudDownload == null) {
-                        onByteProgress
-                    } else {
-                        { transferred, total ->
-                            onByteProgress(transferred, total)
-                            if (total > 0) cloudDownload.reportProgress(syncId, transferred.toFloat() / total)
-                        }
-                    },
-                    keys = action.payloadKeys,
-                    expectedFormat = action.manifest.format,
-                )
-            }
-            val actualContentType = bookContentType(stagingRoot)
-            if (actualContentType != manifest.format.toLocal()) {
-                throw IllegalArgumentException(
-                    "Payload for $syncId declares ${manifest.format} but unpacked as $actualContentType.",
-                )
-            }
-            val parsedEpub = moe.antimony.hoshi.features.sync.http.validateSyncImportedBook(stagingRoot)
-            val targetRoot = publishSyncImportDirectory(stagingRoot, bookRepository.booksDirectory)
-            publishedRoot = targetRoot
-            // Parse/cover resolution is deliberately inside the cleanup boundary: malformed
-            // remote bytes must never leave a ghost shelf directory behind.
-            val coverPath = if (parsedEpub != null) {
-                bookRepository.syncedCoverPath(targetRoot, parsedEpub.coverHref)
-            } else {
-                resolveSyncImportedCoverPath(bookRepository, targetRoot)
-            }
-            parsedEpub?.let { bookRepository.saveBookInfo(targetRoot, it.bookInfo) }
-            bookRepository.saveMetadata(
-                targetRoot,
-                BookMetadata(
-                    id = UUID.randomUUID().toString(),
-                    title = manifest.originalName,
-                    cover = coverPath,
-                    folder = targetRoot.name,
-                    lastAccess = 0.0,
-                    syncId = action.syncId,
-                    // Download completion is not a deliberate re-import after a deletion.
-                    importedAt = action.importedAt,
-                ),
+                keys = action.payloadKeys,
+                expectedFormat = action.manifest.format,
             )
-            targetRoot
-        } catch (e: Exception) {
-            publishedRoot?.deleteRecursively()
-            throw e
         }
+        val actualContentType = bookContentType(stagingRoot)
+        if (actualContentType != manifest.format.toLocal()) {
+            throw IllegalArgumentException(
+                "Payload for $syncId declares ${manifest.format} but unpacked as $actualContentType.",
+            )
+        }
+        // Everything that can fail happens in staging: malformed remote bytes, or a stopped
+        // process, never leave a ghost book on the shelf.
+        val parsedEpub = moe.antimony.hoshi.features.sync.http.validateSyncImportedBook(stagingRoot)
+        publishDownloadedBook(bookRepository, stagingRoot, syncId, manifest.originalName, action.importedAt, parsedEpub)
     }
 
     private suspend fun replaceRemotePayload(

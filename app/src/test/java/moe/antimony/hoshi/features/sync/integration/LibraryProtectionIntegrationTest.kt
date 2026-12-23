@@ -7,6 +7,7 @@ import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.features.backup.HoshiBackupRepository
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvFileFetched
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
 import moe.antimony.hoshi.features.sync.http.HttpSyncMetadataBlob
 import moe.antimony.hoshi.features.sync.http.metadataKey
@@ -14,6 +15,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.ClassRule
 import org.junit.Rule
@@ -147,6 +149,110 @@ class LibraryProtectionIntegrationTest {
         phone.sync()
         tablet.sync()
         assertEquals("a deletion made now is one", 0, tablet.books().size)
+    }
+
+    @Test
+    fun anEpubThatSyncAlreadyInstalledIsTheSameBookWhenItsFileIsImported() = runBlocking {
+        for (title in listOf("Plain Title", "物語", "物語 1")) {
+            server.reset()
+            val phone = device("phone-$title")
+            val id = phone.repo.loadMetadata(phone.importEpubFile(title).root)!!.syncId!!
+            phone.sync()
+            val tablet = device("tablet-$title")
+            tablet.sync()
+            val synced = tablet.books().single()
+            tablet.repo.saveBookmark(synced.root, SyncCorpus.bookmark(0, 800_000_000.0))
+
+            val again = tablet.importEpubFile(title)
+
+            assertTrue(title, again.alreadyInstalled)
+            assertEquals(synced.root.canonicalFile, again.root.canonicalFile)
+            assertEquals(id, tablet.books().single().metadata.syncId)
+            assertEquals(800_000_000.0, tablet.repo.loadBookmark(synced.root)!!.lastModified!!, 0.0)
+            val outcome = tablet.sync()
+            assertEquals(emptyList<String>(), outcome.errors)
+            assertEquals("$title: nothing is uploaded again", 0, outcome.transferredPayloads)
+            phone.sync()
+            assertEquals(listOf(id), phone.books().map { it.metadata.syncId })
+        }
+    }
+
+    @Test
+    fun anotherEditionOfASyncedBookIsAddedBesideItAndCanBeDeletedAlone() = runBlocking {
+        val title = "物語 1"
+        val phone = device("phone")
+        phone.importEpubFile(title, "First edition")
+        phone.sync()
+        val tablet = device("tablet")
+        tablet.sync()
+        val synced = tablet.books().single()
+
+        val second = tablet.importEpubFile(title, "Second edition")
+
+        assertEquals("two books, two identities", 2, tablet.books().map { it.metadata.syncId }.toSet().size)
+        assertTrue(synced.root.resolve("OEBPS/chapter.xhtml").readText().contains("First edition"))
+        tablet.sync()
+        phone.sync()
+        assertEquals(2, phone.books().size)
+        assertTrue("the phone keeps its edition", phone.books().any { it.root.resolve("OEBPS/chapter.xhtml").readText().contains("First edition") })
+
+        tablet.deleteBook(tablet.books().single { it.root.canonicalFile == second.root.canonicalFile })
+        tablet.sync()
+        phone.sync()
+        assertEquals(listOf(synced.metadata.syncId), tablet.books().map { it.metadata.syncId })
+        assertEquals(listOf(synced.metadata.syncId), phone.books().map { it.metadata.syncId })
+    }
+
+    /** Builds up to 1.2.5 could leave two folders with one identity. */
+    @Test
+    fun deletingOneOfTwoCopiesWithOneIdentityKeepsTheOtherEverywhere() = runBlocking {
+        val phone = device("phone")
+        phone.importEpubFile("物語 1")
+        phone.sync()
+        val tablet = device("tablet")
+        tablet.sync()
+        val synced = tablet.books().single()
+        val copy = synced.root.parentFile!!.resolve("物語 1")
+        synced.root.copyRecursively(copy)
+        tablet.repo.saveMetadata(copy, synced.metadata.copy(id = UUID.randomUUID().toString(), folder = copy.name))
+        assertEquals(2, tablet.books().size)
+
+        tablet.deleteBook(tablet.books().single { it.root.canonicalFile == copy.canonicalFile })
+        assertEquals(emptySet<String>(), tablet.stagedDeletions())
+        assertEquals(emptyList<String>(), tablet.sync().errors)
+        phone.sync()
+        assertEquals(listOf(synced.metadata.id), tablet.books().map { it.metadata.id })
+        assertEquals(1, phone.books().size)
+
+        tablet.deleteBook(tablet.books().single())
+        phone.sync()
+        assertEquals("deleting the last copy is a deletion", 0, phone.books().size)
+    }
+
+    @Test
+    fun aBookImportedWhileItsDownloadRunsIsNotAddedTwice() = runBlocking {
+        val title = "Integration Novel"
+        val phone = device("phone")
+        phone.importEpubFile(title)
+        phone.sync()
+        var onDownload: suspend () -> Unit = {}
+        val tablet = device("tablet") { base ->
+            object : HttpSyncKvTransport by base {
+                override suspend fun downloadToFile(key: String, targetFile: File, onByteProgress: ((Long, Long) -> Unit)?): HttpSyncKvFileFetched? =
+                    base.downloadToFile(key, targetFile, onByteProgress).also { onDownload() }
+            }
+        }
+        // The hook's push shares the running sync's scope, so nothing here waits for it.
+        onDownload = { tablet.importEpubFile(title, waitForPush = false) }
+        assertEquals(emptyList<String>(), tablet.sync().errors)
+        assertEquals("only the user's own copy", listOf(title), tablet.books().map { it.root.name })
+        tablet.awaitPushes()
+
+        onDownload = {}
+        assertEquals(emptyList<String>(), tablet.sync().errors)
+        phone.sync()
+        assertEquals(1, tablet.books().size)
+        assertEquals(phone.books().map { it.metadata.syncId }, tablet.books().map { it.metadata.syncId })
     }
 
     /** The staged record alone, as when the immediate push finds no network. */

@@ -7,6 +7,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.job
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.epub.BookEntry
+import moe.antimony.hoshi.epub.BookFileDataSource
+import moe.antimony.hoshi.epub.BookImport
+import moe.antimony.hoshi.epub.BookImportDataSource
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.BookShelf
 import moe.antimony.hoshi.epub.Bookmark
@@ -66,7 +69,7 @@ data class SyncOutcome(
 class SyncDevice(
     val name: String,
     val engine: SyncEngine,
-    filesDir: File,
+    private val filesDir: File,
     server: SyncTestServer,
     multipartThresholdBytes: Long = 64L * 1024L * 1024L,
     multipartPartSizeBytes: Long = 64L * 1024L * 1024L,
@@ -209,6 +212,21 @@ class SyncDevice(
         autoPush.onBookImported(root, title, contentType, metadata?.importedAt, metadata?.syncId)
         awaitPushes()
         return root
+    }
+
+    /** The user picks an EPUB file: the production import, then the hook for a book that is new. */
+    suspend fun importEpubFile(title: String, chapterText: String = SyncCorpus.NOVEL_SENTENCE, waitForPush: Boolean = true): BookImport {
+        val staged = filesDir.resolve("ImportTemp/${UUID.randomUUID()}")
+        SyncCorpus.writeEpub(staged, title, chapterText)
+        val book = BookImportDataSource(filesDir, BookFileDataSource(filesDir), bookLocks = bookLocks)
+            .installImportedEpub(staged, title, coverHref = "OEBPS/images/cover.jpg")
+        staged.deleteRecursively()
+        if (!book.alreadyInstalled) {
+            val metadata = repo.loadMetadata(book.root)!!
+            autoPush.onBookImported(book.root, title, ContentType.Epub, metadata.importedAt, metadata.syncId)
+            if (waitForPush) awaitPushes()
+        }
+        return book
     }
 
     /**

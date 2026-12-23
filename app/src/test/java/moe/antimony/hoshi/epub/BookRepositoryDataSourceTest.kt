@@ -1,10 +1,12 @@
 package moe.antimony.hoshi.epub
 
 import kotlinx.coroutines.runBlocking
+import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import moe.antimony.hoshi.features.sync.integration.SyncCorpus
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
@@ -26,7 +28,7 @@ class BookRepositoryDataSourceTest {
             suspend fun install(text: String): File {
                 val staged = files.resolve("staged")
                 SyncCorpus.writeEpub(staged, "Shared", text)
-                return source.installImportedEpub(staged, "Shared")
+                return source.installImportedEpub(staged, "Shared").root
             }
 
             val epub = install("First edition")
@@ -59,9 +61,9 @@ class BookRepositoryDataSourceTest {
             unknown.resolve("META-INF/container.xml").writeText("unreadable")
             val staged = files.resolve("staged")
             SyncCorpus.writeEpub(staged, "A/B", "First book")
-            val first = source.installImportedEpub(staged, "A/B")
+            val first = source.installImportedEpub(staged, "A/B").root
             SyncCorpus.writeEpub(staged, "A:B", "Second book")
-            val second = source.installImportedEpub(staged, "A:B")
+            val second = source.installImportedEpub(staged, "A:B").root
             assertEquals("A_B-1", first.name)
             assertEquals("A_B-2", second.name)
             assertTrue(first.resolve("OEBPS/chapter.xhtml").readText().contains("First book"))
@@ -86,9 +88,82 @@ class BookRepositoryDataSourceTest {
             val staged = files.resolve("staged")
             SyncCorpus.writeEpub(staged, "", "Second edition")
 
-            assertEquals(root, source.installImportedEpub(staged, "Novel"))
-            assertEquals(metadata, sidecars.loadMetadata(root))
+            assertEquals(root, source.installImportedEpub(staged, "Novel").root)
+            val saved = sidecars.loadMetadata(root)!!
+            // Everything else about the book stays; its date says that the user chose it again.
+            assertEquals(metadata, saved.copy(importedAt = null, syncId = null))
+            assertNotNull(saved.importedAt)
             assertTrue(root.resolve("OEBPS/chapter.xhtml").readText().contains("Second edition"))
+        } finally {
+            files.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun theSameFileIsOneBookAndAFolderWhoseIdentityIsTakenIsSkipped() = runBlocking {
+        val files = Files.createTempDirectory("epub-identity").toFile()
+        try {
+            val disk = BookFileDataSource(files)
+            val source = BookImportDataSource(files, disk)
+            val sidecars = BookSidecarDataSource()
+            // Installed by sync from a device that published the title as "Novel".
+            val synced = disk.createBookDirectory("http-sync-1")
+            SyncCorpus.writeEpub(synced, "Novel", "First edition")
+            sidecars.saveMetadata(synced, BookMetadata("id", "Novel", null, synced.name, 0.0, syncId = "novel"))
+            synced.resolve("bookmark.json").writeText("My bookmark")
+
+            suspend fun install(text: String): BookImport {
+                val staged = files.resolve("staged").apply { deleteRecursively() }
+                SyncCorpus.writeEpub(staged, "Novel", text)
+                return source.installImportedEpub(staged, "Novel", coverHref = "OEBPS/images/cover.jpg")
+            }
+
+            assertEquals(BookImport(synced.canonicalFile, alreadyInstalled = true), install("First edition"))
+            val second = install("Second edition")
+            assertFalse(second.alreadyInstalled)
+            // "Novel" is free as a folder, but its identity is the synced book's.
+            assertEquals("Novel-1", second.root.name)
+            val metadata = sidecars.loadMetadata(second.root)!!
+            assertEquals("Novel-1", metadata.folder)
+            assertEquals("Books/Novel-1/cover.jpg", metadata.cover)
+            assertTrue(second.root.resolve("cover.jpg").isFile)
+            assertTrue(syncIdForMetadata(metadata) != "novel")
+            // The copied cover is ours, so the same file is still recognized, by either copy.
+            assertEquals(second.copy(alreadyInstalled = true), install("Second edition"))
+            assertEquals(BookImport(synced.canonicalFile, alreadyInstalled = true), install("First edition"))
+            assertEquals("My bookmark", synced.resolve("bookmark.json").readText())
+            assertEquals(2, disk.loadAllBooks().size)
+        } finally {
+            files.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun theSameMangaIsOneBookAndOtherScansOrTextAreAnotherVolume() = runBlocking {
+        val files = Files.createTempDirectory("manga-identity").toFile()
+        try {
+            val disk = BookFileDataSource(files)
+            val source = BookImportDataSource(files, disk)
+            suspend fun install(page: String, line: String): BookImport {
+                val assembled = files.resolve("ImportTemp/one").apply { deleteRecursively() }
+                assembled.resolve("images").mkdirs()
+                assembled.resolve("images/1.jpg").writeText(page)
+                assembled.resolve(MOKURO_SIDECAR_FILE).writeText(
+                    """{"volume":"Volume","pages":[{"img_path":"images/1.jpg","img_width":10,"img_height":10,"blocks":[{"box":[0,0,5,5],"font_size":4,"lines":["$line"]}]}]}""",
+                )
+                return source.installAssembledManga(assembled, "Volume")
+            }
+            val first = install("scan", "text")
+            first.root.resolve("bookmark.json").writeText("My bookmark")
+            assertEquals(first.copy(alreadyInstalled = true), install("scan", "text"))
+            val otherScans = install("SCAN", "text")
+            val otherText = install("scan", "TEXT")
+            assertEquals(listOf("Volume", "Volume-1", "Volume-2"), listOf(first, otherScans, otherText).map { it.root.name })
+            assertEquals("My bookmark", first.root.resolve("bookmark.json").readText())
+            val sidecars = BookSidecarDataSource()
+            assertEquals(3, disk.loadAllBooks().mapNotNull { sidecars.loadMetadata(it)?.syncId }.toSet().size)
+            assertEquals("Books/Volume-1/1.jpg", sidecars.loadMetadata(otherScans.root)!!.cover)
+            assertEquals(1, sidecars.loadBookInfo(otherScans.root)!!.characterCount)
         } finally {
             files.deleteRecursively()
         }

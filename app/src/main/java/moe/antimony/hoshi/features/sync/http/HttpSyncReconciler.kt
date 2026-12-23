@@ -20,13 +20,11 @@ import moe.antimony.hoshi.features.ai.PretranslationStore
 import moe.antimony.hoshi.features.ai.EPUB_TRANSLATIONS_FILENAME
 import moe.antimony.hoshi.features.ai.EpubTranslationStore
 import moe.antimony.hoshi.epub.EpubBookParser
-import moe.antimony.hoshi.epub.BookMetadata
 import kotlinx.coroutines.flow.first
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.Instant
-import java.util.UUID
 
 /**
  * Full bidirectional reconciliation against the v2 KV server. Called from the manual
@@ -1680,9 +1678,9 @@ class HttpSyncReconciler(
      * it into a freshly-created book directory, and writes a [BookMetadata] sidecar so the
      * book shows up on the shelf at the next [BookRepository.loadBookEntries] read.
      *
-     * Returns the freshly-created book root, or `null` if the payload was unfetchable
-     * (manifest 404, zip 404, sha256 mismatch). Per-key errors caught here surface as
-     * entries in [HttpSyncResult.errors] via the caller.
+     * Returns the freshly-created book root, or `null` when the user imported the book meanwhile.
+     * An archive that cannot be fetched or verified throws, and the caller reports it in
+     * [HttpSyncResult.errors].
      */
     private suspend fun importRemoteOnlyBook(
         transport: HttpSyncKvTransport,
@@ -1692,57 +1690,30 @@ class HttpSyncReconciler(
         expectedFormat: HttpSyncContentType? = null,
         onProgress: suspend (HttpSyncProgress) -> Unit = {},
     ): File? = withSyncImportStagingDirectory(bookRepository.booksDirectory) { stagingRoot ->
-        var publishedRoot: File? = null
-        try {
-            val manifest = withHttpSyncTransferProgress(
-                onProgress = onProgress,
-                makeProgress = { transfer ->
-                    HttpSyncProgress(message = "Downloading $syncId", transfer = transfer)
-                },
-            ) { onByteProgress ->
-                payloadCodec.downloadAndUnpack(
-                    transport = transport,
-                    syncId = syncId,
-                    targetDir = stagingRoot,
-                    onByteProgress = onByteProgress,
-                    keys = keys,
-                    expectedFormat = expectedFormat,
-                )
-            }
-            val actualContentType = bookContentType(stagingRoot)
-            if (actualContentType != manifest.format.toLocal()) {
-                throw HttpSyncException(
-                    "Payload for $syncId declares ${manifest.format} but unpacked as $actualContentType.",
-                )
-            }
-            val parsedEpub = validateSyncImportedBook(stagingRoot)
-            val targetRoot = publishSyncImportDirectory(stagingRoot, bookRepository.booksDirectory)
-            publishedRoot = targetRoot
-            val coverPath = if (parsedEpub != null) {
-                bookRepository.syncedCoverPath(targetRoot, parsedEpub.coverHref)
-            } else {
-                resolveSyncImportedCoverPath(bookRepository, targetRoot)
-            }
-            parsedEpub?.let { bookRepository.saveBookInfo(targetRoot, it.bookInfo) }
-            bookRepository.saveMetadata(
-                targetRoot,
-                BookMetadata(
-                    id = UUID.randomUUID().toString(),
-                    title = manifest.originalName,
-                    cover = coverPath,
-                    folder = targetRoot.name,
-                    lastAccess = 0.0,
-                    syncId = syncId,
-                    importedAt = importedAt,
-                ),
+        val manifest = withHttpSyncTransferProgress(
+            onProgress = onProgress,
+            makeProgress = { transfer ->
+                HttpSyncProgress(message = "Downloading $syncId", transfer = transfer)
+            },
+        ) { onByteProgress ->
+            payloadCodec.downloadAndUnpack(
+                transport = transport,
+                syncId = syncId,
+                targetDir = stagingRoot,
+                onByteProgress = onByteProgress,
+                keys = keys,
+                expectedFormat = expectedFormat,
             )
-            targetRoot
-        } catch (e: Exception) {
-            // Download, type detection, parse/cover generation, and metadata registration form one
-            // transaction. A malformed remote EPUB must not leave a ghost shelf directory.
-            publishedRoot?.deleteRecursively()
-            throw e
         }
+        val actualContentType = bookContentType(stagingRoot)
+        if (actualContentType != manifest.format.toLocal()) {
+            throw HttpSyncException(
+                "Payload for $syncId declares ${manifest.format} but unpacked as $actualContentType.",
+            )
+        }
+        // A malformed remote EPUB fails here, in staging, and leaves no ghost shelf directory.
+        val parsedEpub = validateSyncImportedBook(stagingRoot)
+        publishDownloadedBook(bookRepository, stagingRoot, syncId, manifest.originalName, importedAt, parsedEpub)
     }
 
     /** Replace static book bytes only after a previously-verified SHA changes. */
