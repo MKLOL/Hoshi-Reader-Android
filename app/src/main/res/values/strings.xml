@@ -501,6 +501,8 @@
     <string name="document_not_saved_completely">The file was not saved completely and cannot be used. Save it again under a new name.</string>
     <string name="backup_restored_kept">Damaged in the backup, so the copies on this device were kept: %1$s</string>
     <string name="backup_restored_lost">Damaged in the backup and not fully restored: %1$s</string>
+    <string name="backup_unusable">This file is damaged or is not a backup of this kind. Nothing was changed.</string>
+    <string name="backup_nothing_to_save">There is nothing to back up yet.</string>
     <string name="backup_restore_overwrites">Restoring will overwrite the current collection.</string>
     <string name="backup_action_backup" comment="Verb for creating a backup, intentionally matching the Backup settings noun.">Backup</string>
     <string name="backup_action_restore">Restore</string>
