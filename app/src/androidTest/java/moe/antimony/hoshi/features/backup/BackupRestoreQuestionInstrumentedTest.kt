@@ -16,7 +16,13 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.storage.BookCollectionAccess
 import moe.antimony.hoshi.ui.theme.HoshiReaderTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -78,6 +84,40 @@ class BackupRestoreQuestionInstrumentedTest {
     private fun text(id: Int, vararg args: Any) = context.getString(id, *args)
     private fun pickForBooks() = compose.onAllNodesWithText(text(R.string.backup_action_restore))[0].performClick()
     private fun waitFor(text: String) = compose.waitUntil(10_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+
+    /** The restore waits for whatever is writing to the library, however long that takes. */
+    @Test
+    fun aRestoreCanBeCancelledWhileItWaitsAndSaysNothing() {
+        val source = files.resolve("source")
+        runBlocking { picked.outputStream().use { library(source, "From the backup").exportBooks(it) } }
+        show()
+        val done = CompletableDeferred<Unit>()
+        val importing = CoroutineScope(Dispatchers.IO).launch { BookCollectionAccess.use { done.await() } }
+        try {
+            fun agree() {
+                pickForBooks()
+                waitFor(text(R.string.backup_replace_books_title))
+                compose.onAllNodesWithText(text(R.string.backup_action_restore)).let { nodes -> nodes[nodes.fetchSemanticsNodes().lastIndex].performClick() }
+                waitFor(text(R.string.backup_restoring))
+            }
+            agree()
+            compose.onNodeWithText(text(R.string.action_cancel)).performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithText(text(R.string.backup_restoring)).fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithText(text(R.string.backup_books_restore_failed)).assertDoesNotExist()
+            assertEquals(listOf("On this device"), titles())
+            assertEquals("nothing is left behind", listOf("Books"), files.resolve("device").list()!!.toList())
+            assertEquals(0, restored)
+
+            // The next one is not in its way.
+            agree()
+            done.complete(Unit)
+            waitFor(text(R.string.backup_books_restored))
+            assertEquals(listOf("From the backup"), titles())
+        } finally {
+            done.complete(Unit)
+            runBlocking { importing.join() }
+        }
+    }
 
     @Test
     fun theLibraryIsReplacedOnlyAfterTheUserAgreesToTheNamedFile() {

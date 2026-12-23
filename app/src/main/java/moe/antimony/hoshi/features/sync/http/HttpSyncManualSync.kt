@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import moe.antimony.hoshi.storage.LibraryBeingReplacedException
 
 /** Where a tapped sync runs once [HttpSyncManualSync.start] has accepted it. */
 enum class HttpSyncStartRoute {
@@ -106,6 +107,9 @@ class HttpSyncManualSync(
             onCancelled()
             mutableStatus.value = SyncStatus.Idle
             throw cancelled
+        } catch (_: LibraryBeingReplacedException) {
+            // The restore stopped this sync. Android's own stop only arrives later.
+            mutableStatus.value = SyncStatus.Idle
         } catch (error: Exception) {
             mutableStatus.value = error.toSyncFailure()
         }

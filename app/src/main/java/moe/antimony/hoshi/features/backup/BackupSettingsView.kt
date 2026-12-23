@@ -47,6 +47,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.LocalHoshiAppContainer
@@ -70,6 +72,8 @@ fun BackupSettingsView(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var operation by remember { mutableStateOf<BackupOperation?>(null) }
+    // While the library is still the old one: a large file or a slow import can take a while.
+    var cancelRestore by remember { mutableStateOf<(() -> Unit)?>(null) }
     // Kept across a rotation: the question belongs to the file the user has already picked.
     var pendingRestore by rememberSaveable(stateSaver = PendingRestore.Saver) { mutableStateOf<PendingRestore?>(null) }
     val booksBackupSaved = stringResource(R.string.backup_books_saved)
@@ -126,13 +130,26 @@ fun BackupSettingsView(
         pendingRestore = null
         operation = BackupOperation.Restoring
         scope.launch {
-            val result = runCatching {
-                when (request.collection) {
-                    BackupCollection.Books -> repository.restoreBooks(context.contentResolver, request.uri)
-                    BackupCollection.Dictionaries -> repository.restoreDictionaries(context.contentResolver, request.uri)
+            val job = coroutineContext.job
+            cancelRestore = {
+                // Still drawn until the next frame, when the library may be the new one already.
+                if (cancelRestore != null) {
+                    cancelRestore = null
+                    job.cancel()
                 }
             }
+            // On the thread of the button, so a tap either comes first or finds it gone.
+            val beforeReplacing: suspend () -> Unit = { withContext(Dispatchers.Main.immediate) { cancelRestore = null } }
+            val result = runCatching {
+                when (request.collection) {
+                    BackupCollection.Books -> repository.restoreBooks(context.contentResolver, request.uri, beforeReplacing)
+                    BackupCollection.Dictionaries -> repository.restoreDictionaries(context.contentResolver, request.uri, beforeReplacing)
+                }
+            }
+            cancelRestore = null
             operation = null
+            // Cancelled: nothing was replaced, and the user knows why.
+            if (result.isFailure && !isActive) return@launch
             if (result.isSuccess && request.collection == BackupCollection.Books) onBooksRestored()
             result.onSuccess { snackbarHostState.showRestored(context, request.collection, it) }
                 .onFailure { snackbarHostState.showSnackbar(it.restoreFailure(context, request.collection)) }
@@ -200,6 +217,7 @@ fun BackupSettingsView(
                 HoshiBlockingProgressOverlay(
                     stringResource(current.labelRes),
                     modifier = Modifier.fillMaxSize(),
+                    onCancel = cancelRestore,
                 )
             }
             SnackbarHost(

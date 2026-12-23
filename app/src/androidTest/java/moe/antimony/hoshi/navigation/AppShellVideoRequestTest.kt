@@ -28,6 +28,7 @@ import moe.antimony.hoshi.skipFullScreenHint
 import moe.antimony.hoshi.ui.theme.HoshiReaderTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -76,13 +77,15 @@ class AppShellVideoRequestTest {
                 val uri = video("request$request")
                 instrumentation.runOnMainSync { pending = uri }
                 waitUntil("request $request to be handled") { handled >= request }
-                waitUntil("the player") { isInstalled(files.last()) && !libraryShows() }
-                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-                waitUntil("the library") { libraryShows() }
+                waitUntil("the player") { isInstalled(files.last()) && playerShows() }
+                // A key pressed while the player is still sliding in is not taken.
+                waitUntil("the library", every = 2_000, { instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK) }) {
+                    libraryShows() && !playerShows()
+                }
                 // Long enough to import and open these few bytes once more.
                 repeat(20) {
                     SystemClock.sleep(100)
-                    assertTrue("the library stays open", libraryShows())
+                    assertFalse("the player came back on ${screen()}", playerShows())
                 }
                 assertEquals("handled once", request, handled)
             }
@@ -103,13 +106,33 @@ class AppShellVideoRequestTest {
 
     private fun libraryShows() = find(context.getString(R.string.video_add), instrumentation.uiAutomation.rootInActiveWindow)
 
-    private fun find(label: String, node: AccessibilityNodeInfo?): Boolean = node != null &&
-        (node.contentDescription?.toString() == label || (0 until node.childCount).any { find(label, node.getChild(it)) })
+    /** The files are no real videos, so the player says that it cannot play them. */
+    private fun playerShows() = find(context.getString(R.string.video_unsupported), instrumentation.uiAutomation.rootInActiveWindow)
 
-    private fun waitUntil(what: String, condition: () -> Boolean) {
-        val deadline = SystemClock.uptimeMillis() + 20_000
+    private fun find(label: String, node: AccessibilityNodeInfo?): Boolean = node != null &&
+        (node.contentDescription?.toString() == label || node.text?.toString() == label ||
+            (0 until node.childCount).any { find(label, node.getChild(it)) })
+
+    /** What a failure should tell: the window and every label in it. */
+    private fun screen(): String {
+        val labels = mutableListOf<String>()
+        fun collect(node: AccessibilityNodeInfo?) {
+            node ?: return
+            listOfNotNull(node.text, node.contentDescription).forEach { labels += it.toString() }
+            repeat(node.childCount) { collect(node.getChild(it)) }
+        }
+        val root = instrumentation.uiAutomation.rootInActiveWindow
+        collect(root)
+        return "${root?.packageName}: $labels, handled $handled, pending $pending"
+    }
+
+    private fun waitUntil(what: String, every: Long = Long.MAX_VALUE, action: () -> Unit = {}, condition: () -> Boolean) {
+        val start = SystemClock.uptimeMillis()
+        var acted = 0
         while (!condition()) {
-            assertTrue("Timed out waiting for $what", SystemClock.uptimeMillis() < deadline)
+            val waited = SystemClock.uptimeMillis() - start
+            assertTrue("Timed out waiting for $what on ${screen()}", waited < 20_000)
+            if (waited / every >= acted) { action(); acted++ }
             SystemClock.sleep(50)
         }
     }

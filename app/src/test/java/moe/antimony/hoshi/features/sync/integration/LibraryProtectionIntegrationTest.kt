@@ -5,10 +5,16 @@ import java.io.File
 import java.time.Instant
 import java.util.UUID
 import java.util.zip.ZipInputStream
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import moe.antimony.hoshi.features.ai.AiChatEntry
 import moe.antimony.hoshi.features.backup.HoshiBackupRepository
+import moe.antimony.hoshi.features.sync.http.BOOKS_MAP_KEY
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvFetched
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvFileFetched
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
@@ -353,6 +359,65 @@ class LibraryProtectionIntegrationTest {
     }
 
     /** Every new part of a long upload used to make each open app read its whole library. */
+    /** The first pass over a large library is saved on the way. What it leaves is not a finished pass. */
+    @Test
+    fun aPassTheEndOfTheProcessInterruptsChangesNothingAndTheNextOneFinishesIt() = runBlocking {
+        val client = server.client()
+        suspend fun upload(id: String) {
+            client.put(metadataKey(id), "application/json",
+                """{"title":"$id","contentType":"mokuro","importedAt":"2026-12-20T00:00:00.000Z"}""".toByteArray())
+            client.put("books/$id/payload.parts.v1", "application/json",
+                """{"sha256":"sha256:${"a".repeat(64)}","sizeBytes":1000000000,"originalName":"$id","format":"mokuro","contentSha256":"sha256:${"b".repeat(64)}"}""".toByteArray())
+        }
+        upload("known_manga")
+        val before = device("tablet", cloudCatalogue = true)
+        before.importNovel()
+        assertEquals(emptyList<String>(), before.sync().errors)
+        assertEquals(listOf("known_manga"), before.cloudBooks!!.records().map { it.syncId })
+
+        suspend fun map(): Map<String, String> = json.decodeFromString(client.get(BOOKS_MAP_KEY)!!.body.toString(Charsets.UTF_8))
+        val more = List(130) { "manga_%03d".format(it) }
+        for (id in more) upload(id)
+        val complete = map() + (more + "known_manga").associateWith { "sha256:${"b".repeat(64)}" }
+        client.put(BOOKS_MAP_KEY, "application/json", json.encodeToString(complete).toByteArray())
+        val stored = server.etags()
+        val reached = CompletableDeferred<Unit>()
+        val interrupted = device("tablet", cloudCatalogue = true) { base ->
+            object : HttpSyncKvTransport by base {
+                private var reads = 0
+                override suspend fun get(key: String): HttpSyncKvFetched? {
+                    if (key.startsWith("books/") && ++reads == 230) {
+                        reached.complete(Unit)
+                        awaitCancellation()
+                    }
+                    return base.get(key)
+                }
+            }
+        }
+        val pass = launch { interrupted.sync() }
+        reached.await()
+        // The process ends here: only what is on the disk goes on.
+        directories["tablet"] = temp.newFolder("tablet after the restart").also { files("tablet").copyRecursively(it, overwrite = true) }
+        pass.cancelAndJoin()
+        assertEquals("nothing was sent or deleted", stored, server.etags())
+
+        val tablet = device("tablet", cloudCatalogue = true)
+        assertEquals("the library is as it was", listOf(SyncCorpus.NOVEL_SYNC_ID), tablet.books().map { it.metadata.syncId })
+        assertEquals(listOf("known_manga"), tablet.cloudBooks!!.records().map { it.syncId })
+        assertTrue(files("tablet").resolve("Books/.http_sync_v3_remote_cache.json").readText().contains("manga_050"))
+        val handled = json.parseToJsonElement(files("tablet").resolve("Books/.http_sync_exchange_cache.json").readText()).jsonObject.getValue("legacyEtags").jsonObject
+        assertEquals("nothing new counts as handled yet", emptyList<String>(), handled.keys.filter { "/manga_" in it })
+
+        server.clearRequests()
+        assertEquals(emptyList<String>(), tablet.sync().errors)
+        assertEquals((more + "known_manga").toSet(), tablet.cloudBooks!!.records().map { it.syncId }.toSet())
+        assertEquals(more.size, tablet.lastResult!!.newCloudBooks)
+        val again = server.requests().count { it.method == "GET" && (it.path.endsWith("/metadata") || it.path.endsWith(".parts.v1")) }
+        assertTrue("$again of 260 were read again", again <= 160)
+        assertEquals("the shared map keeps them all", complete, map())
+        assertEquals("and no book was changed or deleted", stored.filterKeys { it.startsWith("books/") }, server.etags().filterKeys { it.startsWith("books/") })
+    }
+
     @Test
     fun uploadedVideoAndBookPartsDoNotStartFullSyncs() = runBlocking {
         val phone = device("phone")

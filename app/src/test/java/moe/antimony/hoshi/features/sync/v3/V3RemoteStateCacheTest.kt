@@ -84,6 +84,37 @@ class V3RemoteStateCacheTest {
         assertFalse("Failed writes must not leave temporary sidecars", directory.listFiles().orEmpty().any { it.name.endsWith(".tmp") })
     }
 
+    /** At the paced rate the first reading of a large library takes minutes, longer than many keep the app open. */
+    @Test
+    fun aReadingThatEndsWithTheProcessGoesOnFromThereAndIsNotSavedForEveryBook() = runBlocking {
+        val directory = temp.newFolder()
+        val left = temp.newFolder().resolve("left")
+        val server = CountingTransport()
+        val keys = List(330) { "books/book-%03d/metadata".format(it) }
+        keys.forEachIndexed { index, key -> server.seed(key, """{"title":"Book $index","contentType":"epub"}""") }
+        val cache = directory.resolve(".http_sync_v3_remote_cache.json")
+        val written = mutableSetOf<Long>()
+        server.beforeGet = {
+            if (cache.exists()) written += cache.length()
+            // What is on the disk at this moment is all that the end of the process leaves.
+            if (server.gets.size == 260) directory.copyRecursively(left)
+        }
+        val complete = V3RemoteState(directory).read(server) {}
+        assertEquals("written ${written.size} times on the way", 3, written.size)
+
+        server.gets.clear()
+        server.beforeGet = null
+        server.seed(keys[7], """{"title":"Changed meanwhile","contentType":"epub"}""")
+        server.delete(keys[8])
+        val next = V3RemoteState(left).read(server) {}
+
+        assertTrue(next.errors.toString(), next.errors.isEmpty())
+        assertTrue("${server.gets.size} of 330 were read again", server.gets.size <= 330 - 260 + 101)
+        assertEquals("what was saved only answers for the versions the server still lists",
+            complete.snapshot.books.keys - "book-008", next.snapshot.books.keys)
+        assertEquals("Changed meanwhile", next.snapshot.books.getValue("book-007").metadata?.title)
+    }
+
     @Test
     fun missingKeysAreNotResurrectedFromCachedBodies() = runBlocking {
         val server = CountingTransport()
