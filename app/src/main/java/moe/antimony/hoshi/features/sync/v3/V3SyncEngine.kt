@@ -95,7 +95,7 @@ class V3SyncEngine(
             val transport = transportOverride ?: transportFactory(settings)
 
             onProgress(V3Progress(V3Phase.ReadingLocal, "Reading local books"))
-            val local = localState.read()
+            val local = localState.read(settings.account)
 
             onProgress(V3Progress(V3Phase.ListingRemote, "Listing remote state"))
             val remoteResult = remoteState.read(
@@ -114,7 +114,7 @@ class V3SyncEngine(
                 remote.books.filterValues { it.manifest != null }.keys,
                 bookLocks,
             ) { remote.books[it]?.manifest }
-            val updated = if (aliases.keys.any { it in roots }) localState.read() else local
+            val updated = if (aliases.keys.any { it in roots }) localState.read(settings.account) else local
             val planned = updated.copy(cloudDownloadRequests = cloudBooks?.takeRequestsForPlan())
             val filtered = if (aliases.isEmpty()) remote else remote.copy(books = remote.books - aliases.keys)
             val plan = planner.compute(planned, filtered, legacyBookmarks = settings.exchangeLegacyBookmarks)
@@ -123,7 +123,7 @@ class V3SyncEngine(
             // conflicts (e.g. cross-content-type syncId collisions, Bug 6) accumulate
             // alongside any per-action executor errors so the UI surfaces them in one
             // place.
-            val executed = executor.run(plan.copy(updates = remoteResult.updates), transport, onProgress)
+            val executed = executor.run(plan.copy(updates = remoteResult.updates), transport, settings.account, onProgress)
             executed.copy(errors = remoteResult.errors + plan.errors + executed.errors)
         }
     }

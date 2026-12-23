@@ -243,6 +243,9 @@ The Android client uses the `books/`, `sync/maps/`, and `app/` namespaces:
 | `books/{syncId}/payload.manifest` | `application/json` | `{sha256, sizeBytes, originalName, format: "mokuro"}` | overwrite | ~150 B |
 | `books/{syncId}/epub.zip` | `application/zip` | zip of an extracted EPUB directory | overwrite (rare; effectively immutable) | 1 MB – 200 MB |
 | `books/{syncId}/epub.manifest` | `application/json` | `{sha256, sizeBytes, originalName, format: "epub"}` | overwrite | ~150 B |
+| `books/{syncId}/payload.parts.v1`, `books/{syncId}/epub.parts.v1` | `application/json` | the same manifest, for an archive above 900 MiB (the server's limit for one value) | published last, after every part; never beside the ordinary manifest of the same book | ~150 B |
+| `book-parts/v1/{syncId}/{archive SHA-256 hex}/{n}.part` | `application/octet-stream` | bytes `n × 32 MiB` onward of that archive | written once; an interrupted upload reuses parts whose ETag and size match | 32 MiB, the last one less |
+| `books/{syncId}/cover/{archive SHA-256 hex}` | `image/jpeg` | small manga cover; the only one for an archive in parts, which has no page ranges to read | written once | ~100 KB |
 | `books/{syncId}/sentences` | `application/json` | validated EPUB sentence translations | download-only | 1 MB – 5 MB typical |
 | `books/{syncId}/statistics` | `application/json` | `{version: 2, syncId, entries: [{title, dateKey, charactersRead, readingTime, minReadingSpeed, altMinReadingSpeed, lastReadingSpeed, maxReadingSpeed, lastStatisticModified, deviceId?, deviceName?, readingTimeByHour?, timeZone?, readingTimeByZone?}]}` (`timeZone` names a single recording zone; `readingTimeByZone` maps each recording zone to its own local hour buckets when a row spans zones; `readingTimeByHour` keeps the combined local buckets for older clients; missing zones use America/New_York) | two-way, merged per (day, device): every device keeps its own entry per day (`deviceId` is the installation id also used for bookmark shards; `deviceName` is display-only and may change), union of (day, device) entries, newest `lastStatisticModified` wins within one device, equal stamps resolved by content so every device picks the same entry; a `version` above 2 is refused in both directions; union means a day is never deleted through sync; a converged book costs no request (per-device `.http_sync_statistics.json` remembers the last exchange's local sha, remote size, stamp and ETag). Kept as the channel every released build speaks: current builds exchange it for every book they hold statistics for — installed or only kept as reading history — and read it for books they never downloaded | ~250 B per day read |
 | `books/{syncId}/manga_statistics` | `application/json` | `{version: 2, syncId, entries: [{dateKey, charactersRead, lastModified, deviceId?, deviceName?}]}` | as above, manga only. Entries without `deviceId` (older clients) stay their own "unknown device" bucket through sync; only a local file that has never named a device and never been exchanged is claimed by the device it is on, once, on load. `deviceName` is the user's Android device name and is uploaded with the entries | ~80 B per day read |
@@ -263,6 +266,16 @@ The Android client uses the `books/`, `sync/maps/`, and `app/` namespaces:
 - A book that's been deleted on one device writes `deletedAt: <ts>` into its `metadata`
   blob. Other devices, on the next poll, see the tombstone and remove the local copy.
   Real `DELETE` is only used when the user wants to scrub server storage.
+- A deletion belongs to the account the book was deleted from and is never published to another
+  one. Without a connected account nothing is staged. A staged deletion is dropped when the
+  server's `importedAt` is later, and while another installed copy has the same `syncId`.
+  Importing or restoring a book sets `importedAt` to that moment, which outranks earlier deletions.
+- Clients that know the parts format: iOS, and Android from 1.2.6. Older Android builds ignore
+  both keys, so they do not show such a book and drop it from `sync/maps/books.json`; the next
+  pass of a newer client puts it back. A replacement that would move a book between the two
+  formats is refused, because an older client would keep following the other manifest.
+- `sync/maps/books.json` keeps a book this device has not installed while the server still has
+  live metadata for it, whether or not its archive is there yet.
 - Reading statistics never depend on which books a device holds. A device keeps the
   statistics of a book it has no folder for (never downloaded, deleted locally or through a
   tombstone, download pending) in `Books/.reading_history/{syncId}/`, laid out like a book
@@ -394,10 +407,14 @@ For example:
   the merged records only under its own installation key. It never overwrites a peer's shard.
 - **Compatibility and bounds.** Safe unknown fields retain their values and original revisions
   for newer clients. Incoming known fields must have valid types/ranges; IDs, field counts,
-  bodies and clocks are bounded (256 device shards, 256 fields, 64 KiB per body, no incoming
-  clock more than 24 hours ahead). Unreadable or invalid data is reported and blocks publication
+  and bodies are bounded (256 device shards, 256 fields, 64 KiB per body). Unreadable or invalid data is reported and blocks publication
   for that pass; an unsupported own version is never overwritten. An unsupported peer version
   is skipped and reported. No malformed record is silently replaced with local defaults.
+- **Wrong clocks.** A record more than 24 hours ahead is left out; the rest of its shard still
+  counts. Once the clock is right, a device stamps its own such records again as made now and
+  drops another device's, and its next publication replaces its shard. The time is the device's
+  clock or, when that is behind, the server's latest settings write, so true dates are not
+  mistaken for future ones.
 - **Account changes.** Request memoization is scoped to the configured server and token.
   In-flight responses are checked against the current connection before applying records and
   inside the preferences transaction after queued storage work, and again before publishing.

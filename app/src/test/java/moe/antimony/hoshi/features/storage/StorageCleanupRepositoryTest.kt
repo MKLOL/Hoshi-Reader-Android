@@ -294,6 +294,29 @@ class StorageCleanupRepositoryTest {
     }
 
     @Test
+    fun packedUploadsAreListedWhereverABuildLeftThemButNotWhileOneIsSent() {
+        val filesDir = temporaryFolder.newFolder("upload-files")
+        val hourAgo = System.currentTimeMillis() - java.util.concurrent.TimeUnit.HOURS.toMillis(1)
+        fun file(path: String) = filesDir.resolve(path).apply {
+            parentFile!!.mkdirs()
+            writeText("zip")
+            setLastModified(hourAgo)
+        }
+        val old = file("Books/hoshi-sync-upload-123.zip")
+        val leftover = file(".http-sync-uploads/leftover.zip")
+        val sending = file(".http-sync-uploads/sending.zip")
+        val book = file("Books/A book/hoshi-sync-upload-notes.zip")
+        val repository = StorageCleanupRepository(filesDir, temporaryFolder.newFolder("upload-cache"))
+
+        StorageCleanupWork.hold(sending).use {
+            val report = repository.scan()
+            assertEquals(setOf(old, leftover), report.categories.single().targets.toSet())
+            repository.clean(report)
+        }
+        assertEquals(listOf(false, false, true, true), listOf(old, leftover, sending, book).map { it.exists() })
+    }
+
+    @Test
     fun anEmptyUnpackingFolderIsKeptWhileAnyArchiveIsStillDownloading() {
         val filesDir = temporaryFolder.newFolder("downloading-files")
         val cacheDir = temporaryFolder.newFolder("downloading-cache")

@@ -4,6 +4,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -149,7 +150,14 @@ internal class PopupMessageWebViewClient(
     private val assets: LookupPopupAssets? = null,
     private val fontManager: ReaderFontManager? = null,
     private val imageRequestHandler: DictionaryImageRequestHandler = DictionaryImageRequestHandler(),
+    private val onRendererLost: () -> Unit = {},
 ) : WebViewClient() {
+    // All WebViews share one renderer. Android kills the app unless each of them handles its loss.
+    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+        onRendererLost()
+        return true
+    }
+
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
         handlePopupUrl(request.url)
 

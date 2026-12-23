@@ -47,6 +47,24 @@ class TapLookupTest {
         }
     }
 
+    @Test
+    fun aWinnerFromASecondQueryReplacesItsOwnEntry() {
+        val imperative = hit("聞いてよ", "聞く", "きく", "imperative", "-いる", "-て")
+        val homograph = hit("聞いてよ", "聞く", "かく")
+        val results = lookupTap(selection("聞いてよかった"), DictionarySettings(), null) { query, _, _ ->
+            if (query == "聞いて") listOf(hit("聞いて", "聞く", "きく", "-て")) else listOf(imperative, homograph)
+        }
+        assertEquals(listOf("聞いて" to "きく", "聞いてよ" to "かく"), results.map { it.matched to it.term.reading })
+    }
+
+    @Test
+    fun everyEntryReportsTheHalfWidthCharactersThatWereTapped() {
+        val results = lookupTap(selection("ｶﾞﾗｽを"), DictionarySettings(), null) { _, _, _ ->
+            listOf(hit("ガラス", "ガラス", "ガラス"), hit("ガラス", "硝子", "ガラス"), hit("ガ", "蛾", "ガ"))
+        }
+        assertEquals(listOf("ｶﾞﾗｽ", "ｶﾞﾗｽ", "ｶﾞ"), results.map { it.matched })
+    }
+
     private fun selection(text: String, hint: String? = null) = ReaderSelectionData(
         text = text,
         sentence = text,

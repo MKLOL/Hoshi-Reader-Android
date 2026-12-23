@@ -301,6 +301,26 @@ class HttpSyncPayloadTest {
         assertEquals(zipBytes.size.toLong(), zipFile.length())
     }
 
+    /** An upload in parts goes on where it stopped only if the archive comes out the same again. */
+    @Test
+    fun aBookZippedLaterOrFromACopyGivesTheSameBytes() = runBlocking {
+        val src = tempFolder.newFolder("stable-zip").apply {
+            resolve("mokuro.json").writeText("{}")
+            resolve("pages").mkdirs()
+            resolve("pages/0001.png").writeText("one")
+        }
+        val copy = tempFolder.root.resolve("stable-zip-copy").also { src.copyRecursively(it) }
+        copy.resolve("mokuro.json").setLastModified(1_000_000L)
+        val (_, first) = codec.zipDirectory(src)
+        val zone = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Tokyo"))
+            assertEquals(first, codec.zipDirectory(copy).second)
+        } finally {
+            java.util.TimeZone.setDefault(zone)
+        }
+    }
+
     @Test
     fun uploadUsesFileBackedPayloadZipInsteadOfByteArrayPut() = runBlocking {
         val src = tempFolder.newFolder("stream-upload-book").apply {

@@ -9,12 +9,29 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import moe.antimony.hoshi.dictionary.DictionaryIndex
 import moe.antimony.hoshi.dictionary.DictionaryType
 import moe.antimony.hoshi.epub.BookMetadata
+import moe.antimony.hoshi.epub.ContentType
+import moe.antimony.hoshi.epub.EpubBookParser
+import moe.antimony.hoshi.epub.MOKURO_SIDECAR_FILE
 import moe.antimony.hoshi.epub.RESTORED_POSITION_STORE
+import moe.antimony.hoshi.epub.bookContentType
+import moe.antimony.hoshi.epub.recordedOpen
 import moe.antimony.hoshi.features.sync.http.HttpSyncCloudBooks
+import moe.antimony.hoshi.features.sync.http.HttpSyncUploadSpool
+import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
+import moe.antimony.hoshi.mokuro.MokuroBookParser
 import moe.antimony.hoshi.storage.ArchiveBudget
+import moe.antimony.hoshi.storage.PickedDocument
+import moe.antimony.hoshi.storage.UserDocument
+import moe.antimony.hoshi.storage.isSidecarTemporaryFile
+import moe.antimony.hoshi.storage.replaceContent
+import moe.antimony.hoshi.storage.writeSidecarAtomically
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.File
 import java.io.InputStream
@@ -36,74 +53,96 @@ class HoshiBackupRepository(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val dictionariesRestored: () -> Unit = {},
     private val maxEntryBytes: Long = ArchiveBudget.ENTRY_LIMIT,
+    /** Cancels a running sync, which would otherwise hold up a restore until its last transfer. */
+    private val stopSync: () -> Unit = {},
 ) {
     suspend fun exportBooks(contentResolver: ContentResolver, uri: Uri) {
-        exportFolder(contentResolver, uri, BackupTarget.Books)
+        exportBooks(PickedDocument(contentResolver, uri))
+    }
+
+    internal suspend fun exportBooks(document: UserDocument) {
+        exportFolder(document, BackupTarget.Books)
     }
 
     suspend fun exportBooks(output: OutputStream) {
         exportFolder(BackupTarget.Books, output)
     }
 
-    suspend fun restoreBooks(contentResolver: ContentResolver, uri: Uri) {
+    suspend fun restoreBooks(contentResolver: ContentResolver, uri: Uri): BackupRestoreReport =
         restoreFolder(contentResolver, uri, BackupTarget.Books)
-    }
 
-    suspend fun restoreBooks(input: InputStream) {
-        restoreFolder(BackupTarget.Books, input)
-    }
+    suspend fun restoreBooks(input: InputStream): BackupRestoreReport = restoreFolder(BackupTarget.Books, input)
 
     suspend fun exportDictionaries(contentResolver: ContentResolver, uri: Uri) {
-        exportFolder(contentResolver, uri, BackupTarget.Dictionaries)
+        exportFolder(PickedDocument(contentResolver, uri), BackupTarget.Dictionaries)
     }
 
     suspend fun exportDictionaries(output: OutputStream) {
         exportFolder(BackupTarget.Dictionaries, output)
     }
 
-    suspend fun restoreDictionaries(contentResolver: ContentResolver, uri: Uri) {
+    suspend fun restoreDictionaries(contentResolver: ContentResolver, uri: Uri): BackupRestoreReport =
         restoreFolder(contentResolver, uri, BackupTarget.Dictionaries)
-    }
 
-    suspend fun restoreDictionaries(input: InputStream) {
-        restoreFolder(BackupTarget.Dictionaries, input)
-    }
+    suspend fun restoreDictionaries(input: InputStream): BackupRestoreReport = restoreFolder(BackupTarget.Dictionaries, input)
 
-    private suspend fun exportFolder(contentResolver: ContentResolver, uri: Uri, target: BackupTarget) {
+    private suspend fun exportFolder(document: UserDocument, target: BackupTarget) {
         withContext(ioDispatcher) {
-            contentResolver.openOutputStream(uri)?.use { output ->
-                exportFolder(target, output)
-            } ?: error("Unable to open backup destination.")
+            // Opening the document empties it. With nothing to back up, an older backup the user
+            // chose to replace is still the better one.
+            val leftOut = unfinishedEntries(target)
+            document.replaceContent { output -> writeArchive(target, leftOut, output) }
         }
     }
 
     private suspend fun exportFolder(target: BackupTarget, output: OutputStream) {
+        withContext(ioDispatcher) { writeArchive(target, unfinishedEntries(target), output) }
+    }
+
+    /** What a backup of [target] leaves out. Refuses a collection without anything to back up. */
+    private fun unfinishedEntries(target: BackupTarget): Set<File> = filesDir.resolve(target.folderName).let { root ->
+        when (target) {
+            BackupTarget.Books -> unfinishedBookEntries(root)
+            BackupTarget.Dictionaries -> unfinishedDictionaryEntries(root)
+        }
+    }
+
+    private suspend fun writeArchive(target: BackupTarget, leftOut: Set<File>, output: OutputStream) {
         withContext(ioDispatcher) {
             val root = filesDir.resolve(target.folderName)
-            validateContents(root, target)
             val job = currentCoroutineContext()
             val budget = ArchiveBudget.forBackupExport(maxEntryBytes) { job.ensureActive() }
             // zip.close() normally writes the central directory even if reading the source
             // failed. Only finalize after every entry was read and the job is still active.
             BackupZip(output.buffered()).use { zip ->
                 root.walkTopDown()
-                    .onFail { _, error -> throw error }
-                    .onEnter { it == root || it.parentFile != root || target != BackupTarget.Books ||
-                        !skipBookState(it) }
-                    .filter { it != root && !(target == BackupTarget.Books && it.parentFile == root && skipBookState(it)) }
+                    .onFail { directory, error -> if (!isDeletedBook(directory, root)) throw error }
+                    .onEnter { it !in leftOut }
+                    .filter { it != root && it !in leftOut }
                     .sortedBy { it.relativeTo(root).invariantSeparatorsPath }
                     .forEach { file ->
                         val relativePath = file.relativeTo(root).invariantSeparatorsPath
                         val directory = file.isDirectory
-                        val entry = ZipEntry(if (directory) "$relativePath/" else relativePath)
-                        budget.begin(entry)
-                        zip.putNextEntry(entry)
-                        if (!directory) {
-                            val length = file.length()
-                            val copied = file.inputStream().use { input -> budget.copy(input, zip) }
-                            if (copied != length) throw IOException("Backup source changed during copy")
+                        // Opened before its entry starts, so the size and the bytes are one file's
+                        // even when a sidecar is replaced meanwhile.
+                        val source = if (directory) null else try {
+                            file.inputStream()
+                        } catch (missing: FileNotFoundException) {
+                            // Deleted since the listing, with its book. Anything else missing
+                            // would leave a book in the archive that cannot be opened.
+                            if (isDeletedBook(file, root)) return@forEach
+                            throw missing
                         }
-                        zip.closeEntry()
+                        source.use { input ->
+                            val entry = ZipEntry(if (directory) "$relativePath/" else relativePath)
+                            budget.begin(entry)
+                            zip.putNextEntry(entry)
+                            if (input != null) {
+                                val length = input.channel.size()
+                                if (budget.copy(input, zip) != length) throw IOException("Backup source changed during copy")
+                            }
+                            zip.closeEntry()
+                        }
                     }
                 job.ensureActive()
                 zip.complete = true
@@ -145,41 +184,144 @@ class HoshiBackupRepository(
         }
     }
 
-    private fun validateContents(root: File, target: BackupTarget) {
-        val directories = root.listFiles()?.filter { dir ->
-            dir.isDirectory && (!dir.name.startsWith(".") ||
-                (target == BackupTarget.Books && !skipBookState(dir) && dir.resolve("metadata.json").isFile &&
-                    dir.resolve("metadata.json").readRecord<BookMetadata>().folder == dir.name))
-        }.orEmpty()
-        if (directories.isEmpty()) throw CorruptBackupException()
-        val matches = when (target) {
-            BackupTarget.Books -> directories.all { dir ->
-                dir.resolve("metadata.json").readRecord<BookMetadata>().id.isNotBlank()
-            }
-            BackupTarget.Dictionaries -> {
-                val dictionaries = directories.flatMap { dir ->
-                    if (DictionaryType.entries.none { it.directoryName == dir.name } || dir.resolve("metadata.json").exists()) {
-                        throw CorruptBackupException()
-                    }
-                    dir.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") } ?: throw CorruptBackupException()
-                }
-                dictionaries.isNotEmpty() && dictionaries.all { dir ->
-                    dir.resolve("index.json").readRecord<DictionaryIndex>().title.isNotBlank()
-                }
-            }
-        }
-        if (!matches) throw CorruptBackupException()
+    /** The record of the book in [folder], or null when it has none that can be read. */
+    private fun bookRecord(folder: File): BookMetadata? = try {
+        folder.resolve(BOOK_RECORD).readRecord<BookMetadata>().takeIf { it.id.isNotBlank() }
+    } catch (_: CorruptBackupException) {
+        null
     }
 
-    private suspend fun restoreFolder(contentResolver: ContentResolver, uri: Uri, target: BackupTarget) {
+    private fun isDictionary(folder: File): Boolean = try {
+        folder.resolve(DICTIONARY_RECORD).readRecord<DictionaryIndex>().title.isNotBlank()
+    } catch (_: CorruptBackupException) {
+        false
+    }
+
+    /** Folders the shelf would show. A name with a leading dot is only a book when its record says so. */
+    private fun bookFolders(root: File): List<File> = root.listFiles().orEmpty().filter { folder ->
+        !skipBookState(folder) && folder.isDirectory &&
+            (!folder.name.startsWith(".") || bookRecord(folder)?.folder == folder.name)
+    }
+
+    private fun File.folders(): List<File> = listFiles().orEmpty().filter { it.isDirectory && !it.name.startsWith(".") }
+
+    /** The book's own files are there, not only its record. */
+    private fun hasContent(folder: File): Boolean = when (bookContentType(folder)) {
+        ContentType.Epub -> folder.resolve("META-INF/container.xml").length() > 0
+        ContentType.Mokuro -> folder.resolve(MOKURO_SIDECAR_FILE).length() > 0 &&
+            folder.folders().any { pages -> pages.listFiles().orEmpty().any { it.isFile && it.length() > 0 } }
+    }
+
+    /** Whether a folder without a record still holds a whole book, rather than an unfinished copy. */
+    private fun opensAsBook(folder: File): Boolean = hasContent(folder) && runCatching {
+        when (bookContentType(folder)) {
+            ContentType.Epub -> EpubBookParser().parse(folder)
+            ContentType.Mokuro -> check(MokuroBookParser().parse(folder).pages.all { folder.resolve(it.imagePath).isFile })
+        }
+    }.isSuccess
+
+    /** What is of no use after a restore: this device's sync state, and work the app never finished. */
+    private fun unfinishedBookEntries(root: File): Set<File> {
+        val entries = root.listFiles() ?: throw CorruptBackupException()
+        val books = bookFolders(root)
+        val unfinished = books.filter { !it.resolve(BOOK_RECORD).exists() && !opensAsBook(it) }
+        if (books.size == unfinished.size) throw CorruptBackupException()
+        return unfinished.toSet() + entries.filter {
+            skipBookState(it) || it.isFile && (it.isSidecarTemporaryFile() || HttpSyncUploadSpool.isLeftover(it))
+        }
+    }
+
+    private fun unfinishedDictionaryEntries(root: File): Set<File> {
+        val (kinds, others) = root.listFiles().orEmpty().filter { it.isDirectory }
+            .partition { folder -> DictionaryType.entries.any { it.directoryName == folder.name } }
+        val (dictionaries, unfinished) = kinds.flatMap { it.listFiles().orEmpty().asList() }.filter { it.isDirectory }
+            .partition { !it.name.startsWith(".") && isDictionary(it) }
+        if (dictionaries.isEmpty()) throw CorruptBackupException()
+        return (others + unfinished).toSet()
+    }
+
+    /** [file]'s whole book (or the loose file itself) was deleted while the backup was written. */
+    private fun isDeletedBook(file: File, root: File): Boolean =
+        !generateSequence(file) { it.parentFile }.first { it.parentFile == root || it == root }.exists()
+
+    /**
+     * Makes an unpacked library usable: one damaged book must not keep all the others from being
+     * restored. The restore replaces everything on this device, so an intact copy in [live] takes
+     * a damaged one's place. Refuses what is not a library, or holds more than one.
+     */
+    private fun prepareBooks(restored: File, live: File): BackupRestoreReport {
+        // Finder adds it when someone unpacks and packs a backup again.
+        restored.resolve("__MACOSX").deleteRecursively()
+        val folders = bookFolders(restored)
+        val records = folders.associateWith(::bookRecord)
+        val dictionaries = folders.any { folder ->
+            DictionaryType.entries.any { it.directoryName == folder.name } && !folder.resolve(BOOK_RECORD).exists() &&
+                folder.folders().any { it.resolve(DICTIONARY_RECORD).isFile }
+        }
+        if (dictionaries || records.values.all { it == null }) throw CorruptBackupException()
+
+        val damaged = folders.filter { records[it] == null || !hasContent(it) }
+        if (damaged.isEmpty()) return BackupRestoreReport()
+        val installed = live.takeIf { it.isDirectory }?.let(::bookFolders).orEmpty()
+            .mapNotNull { folder -> bookRecord(folder)?.takeIf { hasContent(folder) }?.let { folder to it } }
+        val ids = records.filterKeys { it !in damaged }.values.filterNotNull()
+            .flatMapTo(mutableSetOf()) { listOfNotNull(it.id, syncIdForMetadata(it)) }
+        val kept = mutableListOf<String>()
+        val lost = mutableListOf<String>()
+        for (folder in damaged) {
+            val record = records[folder]
+            val copy = installed.firstOrNull { (_, book) -> record != null && book.id == record.id }
+                ?: installed.firstOrNull { (root, _) -> root.name == folder.name }
+            if (copy != null) {
+                val (root, book) = copy
+                folder.removeFromRestore()
+                // The backup may hold the same book again, undamaged, in another folder.
+                val target = restored.resolve(root.name)
+                if (target.exists() || book.id in ids || syncIdForMetadata(book) in ids) continue
+                if (!root.copyRecursively(target)) throw IOException("Unable to keep ${root.name}")
+                ids += listOfNotNull(book.id, syncIdForMetadata(book))
+                kept += book.displayTitle.ifBlank { root.name }
+            } else if (record != null) {
+                // Without its files it still carries the position and the reading history.
+                lost += record.displayTitle.ifBlank { folder.name }
+            } else if (!opensAsBook(folder)) {
+                // Without a record it was never on the shelf, so only a damaged one is reported.
+                if (folder.resolve(BOOK_RECORD).exists()) lost += folder.name
+                folder.removeFromRestore()
+            }
+            // A whole book without a readable record stays: the shelf writes it a new one.
+        }
+        return BackupRestoreReport(kept.sorted(), lost.sorted())
+    }
+
+    private fun prepareDictionaries(restored: File, live: File): BackupRestoreReport {
+        restored.resolve("__MACOSX").deleteRecursively()
+        val kinds = restored.folders()
+        if (kinds.any { kind -> DictionaryType.entries.none { it.directoryName == kind.name } || kind.resolve(BOOK_RECORD).exists() }) {
+            throw CorruptBackupException()
+        }
+        val (complete, damaged) = kinds.flatMap { it.folders() }.partition(::isDictionary)
+        if (complete.isEmpty()) throw CorruptBackupException()
+        val (kept, lost) = damaged.partition { folder ->
+            val installed = live.resolve(folder.parentFile!!.name).resolve(folder.name)
+            folder.removeFromRestore()
+            isDictionary(installed) && installed.copyRecursively(folder)
+        }
+        return BackupRestoreReport(kept.map { it.name }.sorted(), lost.map { it.name }.sorted())
+    }
+
+    private fun File.removeFromRestore() {
+        if (!deleteRecursively()) throw IOException("Unable to remove $name from the unpacked backup")
+    }
+
+    private suspend fun restoreFolder(contentResolver: ContentResolver, uri: Uri, target: BackupTarget): BackupRestoreReport =
         withContext(ioDispatcher) {
             contentResolver.openInputStream(uri)?.use { input ->
                 restoreFolder(target, input)
             } ?: error("Unable to open backup file.")
         }
-    }
 
-    private suspend fun restoreFolder(target: BackupTarget, input: InputStream) {
+    private suspend fun restoreFolder(target: BackupTarget, input: InputStream): BackupRestoreReport =
         withContext(ioDispatcher) {
             val destination = filesDir.resolve(target.folderName)
             val archiveFile = filesDir.resolve(".${target.folderName.lowercase()}-restore-${UUID.randomUUID()}.hoshi")
@@ -193,7 +335,10 @@ class HoshiBackupRepository(
                 val budget = ArchiveBudget(1, Long.MAX_VALUE, (filesDir.usableSpace - 32L * 1024 * 1024).coerceIn(0, 256L shl 30)) { job.ensureActive() }
                 archiveFile.outputStream().use { output -> budget.copy(input, output) }
                 unzipInto(archiveFile, tempRoot)
-                validateContents(tempRoot, target)
+                val report = when (target) {
+                    BackupTarget.Books -> prepareBooks(tempRoot, destination)
+                    BackupTarget.Dictionaries -> prepareDictionaries(tempRoot, destination)
+                }
                 if (target == BackupTarget.Books) {
                     // A fresh generation is part of the same atomic swap as the restored
                     // bookmark files. A failed swap keeps the old journal and its outbox.
@@ -201,13 +346,32 @@ class HoshiBackupRepository(
                         if (!it.deleteRecursively()) throw CorruptBackupException()
                     }
                     tempRoot.resolve(RESTORED_POSITION_STORE).writeText(UUID.randomUUID().toString())
+                    markBooksImportedNow(tempRoot)
                 }
                 replaceDestinationWithRestoredFolder(target, tempRoot, destination)
+                report
             } finally {
                 tempRoot.deleteRecursively()
                 archiveFile.delete()
                 cleanupLease.close()
             }
+        }
+
+    /**
+     * Restoring a book is importing it again. With its old date, sync would apply a deletion made
+     * since the backup and remove the book that was just brought back. The record is edited as
+     * JSON, so fields only the iOS app writes stay in it.
+     */
+    private fun markBooksImportedNow(books: File) {
+        val now = Instant.now().toString()
+        for (folder in books.listFiles().orEmpty()) {
+            val book = bookRecord(folder) ?: continue
+            val file = folder.resolve(BOOK_RECORD)
+            val stamped = records.parseToJsonElement(file.readText()).jsonObject.toMutableMap()
+            stamped["importedAt"] = JsonPrimitive(now)
+            // Older records tell an opened book from an unopened one by the two dates together.
+            book.recordedOpen()?.let { stamped["lastOpenedAt"] = JsonPrimitive(it) }
+            writeSidecarAtomically(file, records.encodeToString(JsonObject.serializer(), JsonObject(stamped)))
         }
     }
 
@@ -226,7 +390,7 @@ class HoshiBackupRepository(
             }
         }
         when (target) {
-            BackupTarget.Books -> moe.antimony.hoshi.storage.BookCollectionAccess.restore {
+            BackupTarget.Books -> moe.antimony.hoshi.storage.BookCollectionAccess.restore(stopSync) {
                 if (moe.antimony.hoshi.features.sync.http.HttpSyncActiveBooks.hasAny()) {
                     throw moe.antimony.hoshi.importing.RestoreWhileReadingException()
                 }
@@ -277,11 +441,24 @@ class HoshiBackupRepository(
         }
     }
 
+    private companion object {
+        const val BOOK_RECORD = "metadata.json"
+        const val DICTIONARY_RECORD = "index.json"
+    }
+
     private enum class BackupTarget(val folderName: String) {
         Books("Books"),
         Dictionaries("Dictionaries"),
     }
 }
+
+/** The names of what a backup held damaged; everything else was restored. */
+data class BackupRestoreReport(
+    /** This device's intact copies, kept in place of the damaged ones. */
+    val kept: List<String> = emptyList(),
+    /** Neither the backup nor this device had an intact copy; at most their records came back. */
+    val lost: List<String> = emptyList(),
+)
 
 /** Kept separate from IO details so restore screens can display their localized failure text. */
 class CorruptBackupException : IllegalArgumentException()

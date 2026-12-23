@@ -26,16 +26,16 @@ class V3LocalTranslationHashTest {
         val file = root.resolve(EPUB_TRANSLATIONS_FILENAME)
         file.writeText("old translation")
         val reader = V3LocalState(repo, AiChatHistoryStore(), null)
-        val first = reader.read().books.single().sentencesEtag
-        assertEquals(first, reader.read().books.single().sentencesEtag)
+        val first = reader.read("account").books.single().sentencesEtag
+        assertEquals(first, reader.read("account").books.single().sentencesEtag)
 
         val replacement = root.resolve("replacement.tmp")
         replacement.writeText("new translation")
         Files.setLastModifiedTime(replacement.toPath(), Files.getLastModifiedTime(file.toPath()))
         Files.move(replacement.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        assertNotEquals(first, reader.read().books.single().sentencesEtag)
+        assertNotEquals(first, reader.read("account").books.single().sentencesEtag)
 
         file.delete()
-        assertNull(reader.read().books.single().sentencesEtag)
+        assertNull(reader.read("account").books.single().sentencesEtag)
     }
 }

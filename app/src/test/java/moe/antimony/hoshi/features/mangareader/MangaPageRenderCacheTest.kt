@@ -35,6 +35,14 @@ class MangaPageRenderCacheTest {
         )
 
     @Test
+    fun pageTapsReadAsFarAsTheScanLengthSetting() {
+        val page = MokuroPage(0, "page.png", 100, 100, emptyList())
+        val cache = MangaPageRenderCache()
+        assertTrue(cache.htmlFor(page, config).contains("installTapListener(16)"))
+        assertTrue(cache.htmlFor(page, config.copy(scanLength = 40)).contains("installTapListener(40)"))
+    }
+
+    @Test
     fun cacheReusesGeneratedHtmlForTheSamePageAndRenderConfig() {
         val cache = MangaPageRenderCache(maxEntries = 2)
         val page = page(0)

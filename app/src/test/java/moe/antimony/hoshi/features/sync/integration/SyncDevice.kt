@@ -7,6 +7,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.job
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.epub.BookEntry
+import moe.antimony.hoshi.epub.BookFileDataSource
+import moe.antimony.hoshi.epub.BookImport
+import moe.antimony.hoshi.epub.BookImportDataSource
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.BookShelf
 import moe.antimony.hoshi.epub.Bookmark
@@ -15,13 +18,13 @@ import moe.antimony.hoshi.epub.DeviceIdentity
 import moe.antimony.hoshi.epub.bookContentType
 import moe.antimony.hoshi.features.ai.AiChatEntry
 import moe.antimony.hoshi.features.ai.AiChatHistoryStore
+import moe.antimony.hoshi.features.bookshelf.deleteBookFromShelf
 import moe.antimony.hoshi.features.sync.http.HttpSyncAutoPush
 import moe.antimony.hoshi.features.sync.http.HttpSyncBatchState
-import moe.antimony.hoshi.features.sync.http.HttpSyncContentType
 import moe.antimony.hoshi.features.sync.http.HttpSyncBookLocks
+import moe.antimony.hoshi.features.sync.http.HttpSyncBookParts
 import moe.antimony.hoshi.features.sync.http.HttpSyncCloudBooks
 import moe.antimony.hoshi.features.sync.http.HttpSyncResult
-import moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookRecord
 import moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookStateStore
 import moe.antimony.hoshi.features.sync.http.HttpSyncEngineDispatcher
 import moe.antimony.hoshi.features.sync.http.HttpSyncFastSync
@@ -37,7 +40,6 @@ import moe.antimony.hoshi.features.sync.http.PAYLOAD_EXCLUDED_DIRS
 import moe.antimony.hoshi.features.sync.http.PAYLOAD_EXCLUDED_FILES
 import moe.antimony.hoshi.features.sync.v3.V3SyncEngine
 import java.io.File
-import java.time.Instant
 import java.util.UUID
 
 /** Which "Sync now" engine a simulated install runs. Production defaults to [V3]; [V2] is the rollback path. */
@@ -68,7 +70,7 @@ data class SyncOutcome(
 class SyncDevice(
     val name: String,
     val engine: SyncEngine,
-    filesDir: File,
+    private val filesDir: File,
     server: SyncTestServer,
     multipartThresholdBytes: Long = 64L * 1024L * 1024L,
     multipartPartSizeBytes: Long = 64L * 1024L * 1024L,
@@ -81,6 +83,8 @@ class SyncDevice(
     val usageLog: moe.antimony.hoshi.features.usage.UsageLog? = null,
     /** Lists remote-only manga in a cloud catalogue (as the app does) instead of downloading them. */
     cloudCatalogue: Boolean = false,
+    /** The app's sizes for splitting a large archive, or small ones a test can reach. */
+    parts: HttpSyncBookParts = HttpSyncBookParts(),
 ) : AutoCloseable {
     private val bookLocks = HttpSyncBookLocks()
     val repo = BookRepository(filesDir, bookLocks = bookLocks, deviceIdentity = deviceIdentity)
@@ -91,8 +95,10 @@ class SyncDevice(
         null
     }
     val history = AiChatHistoryStore()
-    val codec = HttpSyncPayloadCodec()
+    val codec = HttpSyncPayloadCodec(parts = parts, coverThumbnail = { it })
     val settings = HttpSyncSettings(server.baseUrl, server.token, useV3Sync = engine == SyncEngine.V3)
+    /** False while the user has no sync token entered: the shelf's hooks then see no account. */
+    var connected = true
     private var cursor: String? = null
     /** The full result of the latest [sync]. */
     var lastResult: HttpSyncResult? = null
@@ -114,6 +120,7 @@ class SyncDevice(
         bookRepository = repo,
         bookLocks = bookLocks,
         aiHistoryStore = history,
+        payloadCodec = codec,
         transportFactory = transportFactory,
         ioDispatcher = Dispatchers.IO,
     )
@@ -135,7 +142,7 @@ class SyncDevice(
         bookRepository = repo,
         pusher = pusher,
         reconciler = reconciler,
-        currentSettings = { settings },
+        currentSettings = { settings.takeIf { connected } },
         scope = pushScope,
         pushDispatcher = Dispatchers.IO,
     )
@@ -211,20 +218,32 @@ class SyncDevice(
         return root
     }
 
-    /**
-     * Deleting from the shelf, as `BookshelfRepository.deleteBook` does it: stage the tombstone
-     * sidecar (the retry path and the re-import guard), remove the directory, push immediately.
-     */
-    suspend fun deleteBook(entry: BookEntry) {
-        val syncId = requireNotNull(entry.metadata.syncId) { "${entry.root} has no sync id" }
-        val title = entry.metadata.title ?: syncId
-        val contentType = HttpSyncContentType.fromLocal(bookContentType(entry.root))
-        val deletedAt = Instant.now().toString()
-        deletedBooks.recordDeletedBook(repo.booksDirectory, syncId, HttpSyncDeletedBookRecord(title, contentType, deletedAt))
-        repo.deleteBook(entry.root)
-        autoPush.onBookDeleted(syncId, title, contentType, deletedAt)
-        awaitPushes()
+    /** The user picks an EPUB file: the production import, then the hook for a book that is new. */
+    suspend fun importEpubFile(title: String, chapterText: String = SyncCorpus.NOVEL_SENTENCE, waitForPush: Boolean = true): BookImport {
+        val staged = filesDir.resolve("ImportTemp/${UUID.randomUUID()}")
+        SyncCorpus.writeEpub(staged, title, chapterText)
+        val book = BookImportDataSource(filesDir, BookFileDataSource(filesDir), bookLocks = bookLocks)
+            .installImportedEpub(staged, title, coverHref = "OEBPS/images/cover.jpg")
+        staged.deleteRecursively()
+        if (!book.alreadyInstalled) {
+            val metadata = repo.loadMetadata(book.root)!!
+            autoPush.onBookImported(book.root, title, ContentType.Epub, metadata.importedAt, metadata.syncId)
+            if (waitForPush) awaitPushes()
+        }
+        return book
     }
+
+    /**
+     * Deleting from the shelf: the production path, then its fire-and-forget push. Without
+     * [waitForPush] the caller may itself run inside this install's sync.
+     */
+    suspend fun deleteBook(entry: BookEntry, waitForPush: Boolean = true) {
+        repo.deleteBookFromShelf(entry, autoPush)
+        if (waitForPush) awaitPushes()
+    }
+
+    /** Deletions this install still has to tell [settings]'s account about. */
+    fun stagedDeletions(account: String = settings.account): Set<String> = deletedBooks.load(repo.booksDirectory, account).keys
 
     /** Moving a book onto a shelf (`null` = unshelved), as `BookshelfRepository.moveBooks` does it. */
     suspend fun placeOnShelf(entry: BookEntry, shelfName: String?) {

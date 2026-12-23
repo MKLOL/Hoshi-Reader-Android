@@ -7,14 +7,24 @@ import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.Bookmark
+import moe.antimony.hoshi.features.sync.http.HttpSyncFullCycleRunner
+import moe.antimony.hoshi.features.sync.integration.SyncCorpus
 import moe.antimony.hoshi.importing.ArchiveLimitException
+import moe.antimony.hoshi.storage.BookCollectionAccess
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -186,5 +196,143 @@ class BackupIntegrityTest {
         repo.turn(current, 12)
         assertEquals(11, repository().openReadingPosition(current).initialBookmark?.chapterIndex)
         assertTrue(repository().readingPositions.ownHistories().isNotEmpty())
+    }
+
+    private fun archive(vararg entries: Pair<String, ByteArray>): ByteArray = ByteArrayOutputStream().also { bytes ->
+        ZipOutputStream(bytes).use { zip ->
+            for ((name, body) in entries) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(body)
+                zip.closeEntry()
+            }
+        }
+    }.toByteArray()
+
+    private fun record(id: String, folder: String, title: String = folder): ByteArray =
+        """{"id":"$id","title":"$title","folder":"$folder","lastAccess":1.0}""".toByteArray()
+
+    /** A whole EPUB with its record, as entries of a backup. */
+    private fun epub(id: String, folder: String, text: String = folder): Array<Pair<String, ByteArray>> {
+        val root = temp.newFolder()
+        SyncCorpus.writeEpub(root, folder, text)
+        return (root.walkTopDown().filter { it.isFile }.map { "$folder/${it.relativeTo(root).invariantSeparatorsPath}" to it.readBytes() }.toList() +
+            ("$folder/metadata.json" to record(id, folder))).toTypedArray()
+    }
+
+    private fun text(books: File, folder: String) = books.resolve("$folder/OEBPS/chapter.xhtml").readText()
+
+    @Test fun oneUnusableFolderDoesNotKeepTheOtherBooksFromBeingRestored() = runBlocking {
+        val files = temp.newFolder()
+        val books = files.resolve("Books")
+        // This device's own copies, before the restore replaces everything.
+        HoshiBackupRepository(files).restoreBooks(archive(
+            *epub("kept-id", "Kept", "This device's copy"), *epub("other-id", "Not in the backup"),
+        ).inputStream())
+        val good = epub("good-id", "Good")
+        val whole = epub("whole-id", "Whole").filterNot { it.first.endsWith("/metadata.json") }.toTypedArray()
+        val backup = archive(
+            *good,
+            "Kept/metadata.json" to record("kept-id", "Kept"), "Kept/META-INF/container.xml" to ByteArray(0),
+            "Lost/metadata.json" to "damaged".toByteArray(), "Lost/mokuro.json" to ByteArray(0),
+            "Position only/metadata.json" to record("position-id", "Position only"), "Position only/bookmark.json" to "{}".toByteArray(),
+            *whole, "Whole/metadata.json" to "damaged".toByteArray(),
+            // Left in the library by an iPhone build that stopped while unpacking, and by Finder.
+            "Half unpacked/OEBPS/page.xhtml" to "half".toByteArray(),
+            "__MACOSX/Good/._metadata.json" to ByteArray(4),
+        )
+
+        val report = HoshiBackupRepository(files).restoreBooks(backup.inputStream())
+
+        assertEquals(BackupRestoreReport(kept = listOf("Kept"), lost = listOf("Lost", "Position only")), report)
+        assertEquals(setOf("Good", "Kept", "Position only", "Whole"), books.listFiles()!!.filter { it.isDirectory }.map { it.name }.toSet())
+        assertTrue(text(books, "Kept").contains("This device's copy"))
+        val shelf = BookRepository(files).loadBookEntries()
+        assertEquals(4, shelf.size)
+        assertTrue(books.resolve("Position only/bookmark.json").isFile)
+    }
+
+    @Test fun aDamagedCopyNeverDoublesABookTheBackupAlsoHoldsIntact() = runBlocking {
+        val files = temp.newFolder()
+        HoshiBackupRepository(files).restoreBooks(archive(*epub("same-id", "Old folder")).inputStream())
+        val report = HoshiBackupRepository(files).restoreBooks(archive(
+            *epub("same-id", "New folder"), "Old folder/metadata.json" to "damaged".toByteArray(),
+        ).inputStream())
+        assertEquals(BackupRestoreReport(), report)
+        assertEquals(listOf("New folder"), files.resolve("Books").listFiles()!!.filter { it.isDirectory }.map { it.name })
+    }
+
+    @Test fun damagedDictionariesDoNotBlockTheOthers() = runBlocking {
+        val files = temp.newFolder()
+        val index = { title: String -> """{"title":"$title","format":3,"revision":"1"}""".toByteArray() }
+        HoshiBackupRepository(files).restoreDictionaries(archive("Term/Kept/index.json" to index("Kept"), "Term/Kept/bank" to "mine".toByteArray()).inputStream())
+        val report = HoshiBackupRepository(files).restoreDictionaries(archive(
+            "Term/Good/index.json" to index("Good"), "Pitch/Lost/bank" to "x".toByteArray(),
+            "Term/Kept/index.json" to "damaged".toByteArray(), "__MACOSX/Term/._Good" to ByteArray(4),
+        ).inputStream())
+        assertEquals(BackupRestoreReport(kept = listOf("Kept"), lost = listOf("Lost")), report)
+        assertEquals("mine", files.resolve("Dictionaries/Term/Kept/bank").readText())
+        assertTrue(files.resolve("Dictionaries/Term/Good/index.json").isFile)
+        assertFalse(files.resolve("Dictionaries/Pitch/Lost").exists())
+    }
+
+    @Test fun aBackupLeavesOutUnfinishedFoldersAndABookDeletedMeanwhile() = runBlocking {
+        val files = temp.newFolder()
+        HoshiBackupRepository(files).restoreBooks(archive(*epub("a-id", "A"), *epub("z-id", "Z")).inputStream())
+        val books = files.resolve("Books")
+        books.resolve("Half unpacked/OEBPS").mkdirs()
+        books.resolve("Half unpacked/OEBPS/page.xhtml").writeText("half")
+        books.resolve("A/pad.bin").writeBytes(java.util.Random(1).let { r -> ByteArray(100_000).also(r::nextBytes) })
+        val bytes = ByteArrayOutputStream()
+        HoshiBackupRepository(files).exportBooks(object : OutputStream() {
+            override fun write(b: Int) = bytes.write(b)
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                // The first bytes are written: the user deletes a book the walk already listed.
+                books.resolve("Z").deleteRecursively()
+                bytes.write(b, off, len)
+            }
+        })
+        val target = temp.newFolder()
+        assertEquals(BackupRestoreReport(), HoshiBackupRepository(target).restoreBooks(bytes.toByteArray().inputStream()))
+        assertEquals(listOf("A"), BookRepository(target).loadBookEntries().map { it.metadata.title })
+    }
+
+    @Test fun aBookThatLosesAFileMeanwhileFailsTheBackupInsteadOfDamagingIt() = runBlocking {
+        val files = temp.newFolder()
+        HoshiBackupRepository(files).restoreBooks(archive(*epub("a-id", "A"), *epub("z-id", "Z")).inputStream())
+        files.resolve("Books/A/pad.bin").writeBytes(java.util.Random(1).let { r -> ByteArray(100_000).also(r::nextBytes) })
+        val failure = runCatching {
+            HoshiBackupRepository(files).exportBooks(object : OutputStream() {
+                override fun write(b: Int) = Unit
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    files.resolve("Books/Z/OEBPS/content.opf").delete()
+                }
+            })
+        }.exceptionOrNull()
+        assertTrue("$failure", failure is java.io.IOException)
+    }
+
+    /** A pass transferring books holds the library for as long as it runs. */
+    @Test fun aRestoreStopsARunningSyncInsteadOfWaitingForIt() = runBlocking {
+        val files = temp.newFolder()
+        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        try {
+            val runner = HttpSyncFullCycleRunner(scope)
+            val transferring = CompletableDeferred<Unit>()
+            scope.launch {
+                runner.run {
+                    BookCollectionAccess.use {
+                        transferring.complete(Unit)
+                        awaitCancellation()
+                    }
+                }
+            }
+            transferring.await()
+            withTimeout(10_000) {
+                HoshiBackupRepository(files, stopSync = { runner.cancelActive() }).restoreBooks(archive(*epub("a", "A")).inputStream())
+            }
+            assertEquals("A", BookRepository(files).loadBookEntries().single().metadata.title)
+        } finally {
+            scope.cancel()
+        }
     }
 }

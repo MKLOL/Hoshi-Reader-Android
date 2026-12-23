@@ -187,7 +187,7 @@ class CrossEngineIntegrationTest {
 
     /**
      * Stages a tombstone for [title] in [repo]'s `.http_sync_deleted_books.json` sidecar
-     * the same way `BookshelfRepository.recordHttpSyncTombstone` would on a user-initiated
+     * the same way `HttpSyncAutoPush.stageBookDeletion` would on a user-initiated
      * delete. Both the v2 reconciler and the v3 engine read this sidecar to decide which
      * sync IDs to push tombstone metadata for.
      */
@@ -198,6 +198,7 @@ class CrossEngineIntegrationTest {
         val store = HttpSyncDeletedBookStateStore(json)
         store.recordDeletedBook(
             booksRoot = booksRoot,
+            account = configured.account,
             syncId = syncId,
             record = HttpSyncDeletedBookRecord(
                 title = title,
@@ -402,7 +403,7 @@ class CrossEngineIntegrationTest {
             repoB.loadBookEntries().any { it.metadata.title == title },
         )
 
-        // 3. A records a tombstone (BookshelfRepository.recordHttpSyncTombstone equivalent),
+        // 3. A records a tombstone (HttpSyncAutoPush.stageBookDeletion equivalent),
         //    deletes the book, and syncs via v2.
         stageTombstone(repoA, title)
         repoA.deleteBook(rootA)

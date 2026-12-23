@@ -1,5 +1,7 @@
 package moe.antimony.hoshi.features.mangareader
 
+import moe.antimony.hoshi.features.audio.AudioPlaybackMode
+import moe.antimony.hoshi.features.audio.AudioSettings
 import moe.antimony.hoshi.features.dictionary.DictionarySettings
 import moe.antimony.hoshi.features.reader.PopupCardStyle
 import moe.antimony.hoshi.features.reader.ReaderSettings
@@ -22,7 +24,8 @@ class MangaPopupSettingsTest {
             popupFullWidth = true, popupActionBar = true, popupSwipeToDismiss = true,
             popupSwipeThreshold = 55, popupReducedMotionScrolling = true,
             popupReducedMotionScrollPercent = 80, popupReducedMotionSwipeThreshold = 60)
-        val options = mangaLookupPopupOptions(settings, DictionarySettings(), false, "Sample")
+        val audio = AudioSettings(enableAutoplay = true, playbackMode = AudioPlaybackMode.Duck).withLocalAudioEnabled(true)
+        val options = mangaLookupPopupOptions(settings, DictionarySettings(), audio, false, "Sample", "/books/sample/cover.jpg")
         assertEquals(style, options.cardStyle)
         assertEquals(1.25, options.popupScale, 0.0)
         assertTrue(options.isFullWidth)
@@ -33,5 +36,7 @@ class MangaPopupSettingsTest {
         assertEquals(80, options.reducedMotionScrollPercent)
         assertEquals(60, options.reducedMotionSwipeThreshold)
         assertEquals("Sample", options.documentTitle)
+        assertEquals("The card must use the sources, autoplay and playback mode from Settings", audio, options.audioSettings)
+        assertEquals("/books/sample/cover.jpg", options.coverPath)
     }
 }

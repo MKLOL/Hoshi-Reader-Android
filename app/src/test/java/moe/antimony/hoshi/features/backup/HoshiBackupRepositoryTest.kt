@@ -137,7 +137,7 @@ class HoshiBackupRepositoryTest {
 
         assertFalse(booksDir.resolve("old/metadata.json").exists())
         assertEquals("""[{"name":"Restored","bookIds":["new"]}]""", booksDir.resolve("shelves.json").readText())
-        assertEquals("""{"id":"new","title":"new","folder":"new","lastAccess":1.0}""", booksDir.resolve("new/metadata.json").readText())
+        assertRestoredNow("""{"id":"new","title":"new","folder":"new","lastAccess":1.0}""", booksDir.resolve("new/metadata.json").readText())
     }
 
     @Test
@@ -156,7 +156,27 @@ class HoshiBackupRepositoryTest {
         HoshiBackupRepository(filesDir).restoreBooks(ByteArrayInputStream(archive))
 
         assertFalse(booksDir.resolve("old/metadata.json").exists())
-        assertEquals("""{"id":"book-a","title":"book-a","folder":"book-a","lastAccess":1.0}""", booksDir.resolve("book-a/metadata.json").readText())
+        assertRestoredNow("""{"id":"book-a","title":"book-a","folder":"book-a","lastAccess":1.0}""", booksDir.resolve("book-a/metadata.json").readText())
+    }
+
+    @Test
+    fun aRestoredBookCountsAsImportedNowAndKeepsWhatOnlyIosWrites() = runBlocking {
+        val filesDir = Files.createTempDirectory("hoshi-books-backup-import-date").toFile()
+        val record = """{"id":"b","title":"b","folder":"b","lastAccess":8.0E8,"importedAt":"2026-01-01T00:00:00Z","contentType":"mokuro","syncId":"b_1"}"""
+
+        HoshiBackupRepository(filesDir).restoreBooks(zipBytes("b/metadata.json" to record.toByteArray()).inputStream())
+
+        val restored = Json.parseToJsonElement(filesDir.resolve("Books/b/metadata.json").readText()).jsonObject
+        assertRestoredNow(record, restored.toString())
+        assertEquals("the shelf still knows it was opened", 800000000.0, restored.getValue("lastOpenedAt").jsonPrimitive.content.toDouble(), 0.0)
+    }
+
+    /** [actual] is [archived] with only the import date (and the open it used to imply) changed. */
+    private fun assertRestoredNow(archived: String, actual: String) {
+        val restored = Json.parseToJsonElement(actual).jsonObject
+        val importedAt = Instant.parse(restored.getValue("importedAt").jsonPrimitive.content)
+        assertTrue("$importedAt", importedAt.isAfter(Instant.now().minusSeconds(60)))
+        assertEquals(Json.parseToJsonElement(archived).jsonObject - "importedAt", restored - "importedAt" - "lastOpenedAt")
     }
 
     @Test

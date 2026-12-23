@@ -1,11 +1,14 @@
 package moe.antimony.hoshi.features.sync.http
 
+import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.ContentType
 import moe.antimony.hoshi.epub.EpubBook
 import moe.antimony.hoshi.epub.EpubBookParser
 import moe.antimony.hoshi.epub.GENERATED_COVER_FILENAME
+import moe.antimony.hoshi.epub.LibraryPublication
 import moe.antimony.hoshi.epub.bookContentType
+import moe.antimony.hoshi.epub.inFolder
 import moe.antimony.hoshi.mokuro.MokuroBookParser
 import moe.antimony.hoshi.features.storage.StorageCleanupWork
 import java.io.File
@@ -106,9 +109,57 @@ internal inline fun <T> withSyncImportStagingDirectory(booksDirectory: File, blo
     }
 }
 
+/**
+ * Adds a downloaded and validated book to the shelf in one rename, complete with its sidecars.
+ *
+ * Null when the library gained a book with this identity while the archive was downloading (the
+ * user imported the same file). Two copies would share one position, and deleting either would
+ * delete both, so the download is dropped and the next sync compares the installed one.
+ */
+internal suspend fun publishDownloadedBook(
+    bookRepository: BookRepository,
+    stagingRoot: File,
+    syncId: String,
+    title: String,
+    /** The server's date: finishing a download is not a deliberate import after a deletion. */
+    importedAt: String?,
+    epub: EpubBook?,
+): File? {
+    val cover = if (epub != null) {
+        bookRepository.syncedCoverPath(stagingRoot, epub.coverHref)
+    } else {
+        resolveSyncImportedCoverPath(bookRepository, stagingRoot)
+    }
+    epub?.let { bookRepository.saveBookInfo(stagingRoot, it.bookInfo) }
+    return LibraryPublication.withLock {
+        val installed = bookRepository.loadAllBooks().any { root ->
+            bookRepository.loadMetadata(root)?.let(::syncIdForMetadata) == syncId
+        }
+        if (installed) return@withLock null
+        val folder = "http-sync-${UUID.randomUUID()}"
+        bookRepository.saveMetadata(
+            stagingRoot,
+            BookMetadata(
+                id = UUID.randomUUID().toString(),
+                title = title,
+                cover = cover?.inFolder(folder),
+                folder = folder,
+                lastAccess = 0.0,
+                syncId = syncId,
+                importedAt = importedAt,
+            ),
+        )
+        publishSyncImportDirectory(stagingRoot, bookRepository.booksDirectory, folder)
+    }
+}
+
 /** Atomically publishes a validated staging directory to a new, collision-free book folder. */
-internal fun publishSyncImportDirectory(stagingRoot: File, booksDirectory: File): File {
-    val target = booksDirectory.resolve("http-sync-${UUID.randomUUID()}")
+internal fun publishSyncImportDirectory(
+    stagingRoot: File,
+    booksDirectory: File,
+    folder: String = "http-sync-${UUID.randomUUID()}",
+): File {
+    val target = booksDirectory.resolve(folder)
     check(!target.exists()) { "Sync import destination unexpectedly exists: $target" }
     try {
         Files.move(stagingRoot.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)

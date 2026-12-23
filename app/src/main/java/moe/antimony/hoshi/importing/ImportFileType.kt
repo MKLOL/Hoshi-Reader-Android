@@ -74,7 +74,8 @@ data class ImportFileType(
 
         val HoshiBackup = ImportFileType(
             description = "backup",
-            extensions = listOf("hoshi"),
+            // The iOS app writes the same archive as .suimanga.
+            extensions = listOf("hoshi", "suimanga"),
             mimeTypes = arrayOf("application/octet-stream", "application/zip", "*/*"),
             unsupportedMessageRes = R.string.import_select_hoshi_backup,
         )

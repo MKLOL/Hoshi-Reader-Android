@@ -3,7 +3,9 @@ package moe.antimony.hoshi.features.video
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -163,6 +165,44 @@ class VideoHandoffTest {
         save(950_000)
         save(400_000, seek = true)
         assertEquals("After that a rewind is a choice", 400_000L, everywhere(movie.id))
+    }
+
+    @Test fun openingBeforeASlowServerAnswersKeepsTheOtherDevicesPlace() = runBlocking {
+        val movie = install()
+        tablet(movie.id, 150_000, NOW - HOUR)
+        val answers = CompletableDeferred<Unit>()
+        client = object : HttpSyncKvTransport by server {
+            override suspend fun list(prefix: String?, since: String?, cursor: String?, limit: Int?) = run {
+                answers.await()
+                server.list(prefix, since, cursor, limit)
+            }
+        }
+        // The check takes longer than the player waits, and playback saves before it ends.
+        val player = VideoCheckpoints(sync.resume(movie, this)).apply { active = true }
+        val saving = async { sync.save(movie.id, checkNotNull(player.capture(8_556, LENGTH, 0, false, false, true, NOW))) }
+        while (library.movie(movie.id)?.positionMs != 8_556L) delay(1)
+        assertEquals("It waits for the answer instead of sending", 1, server.keys().size)
+        answers.complete(Unit)
+        saving.await()
+        assertEquals(150_000L, everywhere(movie.id))
+        assertEquals(150_000L, sync.movies().single().positionMs)
+        sync.save(movie.id, checkNotNull(player.capture(12_000, LENGTH, 0, false, false, true, NOW)))
+        assertEquals("The rest of this playback does not change that", 150_000L, everywhere(movie.id))
+    }
+
+    @Test fun placeDroppedByTheReleasedVersionComesBackFromTheServer() = runBlocking {
+        val movie = install()
+        tablet(movie.id, 200_000, NOW - 2 * HOUR)
+        watch(movie, 241_998, NOW - HOUR)
+        // 1.2.5 kept only the library used last. Its own record on this server is still 241998.
+        val index = File(movie.file.parentFile, "movie.json")
+        index.writeText(index.readText().replace("241998", "11567").replace("\"$A\"", "\"account-b\""))
+        client = offline()
+        assertEquals(0L, watch(movie, 8_246, NOW - 10))
+        client = server
+        sync.sync()
+        assertEquals(241_998L, everywhere(movie.id))
+        assertEquals(241_998L, sync.movies().single().positionMs)
     }
 
     @Test fun checkedOpeningFollowsTheLatestActionAsBefore() = runBlocking {

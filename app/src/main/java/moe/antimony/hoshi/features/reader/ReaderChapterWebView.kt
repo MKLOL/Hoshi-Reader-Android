@@ -47,6 +47,7 @@ import kotlin.math.abs
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.EpubBook
 import moe.antimony.hoshi.epub.HighlightColor
+import moe.antimony.hoshi.features.dictionary.DictionarySettings
 import moe.antimony.hoshi.features.dictionary.openPopupExternalLink
 import moe.antimony.hoshi.features.sasayaki.SasayakiSettings
 import moe.antimony.hoshi.webview.applyHoshiWebViewSecurityDefaults
@@ -73,6 +74,7 @@ internal fun ChapterWebView(
     onContinuousScrollProgress: (progress: Double, restoreEpoch: Int) -> Unit,
     onInternalLink: (ReaderInternalLinkTarget) -> Unit,
     scanNonJapaneseText: Boolean,
+    scanLength: Int = DictionarySettings().scanLength,
     readerSettings: ReaderSettings,
     chapterHighlightsJson: String?,
     chapterSasayakiCuesJson: String?,
@@ -99,6 +101,7 @@ internal fun ChapterWebView(
     resourceBridge: ReaderWebResourceBridge = remember(book, fontManager) { ReaderWebResourceBridge(book, fontManager) },
 ) {
     val currentOnTextSelected = rememberUpdatedState(onTextSelected)
+    val currentScanLength = rememberUpdatedState(scanLength)
     val currentOnSaveBookmark = rememberUpdatedState(onSaveBookmark)
     val currentOnDisplayProgress = rememberUpdatedState(onDisplayProgress)
     val currentOnContinuousScrollDisplayProgress = rememberUpdatedState(onContinuousScrollDisplayProgress)
@@ -268,7 +271,7 @@ internal fun ChapterWebView(
                 )
             },
             onTap = { webView, x, y ->
-                webView.selectReaderTextAt(x, y) { currentOnReaderTapOutside.value() }
+                webView.selectReaderTextAt(x, y, currentScanLength.value) { currentOnReaderTapOutside.value() }
             },
             onScrollGesture = { currentOnReaderInteraction.value() },
             onNextChapter = { webView ->
@@ -299,7 +302,7 @@ internal fun ChapterWebView(
             }
 
             override fun onTap(x: Float, y: Float) {
-                readerWebView?.selectReaderTextAt(x, y) { currentOnReaderTapOutside.value() }
+                readerWebView?.selectReaderTextAt(x, y, currentScanLength.value) { currentOnReaderTapOutside.value() }
             }
 
             override fun onLeftSwipe() = navigatePage(ReaderSwipeDirection.Left)
@@ -1171,13 +1174,13 @@ private fun HoshiReaderWebView.shouldIgnoreReaderGesture(
     )
 }
 
-private fun WebView.selectReaderTextAt(x: Float, y: Float, onSelectedNothing: () -> Unit) {
+private fun WebView.selectReaderTextAt(x: Float, y: Float, maxLength: Int, onSelectedNothing: () -> Unit) {
     val density = resources.displayMetrics.density
     evaluateJavascript(
         ReaderSelectionCommand.SelectText(
             x = androidPixelsToCssPixels(x, density),
             y = androidPixelsToCssPixels(y, density),
-            maxLength = MAX_SELECTION_LENGTH,
+            maxLength = maxLength,
         ).source,
     ) { result ->
         val selectionResult = ReaderSelectionResult.fromWebViewResult(result)
@@ -1252,7 +1255,6 @@ private val readerRestoreGenerations = WeakHashMap<WebView, Long>()
 private val readerPendingProgressSaveCallbacks = WeakHashMap<WebView, Runnable>()
 private val readerPageTurnProgressRequestIds = WeakHashMap<WebView, Long>()
 private var readerPageTurnProgressRequestId = 0L
-private const val MAX_SELECTION_LENGTH = 16
 private const val CONTINUOUS_PROGRESS_THROTTLE_MS = 50L
 private const val CONTINUOUS_SCROLL_SAVE_IDLE_DELAY_MS = 250L
 

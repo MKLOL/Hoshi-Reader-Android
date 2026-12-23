@@ -28,6 +28,18 @@ import java.io.File
 
 class LookupPopupTest {
     @Test
+    fun aWordWithoutAnEntryClosesTheCardOfTheWordBeforeIt() {
+        fun card(id: String) = LookupPopupItem(id = id, state = LookupPopupState(
+            selection = ReaderSelectionData(id, id, ReaderSelectionRect(0.0, 0.0, 1.0, 1.0), null), results = emptyList(),
+        ))
+        val open = listOf(card("root"), card("child"), card("grandchild"))
+
+        assertEquals(listOf("root"), popupsAfterChildLookup(open, 0, null).map { it.id })
+        assertEquals(listOf("root", "child"), popupsAfterChildLookup(open, 1, null).map { it.id })
+        assertEquals(listOf("root", "next"), popupsAfterChildLookup(open, 0, card("next")).map { it.id })
+    }
+
+    @Test
     fun verticalLayoutChoosesLargerSideLikeIosPopupLayout() {
         val layout = LookupPopupLayout(
             selectionRect = ReaderSelectionRect(x = 100.0, y = 200.0, width = 20.0, height = 30.0),

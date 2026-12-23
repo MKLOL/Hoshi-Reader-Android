@@ -23,7 +23,7 @@ import java.util.UUID
  * / `removeDeletedBook` serialize on a process-wide lock), v2's reconciler still
  * races: it loads the map at the start of `pushAllLocal`, mutates a local copy,
  * and writes the WHOLE map back at the end. A concurrent
- * `BookshelfRepository.recordHttpSyncTombstone` that lands between the load and
+ * `HttpSyncAutoPush.stageBookDeletion` that lands between the load and
  * the final save is silently clobbered by the reconciler's stale snapshot.
  */
 class HttpSyncReconcilerRaceTest {
@@ -72,7 +72,7 @@ class HttpSyncReconcilerRaceTest {
      *     stale `pendingDeletedBooks` snapshot already loaded in memory.
      *  3. While the reconciler is parked, call `recordDeletedBook` for a
      *     DIFFERENT syncId — this is exactly the code path
-     *     `BookshelfRepository.recordHttpSyncTombstone` uses on a user-initiated
+     *     `HttpSyncAutoPush.stageBookDeletion` uses on a user-initiated
      *     delete. Verify the write reached disk.
      *  4. Release the gate. Let sync complete.
      *  5. Assert the concurrently-recorded tombstone survived the reconciler's
@@ -103,7 +103,7 @@ class HttpSyncReconcilerRaceTest {
             contentType = HttpSyncContentType.Mokuro,
             deletedAt = "2030-05-01T00:00:00Z",
         )
-        deletedStore.recordDeletedBook(repo.booksDirectory, existingSyncId, existingRecord)
+        deletedStore.recordDeletedBook(repo.booksDirectory, configured.account, existingSyncId, existingRecord)
 
         val entered = CompletableDeferred<Unit>()
         val gate = CompletableDeferred<Unit>()
@@ -138,17 +138,17 @@ class HttpSyncReconcilerRaceTest {
             contentType = HttpSyncContentType.Mokuro,
             deletedAt = "2030-06-01T00:00:00Z",
         )
-        deletedStore.recordDeletedBook(repo.booksDirectory, raceSyncId, raceRecord)
+        deletedStore.recordDeletedBook(repo.booksDirectory, configured.account, raceSyncId, raceRecord)
         assertTrue(
             "test precondition: concurrent tombstone must be on disk before sync resumes",
-            deletedStore.load(repo.booksDirectory).containsKey(raceSyncId),
+            deletedStore.load(repo.booksDirectory, configured.account).containsKey(raceSyncId),
         )
 
         // Release the gate; let sync finish.
         gate.complete(Unit)
         deferred.await()
 
-        val final = deletedStore.load(repo.booksDirectory)
+        val final = deletedStore.load(repo.booksDirectory, configured.account)
         assertTrue(
             "Concurrent recordDeletedBook during v2 reconciler sync must not be " +
                 "clobbered by the reconciler's final full-map save. Expected " +

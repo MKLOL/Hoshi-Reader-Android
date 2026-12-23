@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.sync.http
 
+import moe.antimony.hoshi.features.sync.v3.V3Error
 import moe.antimony.hoshi.features.sync.v3.V3Progress
 import moe.antimony.hoshi.features.sync.v3.V3SyncEngine
 import moe.antimony.hoshi.features.sync.v3.V3SyncResult
@@ -96,6 +97,11 @@ internal fun V3Progress.toHttpSyncProgress(): HttpSyncProgress = HttpSyncProgres
     transfer = transfer,
 )
 
+/** A user reads these: name the book, not the action (whose class name R8 renames). */
+private fun V3Error.userText(): String = (title ?: syncId).let { book ->
+    if (book.isNullOrEmpty()) message else "$book: $message"
+}
+
 /**
  * v3 → v2 result adapter. v3's `applied` / `pushed` count buckets map onto v2's
  * uploaded/downloaded fields field-by-field. `newLastSyncedAt` is always `null`
@@ -119,10 +125,10 @@ internal fun V3SyncResult.toHttpSyncResult(): HttpSyncResult = HttpSyncResult(
     downloadedAppSettings = applied.aiSettings > 0,
     remoteOnlyBooks = remoteOnlyBooks,
     newCloudBooks = newCloudBooks,
-    // A user reads these: name the book, not the action (whose class name R8 renames).
-    errors = errors.map { e ->
-        val prefix = e.title ?: e.syncId
-        if (prefix.isNullOrEmpty()) e.message else "$prefix: ${e.message}"
-    },
+    unavailableBooks = unavailableBooks,
+    errors = errors.map { it.userText() },
+    localizedErrors = errors.mapNotNull { e ->
+        e.messageResource?.let { e.userText() to HttpSyncLocalizedError(e.title ?: e.syncId, it) }
+    }.toMap(),
     newLastSyncedAt = null,
 )

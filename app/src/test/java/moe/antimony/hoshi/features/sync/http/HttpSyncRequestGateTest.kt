@@ -4,8 +4,13 @@ import com.sun.net.httpserver.HttpServer
 import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.features.video.CloudVideo
@@ -122,6 +127,38 @@ class HttpSyncRequestGateTest {
             val failure = runCatching { client.getBounded("videos/v1/index/x", 10) }.exceptionOrNull()
             assertEquals(429, (failure as HttpSyncException).httpCode)
             assertEquals(listOf(2_000L, 4_000L, 8_000L, 16_000L, 30_000L), waits)
+        }
+    }
+
+    @Test fun largeTransferDoesNotHoldBackBookmarksOrPositions() = runBlocking {
+        val arrived = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(4)
+        val http = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        http.executor = pool
+        http.createContext("/") { call ->
+            call.requestBody.readBytes()
+            if (call.requestURI.path.endsWith("/0.part")) { arrived.countDown(); finish.await() }
+            val reply = """{"key":"k","lastModified":"now","etag":"e","size":1,"contentType":"c"}"""
+            call.sendResponseHeaders(200, reply.length.toLong())
+            call.responseBody.use { it.write(reply.encodeToByteArray()) }
+        }
+        http.start()
+        try {
+            val client = HttpSyncKvClient("http://127.0.0.1:${http.address.port}", "t", gate = gate(150))
+            val file = temp.newFile().apply { writeText("a very large book") }
+            val transfer = async(Dispatchers.IO) { client.putFileSlice("book-parts/v1/a/b/0.part", "x", file, 2, 4) }
+            assertTrue(arrived.await(10, TimeUnit.SECONDS))
+            withTimeout(10_000) { repeat(20) { client.put("sync/maps/bookmarks/$it.json", "application/json", byteArrayOf(1)) } }
+            assertTrue(transfer.isActive)
+            assertTrue("The gate counts requests, not their duration", waits.isEmpty())
+            finish.countDown()
+            transfer.await()
+            Unit
+        } finally {
+            finish.countDown()
+            http.stop(0)
+            pool.shutdownNow()
         }
     }
 
