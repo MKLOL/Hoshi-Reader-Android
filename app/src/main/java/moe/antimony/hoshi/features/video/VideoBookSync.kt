@@ -75,7 +75,7 @@ internal class VideoTransferSpace(private val free: (File) -> Long = File::getUs
     private val pending = mutableMapOf<File, Long>()
 
     @Synchronized fun reserve(dir: File, bytes: Long) {
-        if (free(dir) - pending.values.sum() < bytes) throw VideoException(VideoProblem.STORAGE)
+        if (free(dir) - pending.values.sum() < bytes) throw VideoNoRoom()
         pending[dir] = bytes
     }
 

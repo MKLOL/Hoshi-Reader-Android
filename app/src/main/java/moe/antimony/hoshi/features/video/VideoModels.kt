@@ -52,7 +52,10 @@ internal data class VideoCue(
 
 internal enum class VideoProblem { VIDEO, SOURCE, TRANSLATION, STORAGE, DUPLICATE }
 
-internal class VideoException(val problem: VideoProblem, cause: Throwable? = null) : Exception(cause)
+internal open class VideoException(val problem: VideoProblem, cause: Throwable? = null) : Exception(cause)
+
+/** Refused before anything was written. What is already here stays useful. */
+internal class VideoNoRoom : VideoException(VideoProblem.STORAGE)
 
 internal object VideoFormats {
     // The last two rows are the other types iOS accepts as a movie. A copy uploaded there must show up here.

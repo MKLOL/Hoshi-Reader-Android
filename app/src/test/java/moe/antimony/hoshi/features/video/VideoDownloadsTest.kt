@@ -320,6 +320,37 @@ class VideoDownloadsTest {
         assertEquals(item.id, library.list().single().id)
     }
 
+    @Test fun missingSpaceNeverCostsWhatIsAlreadyHere() = runBlocking {
+        val item = publish()
+        val tail = item.bytes - 2 * PART
+        var free = 4 * PART
+        val space = VideoTransferSpace { free }
+        fault = { if (it == 2) throw HttpSyncException("connection lost") }
+        val downloads = downloads(through(flaky, space))
+        downloads.add(OWNER, item.id)
+        assertTrue(downloads.run())
+        fault = {}
+        // Another episode starts during the pause and takes nearly everything.
+        val other = File("other")
+        space.reserve(other, 4 * PART - tail)
+        assertFalse(downloads.run())
+        assertEquals(R.string.video_bad_storage, downloads.error(item.id))
+        assertEquals(2 * PART, kept())
+        space.release(other)
+        // Then something else fills the storage.
+        free = tail
+        downloads.add(OWNER, item.id)
+        assertFalse(downloads.run())
+        assertEquals(R.string.video_bad_storage, downloads.error(item.id))
+        assertEquals(2 * PART, kept())
+        free = 2 * tail
+        asked.clear()
+        downloads.add(OWNER, item.id)
+        assertFalse(downloads.run())
+        assertEquals(listOf(2), asked)
+        assertEquals(item.id, library.list().single().id)
+    }
+
     @Test fun cancelledDownloadStaysCancelledAndLeavesNoData() = runBlocking {
         val item = publish()
         val reached = CompletableDeferred<Unit>()
@@ -455,6 +486,7 @@ class VideoDownloadsTest {
             Triple(VideoTransferRejected(), R.string.video_sync_failed, 0),
             Triple(VideoException(VideoProblem.TRANSLATION), R.string.video_sync_failed, 0),
             Triple(VideoException(VideoProblem.STORAGE), R.string.video_bad_storage, 0),
+            Triple(VideoNoRoom(), R.string.video_bad_storage, 1),
         )) {
             var tries = 0
             val downloads = downloads { _, _, partial, _ ->
