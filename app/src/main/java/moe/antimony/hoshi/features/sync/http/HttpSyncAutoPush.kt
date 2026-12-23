@@ -153,6 +153,8 @@ class HttpSyncAutoPush(
         syncId: String,
         title: String,
         contentType: HttpSyncContentType,
+        /** The date in the deleted copy's metadata. */
+        importedAt: String? = null,
     ): HttpSyncDeletedBookRecord? {
         val settings = try {
             currentSettings()
@@ -162,7 +164,7 @@ class HttpSyncAutoPush(
             null
         }
         if (settings?.isConfigured != true) return null
-        val record = HttpSyncDeletedBookRecord(title = title, contentType = contentType, deletedAt = Instant.now().toString())
+        val record = HttpSyncDeletedBookRecord(title = title, contentType = contentType, deletedAt = Instant.now().toString(), importedAt = importedAt)
         deletedBookStateStore.recordDeletedBook(booksRoot, settings.account, syncId, record)
         return record
     }

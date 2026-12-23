@@ -43,8 +43,9 @@ class WebArticleSyncTest {
         val article = webReaderArticle(PAGE, "", Json.encodeToString("$title\n$text"))
         return saveWebArticle(article, repo, directories.getValue(this).resolve("ImportTemp")) { staged, folder ->
             // What AndroidBookshelfRepository.importExtractedEpubDirectory does with it.
-            val metadata = repo.loadMetadata(repo.installWrittenEpub(staged, folder, EpubBookParser().parse(staged)))!!
-            autoPush.onBookImported(repo.booksDirectory.resolve(folder), metadata.title, ContentType.Epub, metadata.importedAt, metadata.syncId)
+            val book = repo.installWrittenEpub(staged, folder, EpubBookParser().parse(staged)).root
+            val metadata = repo.loadMetadata(book)!!
+            autoPush.onBookImported(book, metadata.title, ContentType.Epub, metadata.importedAt, metadata.syncId)
             awaitPushes()
             metadata.id
         }

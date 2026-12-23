@@ -1033,13 +1033,10 @@ internal fun MangaReaderScreen(
     }
 
     BackHandler {
-        // The ChatGPT history / settings overlays own their own back handling (via
-        // SettingsDetailScaffold); this handles the ChatGPT popup and lookup popups.
+        // The lookup cards, the ChatGPT popup and history, and the sheets own their back handling.
         when {
             screenshotCropMode -> screenshotCropMode = false
             showStatistics -> showStatistics = false
-            aiChatState != null -> dismissAiChat()
-            lookupPopups.value.isNotEmpty() -> clearSelectionAndPopups()
             else -> onClose()
         }
     }
@@ -1358,6 +1355,7 @@ internal fun MangaReaderScreen(
             // live in the main Settings tab (Settings → ChatGPT), not in this reader.
             val activeAiChat = aiChatState
             if (activeAiChat != null) {
+                BackHandler(onBack = ::dismissAiChat)
                 AiChatPopupView(
                     cardStyle = readerSettings.translationCard,
                     state = activeAiChat,

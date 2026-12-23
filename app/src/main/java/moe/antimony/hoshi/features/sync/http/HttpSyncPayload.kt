@@ -100,7 +100,7 @@ internal val PAYLOAD_EXCLUDED_FILES: Set<String> = setOf(
     MangaLayer.LESSONS.filename,
     "bookmark.json",
     "ai_chat_log.json",
-    "metadata.json",
+    BOOK_RECORD_FILENAME,
     "statistics.json",
     "manga_statistics.json",
     STATISTICS_SYNC_STATE_FILENAME, // per-device record of the last statistics exchange
@@ -153,6 +153,7 @@ internal const val PAYLOAD_SHA_CACHE_FILENAME: String = ".payload.content.sha256
  * be a derivation difference between clients, never new content, so no download is owed.
  */
 internal const val PAYLOAD_ZIP_SHA_CACHE_FILENAME: String = ".payload.zip.sha256.cache"
+private const val BOOK_RECORD_FILENAME: String = "metadata.json"
 private const val LEGACY_PAYLOAD_SHA_CACHE_FILENAME: String = ".payload.sha256.cache"
 private const val PAYLOAD_LOCAL_DIRTY_FILENAME: String = ".payload.content.local_dirty"
 private const val PAYLOAD_REPLACEMENT_TARGET_FILENAME = ".payload.replacement.target"
@@ -168,7 +169,9 @@ private fun payloadLock(root: File) = payloadLocks[root.canonicalPath.hashCode()
  * One fixed local time for every entry, so zipping the same book twice gives the same bytes: an
  * upload stopped halfway then finds the parts it already sent.
  */
-private val ZIP_ENTRY_TIME: Long get() = java.util.GregorianCalendar(2000, 0, 1, 12, 0, 0).timeInMillis
+private val ZIP_ENTRY_TIME: Long
+    get() = java.time.LocalDateTime.of(2000, 1, 1, 12, 0)
+        .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
 
 /** Small cover of a manga, bound to the archive it was made from. */
 internal fun mangaCoverKey(syncId: String, archiveSha256: String): String =
@@ -235,15 +238,18 @@ class HttpSyncPayloadCodec(
         encodeDefaults = true
     }
 
-    /** The cross-platform static-content hash remembered beside an already-materialized book. */
+    /**
+     * The cross-platform static-content hash remembered beside an already-materialized book. Like
+     * the two notes below it means nothing beside a record whose files are gone ([holdsBook]).
+     */
     internal fun cachedPayloadSha(bookRoot: File): String? = runCatching {
         bookRoot.resolve(PAYLOAD_SHA_CACHE_FILENAME).readText().trim()
-    }.getOrNull()?.takeIf { isPayloadDigest(it) }
+    }.getOrNull()?.takeIf { isPayloadDigest(it) && holdsBook(bookRoot) }
 
     /** sha256 of the archive this install last uploaded or installed for the book, if known. */
     internal fun cachedZipSha(bookRoot: File): String? = runCatching {
         bookRoot.resolve(PAYLOAD_ZIP_SHA_CACHE_FILENAME).readText().trim()
-    }.getOrNull()?.takeIf { isPayloadDigest(it) }
+    }.getOrNull()?.takeIf { isPayloadDigest(it) && holdsBook(bookRoot) }
 
     /**
      * Records the archive [bookRoot]'s content is known to equal. Uploads and installs write it
@@ -325,7 +331,7 @@ class HttpSyncPayloadCodec(
     }
 
     internal fun hasPayloadContentDirty(bookRoot: File): Boolean =
-        bookRoot.resolve(PAYLOAD_LOCAL_DIRTY_FILENAME).isFile
+        bookRoot.resolve(PAYLOAD_LOCAL_DIRTY_FILENAME).isFile && holdsBook(bookRoot)
 
     /**
      * Atomically installs a downloaded static payload while retaining mutable/per-device files.
@@ -358,8 +364,12 @@ class HttpSyncPayloadCodec(
         }
         val movedSidecars = mutableListOf<String>()
         try {
+            // The new folder appears with its record. A shelf reading it a moment earlier took the
+            // book for an untitled one, and saved that.
+            val record = backup.resolve(BOOK_RECORD_FILENAME)
+            if (record.isFile) record.copyTo(stagingRoot.resolve(record.name), overwrite = true)
             moveDirectory(stagingRoot, bookRoot)
-            val preserved = replacementSidecars(backup)
+            val preserved = replacementSidecars(backup).filter { it.name != BOOK_RECORD_FILENAME }
             for (child in preserved) {
                 val destination = bookRoot.resolve(child.name)
                 if (destination.exists()) destination.deleteRecursively()
@@ -428,6 +438,7 @@ class HttpSyncPayloadCodec(
      * Upload missing payloads and explicitly re-imported content. An existing remote manifest
      * prevents an unchanged local book from being zipped or uploaded again; sidecar edits do
      * not make its immutable content dirty. Upload the ZIP before publishing its manifest.
+     * A record without its files is no book, and is never uploaded as one.
      */
     suspend fun uploadIfChanged(
         transport: HttpSyncKvTransport,
@@ -437,6 +448,7 @@ class HttpSyncPayloadCodec(
         format: HttpSyncContentType,
         onByteProgress: ((bytesTransferred: Long, totalBytes: Long) -> Unit)? = null,
     ): Boolean = withContext(ioDispatcher) {
+        if (!holdsBook(bookRoot)) return@withContext false
         val standard = HttpSyncPayloadKeys.forFormat(format, syncId)
         val split = HttpSyncPayloadKeys.split(format, syncId)
         val standardManifest = fetchManifest(transport, syncId, standard)

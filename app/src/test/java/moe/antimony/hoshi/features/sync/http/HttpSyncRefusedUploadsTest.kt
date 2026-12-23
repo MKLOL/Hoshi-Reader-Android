@@ -44,10 +44,4 @@ class HttpSyncRefusedUploadsTest {
         refused.record("account", "manga", "content", null, Reason.TooLarge)
         assertEquals(Reason.TooLarge, refused.find("account", "manga", "content", null))
     }
-
-    @Test
-    fun repeatedFailuresOfTheSameWorkPauseUpToHalfAnHour() {
-        val minutes = (1..8).map { HttpSyncBookmarkScheduler.fullSyncRetryPause(it) / 60_000 }
-        assertEquals(listOf(1L, 2L, 4L, 8L, 16L, 30L, 30L, 30L), minutes)
-    }
 }

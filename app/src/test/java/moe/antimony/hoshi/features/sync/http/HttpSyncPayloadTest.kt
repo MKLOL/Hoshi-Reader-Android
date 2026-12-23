@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.sync.http
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.features.sync.integration.SyncCorpus
 import moe.antimony.hoshi.epub.GENERATED_COVER_FILENAME
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.storage.writeSidecarAtomically
@@ -356,6 +357,7 @@ class HttpSyncPayloadTest {
     @Test
     fun epubUsesCanonicalIosKeysAndExcludesIosPerDeviceSidecars() = runBlocking {
         val src = tempFolder.newFolder("epub-wire-book").apply {
+            SyncCorpus.writeContainer(this)
             resolve("chapter.xhtml").writeText("<p>食べる。</p>")
             resolve("sentence_translations.json").writeText("do not package me")
             resolve("bookinfo.json").writeText("do not package me")

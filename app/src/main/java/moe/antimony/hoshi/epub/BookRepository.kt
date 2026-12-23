@@ -32,6 +32,7 @@ import moe.antimony.hoshi.features.sync.http.HttpSyncPayloadCodec
 import moe.antimony.hoshi.features.sync.http.PAYLOAD_EXCLUDED_FILES
 import moe.antimony.hoshi.storage.BookCollectionAccess
 import moe.antimony.hoshi.features.sync.http.deriveSyncId
+import moe.antimony.hoshi.features.sync.http.holdsBook
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import moe.antimony.hoshi.importing.ImportFileType
 import moe.antimony.hoshi.importing.importDisplayName
@@ -267,6 +268,10 @@ class BookRepository(
     suspend fun loadShelves(): List<BookShelf> =
         sidecarDataSource.loadShelves(fileDataSource.booksDirectory).orEmpty()
 
+    /** Like [loadShelves], but a damaged file throws [DamagedSidecarException] instead of reading as no shelves. */
+    suspend fun readShelvesStrictly(): List<BookShelf> =
+        sidecarDataSource.readShelvesStrictly(booksDirectory).orEmpty()
+
     /** For a list made elsewhere. A change to the current shelves goes through [updateShelves]. */
     suspend fun saveShelves(shelves: List<BookShelf>) {
         sidecarDataSource.saveShelves(fileDataSource.booksDirectory, shelves)
@@ -279,7 +284,7 @@ class BookRepository(
      */
     suspend fun updateShelves(change: (List<BookShelf>) -> List<BookShelf>): Boolean = shelfEdits.withLock {
         val before = try {
-            sidecarDataSource.readShelvesStrictly(booksDirectory).orEmpty()
+            readShelvesStrictly()
         } catch (damaged: DamagedSidecarException) {
             // The next save would replace every shelf in it, so its bytes are kept first.
             if (!preserveUnreadable(damaged.file)) throw damaged
@@ -973,9 +978,19 @@ class BookRepository(
     /**
      * Adds an EPUB the app itself wrote in [tempRoot] (a saved article) under [folderName], which
      * must be unique to it. It reaches the shelf complete, or not at all.
+     *
+     * Sync may have brought it from another device already, under a folder name of its own. That is
+     * the same book then: a second one with its sync identity would share its position, and replace
+     * its text on every device.
      */
-    suspend fun installWrittenEpub(tempRoot: File, folderName: String, book: EpubBook): File = LibraryPublication.withLock {
+    suspend fun installWrittenEpub(tempRoot: File, folderName: String, book: EpubBook): BookImport = LibraryPublication.withLock {
         val target = fileDataSource.newBookDirectory(folderName)
+        val syncId = deriveSyncId(book.title, target.name)
+        val installed = loadBookEntries().firstOrNull { syncId != null && syncIdForMetadata(it.metadata) == syncId && holdsBook(it.root) }
+        if (installed != null) {
+            saveMetadata(installed.root, installed.metadata.importedAgain())
+            return@withLock BookImport(installed.root, alreadyInstalled = true)
+        }
         check(target.list().isNullOrEmpty()) { "A book directory named $folderName already exists" }
         saveBookInfo(tempRoot, book.bookInfo)
         saveMetadata(tempRoot, BookMetadata(
@@ -984,13 +999,13 @@ class BookRepository(
             cover = metadataCoverPath(tempRoot, book.coverHref)?.inFolder(target.name),
             folder = target.name,
             lastAccess = currentAppleReferenceDateSeconds(),
-            syncId = deriveSyncId(book.title, target.name),
+            syncId = syncId,
             importedAt = Instant.now().toString(),
         ))
         withContext(ioDispatcher) {
             Files.move(tempRoot.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
         }
-        target
+        BookImport(target)
     }
 
     private suspend fun File.fallbackMetadata(): BookMetadata = withContext(ioDispatcher) {
@@ -1292,7 +1307,7 @@ class BookImportDataSource(
         val same = installed.firstOrNull { (root, metadata) ->
             metadata?.title == title && bookContentType(root) == ContentType.Mokuro && sameMokuroVolume(assembled, root)
         }
-        if (same != null) return@withContext keepInstalled(same)
+        same?.let { keepInstalled(it) }?.let { return@withContext it }
         val cover = fileDataSource.metadataCoverPath(assembled, book.coverImagePath)
         // Manga use page count as the denominator for bookshelf progress.
         val bookInfo = BookInfo(characterCount = book.pages.size, chapterInfo = emptyMap())
@@ -1375,13 +1390,15 @@ class BookImportDataSource(
      * content replaces only a book the user imported under this title. Next to a copy sync
      * installed it becomes a book of its own, since replacing that one would replace it on every
      * device.
+     *
+     * One at a time for a title: a file opened twice at once is one book, which the second finds.
      */
     internal suspend fun installImportedEpub(
         tempRoot: File,
         title: String,
         coverHref: String? = null,
         bookInfo: BookInfo? = null,
-    ): BookImport {
+    ): BookImport = bookLocks.withKeyLock("epub-import:$title") {
         val safeTitle = title.sanitizeImportedBookTitle()
         require(safeTitle.isNotBlank() && safeTitle !in setOf(".", ".."))
         val codec = HttpSyncPayloadCodec(ioDispatcher)
@@ -1393,9 +1410,9 @@ class BookImportDataSource(
             !metadata?.title.isNullOrBlank() && (root == imported || metadata?.title == title) && root.isEpubDirectory() &&
                 contentSha == codec.computePayloadContentSha(root, root.coverCopyBeside(ownFiles))
         }
-        if (same != null) return keepInstalled(same)
-        if (imported != null) return BookImport(replaceImportedEpub(tempRoot, imported, title, cover, bookInfo))
-        return BookImport(publish(tempRoot, title, safeTitle, cover, bookInfo))
+        same?.let { keepInstalled(it) }
+            ?: imported?.takeIf { it.isDirectory }?.let { BookImport(replaceImportedEpub(tempRoot, it, title, cover, bookInfo)) }
+            ?: BookImport(publish(tempRoot, title, safeTitle, cover, bookInfo))
     }
 
     private fun File.isEpubDirectory(): Boolean =
@@ -1412,12 +1429,17 @@ class BookImportDataSource(
 
     private fun nfc(name: String): String = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFC)
 
-    private suspend fun keepInstalled(book: Pair<File, BookMetadata?>): BookImport {
+    /** Null when sync deleted the book meanwhile: the copy just imported takes its place. */
+    private suspend fun keepInstalled(book: Pair<File, BookMetadata?>): BookImport? {
         val (root, metadata) = book
         // Choosing the file again also says the user wants the book, whatever another device
         // deleted before now.
-        metadata?.let { sidecarDataSource.saveMetadata(root, it.importedAgain()) }
-        return BookImport(root, alreadyInstalled = true)
+        try {
+            metadata?.let { sidecarDataSource.saveMetadata(root, it.importedAgain()) }
+        } catch (error: IOException) {
+            if (root.isDirectory) throw error
+        }
+        return BookImport(root, alreadyInstalled = true).takeIf { root.isDirectory }
     }
 
     /** Completes [staged] with its sidecars and adds it to the shelf in one rename. */

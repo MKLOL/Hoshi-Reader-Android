@@ -2,6 +2,7 @@ package moe.antimony.hoshi.features.sync.v3
 
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.features.sync.integration.SyncCorpus
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.Bookmark
@@ -306,7 +307,7 @@ class V3EdgeCaseTest {
             rootB,
             BookMetadata(id = UUID.randomUUID().toString(), title = "X", cover = null, folder = rootB.name, lastAccess = 0.0),
         )
-        rootB.resolve("book.html").writeText("<html/>")
+        SyncCorpus.writeContainer(rootB)
 
         // B syncs: server has Mokuro payload, local is EPUB. The planner blocks the
         // EPUB-typed PushMetadata so other clients keep seeing Mokuro-typed metadata
@@ -331,7 +332,7 @@ class V3EdgeCaseTest {
     // --- malformed book directory --------------------------------------------
 
     @Test
-    fun bookDirectoryMissingMokuroSidecarTreatedAsEpub() = runBlocking {
+    fun aRecordWithoutItsFilesIsNotPublishedAsABook() = runBlocking {
         val repo = newRepo()
         val title = "Headless"
         val root = repo.createBookDirectoryForImportedTitle(title)
@@ -339,15 +340,13 @@ class V3EdgeCaseTest {
             root,
             BookMetadata(id = UUID.randomUUID().toString(), title = title, cover = null, folder = root.name, lastAccess = 0.0),
         )
-        // No mokuro.json — engine should treat as EPUB content.
         val transport = FakeKvTransport()
         val engine = engineFor(repo, transport)
 
         val result = engine.syncOnce(configured)
 
         assertEquals(emptyList<V3Error>(), result.errors)
-        // EPUB books push their metadata and (v3) payload.
-        assertTrue("EPUB metadata key written", transport.kv.containsKey(metadataKey(deriveSyncId(title)!!)))
+        assertEquals("other devices would get a book that cannot be opened", emptySet<String>(), transport.kv.keys.toSet())
     }
 
     // --- Bug 5: malformed remote must not be overwritten by local --------------

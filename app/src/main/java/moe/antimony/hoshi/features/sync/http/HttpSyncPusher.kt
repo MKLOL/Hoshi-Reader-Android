@@ -8,6 +8,7 @@ import moe.antimony.hoshi.epub.Bookmark
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.features.ai.AiChatEntry
 import java.io.File
+import java.time.Instant
 
 /**
  * Reader-hot, fire-and-forget single-PUT hooks. One class with one job: push the local
@@ -149,7 +150,8 @@ class HttpSyncPusher(
         val booksRoot = bookRepository.booksDirectory
         withContext(ioDispatcher) {
             bookLocks.withKeyLock(key) {
-                val remoteBlob: HttpSyncMetadataBlob? = transport.get(key)?.let { fetched ->
+                val remote = transport.get(key)
+                val remoteBlob: HttpSyncMetadataBlob? = remote?.let { fetched ->
                     runCatching {
                         json.decodeFromString(
                             HttpSyncMetadataBlob.serializer(),
@@ -187,10 +189,8 @@ class HttpSyncPusher(
                 // HttpSyncManager.pushMetadata's `carriedDeletedAt`.
                 var carriedDeletedAt = upload.deletedAt ?: remoteBlob?.deletedAt
                 if (upload.deletedAt == null &&
-                    localImportedAtOverridesRemoteDeletion(
-                        localImportedAt = upload.importedAt,
-                        remoteDeletedAt = remoteBlob?.deletedAt,
-                    )
+                    ImportDates(Instant.now(), listOf(remote?.lastModified))
+                        .importedSince(upload.importedAt, remoteBlob?.deletedAt)
                 ) {
                     carriedDeletedAt = null
                 }

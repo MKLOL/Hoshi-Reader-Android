@@ -221,7 +221,7 @@ class V3Executor(
             remoteOnlyBooks = plan.pendingRemoteOnlyBooks.size,
             errors = state.errors,
             newCloudBooks = newCloudBooks,
-            unavailableBooks = plan.pendingRemoteOnlyBooks,
+            unavailableBooks = plan.unavailableBooks,
         )
     }
 

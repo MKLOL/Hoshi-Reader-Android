@@ -270,7 +270,15 @@ The Android client uses the `books/`, `sync/maps/`, and `app/` namespaces:
   one. Without a connected account nothing is staged. A staged deletion is dropped when the
   server's `importedAt` is later, and while another installed copy has the same `syncId`.
   Importing or restoring a book sets `importedAt` to that moment, which outranks earlier deletions.
-- Clients that know the parts format: iOS, and Android from 1.2.6. Older Android builds ignore
+  An `importedAt` more than five minutes in the future was made by a wrong clock and outranks
+  none, unless the server's own dates show that it is this device's clock that is behind. iOS and
+  older Android builds compare the two dates only.
+- A record without its files (no `META-INF/container.xml` or `mokuro.json`) is not published: no
+  metadata, archive or map entry. When the server has the archive, the next pass fills the record.
+- Where several installed books share a `syncId` (builds up to 1.2.5 could leave two), one of them
+  is synced: the copy with the server's content, then one waiting for upload, then the first
+  folder name. Engine and book map use the same rule. The other copies stay on the device.
+- Clients that know the parts format: iOS, and Android from 1.2.7. Older Android builds ignore
   both keys, so they do not show such a book and drop it from `sync/maps/books.json`; the next
   pass of a newer client puts it back. A replacement that would move a book between the two
   formats is refused, because an older client would keep following the other manifest.

@@ -106,6 +106,8 @@ data class HttpSyncDeletedBookRecord(
     val title: String,
     val contentType: HttpSyncContentType,
     val deletedAt: String,
+    /** The import date of the copy deleted here; null in records of older builds. */
+    val importedAt: String? = null,
 )
 
 /**

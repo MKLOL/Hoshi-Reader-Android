@@ -121,7 +121,7 @@ internal class AndroidBookshelfRepository(
 
     override suspend fun importExtractedEpubDirectory(tempRoot: File, folderName: String): String = BookCollectionAccess.use(ioDispatcher) {
         try {
-            announce(BookImport(bookRepository.installWrittenEpub(tempRoot, folderName, bookParser.parse(tempRoot))))
+            announce(bookRepository.installWrittenEpub(tempRoot, folderName, bookParser.parse(tempRoot)))
         } finally {
             tempRoot.deleteRecursively()
         }
@@ -317,7 +317,7 @@ internal suspend fun BookRepository.deleteBookFromShelf(
     }
     val contentType = HttpSyncContentType.fromLocal(bookContentType(entry.root))
     suspend fun stage() = if (title == null || syncId == null || anotherCopy) null else {
-        autoPush?.stageBookDeletion(syncId, title, contentType)
+        autoPush?.stageBookDeletion(syncId, title, contentType, entry.metadata.importedAt)
     }
     // Staged before the files go, so an interrupted delete still reaches the other devices. On a
     // full disk that fails, but deleting is how the user makes room, so it goes on.

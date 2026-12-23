@@ -246,6 +246,10 @@ Planner rules (deterministic):
 
 - **Tombstones win.** If `remote.metadata.deletedAt != null`, the only action for
   that syncId is `DeleteLocalBook` (if local exists). Skip everything else for it.
+- **Dates from the future.** An `importedAt` later than now overrides no deletion, neither here nor
+  in the next rule (`ImportDates`).
+- **Records without files.** A local book with `hasContent == false` pushes neither metadata nor
+  payload while the server has no manifest. With one, `ReplaceRemotePayload` fills it.
 - **Outdated pending deletion.** A pending tombstone older than the server's `importedAt`, or
   no newer than the server's own tombstone, goes to `V3Plan.outdatedDeletions` and is dropped;
   the book is then planned as if it had not been staged.

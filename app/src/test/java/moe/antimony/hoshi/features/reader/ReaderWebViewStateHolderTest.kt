@@ -2,6 +2,8 @@ package moe.antimony.hoshi.features.reader
 
 import androidx.compose.ui.unit.IntSize
 import kotlin.io.path.createTempDirectory
+import moe.antimony.hoshi.features.dictionary.LookupPopupItem
+import moe.antimony.hoshi.features.dictionary.LookupPopupState
 import moe.antimony.hoshi.features.sasayaki.SasayakiSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -553,14 +555,36 @@ class ReaderWebViewStateHolderTest {
     }
 
     @Test
-    fun backNavigationExitsFocusModeBeforeClosingReader() {
+    fun backClosesTheNewestCardThenTheMenuThenShowsTheControlsBeforeClosingTheReader() {
         val holder = stateHolder()
+        val closedCards = mutableListOf<Int>()
+        fun back() = holder.handleBackNavigation { index ->
+            closedCards += index
+            holder.setLookupPopups(holder.lookupPopups.take(index))
+        }
+        fun card(word: String) = LookupPopupItem(
+            state = LookupPopupState(
+                selection = ReaderSelectionData(word, word, ReaderSelectionRect(0.0, 0.0, 1.0, 1.0), null),
+                results = emptyList(),
+            ),
+        )
         holder.enterFocusModeForReaderInteraction()
+        holder.showReaderMenu()
+        holder.setLookupPopups(listOf(card("猫"), card("鳥")))
 
-        assertFalse(holder.handleBackNavigation())
+        assertFalse(back())
+        assertFalse(back())
+        assertEquals(listOf(1, 0), closedCards)
+        assertTrue(holder.showReaderMenu)
+
+        assertFalse(back())
+        assertFalse(holder.showReaderMenu)
+        assertTrue(holder.focusMode)
+
+        assertFalse(back())
         assertFalse(holder.focusMode)
 
-        assertTrue(holder.handleBackNavigation())
+        assertTrue(back())
     }
 
     @Test

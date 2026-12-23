@@ -1,6 +1,13 @@
 package moe.antimony.hoshi.epub
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import moe.antimony.hoshi.features.sync.integration.SyncCorpus
 import java.io.File
@@ -164,6 +171,88 @@ class BookRepositoryDataSourceTest {
             assertEquals(3, disk.loadAllBooks().mapNotNull { sidecars.loadMetadata(it)?.syncId }.toSet().size)
             assertEquals("Books/Volume-1/1.jpg", sidecars.loadMetadata(otherScans.root)!!.cover)
             assertEquals(1, sidecars.loadBookInfo(otherScans.root)!!.characterCount)
+        } finally {
+            files.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun severalImportsOfOneFileAtTheSameTimeGiveOneBook() = runBlocking {
+        val files = Files.createTempDirectory("import-twice").toFile()
+        try {
+            val source = BookImportDataSource(files, BookFileDataSource(files))
+            val books = (0 until 4).map {
+                val staged = files.resolve("ImportTemp/$it")
+                SyncCorpus.writeEpub(staged, "Plain Title", "text")
+                async(Dispatchers.IO) { source.installImportedEpub(staged, "Plain Title") }
+            }.awaitAll()
+            assertEquals(setOf("Plain Title"), books.map { it.root.name }.toSet())
+            assertEquals(1, books.count { !it.alreadyInstalled })
+        } finally {
+            files.deleteRecursively()
+        }
+    }
+
+    /** Sync applies another device's deletion while the user imports the same file again. */
+    @Test
+    fun aBookDeletedAtAnyPointOfItsReimportIsThereAfterwards() = runBlocking {
+        for (step in 1..12) {
+            val files = Files.createTempDirectory("deleted-reimport").toFile()
+            try {
+                val disk = BookFileDataSource(files)
+                fun staged() = files.resolve("ImportTemp/$step").also { SyncCorpus.writeEpub(it, "Novel", "Text") }
+                val first = BookImportDataSource(files, disk).installImportedEpub(staged(), "Novel").root
+                var steps = 0
+                val deleting = object : kotlinx.coroutines.CoroutineDispatcher() {
+                    override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                        if (++steps == step) check(first.renameTo(files.resolve("deleted")))
+                        block.run()
+                    }
+                }
+                val source = BookImportDataSource(files, disk, sidecarDataSource = BookSidecarDataSource(deleting))
+                val again = source.installImportedEpub(staged(), "Novel")
+                if (steps < step) break // Every step before this one was tried.
+                assertTrue("step $step", again.root.resolve("OEBPS/chapter.xhtml").isFile)
+                assertEquals("step $step", "Novel", BookSidecarDataSource().loadMetadata(again.root)!!.title)
+                assertEquals("step $step", listOf(again.root), disk.loadAllBooks().map { it.canonicalFile })
+            } finally {
+                files.deleteRecursively()
+            }
+        }
+    }
+
+    /** A shelf that read the new folder before its record took the book for an untitled one. */
+    @Test
+    fun aReplacedBookIsNeverSeenWithoutItsRecord() = runBlocking {
+        val files = Files.createTempDirectory("replaced-record").toFile()
+        try {
+            val codec = moe.antimony.hoshi.features.sync.http.HttpSyncPayloadCodec()
+            val books = List(150) { index ->
+                files.resolve("Books/$index").also {
+                    SyncCorpus.writeEpub(it, "Novel $index", "Old")
+                    it.resolve("metadata.json").writeText("record")
+                }
+            }
+            val current = java.util.concurrent.atomic.AtomicReference(books.first())
+            val withoutRecord = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+            val shelf = launch(Dispatchers.IO) {
+                while (isActive) {
+                    val root = current.get()
+                    val names = root.list().orEmpty()
+                    if ("new.txt" in names && "metadata.json" !in names) withoutRecord += root.name
+                }
+            }
+            withContext(Dispatchers.IO) {
+                for (book in books) {
+                    current.set(book)
+                    val staged = files.resolve("staged").also { SyncCorpus.writeEpub(it, "Novel", "New") }
+                    staged.resolve("new.txt").writeText("new")
+                    codec.installReplacement(book, staged, codec.computePayloadContentSha(staged))
+                    assertEquals("record", book.resolve("metadata.json").readText())
+                }
+            }
+            shelf.cancelAndJoin()
+            assertEquals(emptySet<String>(), withoutRecord.toSet())
         } finally {
             files.deleteRecursively()
         }

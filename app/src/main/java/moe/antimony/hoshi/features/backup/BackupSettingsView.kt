@@ -76,6 +76,7 @@ fun BackupSettingsView(
     val booksBackupSaveFailed = stringResource(R.string.backup_books_save_failed)
     val dictionariesBackupSaved = stringResource(R.string.backup_dictionaries_saved)
     val dictionariesBackupSaveFailed = stringResource(R.string.backup_dictionaries_save_failed)
+    val backupSavedUnchecked = stringResource(R.string.backup_saved_unchecked)
     val booksExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri == null || operation != null) return@rememberLauncherForActivityResult
         operation = BackupOperation.Exporting
@@ -85,10 +86,10 @@ fun BackupSettingsView(
             }
             operation = null
             snackbarHostState.showSnackbar(
-                if (result.isSuccess) {
-                    booksBackupSaved
-                } else {
-                    result.exceptionOrNull().saveFailure(context, booksBackupSaveFailed)
+                when (result.getOrNull()) {
+                    true -> booksBackupSaved
+                    false -> backupSavedUnchecked
+                    null -> result.exceptionOrNull().saveFailure(context, booksBackupSaveFailed)
                 },
             )
         }
@@ -102,10 +103,10 @@ fun BackupSettingsView(
             }
             operation = null
             snackbarHostState.showSnackbar(
-                if (result.isSuccess) {
-                    dictionariesBackupSaved
-                } else {
-                    result.exceptionOrNull().saveFailure(context, dictionariesBackupSaveFailed)
+                when (result.getOrNull()) {
+                    true -> dictionariesBackupSaved
+                    false -> backupSavedUnchecked
+                    null -> result.exceptionOrNull().saveFailure(context, dictionariesBackupSaveFailed)
                 },
             )
         }
@@ -133,7 +134,7 @@ fun BackupSettingsView(
             }
             operation = null
             if (result.isSuccess && request.collection == BackupCollection.Books) onBooksRestored()
-            result.onSuccess { snackbarHostState.showRestored(context, context.getString(request.collection.restored), it) }
+            result.onSuccess { snackbarHostState.showRestored(context, request.collection, it) }
                 .onFailure { snackbarHostState.showSnackbar(it.restoreFailure(context, request.collection)) }
         }
     }
@@ -243,8 +244,9 @@ private fun Throwable.restoreFailure(context: Context, collection: BackupCollect
 private fun Throwable?.saveFailure(context: Context, general: String): String =
     this?.takeIf { it !is CorruptBackupException }?.importMessageResource?.let(context::getString) ?: general
 
-/** [done], and what was damaged in the backup, which stays until the user has read it. */
-private suspend fun SnackbarHostState.showRestored(context: Context, done: String, report: BackupRestoreReport) {
+/** That it is done, and what was damaged in the backup, which stays until the user has read it. */
+private suspend fun SnackbarHostState.showRestored(context: Context, collection: BackupCollection, report: BackupRestoreReport) {
+    val done = context.getString(collection.restored)
     val damaged = listOfNotNull(
         report.kept.takeIf { it.isNotEmpty() }?.let { context.getString(R.string.backup_restored_kept, it.joinToString()) },
         report.lost.takeIf { it.isNotEmpty() }?.let { context.getString(R.string.backup_restored_lost, it.joinToString()) },
