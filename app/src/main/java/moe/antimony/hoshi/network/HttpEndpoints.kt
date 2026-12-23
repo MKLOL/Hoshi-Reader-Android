@@ -37,9 +37,13 @@ internal object HttpEndpoints {
 
     fun publicHttps(url: String): Boolean {
         val uri = configured(url) ?: return false
-        val host = uri.host.lowercase().trimEnd('.')
-        return uri.scheme.equals("https", true) && !isLocalName(host) &&
-            ('.' in host || ':' in host) &&
+        return uri.scheme.equals("https", true) && publicHost(uri.host)
+    }
+
+    /** For an address the caller has already parsed: [URI] refuses characters that browsers accept. */
+    fun publicHost(raw: String): Boolean {
+        val host = raw.lowercase().trimEnd('.')
+        return !isLocalName(host) && ('.' in host || ':' in host) &&
             !((':' in host || host.all { it.isDigit() || it == '.' }) && literalAddress(host)?.let(::isPublicAddress) != true)
     }
 

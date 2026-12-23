@@ -58,11 +58,14 @@ class WebSessionInstrumentedTest {
             assertFalse(first.settings.allowContentAccess)
             assertEquals(WebSettings.MIXED_CONTENT_NEVER_ALLOW, first.settings.mixedContentMode)
             val client = first.webViewClient
-            for (bad in listOf("file:///sdcard/test", "http://example.org/", "https://hoshi.local/", "intent://test")) {
+            for (bad in listOf("file:///sdcard/test", "http://example.org/", "https://hoshi.local/", "intent://test",
+                "https://hoshi.local/?q=a|b", "https://192.168.4.1/", "https://127.1/?q={x}", "https://localhost/#a b")) {
                 assertTrue(client.shouldOverrideUrlLoading(first, Navigation(bad)))
                 assertEquals(403, client.shouldInterceptRequest(first, Navigation(bad))?.statusCode)
             }
-            assertEquals(4, blocked)
+            assertEquals(8, blocked)
+            // Characters that Chromium leaves as they are must not cost a page its fonts or images.
+            assertNull(client.shouldInterceptRequest(first, Navigation("https://fonts.example.org/css?family=A|B")))
             assertFalse(client.shouldOverrideUrlLoading(first, Navigation(next)))
             assertNull(client.shouldInterceptRequest(first, Navigation(next)))
             session.attach(second, active, visits::add, {}, {})
