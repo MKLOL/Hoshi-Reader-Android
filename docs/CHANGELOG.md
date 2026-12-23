@@ -57,6 +57,7 @@ Semantic Versioning.
 
 - The app no longer closes when Android stops the web view behind a dictionary card, search results or a web page.
 - You can keep reading and searching while a dictionary downloads, and an interrupted import no longer makes lookups crash.
+- Storage Cleanup finds the files an interrupted dictionary import left behind.
 - **Add to Anki** keeps the note when you close the card right away, and says why when a note could not be added.
 - Manga cards follow your word audio settings, and notes from manga and sentence mode include the book cover.
 
