@@ -18,12 +18,14 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.Bookmark
 import moe.antimony.hoshi.features.sync.http.HttpSyncFullCycleRunner
 import moe.antimony.hoshi.features.sync.integration.SyncCorpus
 import moe.antimony.hoshi.importing.ArchiveLimitException
+import moe.antimony.hoshi.importing.importMessageResource
 import moe.antimony.hoshi.storage.BookCollectionAccess
 import org.junit.Assert.*
 import org.junit.Rule
@@ -333,6 +335,39 @@ class BackupIntegrityTest {
             assertEquals("A", BookRepository(files).loadBookEntries().single().metadata.title)
         } finally {
             scope.cancel()
+        }
+    }
+
+    /** What the ZIP library says ("zip END header not found") is neither plain nor translated. */
+    @Test fun aCutOffOrEmptyFileIsRefusedInTheAppsOwnWords() = runBlocking {
+        val files = temp.newFolder()
+        val library = HoshiBackupRepository(files)
+        library.restoreBooks(archive(*epub("kept", "Kept")).inputStream())
+        val whole = archive(*epub("new", "New"), "New/picture.jpg" to ByteArray(50_000).also(java.util.Random(3)::nextBytes))
+        val damaged = listOf(0, 1, 30, 1_000, whole.size / 2, whole.size - 22, whole.size - 1).associate { "first $it bytes" to whole.copyOf(it) } +
+            mapOf("not a ZIP" to "just text, no archive".toByteArray(), "flipped" to whole.copyOf().also { it[whole.size / 2] = (it[whole.size / 2] + 1).toByte() })
+        for ((name, bytes) in damaged) {
+            for (restore in listOf<suspend () -> BackupRestoreReport>(
+                { library.restoreBooks(bytes.inputStream()) }, { library.restoreDictionaries(bytes.inputStream()) },
+            )) {
+                val failure = runCatching { restore() }.exceptionOrNull()
+                assertEquals("$name: $failure", R.string.backup_unusable, failure?.importMessageResource)
+            }
+        }
+        assertEquals("Kept", BookRepository(files).loadBookEntries().single().metadata.title)
+        assertEquals("nothing is left behind", listOf("Books"), files.list()!!.toList())
+    }
+
+    @Test fun withoutBooksOrDictionariesTheBackupSaysThereIsNothingToSave() = runBlocking {
+        val files = temp.newFolder()
+        val backup = HoshiBackupRepository(files)
+        for (attempt in 0..1) {
+            for (failure in listOf(
+                runCatching { backup.exportBooks(ByteArrayOutputStream()) }.exceptionOrNull(),
+                runCatching { backup.exportDictionaries(ByteArrayOutputStream()) }.exceptionOrNull(),
+            )) assertEquals("$failure", R.string.backup_nothing_to_save, failure?.importMessageResource)
+            files.resolve("Books").mkdirs()
+            files.resolve("Dictionaries/Term").mkdirs()
         }
     }
 }

@@ -149,7 +149,7 @@ internal suspend fun publishDownloadedBook(
                 importedAt = importedAt,
             ),
         )
-        publishSyncImportDirectory(stagingRoot, bookRepository.booksDirectory, folder)
+        publishSyncImportDirectory(stagingRoot, bookRepository.booksDirectory, folder).also { bookRepository.noteLibraryChange() }
     }
 }
 

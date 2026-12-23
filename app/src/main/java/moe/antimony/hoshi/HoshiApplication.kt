@@ -18,6 +18,7 @@ import moe.antimony.hoshi.features.update.UpdateConfig
 import moe.antimony.hoshi.features.update.UpdateScheduler
 import moe.antimony.hoshi.features.update.UpdateStartup
 import moe.antimony.hoshi.features.update.UpdateStartupSnapshot
+import moe.antimony.hoshi.features.video.VideoDownloadHost
 import moe.antimony.hoshi.features.video.removeVideoDownloadChannel
 import moe.antimony.hoshi.features.video.retryVideoSyncLater
 import moe.antimony.hoshi.features.update.updateDownloadStore
@@ -66,6 +67,9 @@ class HoshiApplication : Application() {
                     appContainer.anonymousStatsReporter.onForeground()
                     if (BuildConfig.VIDEO_PLAYER) {
                         appContainer.appScope.launch { retryVideoSyncLater { appContainer.videoProgress.sync() } }
+                        appContainer.appScope.launch {
+                            retryVideoSyncLater { VideoDownloadHost.resume(this@HoshiApplication, appContainer.videoDownloads) }
+                        }
                     }
                 }
             }

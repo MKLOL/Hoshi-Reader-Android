@@ -1,10 +1,22 @@
 package moe.antimony.hoshi.features.video
 
+import android.app.ActivityManager
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -15,99 +27,191 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import androidx.work.workDataOf
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.BuildConfig
 import moe.antimony.hoshi.HoshiApplication
+import moe.antimony.hoshi.MainActivity
 import moe.antimony.hoshi.R
 
-internal data class VideoDownload(val progress: Float? = null, val error: Int? = null)
+/**
+ * Has Android run [VideoDownloads]. From Android 14 that is a user-initiated transfer job. The tap
+ * grants it, so it may also start in the background once there is a network. It survives a restart
+ * and is exempt from job quotas and from the six hours a day a foreground service gets. Earlier
+ * versions use a foreground worker.
+ */
+internal object VideoDownloadHost {
+    private const val JOB_ID = 0x5644
+    private const val WORK = "video-downloads"
+    const val CHANNEL = "video-downloads"
+    private const val OLD_VIDEO = "video:"
+    private const val OLD_ACCOUNT = "video-account:"
+    const val NOTIFICATION_ID = 0x5645
+    @Volatile private var prepared = false
 
-private const val VIDEO = "video:"
-private const val ACCOUNT = "video-account:"
-private const val PROGRESS = "fraction"
-private const val CHANNEL = "video-downloads"
-private val slots = Semaphore(2)
+    /**
+     * Any network that offers internet access. The ready-made network types also demand that Android
+     * has verified it, which never happens on a home network without internet or where the check is
+     * blocked. A server on it can still be reached. If not, the download fails and tries again.
+     */
+    private fun network() = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
 
-internal fun WorkManager.enqueueVideo(owner: String, id: String) {
-    val request = OneTimeWorkRequestBuilder<VideoDownloadWorker>()
-        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-        .setInputData(workDataOf(ACCOUNT to owner, VIDEO to id))
-        .addTag(ACCOUNT + owner).addTag(VIDEO + id).build()
-    enqueueUniqueWork(videoDownloadKey(owner, id), ExistingWorkPolicy.KEEP, request)
+    fun start(context: Context) {
+        if (startJob(context)) return
+        WorkManager.getInstance(context).enqueueUniqueWork(WORK, ExistingWorkPolicy.REPLACE,
+            OneTimeWorkRequestBuilder<VideoDownloadWorker>()
+                .setConstraints(Constraints.Builder().setRequiredNetworkRequest(network(), NetworkType.CONNECTED).build())
+                .build())
+    }
+
+    /** Android refuses this while the app is not visible. */
+    fun startJob(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 34) return false
+        val job = JobInfo.Builder(JOB_ID, ComponentName(context, VideoDownloadJob::class.java))
+            .setUserInitiated(true).setRequiredNetwork(network()).setPersisted(true).build()
+        return try {
+            context.getSystemService(JobScheduler::class.java).schedule(job) == JobScheduler.RESULT_SUCCESS
+        } catch (_: RuntimeException) {
+            false
+        }
+    }
+
+    /** Version 1.2.5 queued one piece of work per episode. A running one adds itself in the worker below. */
+    suspend fun adoptOldWork(context: Context, downloads: VideoDownloads) {
+        val manager = WorkManager.getInstance(context)
+        for (work in manager.getWorkInfosByTagFlow(VideoDownloadWorker::class.java.name).first()) {
+            if (work.state != WorkInfo.State.ENQUEUED) continue
+            fun tag(prefix: String) = work.tags.firstOrNull { it.startsWith(prefix) }?.removePrefix(prefix)
+            downloads.add(tag(OLD_ACCOUNT) ?: continue, tag(OLD_VIDEO) ?: continue)
+            manager.cancelWorkById(work.id)
+        }
+    }
+
+    suspend fun adoptOldWork(worker: VideoDownloadWorker, downloads: VideoDownloads): Boolean {
+        downloads.add(worker.inputData.getString(OLD_ACCOUNT) ?: return false, worker.inputData.getString(OLD_VIDEO) ?: return false)
+        return true
+    }
+
+    /** Called whenever the app is shown. */
+    suspend fun resume(context: Context, downloads: VideoDownloads) {
+        if (!prepared) {
+            // 1.2.5 kept partial downloads in the cache. The update ended the process that owned them.
+            retryVideoSyncLater { withContext(Dispatchers.IO) { VideoTransferCache.sweep(context.cacheDir) } }
+            retryVideoSyncLater {
+                adoptOldWork(context, downloads)
+                prepared = true
+            }
+        }
+        downloads.reconnect()
+    }
+
+    fun notification(context: Context): Notification {
+        val label = context.getString(R.string.video_downloading)
+        context.getSystemService(NotificationManager::class.java)
+            .createNotificationChannel(NotificationChannel(CHANNEL, label, NotificationManager.IMPORTANCE_LOW))
+        return NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(label).setSilent(true).setOngoing(true)
+            .setContentIntent(PendingIntent.getActivity(context, 0,
+                Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            .build()
+    }
 }
 
 /** Android's notification settings would otherwise still list video downloads in the edition without video. */
 internal fun Context.removeVideoDownloadChannel() =
-    getSystemService(NotificationManager::class.java).deleteNotificationChannel(CHANNEL)
+    getSystemService(NotificationManager::class.java).deleteNotificationChannel(VideoDownloadHost.CHANNEL)
 
-internal fun videoDownloadKey(owner: String, id: String) = "$ACCOUNT$owner/$id"
-internal fun WorkManager.videoTransfers(owner: String) = getWorkInfosByTagFlow(ACCOUNT + owner)
+@RequiresApi(34)
+class VideoDownloadJob : JobService() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var transfer: Job? = null
 
-internal fun WorkInfo.videoTransfer(): Pair<String, VideoDownload>? {
-    val video = tags.firstOrNull { it.startsWith(VIDEO) }?.removePrefix(VIDEO) ?: return null
-    val transfer = when (state) {
-        WorkInfo.State.RUNNING -> VideoDownload(progress.getFloat(PROGRESS, -1f).takeIf { it >= 0f })
-        WorkInfo.State.BLOCKED, WorkInfo.State.ENQUEUED -> VideoDownload()
-        WorkInfo.State.FAILED -> VideoDownload(error = if (outputData.getBoolean("storage", false))
-            R.string.video_bad_storage else R.string.video_sync_failed)
-        else -> return null
-    }
-    return video to transfer
-}
-
-/** Only two hashes survive process death in WorkManager. Revalidate the account and
- * read just this episode's index before requesting either subtitles or video parts. */
-class VideoDownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-    override suspend fun doWork(): Result = slots.withPermit {
-        // Queued before a switch to the edition without video. Switching back offers Retry.
-        if (!BuildConfig.VIDEO_PLAYER) return@withPermit Result.failure()
-        val owner = inputData.getString(ACCOUNT) ?: return@withPermit Result.failure()
-        val video = inputData.getString(VIDEO) ?: return@withPermit Result.failure()
-        val app = applicationContext as HoshiApplication
-        val repository = app.appContainer.videoProgress.repository
+    override fun onStartJob(params: JobParameters): Boolean {
+        // Started before a switch to the edition without video. Switching back continues the list.
+        if (!BuildConfig.VIDEO_PLAYER) return false
         try {
+            setNotification(params, VideoDownloadHost.NOTIFICATION_ID, VideoDownloadHost.notification(this),
+                JOB_END_NOTIFICATION_POLICY_REMOVE)
+        } catch (_: Exception) {
+            return false // The list stays on disk. Opening the app starts it again.
+        }
+        transfer = scope.launch {
+            var again = true
             try {
-                setForeground(getForegroundInfo())
+                again = (application as HoshiApplication).appContainer.videoDownloads.run()
             } catch (cancel: CancellationException) {
                 throw cancel
-            } catch (_: IllegalStateException) {
-                // Android may defer promotion when an offline request restarts in background.
+            } catch (_: Exception) {
+                // For example an unreadable list. Android's next attempt reads it again.
+            } finally {
+                if (isActive) jobFinished(params, again)
             }
-            setProgress(workDataOf(PROGRESS to 0f))
-            val sync = VideoBookSync(app)
-            val item = sync.fetch(video, owner)
-            repository.checkDownload(video)
-            var last = 0f
-            sync.download(item, repository) { fraction ->
-                if (fraction - last >= 0.005f && fraction < 1f) {
-                    last = fraction
-                    setProgressAsync(workDataOf(PROGRESS to fraction))
-                }
+        }
+        return true
+    }
+
+    override fun onStopJob(params: JobParameters): Boolean {
+        transfer?.cancel()
+        return params.stopReason != JobParameters.STOP_REASON_CANCELLED_BY_APP
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
+}
+
+/** Hosts the downloads before Android 14, and work that 1.2.5 left behind on any version. */
+class VideoDownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        if (!BuildConfig.VIDEO_PLAYER) return Result.failure()
+        val downloads = (applicationContext as HoshiApplication).appContainer.videoDownloads
+        if (VideoDownloadHost.adoptOldWork(this, downloads) || VideoDownloadHost.startJob(applicationContext)) return Result.success()
+        return coroutineScope {
+            val promotion = launch { promote() }
+            try {
+                if (downloads.run()) Result.retry() else Result.success()
+            } finally {
+                promotion.cancel()
             }
-            Result.success()
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (problem: VideoException) {
-            // A previous attempt may have installed the verified copy just before process death.
-            if (problem.problem == VideoProblem.DUPLICATE) Result.success()
-            else Result.failure(workDataOf("storage" to (problem.problem == VideoProblem.STORAGE)))
-        } catch (_: Exception) {
-            Result.failure()
         }
     }
 
+    /**
+     * Android 12 and later refuse a foreground service while the app is in the background, and
+     * WorkManager then stops obeying the job's time limit. Ask only when it will be granted.
+     * Until then the work runs in ordinary turns of a few minutes and continues from its parts.
+     */
+    private suspend fun promote() {
+        while (Build.VERSION.SDK_INT >= 31 && !inForeground()) delay(5_000)
+        try {
+            setForeground(getForegroundInfo())
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: IllegalStateException) {
+            // The app left in the same moment.
+        }
+    }
+
+    private fun inForeground() = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState)
+        .importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+
     override suspend fun getForegroundInfo(): ForegroundInfo {
-        val label = applicationContext.getString(R.string.video_downloading)
-        val manager = applicationContext.getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, label, NotificationManager.IMPORTANCE_LOW))
-        val notification = NotificationCompat.Builder(applicationContext, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(label).setSilent(true).setOngoing(true).build()
-        return if (Build.VERSION.SDK_INT >= 29) {
-            ForegroundInfo(id.hashCode(), notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else ForegroundInfo(id.hashCode(), notification)
+        val notification = VideoDownloadHost.notification(applicationContext)
+        return if (Build.VERSION.SDK_INT >= 29) ForegroundInfo(VideoDownloadHost.NOTIFICATION_ID, notification,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        else ForegroundInfo(VideoDownloadHost.NOTIFICATION_ID, notification)
     }
 }

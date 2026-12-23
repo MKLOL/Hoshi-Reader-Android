@@ -31,6 +31,7 @@ import moe.antimony.hoshi.storage.UserDocument
 import moe.antimony.hoshi.storage.isSidecarTemporaryFile
 import moe.antimony.hoshi.storage.replaceContent
 import moe.antimony.hoshi.storage.writeSidecarAtomically
+import java.io.EOFException
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.File
@@ -45,6 +46,7 @@ import java.util.UUID
 import java.util.zip.CRC32
 import java.util.zip.CheckedInputStream
 import java.util.zip.ZipEntry
+import java.util.zip.ZipException
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
@@ -222,10 +224,10 @@ class HoshiBackupRepository(
 
     /** What is of no use after a restore: this device's sync state, and work the app never finished. */
     private fun unfinishedBookEntries(root: File): Set<File> {
-        val entries = root.listFiles() ?: throw CorruptBackupException()
+        val entries = root.listFiles() ?: throw NothingToBackUpException()
         val books = bookFolders(root)
         val unfinished = books.filter { !it.resolve(BOOK_RECORD).exists() && !opensAsBook(it) }
-        if (books.size == unfinished.size) throw CorruptBackupException()
+        if (books.size == unfinished.size) throw NothingToBackUpException()
         return unfinished.toSet() + entries.filter {
             skipBookState(it) || it.isFile && (it.isSidecarTemporaryFile() || HttpSyncUploadSpool.isLeftover(it))
         }
@@ -236,7 +238,7 @@ class HoshiBackupRepository(
             .partition { folder -> DictionaryType.entries.any { it.directoryName == folder.name } }
         val (dictionaries, unfinished) = kinds.flatMap { it.listFiles().orEmpty().asList() }.filter { it.isDirectory }
             .partition { !it.name.startsWith(".") && isDictionary(it) }
-        if (dictionaries.isEmpty()) throw CorruptBackupException()
+        if (dictionaries.isEmpty()) throw NothingToBackUpException()
         return (others + unfinished).toSet()
     }
 
@@ -334,7 +336,14 @@ class HoshiBackupRepository(
                 val job = currentCoroutineContext()
                 val budget = ArchiveBudget(1, Long.MAX_VALUE, (filesDir.usableSpace - 32L * 1024 * 1024).coerceIn(0, 256L shl 30)) { job.ensureActive() }
                 archiveFile.outputStream().use { output -> budget.copy(input, output) }
-                unzipInto(archiveFile, tempRoot)
+                try {
+                    unzipInto(archiveFile, tempRoot)
+                } catch (_: ZipException) {
+                    // Cut off, empty or not a ZIP at all. The library's own wording is for developers.
+                    throw CorruptBackupException()
+                } catch (_: EOFException) {
+                    throw CorruptBackupException()
+                }
                 val report = when (target) {
                     BackupTarget.Books -> prepareBooks(tempRoot, destination)
                     BackupTarget.Dictionaries -> prepareDictionaries(tempRoot, destination)
@@ -462,6 +471,9 @@ data class BackupRestoreReport(
 
 /** Kept separate from IO details so restore screens can display their localized failure text. */
 class CorruptBackupException : IllegalArgumentException()
+
+/** The user has no books, or no dictionaries, yet. */
+internal class NothingToBackUpException : IllegalStateException()
 
 fun booksBackupFileName(
     now: Instant = Instant.now(),

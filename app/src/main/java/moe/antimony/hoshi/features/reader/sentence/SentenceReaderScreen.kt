@@ -214,7 +214,7 @@ internal fun SentenceReaderScreen(
             )
         }.getOrElse { error ->
             if (error is CancellationException) throw error
-            SentenceReaderLoadState.Error(error.localizedMessage ?: error.javaClass.simpleName)
+            SentenceReaderLoadState.Error(moe.antimony.hoshi.navigation.readerOpenFailure(error))
         }
         (loaded as? SentenceReaderLoadState.Ready)?.let { lastLoadedEntry = it.readerState.entry }
         loadedKey = requestedKey
@@ -311,13 +311,9 @@ internal fun SentenceReaderScreen(
                 color = foreground,
                 modifier = Modifier.align(Alignment.Center),
             )
-            is SentenceReaderLoadState.Error -> Column(
-                modifier = Modifier.align(Alignment.Center).padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(state.message, color = foreground, textAlign = TextAlign.Center)
-                TextButton(onClick = onClose) { Text(stringResource(R.string.action_close)) }
-            }
+            is SentenceReaderLoadState.Error -> moe.antimony.hoshi.navigation.ReaderOpenFailure(
+                state.message, foreground, onClose, Modifier.align(Alignment.Center),
+            )
             is SentenceReaderLoadState.Ready -> key(loadedKey) { SentenceReaderContent(
                 bookId = bookId,
                 state = state,
