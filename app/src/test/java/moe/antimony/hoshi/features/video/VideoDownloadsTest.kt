@@ -1,8 +1,10 @@
 package moe.antimony.hoshi.features.video
 
+import androidx.work.WorkInfo
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -442,6 +444,32 @@ class VideoDownloadsTest {
         assertFalse(VideoDownloads.isWaiting(list))
         list.writeText("{")
         assertFalse(VideoDownloads.isWaiting(list))
+    }
+
+    @Test fun downloadsThatVersion125HadQueuedAreTakenOverOnce() = runBlocking {
+        val waiting = publish("Waiting", 1)
+        val running = publish("Running", 1)
+        fun work(state: WorkInfo.State, id: String?) = WorkInfo(UUID.randomUUID(), state,
+            setOfNotNull("video-account:$OWNER", id?.let { "video:$it" }))
+        val old = listOf(work(WorkInfo.State.ENQUEUED, waiting.id), work(WorkInfo.State.RUNNING, running.id),
+            work(WorkInfo.State.ENQUEUED, null))
+        val cancelled = mutableListOf<UUID>()
+        val oldCache = temp.newFolder("old-cache")
+        val stale = File(oldCache, "video-transfer-1").apply { mkdir() }
+        val downloads = downloads()
+        VideoDownloadHost.prepared = false
+        try {
+            VideoDownloadHost.resume(oldCache, downloads, { throw IllegalStateException("WorkManager is not ready") }, cancelled::add)
+            VideoDownloadHost.resume(oldCache, downloads, { old }, cancelled::add)
+            VideoDownloadHost.resume(oldCache, downloads, { error("Only once") }, cancelled::add)
+        } finally {
+            VideoDownloadHost.prepared = false
+        }
+        assertEquals(setOf(waiting.id), downloads.state.value.items.keys)
+        assertEquals("Work that is running adds itself", listOf(old[0].id), cancelled)
+        assertFalse(stale.exists())
+        assertFalse(downloads.run())
+        assertEquals(waiting.id, library.list().single().id)
     }
 
     @Test fun cancelledDownloadStaysCancelledAndLeavesNoData() = runBlocking {

@@ -18,6 +18,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
 import androidx.annotation.RequiresApi
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationCompat
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -29,6 +30,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,7 +61,7 @@ internal object VideoDownloadHost {
     private const val OLD_VIDEO = "video:"
     private const val OLD_ACCOUNT = "video-account:"
     const val NOTIFICATION_ID = 0x5645
-    @Volatile private var prepared = false
+    @Volatile @VisibleForTesting var prepared = false
 
     fun list(context: Context) = File(context.noBackupFilesDir, "video-downloads.json")
 
@@ -104,13 +106,12 @@ internal object VideoDownloadHost {
     }
 
     /** Version 1.2.5 queued one piece of work per episode. A running one adds itself in the worker below. */
-    suspend fun adoptOldWork(context: Context, downloads: VideoDownloads) {
-        val manager = WorkManager.getInstance(context)
-        for (work in manager.getWorkInfosByTagFlow(VideoDownloadWorker::class.java.name).first()) {
+    private suspend fun adoptOldWork(old: List<WorkInfo>, downloads: VideoDownloads, cancel: (UUID) -> Unit) {
+        for (work in old) {
             if (work.state != WorkInfo.State.ENQUEUED) continue
             fun tag(prefix: String) = work.tags.firstOrNull { it.startsWith(prefix) }?.removePrefix(prefix)
             downloads.add(tag(OLD_ACCOUNT) ?: continue, tag(OLD_VIDEO) ?: continue)
-            manager.cancelWorkById(work.id)
+            cancel(work.id)
         }
     }
 
@@ -121,11 +122,17 @@ internal object VideoDownloadHost {
 
     /** Called whenever the app is shown. */
     suspend fun resume(context: Context, downloads: VideoDownloads) {
+        val manager = WorkManager.getInstance(context)
+        resume(context.cacheDir, downloads,
+            { manager.getWorkInfosByTagFlow(VideoDownloadWorker::class.java.name).first() }, { manager.cancelWorkById(it) })
+    }
+
+    suspend fun resume(cache: File, downloads: VideoDownloads, old: suspend () -> List<WorkInfo>, cancel: (UUID) -> Unit) {
         if (!prepared) {
             // 1.2.5 kept partial downloads in the cache. The update ended the process that owned them.
-            retryVideoSyncLater { withContext(Dispatchers.IO) { VideoTransferCache.sweep(context.cacheDir) } }
+            retryVideoSyncLater { withContext(Dispatchers.IO) { VideoTransferCache.sweep(cache) } }
             retryVideoSyncLater {
-                adoptOldWork(context, downloads)
+                adoptOldWork(old(), downloads, cancel)
                 prepared = true
             }
         }
