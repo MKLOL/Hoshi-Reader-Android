@@ -27,6 +27,7 @@ Semantic Versioning.
 - A backup saved over a larger file can be restored. Backups with a damaged book restore everything else, and backups made on an iPhone are accepted.
 - The shelf shows books that sync adds or removes without switching tabs.
 - Full storage or a wrong clock no longer closes the app or stops settings from syncing.
+- Duplicate books left by older versions no longer keep open devices syncing without end, and a damaged shelf file no longer empties the shelves on other devices.
 
 **Video**
 
@@ -56,6 +57,8 @@ Semantic Versioning.
 
 **App**
 
+- Back closes dictionary cards one at a time, then an open menu, before it leaves your book.
+- Looking up selected text from another app works with quotation marks, half-width kana and amounts such as 1,000円.
 - Switching to dark mode no longer jumps to Dictionary, and reopening the app from Recents no longer opens an old shared link.
 
 ## [v1.2.6] - 2026-12-22
