@@ -70,6 +70,10 @@ REQUIRED_JVM_CLASSES = {
         "features.video.VideoHandoffTest",
         "features.video.VideoProgressRecordsTest",
         "features.video.VideoEntryTest",
+        "features.video.VideoCheckpointsTest",
+        "features.video.VideoPlaybackSessionTest",
+        "features.video.VideoAudioTest",
+        "features.video.VideoPictureTest",
     )
 }
 # These are optional tests of an external deployment, not the mandatory local simulator.
@@ -127,6 +131,8 @@ ANDROID_CLASSES = tuple(PREFIX + name for name in (
     "features.web.WebLookupInstrumentedTest",
     "features.web.WebArchiveInstrumentedTest",
     "features.video.VideoCaptionInstrumentedTest",
+    "features.video.VideoPlayersInstrumentedTest",
+    "features.video.VideoSessionRestoreTest",
     "features.video.VideoShowBrowserTest",
     "features.video.VideoDownloadWorkerTest",
     "features.update.AboutUpdateLinkInstrumentedTest",

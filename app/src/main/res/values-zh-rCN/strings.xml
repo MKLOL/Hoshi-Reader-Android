@@ -1253,6 +1253,7 @@
     <string name="video_missing">视频不可用。返回视频库</string>
     <string name="video_delta">%+d 秒</string>
     <string name="video_unsupported">此设备无法播放视频。请检查文件或尝试其他格式。</string>
+    <string name="video_broke_off">视频未到结尾便已中断，文件可能不完整。</string>
     <string name="video_transcript">字幕列表</string>
     <string name="video_add_source">添加或替换日语字幕</string>
     <string name="video_add_translation">添加译文 SRT</string>

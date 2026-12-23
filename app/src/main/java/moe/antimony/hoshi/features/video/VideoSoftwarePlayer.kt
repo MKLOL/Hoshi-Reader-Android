@@ -16,13 +16,14 @@ import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.util.VLCVideoLayout
 
 /**
- * Used only for local files when the platform decoder rejects a track. No second codec is
- * retained while this player is running. Media3 normally handles focus and headphone removal.
+ * Used only for local files that Media3 cannot play as wanted. No second codec is retained
+ * while this player is running. Media3 normally handles focus and headphone removal.
  */
 internal class VideoSoftwarePlayer(
     private val context: Context,
     private val session: VideoPlayback,
     private val startPlaying: Boolean,
+    private val hardware: Boolean,
 ) {
     private val vlc = LibVLC(context, mutableListOf("--android-display-chroma=RV32", "--no-video-title-show", "--no-sub-autodetect-file",
         "--audio-language=ja,jpn", "--no-metadata-network-access"))
@@ -34,12 +35,14 @@ internal class VideoSoftwarePlayer(
     private var ended = false
     private var wantsPlay = startPlaying
     private var renderStill = !startPlaying
+    private var stillSince = 0L
     private var pendingSeek: Long? = null
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
-        .setOnAudioFocusChangeListener { if (it < 0 && !closed) pause() }
+        .setOnAudioFocusChangeListener { if (!closed) focusChanged(it) }
         .build()
+    private val hold = VideoFocus()
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && !closed) pause()
@@ -67,13 +70,18 @@ internal class VideoSoftwarePlayer(
                     if (!wantsPlay && !renderStill) engine.pause()
                     session.softwareState(wantsPlay, renderStill)
                 }
-                MediaPlayer.Event.Vout -> if (event.voutCount > 0) frames = true
+                MediaPlayer.Event.Vout -> if (event.voutCount > 0) {
+                    frames = true
+                    engine.currentVideoTrack?.let {
+                        shownAspect(it.width, it.height, it.sarNum, it.sarDen, it.orientation)
+                    }?.let(session::softwarePicture)
+                }
                 MediaPlayer.Event.TimeChanged -> {
                     // VLC reports Playing before any decoded image is visible. Let the
                     // muted decoder produce the saved frame before pausing a restored view.
-                    if (renderStill && frames && engine.time >= initial) {
-                        renderStill = false
-                        engine.pause()
+                    // engine.time would only repeat the requested place until it gets there.
+                    if (renderStill && frames && event.timeChanged >= initial) {
+                        showStill()
                         seek(initial)
                     }
                 }
@@ -96,10 +104,14 @@ internal class VideoSoftwarePlayer(
     fun bind(view: VLCVideoLayout) {
         if (closed || attached) return
         attached = true
+        // The view has the shape of the picture. By default, libVLC expects that of the screen
+        // and turns a wide view on an upright phone.
+        engine.setUseOrientationFromBounds(true)
         engine.attachViews(view, null, true, false)
         val media = Media(vlc, Uri.fromFile(session.movie.file))
         try {
-            media.setHWDecoderEnabled(false, false)
+            // Off when the platform rejects the picture itself. Forcing it is never needed.
+            media.setHWDecoderEnabled(hardware, false)
             media.addOption(":no-spu")
             engine.media = media
         } finally {
@@ -107,10 +119,39 @@ internal class VideoSoftwarePlayer(
         }
         engine.videoScale = MediaPlayer.ScaleType.SURFACE_BEST_FIT
         if (startPlaying) play()
-        else {
-            // Decode a still after returning from the background, without playing audio.
-            engine.setVolume(0)
-            engine.play()
+        // Decode a still after returning from the background, or during a call.
+        if (!wantsPlay) playMuted()
+    }
+
+    /** Runs the decoder until the picture to show is there. */
+    private fun playMuted() {
+        renderStill = true
+        stillSince = android.os.SystemClock.elapsedRealtime()
+        engine.setVolume(0)
+        engine.play()
+        // After a stop, play() replaces the audio output, which starts at full volume again.
+        engine.setVolume(0)
+    }
+
+    private fun showStill() {
+        renderStill = false
+        engine.pause()
+    }
+
+    /** The next start creates a new input, which knows nothing of the rate, the place or the audio track. */
+    private fun reopen() {
+        engine.stop()
+        initialized = false
+        appliedAudio = false
+        ended = false
+    }
+
+    private fun focusChanged(change: Int) {
+        when (hold.change(change, wantsPlay)) {
+            VideoFocus.Step.Pause -> pause()
+            VideoFocus.Step.Resume -> play()
+            VideoFocus.Step.Wait -> suspendPlayback()
+            VideoFocus.Step.Nothing -> Unit
         }
     }
 
@@ -132,17 +173,16 @@ internal class VideoSoftwarePlayer(
 
     fun play() {
         if (closed || !attached) return
-        renderStill = false
         wantsPlay = manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         if (!wantsPlay) {
-            session.softwareState(false, false)
+            session.softwareState(false, renderStill)
             return
         }
+        hold.decided()
+        renderStill = false
         if (ended) {
-            engine.stop()
-            initialized = false
-            ended = false
-            if (pendingSeek == null) pendingSeek = 0L
+            reopen()
+            if (pendingSeek == null) pendingSeek = session.position
         }
         engine.setVolume(100)
         engine.play()
@@ -151,10 +191,17 @@ internal class VideoSoftwarePlayer(
 
     fun pause() {
         if (closed) return
-        wantsPlay = false
-        if (attached && engine.isPlaying) engine.pause()
+        hold.decided()
+        suspendPlayback()
         manager.abandonAudioFocusRequest(focus)
-        session.softwareState(false, false)
+    }
+
+    /** Keeps the audio focus request, so that the end of a call is reported. */
+    private fun suspendPlayback() {
+        wantsPlay = false
+        // The muted decoder stops by itself once the picture is there.
+        if (attached && !renderStill && engine.isPlaying) engine.pause()
+        session.softwareState(false, renderStill)
     }
 
     fun seek(time: Long) {
@@ -164,13 +211,9 @@ internal class VideoSoftwarePlayer(
         if (ended) {
             initial = time
             // Seeking the completed timeline reopens at the requested cue, still paused.
-            engine.stop()
-            initialized = false
-            ended = false
+            reopen()
             wantsPlay = false
-            renderStill = true
-            engine.setVolume(0)
-            engine.play()
+            playMuted()
             return
         }
         if (!initialized) return
@@ -179,7 +222,12 @@ internal class VideoSoftwarePlayer(
     }
 
     fun tick() {
-        if (closed || !initialized || !attached || ended || renderStill) return
+        if (closed || !initialized || !attached || ended) return
+        if (renderStill) {
+            // The place may be missing in a damaged file. Do not play all of it unseen.
+            if (frames && android.os.SystemClock.elapsedRealtime() - stillSince > 10_000) showStill()
+            return
+        }
         val time = engine.time
         val target = pendingSeek
         if (target != null && kotlin.math.abs(target - time) > 500 &&

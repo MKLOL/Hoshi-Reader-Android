@@ -141,6 +141,7 @@ internal class VideoProgressSync(
                 request.cancel()
             }
         }
+        var known = true
         val latest = try {
             saves.withLock {
                 repository.movie(movie.id, owner).also {
@@ -149,9 +150,11 @@ internal class VideoProgressSync(
                 }
             }
         } catch (_: VideoException) {
+            // Playing from the start for lack of a place says nothing about that place.
+            known = false
             null
         }
-        return VideoResume(latest ?: if (owner == null) movie else movie.copy(positionMs = 0), owner)
+        return VideoResume(latest ?: if (owner == null) movie else movie.copy(positionMs = 0), owner, known)
     }
 
     // Called in capture order on the application scope. Never hold this lock for HTTP.

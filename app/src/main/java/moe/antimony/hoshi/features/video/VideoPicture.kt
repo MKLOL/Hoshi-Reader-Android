@@ -44,6 +44,8 @@ internal class VideoPicturePreferences(context: Context, private val id: String)
         fraction("cropWidth", 0.4f, 1f),
         fraction("cropHeight", 0.4f, 1f),
     ))
+    // The picture shape the detected crop belongs to. Not recorded up to 1.2.6.
+    private var detectedOn = prefs.getFloat("cropFrame.$id", 0f)
 
     fun select(value: String, crop: VideoCrop = VideoCrop()) {
         request = null
@@ -51,6 +53,22 @@ internal class VideoPicturePreferences(context: Context, private val id: String)
         showNotice = false
         mode = value
         detected = crop
+        detectedOn = if (value == DETECTED) frameAspect else 0f
+        save()
+    }
+
+    /**
+     * Up to 1.2.6 the software player searched a surface with the shape of the screen, or of the file
+     * without its pixel ratio, and took the letterbox around the picture for encoded bars. Such a crop
+     * cuts off real picture, so detect it again. [read] is the shape used then, if the file told it.
+     */
+    fun checkDetected(picture: Float, read: Float?) {
+        if (mode != DETECTED) return
+        val measured = detectedOn.takeIf { it > 0f } ?: read ?: 0f
+        if (abs(measured - picture) <= picture * 0.02f) return
+        mode = null
+        detected = VideoCrop()
+        detectedOn = 0f
         save()
     }
 
@@ -73,15 +91,20 @@ internal class VideoPicturePreferences(context: Context, private val id: String)
             putString("crop.$id", mode)
             putFloat("cropWidth.$id", detected.width)
             putFloat("cropHeight.$id", detected.height)
+            putFloat("cropFrame.$id", detectedOn)
         }
     }
 }
+
+/** Until the shape of the picture is known, the player's own letterbox cannot be told from encoded bars. */
+private fun VideoPlayback.isPictureReady() = !failed && !waiting && options.picture.frameAspect > 0f &&
+    (player != null || software != null && pictureAspect > 0f)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun VideoPictureOptions(session: VideoPlayback) {
     val p = session.options.picture
-    val ready = !session.failed && !session.waiting && (session.player != null || session.software != null)
+    val ready = session.isPictureReady()
     Text(stringResource(R.string.video_picture), style = MaterialTheme.typography.titleMedium,
         color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 18.dp, bottom = 6.dp))
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -135,7 +158,7 @@ private suspend fun scanPlayback(session: VideoPlayback, surface: SurfaceView, m
 
 @Composable
 private fun PictureScan(session: VideoPlayback, surface: SurfaceView?, p: VideoPicturePreferences) {
-    val ready = !session.failed && !session.waiting && (session.player != null || session.software != null)
+    val ready = session.isPictureReady()
     val request = p.request
     val auto = request == null && p.automatic && p.mode == null
     val software = session.software
@@ -206,12 +229,18 @@ internal fun VideoPictureFrame(session: VideoPlayback, surface: SurfaceView?, mo
         engine?.let { listener.onVideoSizeChanged(it.videoSize) }
         onDispose { engine?.removeListener(listener) }
     }
-    LaunchedEffect(session, session.software) {
-        if (session.software != null) p.frameAspect = videoPictureAspect(session.movie.file) ?: 0f
+    LaunchedEffect(session, session.software, session.pictureAspect) {
+        if (session.software == null) return@LaunchedEffect
+        val read = videoPictureAspect(session.movie.file)
+        val shown = session.pictureAspect
+        if (shown > 0f) p.checkDetected(shown, read)
+        p.frameAspect = if (shown > 0f) shown else read ?: 0f
     }
     BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        val ratio = p.frameAspect.takeIf { it in 0.1f..10f } ?: (maxWidth.value / maxHeight.value).takeIf { it.isFinite() && it > 0f } ?: 1f
-        val size = p.crop(ratio).layout(ratio, maxWidth.value, maxHeight.value, p.zoom)
+        val known = p.frameAspect.takeIf { it in 0.1f..10f }
+        val ratio = known ?: (maxWidth.value / maxHeight.value).takeIf { it.isFinite() && it > 0f } ?: 1f
+        val crop = if (known == null) VideoCrop() else p.crop(known)
+        val size = crop.layout(ratio, maxWidth.value, maxHeight.value, p.zoom)
         Box(Modifier.size(size.width.dp, size.height.dp).clipToBounds(), contentAlignment = Alignment.Center) {
             Box(Modifier.requiredSize(size.canvasWidth.dp, size.canvasHeight.dp), contentAlignment = Alignment.Center) {
                 content()
