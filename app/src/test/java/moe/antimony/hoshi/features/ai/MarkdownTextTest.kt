@@ -84,8 +84,29 @@ class MarkdownTextTest {
     }
 
     @Test
+    fun aNoteDirectlyBelowATableIsNotItsLastRow() {
+        // Study subtitles cannot hold a blank line, so every Grammar note sits against the table.
+        val html = renderMarkdownToHtml(
+            "Lovely.\n| Word | Reading |\n|---|---|\n| 今日 | きょう |\n| は | は |\nGrammar: は sets the topic.\nMore.".replace("\n", "  \n"),
+        )
+        assertEquals("only the header and two words are rows: $html", 3, html.split("<tr>").size - 1)
+        assertTrue("the note must be its own paragraph: $html", html.contains("<p>Grammar: は sets the topic.<br />"))
+        assertTrue(html.contains("<p>Lovely.</p>"))
+    }
+
+    @Test
+    fun onlyAPipeTableEndsAtALineWithoutAPipe() {
+        val open = "A | B\n--- | ---\nx | y\nz"
+        assertEquals(open, normalizeTables(open))
+        assertEquals("| A |\n|---|\n| x |\n\n- a\n- b", normalizeTables("| A |\n|---|\n| x |\n- a\n- b"))
+        assertEquals("| A |\n|---|\n| x |\n\nEnd", normalizeTables("| A |\n|---|\n| x |\n\nEnd"))
+    }
+
+    @Test
     fun aPipeTableInsideFencedCodeIsLeftAlone() {
-        val html = renderMarkdownToHtml("```\nnot a table:\n| a | b |\n| --- | --- |\n```")
+        val fenced = "```\nnot a table:\n| a | b |\n| --- | --- |\nstill code\n```"
+        assertEquals(fenced, normalizeTables(fenced))
+        val html = renderMarkdownToHtml(fenced)
         assertTrue("fenced content must stay literal: $html", !html.contains("<table>"))
         assertTrue(html.contains("| a | b |"))
     }
