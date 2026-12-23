@@ -214,6 +214,27 @@ class WebLookupInstrumentedTest {
         assertEquals(hit.selection.text.length, hit.boxes.size)
     }
 
+    @Test fun aBusyPageStillReceivesTheTapOnItsButton() {
+        lookupLinks = true
+        val calls = AtomicInteger()
+        val page = render { calls.incrementAndGet(); emptyList() }
+        evaluate(page, """
+            const button = document.getElementById('button');
+            button.style.cssText = 'position:absolute;top:40px;right:16px';
+            window.clicks = 0;
+            button.onclick = () => window.clicks++;
+        """.trimIndent())
+        val place = point(page, "#button")
+        // Scripts keep the page from answering for longer than a press may be held back.
+        evaluate(page, "setTimeout(() => { const end = performance.now() + 700; while (performance.now() < end); }, 0)")
+        tapWindowAt(page, place.x / place.width, place.y / place.height)
+        compose.waitUntil(8_000) { evaluate(page, "window.clicks") == "1" }
+        compose.waitForIdle()
+        assertEquals("1", evaluate(page, "window.clicks"))
+        assertEquals("true", evaluate(page, "window.getSelection().isCollapsed"))
+        assertEquals(0, calls.get())
+    }
+
     @Test fun pressingAPageControlWhileACardIsOpenActivatesItOnce() {
         val calls = AtomicInteger()
         val page = render {

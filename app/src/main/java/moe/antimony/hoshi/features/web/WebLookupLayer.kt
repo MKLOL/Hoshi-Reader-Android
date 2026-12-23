@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.web
 
 import android.annotation.SuppressLint
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -93,7 +94,7 @@ internal fun WebLookupLayer(
                 pending = null
                 dismiss()
             }
-            val observer = WebLookupTouch(webView, ::cancel, lookupLinks) { point, finishTap ->
+            val observer = WebLookupTouch(webView, ::cancel, lookupLinks) { point, tap ->
                 val options = settings
                 val lookupWord = query
                 val url = webView.url
@@ -101,14 +102,18 @@ internal fun WebLookupLayer(
                     // Decide the native tap before consulting the dictionary. A missing
                     // definition must never cause a link to open behind the card.
                     var passThrough = false
+                    // WebView would take a press held any longer for a long press. A busy page can
+                    // take longer to answer, and its buttons must still work.
+                    val holding = if (lookupLinks) launch { delay(250); tap.release() } else null
                     val hit = try {
-                        withTimeoutOrNull(if (lookupLinks) 250L else 1_500L) {
+                        withTimeoutOrNull(1_500L) {
                             val script = source ?: snapshotFlow { source }.filterNotNull().first()
                             webView.readWebLookupHit(point, script, options.dictionarySettings, lookupLinks)
                                 .also { passThrough = it == null && webView.url == url }
                         }
                     } finally {
-                        finishTap(passThrough)
+                        holding?.cancel()
+                        tap.finish(passThrough)
                     } ?: return@launch
                     if (!webView.isAttachedToWindow || webView.url != url) return@launch
                     val result = withContext(Dispatchers.IO) {
@@ -203,13 +208,20 @@ private fun webLookupOptions(title: String): LookupPopupOptions {
     )
 }
 
+/** A tap that waits for the page to say what is under it. */
+private interface PendingTap {
+    /** Ends the press without a click. [finish] can still repeat the tap. */
+    fun release()
+    fun finish(deliver: Boolean)
+}
+
 /** In link lookup mode defer only the final UP of a short tap until the DOM hit
  * test resolves. Long presses, pinches and scrolls remain native WebView gestures. */
 private class WebLookupTouch(
     private val web: WebView,
     private val cancelLookup: () -> Unit,
     private val lookupLinks: Boolean,
-    private val inspect: (WebLookupPoint, (Boolean) -> Unit) -> Unit,
+    private val inspect: (WebLookupPoint, PendingTap) -> Unit,
 ) : View.OnTouchListener {
     private val slop = ViewConfiguration.get(web.context).scaledTouchSlop
     private val layout = View.OnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
@@ -217,6 +229,7 @@ private class WebLookupTouch(
     }
     private var tracking = false
     private var deferredUp: MotionEvent? = null
+    private var released = false
     private var tapSequence = 0L
     private var x = 0f
     private var y = 0f
@@ -247,12 +260,49 @@ private class WebLookupTouch(
         val event = deferredUp ?: return
         deferredUp = null
         try {
-            if (!deliver) event.action = MotionEvent.ACTION_CANCEL
-            // Bypass this listener so the event cannot trigger a second lookup.
-            if (web.isAttachedToWindow) web.onTouchEvent(event)
+            if (released) {
+                if (deliver) repeatTap(event)
+            } else {
+                if (!deliver) event.action = MotionEvent.ACTION_CANCEL
+                send(event)
+            }
         } finally {
             event.recycle()
         }
+    }
+
+    private fun releaseTap() {
+        val event = deferredUp ?: return
+        if (released) return
+        released = true
+        val cancel = MotionEvent.obtain(event)
+        try {
+            cancel.action = MotionEvent.ACTION_CANCEL
+            send(cancel)
+        } finally {
+            cancel.recycle()
+        }
+    }
+
+    private fun repeatTap(up: MotionEvent) {
+        val finger = arrayOf(MotionEvent.PointerProperties().also { up.getPointerProperties(0, it) })
+        val place = arrayOf(MotionEvent.PointerCoords().also { up.getPointerCoords(0, it) })
+        val time = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(time, time, action, 1, finger, place, up.metaState, 0,
+                up.xPrecision, up.yPrecision, up.deviceId, up.edgeFlags, up.source, up.flags)
+            try {
+                send(event)
+            } finally {
+                event.recycle()
+            }
+        }
+    }
+
+    /** Bypasses this listener so that the event cannot trigger a second lookup. */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun send(event: MotionEvent) {
+        if (web.isAttachedToWindow) web.onTouchEvent(event)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -273,11 +323,13 @@ private class WebLookupTouch(
                     val density = web.resources.displayMetrics.density.toDouble()
                     if (x in 0f..web.width.toFloat() && y in 0f..web.height.toFloat() && web.width > 0 && web.height > 0) {
                         val sequence = ++tapSequence
+                        released = false
                         if (lookupLinks) deferredUp = MotionEvent.obtain(event)
-                        inspect(WebLookupPoint(x / density, y / density, web.width / density, web.height / density)) { deliver ->
-                            // A cancelled job's finally block must not finish a newer tap.
-                            if (tapSequence == sequence) finishTap(deliver)
-                        }
+                        inspect(WebLookupPoint(x / density, y / density, web.width / density, web.height / density), object : PendingTap {
+                            // A cancelled job must not finish a newer tap.
+                            override fun release() { if (tapSequence == sequence) releaseTap() }
+                            override fun finish(deliver: Boolean) { if (tapSequence == sequence) finishTap(deliver) }
+                        })
                         return lookupLinks
                     }
                 }
