@@ -169,6 +169,48 @@ class BookRepositoryDataSourceTest {
         }
     }
 
+    /** Whatever stops an import, the shelf never shows a book without its record. */
+    @Test
+    fun anImportStoppedBeforeItsRecordIsWrittenLeavesNothingOnTheShelf() = runBlocking {
+        val files = Files.createTempDirectory("stopped-import").toFile()
+        try {
+            val disk = BookFileDataSource(files)
+            val source = BookImportDataSource(files, disk, clock = object : BookClock {
+                override fun currentAppleReferenceDateSeconds(): Double = error("stopped")
+            })
+            val staged = files.resolve("ImportTemp/one")
+            SyncCorpus.writeEpub(staged, "Novel", "Text")
+            assertTrue(runCatching { source.installImportedEpub(staged, "Novel") }.isFailure)
+            assertEquals(emptyList<File>(), disk.loadAllBooks())
+        } finally {
+            files.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aDamagedRecordIsSetAsideAndOneThatCannotBeReadIsNeverReplaced() = runBlocking {
+        val files = Files.createTempDirectory("damaged-record").toFile()
+        try {
+            val repository = BookRepository(files)
+            val damaged = repository.createBookDirectory("Damaged")
+            SyncCorpus.writeEpub(damaged, "Damaged", "Text")
+            damaged.resolve("metadata.json").writeText("""{"id":"x","syncId":"kept_""")
+            val locked = repository.createBookDirectory("Locked")
+            val record = locked.resolve("metadata.json").apply { writeText("""{"id":"y"}""") }
+            check(record.setReadable(false))
+
+            assertEquals(setOf("Damaged", "Locked"), repository.loadBookEntries().map { it.root.name }.toSet())
+
+            val aside = repository.booksDirectory.resolve(".unreadable").listFiles()!!.single()
+            assertEquals("""{"id":"x","syncId":"kept_""", aside.readText())
+            assertNotNull(repository.loadMetadata(damaged))
+            record.setReadable(true)
+            assertEquals("""{"id":"y"}""", record.readText())
+        } finally {
+            files.deleteRecursively()
+        }
+    }
+
     @Test
     fun fileDataSourceRejectsPathTraversalBookFolders() = runBlocking {
         val filesDir = Files.createTempDirectory("hoshi-book-files").toFile()

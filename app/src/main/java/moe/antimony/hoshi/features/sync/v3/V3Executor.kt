@@ -3,7 +3,6 @@ package moe.antimony.hoshi.features.sync.v3
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.features.sync.http.withHttpSyncTransferProgress
 import moe.antimony.hoshi.epub.BookRepository
-import moe.antimony.hoshi.epub.BookShelf
 import moe.antimony.hoshi.epub.Bookmark
 import moe.antimony.hoshi.features.ai.AiChatEntry
 import moe.antimony.hoshi.features.ai.PretranslationStore
@@ -34,6 +33,7 @@ import moe.antimony.hoshi.features.sync.http.syncMangaUpdates
 import moe.antimony.hoshi.features.sync.http.MangaPackChanges
 import moe.antimony.hoshi.epub.EpubBookParser
 import moe.antimony.hoshi.epub.bookContentType
+import moe.antimony.hoshi.epub.placing
 import moe.antimony.hoshi.features.sync.http.HttpSyncRevisionStore
 import moe.antimony.hoshi.features.sync.http.HttpSyncShelfPlacementRecord
 import moe.antimony.hoshi.features.sync.http.withSyncImportStagingDirectory
@@ -739,28 +739,7 @@ class V3Executor(
      */
     private suspend fun applyShelfPlacement(bookRoot: File, shelfName: String?): Boolean {
         val bookId = bookRepository.loadMetadata(bookRoot)?.id ?: return false
-        val normalized = shelfName?.trim()?.takeIf { it.isNotEmpty() }
-        val shelves = bookRepository.loadShelves()
-        var foundTarget = false
-        val updated = shelves.map { shelf ->
-            val withoutBook = shelf.bookIds.filterNot { it == bookId }
-            if (normalized != null && shelf.name == normalized) {
-                foundTarget = true
-                shelf.copy(bookIds = (withoutBook + bookId).distinct())
-            } else {
-                shelf.copy(bookIds = withoutBook)
-            }
-        }
-        val finalShelves = if (normalized != null && !foundTarget) {
-            updated + BookShelf(normalized, listOf(bookId))
-        } else {
-            updated
-        }
-        if (finalShelves != shelves) {
-            bookRepository.saveShelves(finalShelves)
-            return true
-        }
-        return false
+        return bookRepository.updateShelves { it.placing(setOf(bookId), shelfName) }
     }
 
     private fun phaseFor(action: V3Action): V3Phase = when (action) {

@@ -96,6 +96,7 @@
     <string name="settings_backup" comment="Advanced settings row label, intentionally matching the Backup action noun.">备份</string>
     <string name="settings_title" comment="Shared label for settings page titles distinct from the main tab key.">设置</string>
     <string name="bookshelf_open_failed">无法打开书籍。</string>
+    <string name="bookshelf_change_failed">无法保存更改。请检查剩余存储空间后重试。</string>
     <string name="bookshelf_import_failed">无法导入书籍。</string>
     <string name="bookshelf_import_failed_list_format">导入失败：\n%1$s</string>
     <string name="bookshelf_importing_epub">正在导入书籍...</string>

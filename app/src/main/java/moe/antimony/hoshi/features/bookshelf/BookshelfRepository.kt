@@ -24,6 +24,7 @@ import moe.antimony.hoshi.epub.EpubBookParser
 import moe.antimony.hoshi.epub.MOKURO_SIDECAR_FILE
 import moe.antimony.hoshi.epub.bookContentType
 import moe.antimony.hoshi.epub.isUuidString
+import moe.antimony.hoshi.epub.placing
 import moe.antimony.hoshi.features.sync.StatisticsSyncMode
 import moe.antimony.hoshi.features.sync.SyncDirection
 import moe.antimony.hoshi.features.sync.SyncManager
@@ -35,6 +36,7 @@ import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import moe.antimony.hoshi.mokuro.MokuroBookParser
 import moe.antimony.hoshi.mokuro.MokuroImportException
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 
 internal interface BookshelfRepository {
@@ -138,45 +140,34 @@ internal class AndroidBookshelfRepository(
     }
 
     override suspend fun moveBooks(bookIds: Set<String>, shelfName: String?) = withContext(ioDispatcher) {
-        val shelves = bookRepository.loadShelves()
-            .map { shelf -> shelf.copy(bookIds = shelf.bookIds.filterNot { it in bookIds }) }
-            .map { shelf ->
-                if (shelf.name == shelfName) {
-                    shelf.copy(bookIds = (shelf.bookIds + bookIds).distinct())
-                } else {
-                    shelf
-                }
-            }
-        bookRepository.saveShelves(shelves)
+        bookRepository.updateShelves { it.placing(bookIds, shelfName) }
         // Metadata edits sync immediately (fire-and-forget; no-op when sync is off).
         notifyShelfPlacementChanged(bookIds, shelfName)
     }
 
-    override suspend fun createShelf(name: String) = withContext(ioDispatcher) {
+    override suspend fun createShelf(name: String): Unit = withContext(ioDispatcher) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return@withContext
-        val shelves = bookRepository.loadShelves()
-        if (shelves.none { it.name == trimmed }) {
-            bookRepository.saveShelves(shelves + BookShelf(trimmed, emptyList()))
+        bookRepository.updateShelves { shelves ->
+            if (shelves.any { it.name == trimmed }) shelves else shelves + BookShelf(trimmed, emptyList())
         }
     }
 
     override suspend fun deleteShelf(name: String) = withContext(ioDispatcher) {
-        val shelves = bookRepository.loadShelves()
         // Books on the deleted shelf become unshelved — a placement change for each of them.
-        val orphanedIds = shelves.firstOrNull { it.name == name }?.bookIds.orEmpty().toSet()
-        bookRepository.saveShelves(shelves.filterNot { it.name == name })
+        var orphanedIds = emptySet<String>()
+        bookRepository.updateShelves { shelves ->
+            orphanedIds = shelves.firstOrNull { it.name == name }?.bookIds.orEmpty().toSet()
+            shelves.filterNot { it.name == name }
+        }
         notifyShelfPlacementChanged(orphanedIds, shelfName = null)
     }
 
-    override suspend fun moveShelf(fromIndex: Int, toIndex: Int) = withContext(ioDispatcher) {
-        val shelves = bookRepository.loadShelves().toMutableList()
-        if (fromIndex !in shelves.indices || toIndex !in shelves.indices || fromIndex == toIndex) {
-            return@withContext
+    override suspend fun moveShelf(fromIndex: Int, toIndex: Int): Unit = withContext(ioDispatcher) {
+        bookRepository.updateShelves { shelves ->
+            if (fromIndex !in shelves.indices || toIndex !in shelves.indices) shelves
+            else shelves.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
         }
-        val shelf = shelves.removeAt(fromIndex)
-        shelves.add(toIndex, shelf)
-        bookRepository.saveShelves(shelves)
     }
 
     override suspend fun markRead(entry: BookEntry) = withContext(ioDispatcher) {
@@ -316,11 +307,25 @@ internal suspend fun BookRepository.deleteBookFromShelf(
     val anotherCopy = loadAllBooks().any { root ->
         root.canonicalPath != entry.root.canonicalPath && loadMetadata(root)?.let(::syncIdForMetadata) == syncId
     }
-    // Staged before the files go, so an interrupted delete still reaches the other devices.
-    val staged = if (title == null || syncId == null || anotherCopy) null else {
-        autoPush?.stageBookDeletion(syncId, title, HttpSyncContentType.fromLocal(bookContentType(entry.root)))
+    val contentType = HttpSyncContentType.fromLocal(bookContentType(entry.root))
+    suspend fun stage() = if (title == null || syncId == null || anotherCopy) null else {
+        autoPush?.stageBookDeletion(syncId, title, contentType)
+    }
+    // Staged before the files go, so an interrupted delete still reaches the other devices. On a
+    // full disk that fails, but deleting is how the user makes room, so it goes on.
+    val early = try {
+        Result.success(stage())
+    } catch (error: IOException) {
+        Result.failure(error)
     }
     deleteBook(entry.root, releasePersistedSasayakiAudioUri)
+    val staged = early.getOrElse {
+        try {
+            stage()
+        } catch (_: IOException) {
+            null // The other devices keep the book, and the next sync brings it back.
+        }
+    }
     // Published now; the staged record stays as the retry path for the next sync.
     if (staged != null && syncId != null) {
         autoPush?.onBookDeleted(syncId, staged.title, staged.contentType, staged.deletedAt)

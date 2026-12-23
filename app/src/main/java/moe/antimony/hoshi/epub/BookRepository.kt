@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
@@ -234,11 +235,17 @@ class BookRepository(
             } ?: return@withContext
             retiring += retired.name
             try {
-                val kept = syncId == null || try {
+                suspend fun keep(): Boolean = syncId == null || try {
                     keepStatisticsHistory(retired, syncId, metadata.displayTitle)
                     true
                 } catch (_: Exception) {
                     false
+                }
+                // Copying the history fails on a full disk. The book's own files are of no use any
+                // more, and removing them first may be all the room that needs.
+                val kept = keep() || run {
+                    fileDataSource.deleteRetiredContent(retired)
+                    keep()
                 }
                 // A failed copy leaves the moved folder (off the shelf already) for the next start.
                 if (kept) fileDataSource.deleteRetired(retired)
@@ -248,28 +255,43 @@ class BookRepository(
         }
         invalidateHistoryNames()
         statisticsChangeCounter.update { it + 1 }
-        val cleanedShelves = loadShelves().map { shelf ->
-            shelf.copy(bookIds = shelf.bookIds.filterNot { it == removedId })
-        }
-        saveShelves(cleanedShelves)
+        updateShelves { it.placing(setOf(removedId), shelfName = null) }
     }
 
     suspend fun loadShelves(): List<BookShelf> =
         sidecarDataSource.loadShelves(fileDataSource.booksDirectory).orEmpty()
 
+    /** For a list made elsewhere. A change to the current shelves goes through [updateShelves]. */
     suspend fun saveShelves(shelves: List<BookShelf>) {
         sidecarDataSource.saveShelves(fileDataSource.booksDirectory, shelves)
+    }
+
+    /**
+     * Changes the shelves as they are at this moment, in one step: the user and a running sync edit
+     * them at the same time, and one saving a list it had read earlier undid the other's change,
+     * which sync then published as the newest choice. Returns whether [change] changed anything.
+     */
+    suspend fun updateShelves(change: (List<BookShelf>) -> List<BookShelf>): Boolean = shelfEdits.withLock {
+        val before = try {
+            sidecarDataSource.readShelvesStrictly(booksDirectory).orEmpty()
+        } catch (damaged: DamagedSidecarException) {
+            // The next save would replace every shelf in it, so its bytes are kept first.
+            if (!preserveUnreadable(damaged.file)) throw damaged
+            emptyList()
+        }
+        val after = change(before)
+        if (after == before) return@withLock false
+        saveShelves(after)
+        true
     }
 
     suspend fun shelvesLastModifiedMillis(): Long? =
         sidecarDataSource.shelvesLastModifiedMillis(fileDataSource.booksDirectory)
 
     private suspend fun replaceShelfBookIds(idReplacements: Map<String, String>) {
-        saveShelves(
-            loadShelves().map { shelf ->
-                shelf.copy(bookIds = shelf.bookIds.map { idReplacements[it] ?: it })
-            },
-        )
+        updateShelves { shelves ->
+            shelves.map { shelf -> shelf.copy(bookIds = shelf.bookIds.map { idReplacements[it] ?: it }) }
+        }
     }
 
     override suspend fun loadBookmark(bookRoot: File): Bookmark? =
@@ -961,10 +983,20 @@ class BookRepository(
         root: File,
         storedMetadata: BookMetadata?,
     ): LegacyBookMigration {
-        val oldId = storedMetadata?.id ?: root.name
-        val baseMetadata = storedMetadata ?: root.fallbackMetadata()
+        val stored = storedMetadata ?: try {
+            // The caller found none, or none it could decode. It may have been written since, and a
+            // record made up here must never replace one.
+            sidecarDataSource.readMetadataStrictly(root)
+        } catch (damaged: DamagedSidecarException) {
+            if (!preserveUnreadable(damaged.file)) return root.fallbackMetadata().let { LegacyBookMigration(it.id, it) }
+            null
+        } catch (_: IOException) {
+            return root.fallbackMetadata().let { LegacyBookMigration(it.id, it) }
+        }
+        val oldId = stored?.id ?: root.name
+        val baseMetadata = stored ?: root.fallbackMetadata()
         val metadata = baseMetadata.withIosBackupCompatibleFields(root)
-        if (metadata != storedMetadata) {
+        if (metadata != stored) {
             saveMetadata(root, metadata)
         }
         return LegacyBookMigration(oldId = oldId, metadata = metadata)
@@ -1131,6 +1163,11 @@ class BookFileDataSource(
         if (!root.exists()) return@withContext null
         val retired = booksDirectory.resolve("$RETIRED_PREFIX${UUID.randomUUID()}")
         if (root.renameTo(retired)) retired else root
+    }
+
+    /** Everything but the records of the reader: the statistics, and the metadata that names them. */
+    suspend fun deleteRetiredContent(retired: File) = withContext(ioDispatcher) {
+        retired.listFiles().orEmpty().filter { it.name !in PAYLOAD_EXCLUDED_FILES }.forEach { it.deleteRecursively() }
     }
 
     suspend fun deleteRetired(retired: File) = withContext(ioDispatcher) {
@@ -1451,6 +1488,9 @@ class BookSidecarDataSource(
     suspend fun loadMetadata(bookRoot: File): BookMetadata? =
         loadJson(BookMetadata.serializer(), bookRoot.resolve(METADATA_FILE_NAME))
 
+    /** Null only when there is no record. Throws [DamagedSidecarException] for one that cannot be decoded. */
+    suspend fun readMetadataStrictly(bookRoot: File): BookMetadata? = readStrictly(BookMetadata.serializer(), bookRoot.resolve(METADATA_FILE_NAME))
+
     suspend fun saveMetadata(bookRoot: File, metadata: BookMetadata) = withContext(ioDispatcher) {
         val previous = loadMetadata(bookRoot)
         saveJson(bookRoot, METADATA_FILE_NAME, BookMetadata.serializer(), metadata)
@@ -1555,6 +1595,10 @@ class BookSidecarDataSource(
     suspend fun loadShelves(booksRoot: File): List<BookShelf>? =
         loadJson(ListSerializer(BookShelf.serializer()), booksRoot.resolve(SHELVES_FILE_NAME))
 
+    /** Null only when there are none. Throws [DamagedSidecarException] for a file that cannot be decoded. */
+    suspend fun readShelvesStrictly(booksRoot: File): List<BookShelf>? =
+        readStrictly(ListSerializer(BookShelf.serializer()), booksRoot.resolve(SHELVES_FILE_NAME))
+
     suspend fun saveShelves(booksRoot: File, shelves: List<BookShelf>) {
         saveJson(booksRoot, SHELVES_FILE_NAME, ListSerializer(BookShelf.serializer()), shelves)
     }
@@ -1581,6 +1625,9 @@ class BookSidecarDataSource(
         writeSidecarAtomically(target, text)
     }
 }
+
+/** Process-wide: several repositories can exist over one library. */
+private val shelfEdits = Mutex()
 
 /** A sidecar file whose content cannot be decoded (as opposed to one that cannot be read now). */
 internal class DamagedSidecarException(val file: File, cause: Throwable) : IOException("Damaged ${file.path}", cause)

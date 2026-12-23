@@ -7,10 +7,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import moe.antimony.hoshi.epub.BookRepository
-import moe.antimony.hoshi.epub.BookShelf
 import moe.antimony.hoshi.epub.Bookmark
 import moe.antimony.hoshi.epub.ContentType
 import moe.antimony.hoshi.epub.bookContentType
+import moe.antimony.hoshi.epub.placing
 import moe.antimony.hoshi.features.ai.AiChatEntry
 import moe.antimony.hoshi.features.ai.AiChatHistoryStore
 import moe.antimony.hoshi.features.ai.AiChatSettings
@@ -1169,26 +1169,7 @@ class HttpSyncReconciler(
 
     private suspend fun applyShelfPlacement(bookRoot: File, shelfName: String?) {
         val bookId = bookRepository.loadMetadata(bookRoot)?.id ?: return
-        val normalizedShelf = normalizeShelfName(shelfName)
-        val shelves = bookRepository.loadShelves()
-        var foundTargetShelf = false
-        val updated = shelves.map { shelf ->
-            val withoutBook = shelf.bookIds.filterNot { it == bookId }
-            if (normalizedShelf != null && shelf.name == normalizedShelf) {
-                foundTargetShelf = true
-                shelf.copy(bookIds = (withoutBook + bookId).distinct())
-            } else {
-                shelf.copy(bookIds = withoutBook)
-            }
-        }
-        val finalShelves = if (normalizedShelf != null && !foundTargetShelf) {
-            updated + BookShelf(normalizedShelf, listOf(bookId))
-        } else {
-            updated
-        }
-        if (finalShelves != shelves) {
-            bookRepository.saveShelves(finalShelves)
-        }
+        bookRepository.updateShelves { it.placing(setOf(bookId), shelfName) }
     }
 
     private fun normalizeShelfName(shelfName: String?): String? =

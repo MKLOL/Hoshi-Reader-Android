@@ -160,6 +160,28 @@ class StatisticsHistoryTest {
         assertFalse(leftover.exists())
     }
 
+    /** On a full disk nothing can be copied, and the user deletes the book to make room. */
+    @Test
+    fun aDeleteThatCannotKeepTheHistoryStillFreesTheBooksSpace() = runBlocking {
+        val files = temporaryFolder.newFolder()
+        val repository = BookRepository(files, deviceIdentity = phone)
+        val root = book(repository, "book", "Book")
+        root.resolve("pages").mkdirs()
+        root.resolve("pages/1.jpg").writeBytes(ByteArray(10_000))
+        repository.saveStatistics(root, listOf(day("2026-10-01", 600.0, phone)))
+        val history = repository.booksDirectory.resolve(STATISTICS_HISTORY_DIRECTORY_NAME)
+        history.deleteRecursively()
+        history.writeText("in the way")
+
+        repository.deleteBook(root)
+
+        assertTrue(repository.loadBookEntries().isEmpty())
+        assertTrue(repository.booksDirectory.walkTopDown().none { it.name == "1.jpg" })
+        history.delete()
+        val restarted = BookRepository(files, deviceIdentity = phone)
+        assertEquals(listOf(600.0), restarted.loadStatistics(restarted.loadStatisticsHistory().single().root).map { it.readingTime })
+    }
+
     @Test
     fun anUnreadableStatisticsFileIsSetAsideNotOverwritten() = runBlocking {
         val repository = repository()
