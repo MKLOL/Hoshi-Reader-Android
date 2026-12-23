@@ -132,8 +132,11 @@ fun BackupSettingsView(
         scope.launch {
             val job = coroutineContext.job
             cancelRestore = {
-                cancelRestore = null
-                job.cancel()
+                // Still drawn until the next frame, when the library may be the new one already.
+                if (cancelRestore != null) {
+                    cancelRestore = null
+                    job.cancel()
+                }
             }
             // On the thread of the button, so a tap either comes first or finds it gone.
             val beforeReplacing: suspend () -> Unit = { withContext(Dispatchers.Main.immediate) { cancelRestore = null } }

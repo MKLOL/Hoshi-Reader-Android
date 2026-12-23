@@ -7,6 +7,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.awaitCancellation
+import moe.antimony.hoshi.storage.LibraryBeingReplacedException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -90,6 +91,13 @@ class HttpSyncManualSyncTest {
         wait = false
         sync.execute()
         assertTrue(sync.status.value is SyncStatus.Done)
+    }
+
+    @Test
+    fun syncStoppedByARestoreIsNoFailure() = runBlocking {
+        val sync = HttpSyncManualSync(this) { throw LibraryBeingReplacedException() }
+        sync.execute()
+        assertEquals(SyncStatus.Idle, sync.status.value)
     }
 
     @Test
