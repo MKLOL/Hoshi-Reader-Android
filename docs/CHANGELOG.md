@@ -29,6 +29,7 @@ Semantic Versioning.
 - A backup saved over a larger file can be restored. Backups with a damaged book restore everything else, and backups made on an iPhone are accepted.
 - The shelf shows books that sync adds or removes without switching tabs.
 - Books open without "Couldn't check your bookmark" when a bookmark on the server is damaged or comes from a newer version.
+- If you close the app during the first sync of a large library, the next sync continues instead of starting over.
 - Full storage or a wrong clock no longer closes the app or stops settings from syncing.
 - Duplicate books left by older versions no longer keep open devices syncing without end, and a damaged shelf file no longer empties the shelves on other devices.
 

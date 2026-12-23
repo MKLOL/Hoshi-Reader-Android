@@ -309,7 +309,10 @@ book-map mismatch, or a changed non-map metadata ETag.
   so failed imports/merges continue to retry even when the next delta is empty.
 - Full reconciliation caches small remote bodies by account and listed ETag/stamp/size.
   Only changed metadata, bookmarks and manifests are downloaded; installed translations are
-  compared by their content hash rather than size alone. Reading stats for existing books
+  compared by their content hash rather than size alone. The first reading of a large library
+  takes minutes, so the cache is also saved after every 100 bodies and a pass that did not
+  finish is continued. It only ever answers for a listed version: a saved part of the library
+  means more requests, never a missing book. Reading stats for existing books
   are reconciled ahead of unrelated payload imports.
 - Any number of local bookmark changes: the list above plus one
   `PUT /v1/kv/sync/maps/bookmarks/{deviceId}.json` containing the device shard, and one
