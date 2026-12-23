@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import moe.antimony.hoshi.BuildConfig
 import moe.antimony.hoshi.HoshiApplication
 import moe.antimony.hoshi.MainActivity
 import moe.antimony.hoshi.R
@@ -52,7 +53,7 @@ import moe.antimony.hoshi.R
 internal object VideoDownloadHost {
     private const val JOB_ID = 0x5644
     private const val WORK = "video-downloads"
-    private const val CHANNEL = "video-downloads"
+    const val CHANNEL = "video-downloads"
     private const val OLD_VIDEO = "video:"
     private const val OLD_ACCOUNT = "video-account:"
     const val NOTIFICATION_ID = 0x5645
@@ -128,12 +129,18 @@ internal object VideoDownloadHost {
     }
 }
 
+/** Android's notification settings would otherwise still list video downloads in the edition without video. */
+internal fun Context.removeVideoDownloadChannel() =
+    getSystemService(NotificationManager::class.java).deleteNotificationChannel(VideoDownloadHost.CHANNEL)
+
 @RequiresApi(34)
 class VideoDownloadJob : JobService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var transfer: Job? = null
 
     override fun onStartJob(params: JobParameters): Boolean {
+        // Started before a switch to the edition without video. Switching back continues the list.
+        if (!BuildConfig.VIDEO_PLAYER) return false
         try {
             setNotification(params, VideoDownloadHost.NOTIFICATION_ID, VideoDownloadHost.notification(this),
                 JOB_END_NOTIFICATION_POLICY_REMOVE)
@@ -169,6 +176,7 @@ class VideoDownloadJob : JobService() {
 /** Hosts the downloads before Android 14, and work that 1.2.5 left behind on any version. */
 class VideoDownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
+        if (!BuildConfig.VIDEO_PLAYER) return Result.failure()
         val downloads = (applicationContext as HoshiApplication).appContainer.videoDownloads
         if (VideoDownloadHost.adoptOldWork(this, downloads) || VideoDownloadHost.startJob(applicationContext)) return Result.success()
         return coroutineScope {

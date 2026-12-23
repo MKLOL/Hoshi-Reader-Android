@@ -64,6 +64,7 @@ class VideoCaptionInstrumentedTest {
     private val transitions = mutableListOf<Boolean>()
     private val viewportWidth = mutableStateOf(380.dp)
     private val showFurigana = mutableStateOf(false)
+    private val fullWidthCards = mutableStateOf(false)
     private val popupBounds = AtomicReference<List<ReaderSelectionRect>>(emptyList())
     private val lookedUp = AtomicReference<String>()
     private val density get() = compose.activity.resources.displayMetrics.density
@@ -79,6 +80,7 @@ class VideoCaptionInstrumentedTest {
     ) {
         val container = (compose.activity.application as HoshiApplication).appContainer
         showFurigana.value = furigana
+        fullWidthCards.value = fullWidth
         val lookup: (String, Int, Int) -> List<LookupResult> = { query, _, _ ->
             val word = query.take(matchLength)
             lookedUp.set(word)
@@ -104,7 +106,7 @@ class VideoCaptionInstrumentedTest {
                                     headerBottomPx = (72 * density).toInt(),
                                     onLookupResize = { epoch.intValue++ },
                                     showFurigana = showFurigana.value,
-                                    fullWidthOverride = fullWidth,
+                                    fullWidthOverride = fullWidthCards.value,
                                     onPopupBoundsChanged = popupBounds::set,
                                     lookup = lookup,
                                 )
@@ -265,6 +267,21 @@ class VideoCaptionInstrumentedTest {
         awaitCardAboveRow("本")
         compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.runOnIdle { assertEquals(listOf(true, false, true, false), transitions) }
+    }
+
+    /** Stored card settings load after the first caption is drawn. */
+    @Test
+    fun cardUsesSettingsThatArriveWhileTheCaptionIsShown() {
+        fun cardWidth() = popupBounds.get().single().width
+        showCaption(furigana = true)
+        tapRuby(0)
+        awaitCardAboveRow("本")
+        val before = cardWidth()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.runOnIdle { fullWidthCards.value = true }
+        tapRuby(0)
+        awaitCardAboveRow("本")
+        assertTrue("The card kept its old width of $before", cardWidth() > before)
     }
 
     @Test

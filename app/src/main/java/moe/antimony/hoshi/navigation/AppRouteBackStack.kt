@@ -19,6 +19,12 @@ internal fun MutableList<NavKey>.restoreExtraParent() {
     if (firstOrNull()?.isExtraDestination() == true) add(0, AppRoute.ExtraRoute)
 }
 
+/** The edition without video opens Books where a saved stack only led to Video. */
+internal fun MutableList<NavKey>.dropVideoRoutes() {
+    removeAll { it == AppRoute.VideosRoute || it is AppRoute.VideoPlayerRoute }
+    if (isEmpty()) add(AppRoute.BooksRoute)
+}
+
 internal fun MutableList<NavKey>.selectTopLevelRoute(route: AppRoute) {
     // Deep links and the default Dictionary launch need the same parent as a tap in Extra.
     val root = if (route.isExtraDestination()) AppRoute.ExtraRoute else route

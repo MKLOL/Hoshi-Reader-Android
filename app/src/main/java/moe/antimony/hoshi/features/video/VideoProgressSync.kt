@@ -287,7 +287,14 @@ internal class VideoProgressSync(
         val transport = client() ?: throw VideoSyncNotConfigured()
         check(transport.cacheIdentity == owner && entries.all { it.account == owner })
         restoreRecords()
-        val keys = transport.listReaderKeys(VIDEO_PROGRESS_PREFIX)
+        val keys = try {
+            transport.listReaderKeys(VIDEO_PROGRESS_PREFIX)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            check(account() == owner)
+            return@withContext entries.map { it.copy(historyKnown = false) }
+        }
         val records = keys.groupBy { progressKey.matchEntire(it.key)?.groupValues?.get(1) }
         val known = repository.progressIds()
         val result = entries.chunked(6).flatMap { group ->
@@ -327,8 +334,9 @@ internal class VideoProgressSync(
                 throw cancel
             } catch (failure: Exception) {
                 if (onUnread == null) throw failure
+                onUnread()
                 // The catalogue can show the old position, but sync must retry the new ETag.
-                cached[cacheKey]?.second.also { if (it == null) onUnread() }
+                cached[cacheKey]?.second
             } ?: continue
             if (!value.valid(now())) continue
             latest = maxOf(latest ?: value, value)

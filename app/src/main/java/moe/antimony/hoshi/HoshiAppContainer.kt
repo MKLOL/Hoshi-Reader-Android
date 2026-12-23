@@ -344,7 +344,7 @@ internal class HoshiAppContainer(context: Context) {
                 break
             }
         }
-        try {
+        if (BuildConfig.VIDEO_PLAYER) try {
             videoProgress.sync(expectedAccount = httpSyncSettingsRepository.transportFor(settings).cacheIdentity)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
@@ -385,7 +385,7 @@ internal class HoshiAppContainer(context: Context) {
         initiallyForeground = false,
         scheduleBackgroundFlush = { HttpSyncStatisticsFlushWorker.enqueue(appContext) },
         onListing = { account, listing ->
-            appScope.launch { retryVideoSyncLater { videoProgress.poll(account, listing) } }
+            if (BuildConfig.VIDEO_PLAYER) appScope.launch { retryVideoSyncLater { videoProgress.poll(account, listing) } }
         },
     )
     // Fire-and-forget metadata writes plus a map refresh for new/replaced/deleted books.

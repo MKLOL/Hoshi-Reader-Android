@@ -79,7 +79,9 @@ class VideoProgressSyncTest {
             override suspend fun getBounded(key: String, maxBytes: Int): HttpSyncKvFetched? =
                 throw java.io.IOException("Offline")
         }
-        assertEquals(9000L, sync.catalogue(listOf(entry)).single().positionMs)
+        val stale = sync.catalogue(listOf(entry))
+        assertEquals(9000L, stale.single().positionMs)
+        assertNull(suggestedEpisode(stale, emptyList()))
 
         client = server
         assertEquals(700L, sync.resume(movie, this).movie.positionMs)
@@ -128,6 +130,31 @@ class VideoProgressSyncTest {
         }
         saver.save(movie.id, point(8000))
         assertEquals(8000L, library.list().single().positionMs)
+    }
+
+    @Test fun unavailableHistoryDoesNotRecommendStartingOverAndRecoversOnRetry() = runBlocking {
+        val movie = install()
+        val current = CloudVideo(movie.id, "Show-e13", 10, "mp4", movie.id, movie.id, movie.id, account = "account-a")
+        val first = current.copy(id = "a".repeat(64), title = "Show-e1")
+        val other = current.copy(id = "b".repeat(64), title = "Another-e1")
+        val rows = listOf(first, current, other)
+        put(movie, VideoProgress(5000, 12000, NOW))
+        client = object : HttpSyncKvTransport by server {
+            override suspend fun getBounded(key: String, maxBytes: Int): HttpSyncKvFetched? =
+                throw java.io.IOException("Offline")
+        }
+        val partial = sync.catalogue(rows)
+        assertNull(suggestedEpisode(partial.take(2), emptyList()))
+        assertEquals(other, suggestedEpisode(partial.takeLast(1), emptyList()))
+        client = object : HttpSyncKvTransport by server {
+            override suspend fun list(prefix: String?, since: String?, cursor: String?, limit: Int?): Nothing =
+                throw java.io.IOException("Offline")
+        }
+        val unavailable = sync.catalogue(rows)
+        assertEquals(rows.map { it.id }, unavailable.map { it.id })
+        assertNull(suggestedEpisode(unavailable.take(2), emptyList()))
+        client = server
+        assertEquals(current.id, suggestedEpisode(sync.catalogue(rows).take(2), emptyList())?.id)
     }
 
     @Test fun newestSeekWinsEvenWhenAnOlderDeviceReconnectsLast() = runBlocking {

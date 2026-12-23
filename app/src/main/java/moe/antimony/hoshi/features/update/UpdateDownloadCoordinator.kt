@@ -7,6 +7,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -30,7 +31,7 @@ internal class UpdateDownloadCoordinator(
     private val backend: UpdateDownloadBackend,
     private val directory: File?,
     private val verified: File,
-    private val acceptsArchive: (File, String) -> Boolean,
+    private val acceptsArchive: (File, UpdateDownloadRecord) -> Boolean,
     private val acceptsUrl: (String) -> Boolean = ::isHttpsUpdateUrl,
     private val storageUnavailable: () -> String,
 ) : UpdateDownloadController {
@@ -62,7 +63,7 @@ internal class UpdateDownloadCoordinator(
         // A crash after promotion can leave only the private copy. Verify it independently
         // of the system download row, including when that row has already disappeared.
         if (record.downloadUrl?.let(acceptsUrl) == true &&
-            record.downloadIsInstallable(target) && acceptsArchive(target, record.versionName)
+            record.downloadIsInstallable(target) && acceptsArchive(target, record)
         ) {
             if (record.status != downloaded) {
                 store.updateTransfer(record, UpdateTransferSnapshot(downloaded, target.length(), target.length()))
@@ -95,6 +96,7 @@ internal class UpdateDownloadCoordinator(
 
     private suspend fun start(update: AvailableUpdate, retry: Boolean): Long = withContext(Dispatchers.IO) {
         transferMutex.withLock {
+            check(update.edition == store.edition.first())
             val previous = refreshLocked()
             if (previous?.matches(update) == true && previous.downloadId != null) {
                 // A verified APK is never replaced: a Retry tap can land after the poll above
@@ -143,15 +145,33 @@ internal class UpdateDownloadCoordinator(
         }
     }
 
+    /**
+     * Saves which edition this device wants. A transfer or verified APK of the other edition is
+     * removed first, so nothing is left that could still be offered for installation.
+     */
+    suspend fun chooseEdition(edition: AppEdition) = withContext(Dispatchers.IO + NonCancellable) {
+        transferMutex.withLock {
+            store.load()?.takeIf { it.edition != edition }?.let(::discard)
+            store.chooseEdition(edition)
+        }
+    }
+
+    private fun discard(record: UpdateDownloadRecord) {
+        record.downloadId?.let(backend::remove)
+        file(record).delete()
+    }
+
     suspend fun discardInstalledUpdate(currentVersionName: String) = withContext(Dispatchers.IO) {
         transferMutex.withLock {
             val currentVersion = AppVersion.parse(currentVersionName) ?: return@withLock
             val record = store.load() ?: return@withLock
             val downloadVersion = AppVersion.parse(record.versionName) ?: return@withLock
-            if (downloadVersion > currentVersion) return@withLock
+            // Installing the other edition by hand also changes which one this device follows.
+            if (record.edition == store.edition.first() &&
+                downloadVersion.replaces(currentVersion, record.edition, store.installedEdition)
+            ) return@withLock
             // A manual upgrade may leave a paused request with an incomplete, unparseable APK.
-            record.downloadId?.let(backend::remove)
-            file(record).delete()
+            discard(record)
             store.clear(record)
         }
     }
@@ -176,7 +196,7 @@ internal class UpdateDownloadCoordinator(
                     }
                 }
             }
-            record.downloadIsInstallable(temp) && acceptsArchive(temp, record.versionName) &&
+            record.downloadIsInstallable(temp) && acceptsArchive(temp, record) &&
                 temp.renameTo(destination)
         } catch (_: IOException) {
             false

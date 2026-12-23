@@ -104,7 +104,8 @@ internal fun VideoCaption(
     onPopupBoundsChanged: (List<ReaderSelectionRect>) -> Unit = {},
 ) {
     val dictionary = LocalHoshiAppContainer.current.dictionaryRepository
-    val options = captionLookupOptions(title, fullWidthOverride)
+    // The caption keeps its first tap callback, so read what can change later through state.
+    val options by rememberUpdatedState(captionLookupOptions(title, fullWidthOverride))
     val density = LocalPlatformDensity.current ?: LocalDensity.current
     val scope = rememberCoroutineScope()
     val onActive by rememberUpdatedState(onLookupChanged)

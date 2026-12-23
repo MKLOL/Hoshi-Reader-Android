@@ -139,7 +139,7 @@ class MainActivity : ComponentActivity() {
         val uri = intent.data ?: return
         val video = intent.type?.startsWith("video/") == true || intent.component?.className == "$packageName.OpenVideo"
         if (video) {
-            if (uri.scheme == "content") pendingVideoUri = uri
+            if (BuildConfig.VIDEO_PLAYER && uri.scheme == "content") pendingVideoUri = uri
         } else pendingImportUri = uri
     }
 

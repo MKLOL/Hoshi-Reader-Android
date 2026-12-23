@@ -32,6 +32,7 @@ class VideoSeriesTest {
     }
 
     @Test fun numberInsideTheShowNameIsNotTheEpisode() {
+        assertEquals(VideoSeries("Series 42", episode = 4), videoSeries("Series 42 Episode 4 - Title"))
         assertEquals(VideoSeries("Mob Psycho 100", 1, 1), videoSeries("Mob Psycho 100 - S01E01"))
         assertEquals(VideoSeries("Mob Psycho 100", 1, 12), videoSeries("Mob Psycho 100 - S01E12 - Finale 2"))
         assertEquals(VideoSeries("Kaiju No. 8", 1, 2), videoSeries("Kaiju No. 8 - S01E02"))
@@ -43,6 +44,28 @@ class VideoSeriesTest {
         assertEquals(VideoSeries("Show", episode = 7), videoSeries("Show_07_1080p"))
     }
 
+    @Test fun bonusClipsFollowAllSeasonsAndCannotAdvanceOrInterruptTheShow() {
+        val finale = episode(25).copy(positionMs = 10000, durationMs = 10000)
+        val next = episode(1, 2)
+        val clip = episode(99).copy(title = "Opening", season = null, episode = null)
+        val watched = clip.copy(positionMs = 7500, durationMs = 9000)
+        val rows = listOf(clip, next, finale)
+        assertEquals(listOf(finale, next, clip), videoFolders(rows) { it.series }.single().episodes)
+        assertEquals(next, suggestedEpisode(rows, emptyList()))
+        assertEquals(next, suggestedEpisode(listOf(watched.copy(historyKnown = false), next, finale), emptyList()))
+        val start = episode(1)
+        assertEquals(start, suggestedEpisode(listOf(watched, next, start), emptyList()))
+        assertNull(suggestedEpisode(rows, listOf(local(next))))
+    }
+
+    @Test fun showsWithoutNumbersStillSuggestTheNextFile() {
+        val opening = episode(1).copy(title = "First", episode = null, season = null)
+        val other = episode(2).copy(title = "Second", episode = null, season = null)
+        val rows = listOf(opening, other)
+        assertEquals(opening, suggestedEpisode(rows, emptyList()))
+        assertEquals(other, suggestedEpisode(rows, listOf(local(opening))))
+    }
+
     @Test fun foldersMergeCaseAndOrderNumericallyAcrossSeasons() {
         val first = episode(2)
         val tenth = episode(10, name = "FRIEREN")
@@ -52,6 +75,25 @@ class VideoSeriesTest {
         assertEquals(listOf(first, tenth, next), folders.first().episodes)
         assertEquals(listOf(standalone), folders.last().episodes)
         assertNull(folders.last().name)
+    }
+
+    @Test fun foldersAreSortedByNameHoweverTheyWereAdded() {
+        val rows = listOf("Yuru Camp", "Show 10", "angel beats", "Show 2").mapIndexed { i, name -> episode(i + 1, name = name) }
+        val loose = episode(9).copy(show = "", season = null, episode = null)
+        assertEquals(listOf("angel beats", "Show 2", "Show 10", "Yuru Camp", null), videoFolders(listOf(loose) + rows) { it.series }.map { it.name })
+    }
+
+    /** A tab can keep showing a request that was already handled. It must not import the file again. */
+    @Test fun videoOpenedFromAnotherAppIsImportedOnce() {
+        val incoming = IncomingVideo<String>()
+        assertNull(incoming.take("a", busy = true))
+        assertTrue(incoming.isWaiting("a"))
+        assertEquals("a", incoming.take("a", busy = false))
+        repeat(3) { assertNull(incoming.take("a", busy = false)) }
+        assertFalse(incoming.isWaiting("a"))
+        assertEquals("b", incoming.take("b", busy = false))
+        assertNull(incoming.take(null, busy = false))
+        assertEquals("b", incoming.take("b", busy = false))
     }
 
     @Test fun progressIsNotTheSameAsAlreadyDownloaded() {
@@ -135,10 +177,17 @@ class VideoSeriesTest {
         assertEquals(watched to false, shown.last())
         assertEquals(episodes[1], suggestedEpisode(shown.last().first, emptyList()))
 
-        // A refresh keeps what is already known. A first load without history only shows the rows.
-        shown.clear()
-        loadVideoCatalogue(episodes, watched, { throw java.io.IOException("Offline") }) { rows, failed -> shown += rows to failed }
-        assertEquals(listOf(watched to false, watched to true), shown)
+        // A failed refresh keeps the positions on the rows, but they may be stale, so nothing is suggested.
+        val stale = watched.map { it.copy(historyKnown = false) }
+        val failures = listOf<suspend (List<CloudVideo>) -> List<CloudVideo>>(
+            { throw java.io.IOException("Offline") }, { rows -> rows.map { it.copy(historyKnown = false) } },
+        )
+        for (history in failures) {
+            shown.clear()
+            loadVideoCatalogue(episodes, watched, history) { rows, failed -> shown += rows to failed }
+            assertEquals(listOf(stale to false, stale to true), shown)
+            assertNull(suggestedEpisode(stale, emptyList()))
+        }
         shown.clear()
         loadVideoCatalogue(episodes, null, { throw java.io.IOException("Offline") }) { rows, failed -> shown += rows to failed }
         assertTrue(shown.last().second)

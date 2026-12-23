@@ -19,6 +19,20 @@ internal data class VideoMovie(
     val playable: Boolean = true,
 )
 
+/** Imports a video opened from another app once, even if the request is still shown afterwards. */
+internal class IncomingVideo<T : Any> {
+    private var taken: T? = null
+
+    fun isWaiting(request: T?) = request != null && request != taken
+
+    fun take(request: T?, busy: Boolean): T? {
+        if (request == null) taken = null // The same file may be opened again later.
+        if (busy || !isWaiting(request)) return null
+        taken = request
+        return request
+    }
+}
+
 /** A picked file. Either call can block while a cloud provider fetches it. */
 internal interface VideoPick {
     /** Display name and, when the provider knows it, the size in bytes. */
