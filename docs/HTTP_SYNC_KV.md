@@ -394,8 +394,7 @@ For example:
   the merged records only under its own installation key. It never overwrites a peer's shard.
 - **Compatibility and bounds.** Safe unknown fields retain their values and original revisions
   for newer clients. Incoming known fields must have valid types/ranges; IDs, field counts,
-  bodies and clocks are bounded (256 device shards, 256 fields, 64 KiB per body, no incoming
-  clock more than 24 hours ahead). Unreadable or invalid data is reported and blocks publication
+  and bodies are bounded (256 device shards, 256 fields, 64 KiB per body). Unreadable or invalid data is reported and blocks publication
   for that pass; an unsupported own version is never overwritten. An unsupported peer version
   is skipped and reported. No malformed record is silently replaced with local defaults.
 - **Account changes.** Request memoization is scoped to the configured server and token.
@@ -411,6 +410,11 @@ Regression entry points: `ReaderSettingsSyncRepositoryTest`,
 
 ### Reading statistics lane
 
+- **Wrong clocks.** A record more than 24 hours ahead is left out; the rest of its shard still
+  counts. Once the clock is right, a device stamps its own such records again as made now and
+  drops another device's, and its next publication replaces its shard. The time is the device's
+  clock or, when that is behind, the server's latest settings write, so true dates are not
+  mistaken for future ones.
 Statistics are exchanged by their own lane, never by the full reconcile, and never wait behind
 book transfers:
 

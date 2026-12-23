@@ -34,6 +34,9 @@ interface ReaderSettingsSyncStore {
         remote: Map<String, ReaderSettingRecord>,
         stillCurrent: suspend () -> Boolean,
     ): Boolean = if (stillCurrent()) merge(remote) else false
+
+    /** The server's latest settings write: the time is at least that, whatever this device's clock says. */
+    suspend fun noteServerTime(millis: Long) {}
 }
 
 /** Explicit wire allowlist: never serialize an entire settings/repository object. */
@@ -41,6 +44,8 @@ internal object ReaderSettingsSyncCodec {
     const val MANGA_TEXT_ENLARGEMENT_KEY = "mangaTextEnlargement.android"
     const val MAX_RECORDS = 256
     const val MAX_TIMESTAMP = 253402300799999L
+    /** The shared validation rejects a record stamped further ahead than this. */
+    private const val CLOCK_SKEW_MILLIS = 86_400_000L
     private val json = Json { ignoreUnknownKeys = true }
 
     private class Field(
@@ -153,6 +158,30 @@ internal object ReaderSettingsSyncCodec {
         require(status != "invalid") { "Invalid reader settings sync records" }
         require(status == "valid") { "Reader settings sync clock is too far ahead" }
         return withoutLegacyDeviceSettings(records)
+    }
+
+    /**
+     * A device whose clock was wrong stamps its changes in the future, where they outrank every
+     * later choice. They are left out, and the rest of that device's choices still count.
+     */
+    fun withoutFutureRecords(records: Map<String, ReaderSettingRecord>, nowMillis: Long): Map<String, ReaderSettingRecord> =
+        records.filterValues { it.editedAt <= nowMillis + CLOCK_SKEW_MILLIS }
+
+    /**
+     * Once the clock is right again, this device's own future choices count as made now. Another
+     * device's are dropped: the setting keeps its value here until that device sends it with a
+     * real time. A clock that is behind makes true dates look like that, which is why [nowMillis]
+     * must include [ReaderSettingsSyncStore.noteServerTime].
+     */
+    fun correctFutureRecords(
+        records: Map<String, ReaderSettingRecord>,
+        deviceId: String,
+        nowMillis: Long,
+    ): Map<String, ReaderSettingRecord> {
+        val kept = withoutFutureRecords(records, nowMillis)
+        if (kept.size == records.size) return records
+        val editedAt = nextTimestamp(nowMillis, kept)
+        return kept + (records - kept.keys).filterValues { it.deviceId == deviceId }.mapValues { it.value.copy(editedAt = editedAt) }
     }
 
     fun nextTimestamp(nowMillis: Long, records: Map<String, ReaderSettingRecord>): Long =

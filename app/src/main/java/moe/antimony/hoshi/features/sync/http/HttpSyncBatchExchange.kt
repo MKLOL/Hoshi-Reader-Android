@@ -241,7 +241,7 @@ class HttpSyncBatchState(
         bookRepository, bookLocks, statisticsPreferences, usageLane = usageLog?.let { HttpSyncUsageLane(it) },
     )
     private val statisticsMutex = Mutex()
-    private val readerPreferences = readerSettings?.let { HttpSyncReaderSettings(it, accountIsCurrent) }
+    private val readerPreferences = readerSettings?.let { HttpSyncReaderSettings(it, isCurrentTransport = accountIsCurrent) }
 
     internal suspend fun syncReaderSettings(
         transport: HttpSyncKvTransport,
