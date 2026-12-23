@@ -26,6 +26,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.core.view.children
+import java.util.concurrent.atomic.AtomicReference
 import moe.antimony.hoshi.HoshiAppContainer
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
@@ -101,6 +102,19 @@ class WebBrowserInstrumentedTest {
         val pixels = IntArray(picture.width * height)
         picture.getPixels(pixels, 0, picture.width, 0, bar.top.toInt(), picture.width, height)
         assertEquals(0, pixels.count { it == Color.RED })
+    }
+
+    /** Pages made to fill the screen, such as covers and web apps, were a thin line at the top. */
+    @Test fun aPageCanFillTheScreen() {
+        val browser = showPage("<!DOCTYPE html><body style='margin:0'><div id=full style='height:100vh'></div></body>")
+        val sizes = AtomicReference("")
+        compose.waitUntil(20_000) {
+            compose.runOnUiThread {
+                browser.evaluateJavascript("[document.getElementById('full').offsetHeight, innerHeight].join()") { sizes.set(it.trim('"')) }
+            }
+            val (full, screen) = sizes.get().split(',').mapNotNull(String::toIntOrNull).takeIf { it.size == 2 } ?: return@waitUntil false
+            screen > 100 && full >= screen
+        }
     }
 
     /** Real taps on a real page: an unanswered request would leave the button dead after the first one. */

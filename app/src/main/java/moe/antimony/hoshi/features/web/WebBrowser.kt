@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.web
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.Build
+import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
@@ -215,6 +216,9 @@ internal fun WebBrowser(
                         AndroidView(
                             factory = { ctx ->
                                 WebView(ctx).apply {
+                                    // With the default, wrapping its content, a WebView tells the page that
+                                    // the screen has no height, and everything sized in vh collapses.
+                                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                                     browser = this
                                     session.attach(this, token, library::visit, ::notify) {
                                         lostRenderer = true
