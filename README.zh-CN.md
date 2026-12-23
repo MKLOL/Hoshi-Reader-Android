@@ -123,7 +123,7 @@ Seiun 读取由 [mokuro](https://github.com/kha-white/mokuro) 处理过的漫画
 
 - **Book Sync** 在你的所有设备之间同步书籍、漫画、阅读进度、统计和设置，包括 [iPhone 和 iPad 版](https://github.com/MKLOL/Seiun-iOS)，也可以上传视频。它在设置中名为 **HTTP 同步**，需要服务器的访问令牌。如果想自己搭建服务器，请参阅[协议文档](docs/HTTP_SYNC_KV.md)。
 - **ッツ 同步** 通过你的 Google Drive，与 [ッツ Ebook Reader](https://github.com/ttu-ttu/ebook-reader) 同步书籍的阅读进度和统计。
-- **备份** 可以把全部书籍或全部辞典保存为一个文件。
+- **备份** 可以把全部书籍或全部辞典保存为一个文件，也可以恢复 iPhone 和 iPad 版的备份。
 
 ## 问题与建议
 

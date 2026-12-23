@@ -157,7 +157,8 @@ an internet connection. That needs a recent device and gives simpler results.
   [protocol is documented](docs/HTTP_SYNC_KV.md) if you want to run your own.
 - **ッツ Sync** shares reading progress and statistics for books with
   [ッツ Ebook Reader](https://github.com/ttu-ttu/ebook-reader) through your Google Drive.
-- **Backup** saves all your books or all your dictionaries to one file.
+- **Backup** saves all your books or all your dictionaries to one file. Backups from the iPhone and iPad
+  app can be restored too.
 
 ## Problems and ideas
 
