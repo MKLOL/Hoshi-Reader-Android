@@ -57,7 +57,12 @@ internal data class VideoProgressStamp(
     val otherPending: Map<String, VideoProgress> = emptyMap(),
     /** By library, for positions made while its server could not be asked: the last revision known then. */
     val comparedUntil: Map<String, Long> = emptyMap(),
-)
+    /** Positions other libraries already have. Shown again when one returns, also without a connection. */
+    val otherSent: Map<String, VideoProgress> = emptyMap(),
+) {
+    /** What an inactive library holds here. */
+    fun of(library: String) = otherPending[library] ?: otherSent[library]
+}
 
 /**
  * The later position wins. One exception: the video opened without reaching the server, so nobody

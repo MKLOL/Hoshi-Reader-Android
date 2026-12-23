@@ -11,6 +11,7 @@ import moe.antimony.hoshi.features.sync.http.ContentAddressedKv
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -170,6 +171,40 @@ class VideoHandoffTest {
         assertEquals(900_000L, watch(movie, 60_000, NOW, seek = 50_000))
         assertEquals(60_000L, everywhere(movie.id))
         assertEquals("A checked position is sent without another listing", 1, server.lists - 1)
+    }
+
+    @Test fun returningToALibraryOfflineShowsThePlaceItAlreadyHas() = runBlocking {
+        val movie = install()
+        watch(movie, 900_000, NOW - 20)
+        val second = ContentAddressedKv("account-b")
+        client = second
+        assertEquals(0L, sync.movies().single().positionMs)
+        assertEquals(0L, watch(movie, 5_000, NOW - 10))
+        client = offline()
+        assertEquals(900_000L, sync.movies().single().positionMs)
+        assertEquals(900_000L, sync.resume(movie, this).movie.positionMs)
+        client = server
+        server.resetCounts()
+        sync.sync()
+        assertEquals("The server already has it", 0, server.puts)
+        assertNull(library.pending(movie.id, A))
+        client = second
+        assertEquals(5_000L, sync.movies().single().positionMs)
+    }
+
+    @Test fun positionWithoutALengthKeepsTheLengthKnownHere() = runBlocking {
+        val movie = install()
+        watch(movie, 900_000, NOW - 20)
+        tablet(movie.id, 950_000, NOW - 10, durationMs = 0)
+        server.resetCounts()
+        sync.sync()
+        assertEquals(950_000L to LENGTH, library.list().single().let { it.positionMs to it.durationMs })
+        sync.sync()
+        assertEquals("That is not a new position", 0, server.puts)
+        // A length that cannot belong to this position is not kept.
+        tablet(movie.id, LENGTH + 1, NOW, durationMs = 0)
+        sync.sync()
+        assertEquals(LENGTH + 1 to 0L, library.list().single().let { it.positionMs to it.durationMs })
     }
 
     @Test fun unsentPositionFromTheReleasedVersionKeepsItsOldMeaning() = runBlocking {
