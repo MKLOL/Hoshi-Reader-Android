@@ -257,6 +257,69 @@ class DamagedAndDuplicateBooksIntegrationTest {
         }
     }
 
+    /** Imported while the clock was days or hours ahead, deleted after it was set right. */
+    @Test
+    fun anImportDateInTheFutureDoesNotUndoADeletion() = forEachEngine { engine ->
+        for (offline in listOf(true, false)) {
+            server.reset()
+            val phone = device("phone$engine$offline", engine)
+            val root = phone.importNovel()
+            val ahead = Instant.now().plusSeconds(3 * 86_400).toString()
+            phone.repo.saveMetadata(root, phone.repo.loadMetadata(root)!!.copy(importedAt = ahead))
+            phone.autoPush.onBookImported(root, SyncCorpus.NOVEL_TITLE, bookContentType(root), ahead, SyncCorpus.NOVEL_SYNC_ID)
+            phone.awaitPushes()
+            phone.syncWithoutErrors()
+            val tablet = device("tablet$engine$offline", engine)
+            tablet.syncWithoutErrors()
+            assertEquals(ahead, tablet.books().single().metadata.importedAt)
+
+            if (offline) {
+                phone.autoPush.stageBookDeletion(SyncCorpus.NOVEL_SYNC_ID, SyncCorpus.NOVEL_TITLE, HttpSyncContentType.Epub)
+                phone.repo.deleteBook(phone.books().single().root)
+            } else {
+                phone.deleteBook(phone.books().single())
+            }
+            phone.syncWithoutErrors()
+            tablet.syncWithoutErrors()
+            phone.syncWithoutErrors()
+
+            assertNotNull("$engine $offline", remoteMetadata(SyncCorpus.NOVEL_SYNC_ID).deletedAt)
+            for (device in listOf(phone, tablet)) assertEquals("$engine $offline ${device.name}", 0, device.books().size)
+            // Choosing the file again is still a new import.
+            Thread.sleep(20)
+            tablet.importEpubFile(SyncCorpus.NOVEL_TITLE)
+            tablet.syncWithoutErrors()
+            phone.syncWithoutErrors()
+            assertEquals("$engine $offline", 1, phone.books().size)
+        }
+    }
+
+    /** The clock was a few hours ahead, and the deletion waited longer than that for the network. */
+    @Test
+    fun theDeletedCopysOwnImportDateNeverUndoesItsDeletion() = forEachEngine { engine ->
+        val phone = device("phone$engine", engine)
+        val root = phone.importNovel()
+        val imported = Instant.now().minusSeconds(3_600)
+        phone.repo.saveMetadata(root, phone.repo.loadMetadata(root)!!.copy(importedAt = imported.toString()))
+        phone.syncWithoutErrors()
+        val client = server.client()
+        val key = metadataKey(SyncCorpus.NOVEL_SYNC_ID)
+        client.put(key, "application/json", json.encodeToString(
+            HttpSyncMetadataBlob.serializer(), remoteMetadata(SyncCorpus.NOVEL_SYNC_ID).copy(importedAt = imported.toString()),
+        ).toByteArray())
+        phone.autoPush.stageBookDeletion(SyncCorpus.NOVEL_SYNC_ID, SyncCorpus.NOVEL_TITLE, HttpSyncContentType.Epub, imported.toString())
+        val state = phone.repo.booksDirectory.resolve(".http_sync_deleted_books.json")
+        val stamp = Regex("\"deletedAt\":\\s*\"[^\"]*\"")
+        assertTrue(stamp.containsMatchIn(state.readText()))
+        state.writeText(state.readText().replace(stamp, "\"deletedAt\":\"${imported.minusSeconds(3_600)}\""))
+        phone.repo.deleteBook(phone.books().single().root)
+
+        phone.syncWithoutErrors()
+
+        assertEquals("$engine", 0, phone.books().size)
+        assertNotNull("$engine", remoteMetadata(SyncCorpus.NOVEL_SYNC_ID).deletedAt)
+    }
+
     /** Reading days of a book read and deleted without an account reach the account later. */
     @Test
     fun readingHistoryAloneIsNotReportedAsABookWithoutItsFile() = runBlocking {

@@ -139,7 +139,7 @@ class V3PlannerTest {
     ) = V3LocalSnapshot(
         books = local,
         aiSettings = aiSettings,
-        readAt = Instant.parse("2026-05-15T00:00:00Z"),
+        readAt = Instant.parse("2030-07-01T00:00:00Z"),
     )
 
     private fun remoteSnapshot(
@@ -395,6 +395,31 @@ class V3PlannerTest {
         assertFalse("no ApplyRemoteBookmark when tombstoned", kinds.contains("ApplyRemoteBookmark"))
         assertFalse("no ImportChat when tombstoned", kinds.contains("ImportChat"))
         assertFalse("no PushMetadata when tombstoned", kinds.contains("PushMetadata"))
+    }
+
+    /** The snapshot is read on 2030-07-01; these books were imported while the clock was ahead. */
+    @Test
+    fun anImportDateInTheFutureNeitherUndoesNorOutdatesADeletion() {
+        val deletedAt = "2030-06-01T00:00:00Z"
+        val ahead = "2031-01-01T00:00:00Z"
+        val tombstone = remoteBook("book", metadata = HttpSyncMetadataBlob(
+            title = "Book", contentType = HttpSyncContentType.Mokuro, deletedAt = deletedAt, importedAt = ahead,
+        ))
+        val deleted = planner.compute(snapshot(listOf(localBook("book", importedAt = ahead))), remoteSnapshot(listOf(tombstone)))
+        assertEquals(1, deleted.actions.filterIsInstance<V3Action.DeleteLocalBook>().size)
+
+        val live = remoteBook("book", metadata = HttpSyncMetadataBlob(
+            title = "Book", contentType = HttpSyncContentType.Mokuro, importedAt = ahead,
+        ))
+        val pending = HttpSyncDeletedBookRecord("Book", HttpSyncContentType.Mokuro, deletedAt)
+        val published = planner.compute(snapshot(listOf(localBook("book", pendingDeletion = pending))), remoteSnapshot(listOf(live)))
+        assertEquals(1, published.actions.filterIsInstance<V3Action.PushTombstone>().size)
+        assertEquals(emptyMap<String, HttpSyncDeletedBookRecord>(), published.outdatedDeletions)
+
+        // The server's own dates show that it is this device's clock that is behind.
+        val later = live.copy(metadataLastModified = "2031-01-02T00:00:00Z")
+        val kept = planner.compute(snapshot(listOf(localBook("book", pendingDeletion = pending))), remoteSnapshot(listOf(later)))
+        assertEquals(setOf("book"), kept.outdatedDeletions.keys)
     }
 
     // --- re-import-after-tombstone (importedAt > deletedAt) ------------------

@@ -5,6 +5,7 @@ import moe.antimony.hoshi.features.sync.http.StatisticsSyncKind
 import moe.antimony.hoshi.features.sync.http.HttpSyncContentType
 import moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookRecord
 import moe.antimony.hoshi.features.sync.http.HttpSyncPayloadKeys
+import moe.antimony.hoshi.features.sync.http.ImportDates
 import moe.antimony.hoshi.features.sync.http.MAX_EPUB_SENTENCES_BLOB_BYTES
 import moe.antimony.hoshi.features.sync.http.SyncComparison
 import moe.antimony.hoshi.features.sync.http.appleSecondsToRfc3339
@@ -12,7 +13,6 @@ import moe.antimony.hoshi.features.sync.http.chatEntryKeySuffix
 import moe.antimony.hoshi.features.sync.http.chatKey
 import moe.antimony.hoshi.features.sync.http.compareRevisioned
 import moe.antimony.hoshi.features.sync.http.compareRfc3339
-import moe.antimony.hoshi.features.sync.http.localImportedAtOverridesRemoteDeletion
 import moe.antimony.hoshi.features.sync.http.maxRfc
 import moe.antimony.hoshi.features.sync.http.shouldApplyRemoteShelfPlacement
 
@@ -65,6 +65,7 @@ class V3Planner {
 
         val localBySyncId: Map<String, V3LocalBook> = local.books.associateBy { it.syncId }
         val allSyncIds = (localBySyncId.keys + remote.books.keys).toSortedSet()
+        val importDates = ImportDates(local.readAt, remote.books.values.flatMap { listOf(it.metadataLastModified, it.manifestLastModified) })
 
         for (syncId in allSyncIds) {
             val staged = localBySyncId[syncId]
@@ -73,7 +74,7 @@ class V3Planner {
             // earlier copy, and one the server already holds as recently has nothing to add.
             // Publishing it would take the newer copy from every device.
             val outdated = staged?.pendingDeletion?.let { deletion ->
-                localImportedAtOverridesRemoteDeletion(r?.metadata?.importedAt, deletion.deletedAt) ||
+                importDates.importedSince(r?.metadata?.importedAt, deletion) ||
                     r?.metadata?.deletedAt?.let { compareRfc3339(it, deletion.deletedAt) >= 0 } == true
             } == true
             if (outdated) staged?.pendingDeletion?.let { outdatedDeletions[syncId] = it }
@@ -103,7 +104,7 @@ class V3Planner {
             // import stamp.
             val remoteDeletedAt = r?.metadata?.deletedAt
             val tombstoneOverridden = remoteDeletedAt != null &&
-                localImportedAtOverridesRemoteDeletion(l?.importedAt, remoteDeletedAt)
+                importDates.importedSince(l?.importedAt, remoteDeletedAt)
             if (r != null && remoteDeletedAt != null && !tombstoneOverridden) {
                 // Always apply the remote metadata (so we have the tombstone locally indexed).
                 applyRemoteMetadata += V3Action.ApplyRemoteMetadata(

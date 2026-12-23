@@ -577,6 +577,7 @@ class HttpSyncReconciler(
             }
             remoteSyncIds.remove(old)
         }
+        val importDates = ImportDates(Instant.now(), metadataKeys.map { it.second.lastModified })
         // Apply deletions after identifying legacy aliases, while the old device's
         // original import timestamp is still available to distinguish a re-import.
         for ((parsed, meta) in metadataKeys) {
@@ -589,7 +590,7 @@ class HttpSyncReconciler(
                 val remoteDeletedAt = blob.deletedAt
                 if (remoteDeletedAt != null) {
                     val localImportedAt = localImportedAtBySyncId[parsed.syncId]
-                    if (localImportedAtOverridesRemoteDeletion(localImportedAt, remoteDeletedAt)) {
+                    if (importDates.importedSince(localImportedAt, remoteDeletedAt)) {
                         // Re-import after tombstone: the user imported this book AFTER the
                         // remote `deletedAt` was published, so the live local copy wins.
                         // Keep the book, leave it as an outbound-pass candidate that will
@@ -1112,12 +1113,12 @@ class HttpSyncReconciler(
      */
     private suspend fun dropOutdatedDeletions(transport: HttpSyncKvTransport, account: String) {
         for ((syncId, deleted) in deletedBookStateStore.load(bookRepository.booksDirectory, account)) {
-            val importedAt = try {
-                fetchRemoteMetadata(transport, metadataKey(syncId))?.blob?.importedAt
+            val remote = try {
+                fetchRemoteMetadataForUpload(transport, metadataKey(syncId))
             } catch (_: HttpSyncException) {
                 continue // The upload below reports what is wrong with the server.
-            }
-            if (localImportedAtOverridesRemoteDeletion(importedAt, deleted.deletedAt)) {
+            } ?: continue
+            if (ImportDates(Instant.now(), listOf(remote.lastModified)).importedSince(remote.blob.importedAt, deleted)) {
                 deletedBookStateStore.removeDeletedBook(bookRepository.booksDirectory, account, syncId, judged = deleted)
             }
         }
@@ -1365,7 +1366,7 @@ class HttpSyncReconciler(
                 val remoteMetadata = fetchRemoteMetadataForUpload(transport, metadataKey(syncId))
                 val remoteDeletedAt = remoteMetadata?.blob?.deletedAt
                 val tombstoneOverridden = remoteDeletedAt != null &&
-                    localImportedAtOverridesRemoteDeletion(book.importedAt, remoteDeletedAt)
+                    ImportDates(Instant.now(), listOf(remoteMetadata.lastModified)).importedSince(book.importedAt, remoteDeletedAt)
                 if (remoteDeletedAt != null && !tombstoneOverridden) {
                     val removed = HttpSyncActiveBooks.runIfInactive(syncId) {
                         bookRepository.deleteBook(root)
