@@ -159,8 +159,8 @@ class StorageCleanupRepository(
 
     private fun dictionaryImportResidues(): List<File> {
         val dictionariesRoot = filesDir.resolve("Dictionaries")
-        return listOf("Term", "Frequency", "Pitch").flatMap { typeName ->
-            val typeDirectory = dictionariesRoot.resolve(typeName)
+        // An import from a file works beside the three folders, because it can hold several types.
+        return (listOf("Term", "Frequency", "Pitch").map(dictionariesRoot::resolve) + dictionariesRoot).flatMap { typeDirectory ->
             typeDirectory.listFiles()
                 ?.filter { file ->
                     file.name.startsWith(".dictionary-import-") ||

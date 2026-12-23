@@ -280,7 +280,8 @@ The Android client uses the `books/`, `sync/maps/`, and `app/` namespaces:
   folder name. Engine and book map use the same rule. The other copies stay on the device.
 - Clients that know the parts format: iOS, and Android from 1.2.7. Older Android builds ignore
   both keys, so they do not show such a book and drop it from `sync/maps/books.json`; the next
-  pass of a newer client puts it back. A replacement that would move a book between the two
+  pass of a newer client puts it back. They also remember the manifest's ETag as handled, so an
+  updated Android build runs one full pass for each parts manifest it finds. A replacement that would move a book between the two
   formats is refused, because an older client would keep following the other manifest.
 - `sync/maps/books.json` keeps a book this device has not installed while the server still has
   live metadata for it, whether or not its archive is there yet.
@@ -308,7 +309,10 @@ book-map mismatch, or a changed non-map metadata ETag.
   so failed imports/merges continue to retry even when the next delta is empty.
 - Full reconciliation caches small remote bodies by account and listed ETag/stamp/size.
   Only changed metadata, bookmarks and manifests are downloaded; installed translations are
-  compared by their content hash rather than size alone. Reading stats for existing books
+  compared by their content hash rather than size alone. The first reading of a large library
+  takes minutes, so the cache is also saved after every 100 bodies and a pass that did not
+  finish is continued. It only ever answers for a listed version: a saved part of the library
+  means more requests, never a missing book. Reading stats for existing books
   are reconciled ahead of unrelated payload imports.
 - Any number of local bookmark changes: the list above plus one
   `PUT /v1/kv/sync/maps/bookmarks/{deviceId}.json` containing the device shard, and one
@@ -338,6 +342,9 @@ book-map mismatch, or a changed non-map metadata ETag.
 - Book delete → record a local tombstone outside the deleted book folder; the next
   manual sync overwrites `books/{syncId}/metadata` with `deletedAt` set, then clears
   the pending tombstone once the server write succeeds.
+- Imports, shelf moves and deletes also push their metadata at once. At most four of these pushes
+  run together, so a bulk edit does not hold up an opening book at the paced request rate. Pushes
+  for one book keep the order of the edits.
 
 ### Inbound (reads)
 

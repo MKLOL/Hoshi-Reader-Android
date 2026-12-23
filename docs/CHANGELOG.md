@@ -10,8 +10,8 @@ Semantic Versioning.
 ### Added
 
 - Choose whether Seiun includes the video player. Turn off **Include the video player** in Settings → About for a smaller app, for example on an e-ink device. Books, settings and videos stay on the device, and you can switch back at any time.
-- Books larger than 900 MB sync between Android and iPhone in parts, and interrupted transfers continue where they stopped.
-- Restoring a backup asks first and names the file.
+- Books larger than 900 MB sync between Android and iPhone in parts, and interrupted transfers continue where they stopped. Large books that were already uploaded appear with the first sync after the update.
+- Restoring a backup asks first and names the file. You can cancel it until your library is replaced.
 
 ### Changed
 
@@ -29,6 +29,7 @@ Semantic Versioning.
 - A backup saved over a larger file can be restored. Backups with a damaged book restore everything else, and backups made on an iPhone are accepted.
 - The shelf shows books that sync adds or removes without switching tabs.
 - Books open without "Couldn't check your bookmark" when a bookmark on the server is damaged or comes from a newer version.
+- If you close the app during the first sync of a large library, the next sync continues instead of starting over.
 - Full storage or a wrong clock no longer closes the app or stops settings from syncing.
 - Duplicate books left by older versions no longer keep open devices syncing without end, and a damaged shelf file no longer empties the shelves on other devices.
 
@@ -56,6 +57,7 @@ Semantic Versioning.
 
 - The app no longer closes when Android stops the web view behind a dictionary card, search results or a web page.
 - You can keep reading and searching while a dictionary downloads, and an interrupted import no longer makes lookups crash.
+- Storage Cleanup finds the files an interrupted dictionary import left behind.
 - **Add to Anki** keeps the note when you close the card right away, and says why when a note could not be added.
 - Manga cards follow your word audio settings, and notes from manga and sentence mode include the book cover.
 

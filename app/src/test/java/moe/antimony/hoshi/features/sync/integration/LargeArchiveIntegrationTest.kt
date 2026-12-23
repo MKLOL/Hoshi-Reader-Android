@@ -5,6 +5,10 @@ import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import moe.antimony.hoshi.features.sync.http.BOOKS_MAP_KEY
 import moe.antimony.hoshi.features.sync.http.HttpSyncBookParts
 import moe.antimony.hoshi.features.sync.http.HttpSyncContentType
@@ -302,6 +306,76 @@ class LargeArchiveIntegrationTest {
         assertEquals(emptyList<String>(), phone.sync().errors)
         assertEquals(hash, booksMap()["big_manga"])
         assertEquals("Big Manga", phone.cloudBooks!!.records().single().title)
+    }
+
+    private fun fullPasses(): Int = server.requests().count { it.method == "GET" && "prefix=books%2F" in it.path && "cursor" !in it.path }
+
+    /**
+     * What builds up to 1.2.6 leave behind: they pass over the parts manifest, end their full pass
+     * without an error, remember every key they saw as handled and publish the map without the book.
+     */
+    private suspend fun SyncDevice.lastSyncedByAnOlderVersion() {
+        val map = server.client().put(BOOKS_MAP_KEY, "application/json", json.encodeToString(booksMap() - ID).toByteArray())
+        val cache = repo.booksDirectory.resolve(".http_sync_exchange_cache.json")
+        val state = json.parseToJsonElement(cache.readText()).jsonObject.toMutableMap()
+        state["booksEtag"] = JsonPrimitive(map.etag)
+        state["books"] = JsonObject(state.getValue("books").jsonObject - ID)
+        state["legacyEtags"] = JsonObject(server.client().listReaderKeys("books/").associate { it.key to JsonPrimitive(it.etag) })
+        state -= "unavailableBooks"
+        cache.writeText(JsonObject(state).toString())
+    }
+
+    @Test
+    fun aBookInPartsUploadedBeforeTheUpdateIsFoundByTheFirstSyncAfterIt() = runBlocking {
+        val before = device("tablet", cloudCatalogue = true)
+        before.importNovel()
+        assertEquals(emptyList<String>(), before.sync().errors)
+        val phone = device("phone")
+        phone.importManga()
+        assertEquals(emptyList<String>(), phone.sync().errors)
+        before.lastSyncedByAnOlderVersion()
+
+        val tablet = device("tablet", cloudCatalogue = true)
+        assertEquals(emptyList<String>(), tablet.sync().errors)
+        assertEquals("The result names it instead of nothing to sync", 1, tablet.lastResult!!.newCloudBooks)
+        assertEquals(ID, tablet.cloudBooks!!.records().single().syncId)
+        phone.sync()
+        assertTrue("The device that has it puts it back into the shared map", ID in booksMap())
+
+        // Once is enough, also after another start.
+        tablet.sync()
+        server.clearRequests()
+        assertEquals(emptyList<String>(), device("tablet", cloudCatalogue = true).sync().errors)
+        assertEquals(0, fullPasses())
+    }
+
+    @Test
+    fun theFirstSyncAfterTheUpdateNeedsNoFullPassWithoutSuchABook() = runBlocking {
+        val before = device("tablet", large = false)
+        before.importNovel()
+        before.importManga()
+        assertEquals(emptyList<String>(), before.sync().errors)
+        val cache = before.repo.booksDirectory.resolve(".http_sync_exchange_cache.json")
+        val etags = json.parseToJsonElement(cache.readText()).jsonObject.getValue("legacyEtags").jsonObject
+        assertEquals("What 1.2.6 stored is what this version stores", server.etags().filterKeys(etags::containsKey),
+            etags.mapValues { it.value.jsonPrimitive.content })
+
+        server.clearRequests()
+        val after = device("tablet", large = false).sync()
+        assertEquals(emptyList<String>(), after.errors)
+        assertEquals(0, fullPasses())
+        assertFalse("${server.requests()}", server.requests().any { it.method == "PUT" })
+    }
+
+    @Test
+    fun theUploadOfABookInPartsEndsWithTheSharedMap() = runBlocking {
+        val phone = device("phone")
+        phone.importManga()
+        assertEquals(emptyList<String>(), phone.sync().errors)
+        assertTrue(ID in booksMap())
+        server.clearRequests()
+        phone.sync()
+        assertEquals("Its own manifest is no news", 0, fullPasses())
     }
 
     @Test
