@@ -134,7 +134,7 @@ fun BackupSettingsView(
             }
             operation = null
             if (result.isSuccess && request.collection == BackupCollection.Books) onBooksRestored()
-            result.onSuccess { snackbarHostState.showRestored(context, context.getString(request.collection.restored), it) }
+            result.onSuccess { snackbarHostState.showRestored(context, request.collection, it) }
                 .onFailure { snackbarHostState.showSnackbar(it.restoreFailure(context, request.collection)) }
         }
     }
@@ -244,8 +244,9 @@ private fun Throwable.restoreFailure(context: Context, collection: BackupCollect
 private fun Throwable?.saveFailure(context: Context, general: String): String =
     this?.takeIf { it !is CorruptBackupException }?.importMessageResource?.let(context::getString) ?: general
 
-/** [done], and what was damaged in the backup, which stays until the user has read it. */
-private suspend fun SnackbarHostState.showRestored(context: Context, done: String, report: BackupRestoreReport) {
+/** That it is done, and what was damaged in the backup, which stays until the user has read it. */
+private suspend fun SnackbarHostState.showRestored(context: Context, collection: BackupCollection, report: BackupRestoreReport) {
+    val done = context.getString(collection.restored)
     val damaged = listOfNotNull(
         report.kept.takeIf { it.isNotEmpty() }?.let { context.getString(R.string.backup_restored_kept, it.joinToString()) },
         report.lost.takeIf { it.isNotEmpty() }?.let { context.getString(R.string.backup_restored_lost, it.joinToString()) },
