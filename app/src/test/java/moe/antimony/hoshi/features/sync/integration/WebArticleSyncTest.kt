@@ -1,15 +1,12 @@
 package moe.antimony.hoshi.features.sync.integration
 
 import java.io.File
-import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.ContentType
 import moe.antimony.hoshi.epub.EpubBookParser
-import moe.antimony.hoshi.features.sync.http.deriveSyncId
 import moe.antimony.hoshi.features.web.saveWebArticle
 import moe.antimony.hoshi.features.web.webReaderArticle
 import org.junit.After
@@ -45,19 +42,9 @@ class WebArticleSyncTest {
     private suspend fun SyncDevice.savePage(title: String = "第1話", text: String = "東京で雨が降った。\n次の朝。"): String {
         val article = webReaderArticle(PAGE, "", Json.encodeToString("$title\n$text"))
         return saveWebArticle(article, repo, directories.getValue(this).resolve("ImportTemp")) { staged, folder ->
-            val book = EpubBookParser().parse(staged)
-            val root = repo.createBookDirectory(folder)
-            check(root.list().isNullOrEmpty())
-            root.delete()
-            check(staged.renameTo(root))
-            val now = Instant.now().toString()
-            val metadata = BookMetadata(
-                id = UUID.randomUUID().toString(), title = book.title, folder = root.name,
-                lastAccess = repo.currentAppleReferenceDateSeconds(), syncId = deriveSyncId(book.title, root.name), importedAt = now,
-            )
-            repo.saveMetadata(root, metadata)
-            repo.saveBookInfo(root, book.bookInfo)
-            autoPush.onBookImported(root, book.title, ContentType.Epub, now, metadata.syncId)
+            // What AndroidBookshelfRepository.importExtractedEpubDirectory does with it.
+            val metadata = repo.loadMetadata(repo.installWrittenEpub(staged, folder, EpubBookParser().parse(staged)))!!
+            autoPush.onBookImported(repo.booksDirectory.resolve(folder), metadata.title, ContentType.Epub, metadata.importedAt, metadata.syncId)
             awaitPushes()
             metadata.id
         }

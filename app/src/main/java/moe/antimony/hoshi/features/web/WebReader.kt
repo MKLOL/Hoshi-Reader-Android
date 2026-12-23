@@ -3,7 +3,6 @@ package moe.antimony.hoshi.features.web
 import android.webkit.WebView
 import androidx.annotation.StringRes
 import java.io.File
-import java.time.Instant
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
@@ -19,7 +18,7 @@ import moe.antimony.hoshi.HoshiAppContainer
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.BookRepository
-import moe.antimony.hoshi.epub.recordedOpen
+import moe.antimony.hoshi.epub.importedAgain
 import moe.antimony.hoshi.features.news.NewsArticleEpubWriter
 import moe.antimony.hoshi.features.news.NewsArticleXhtml
 import moe.antimony.hoshi.features.news.sha256Hex
@@ -62,9 +61,7 @@ internal suspend fun saveWebArticle(
     webReaderImports.withLock {
         books.savedCopy(article)?.let { copy ->
             // The user wants this book now, whatever another device deleted before.
-            books.saveMetadata(copy.root, copy.metadata.copy(
-                importedAt = Instant.now().toString(), lastOpenedAt = copy.metadata.recordedOpen(),
-            ))
+            books.saveMetadata(copy.root, copy.metadata.importedAgain())
             return@withLock copy.metadata.id
         }
         val stage = File(staging, UUID.randomUUID().toString())
