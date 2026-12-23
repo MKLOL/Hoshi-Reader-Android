@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Cut a Seiun release.
 
-Verifies the release gate, bumps the version, builds the debug-signed release APK, commits, tags, pushes,
-and publishes a GitHub Release with the APK attached — every step that was
-otherwise done by hand.
+Verifies the release gate, bumps the version, builds both debug-signed release APKs (with and
+without the video player), commits, tags, pushes, and publishes a GitHub Release with both
+attached — every step that was otherwise done by hand.
 
 Usage:
     ./release.py            bump the patch number   (x.y.Z)
     ./release.py minor      bump the minor number   (x.Y.0)
     ./release.py major      bump the major number   (X.0.0)
     ./release.py --resume   finish a release whose push or publication failed after
-                            its commit, reusing the same verified APK snapshot
+                            its commit, reusing the same verified APK snapshots
 
 Run it from the repo root with a clean working tree and Python 3.11+. Commit any code
 changes first: this script only commits the version bump and the changelog.
@@ -52,8 +52,10 @@ RESUME_HINT = (
     "The release commit exists; do not undo it. Fix the problem above, then run\n"
     "    ./release.py --resume\n"
     "  It pushes missing refs, replaces an unpublished draft left by this script,\n"
-    "  and uploads the same verified APK. Published releases are never replaced."
+    "  and uploads the same verified APKs. Published releases are never replaced."
 )
+# The verified snapshot of each edition. Same package, key and version; see AppEdition.kt.
+CANDIDATES = {"video": "app-release.apk", "no-video": "app-release-no-video.apk"}
 SMOKE_RECEIPT = Path("build") / "reports" / "release-gate" / "release-smoke.json"
 
 
@@ -229,8 +231,23 @@ def update_changelog(new_name: str) -> str:
 
 
 def candidate_dir(tag: str) -> Path:
-    """The verified APK, notes and receipt survive a failed publication so --resume reuses them."""
+    """The verified APKs, notes and receipt survive a failed publication so --resume reuses them."""
     return REPO / "build" / "release-candidates" / tag
+
+
+def build_candidates(directory: Path, env: dict) -> dict[str, Path]:
+    """Builds both editions and snapshots each before the next build replaces Gradle's output."""
+    candidates = {}
+    for edition, name in CANDIDATES.items():
+        RELEASE_APK.unlink(missing_ok=True)
+        run(["./gradlew", ":app:assembleRelease", f"-PvideoPlayer={str(edition == 'video').lower()}",
+             "--console=plain"], env=env)
+        if not RELEASE_APK.exists():
+            die(f"the {edition} build finished but {RELEASE_APK} is missing")
+        candidates[edition] = directory / name
+        shutil.copyfile(RELEASE_APK, candidates[edition])
+        candidates[edition].chmod(0o444)
+    return candidates
 
 
 def write_receipt(directory: Path, receipt: dict) -> None:
@@ -255,9 +272,10 @@ def publish_candidate(directory: Path, receipt: dict, repo: str, branch: str, re
         run(["git", "push", "origin", tag])
 
         step("Publishing the GitHub Release")
-        command = [sys.executable, "tools/release_artifacts.py", "--apk", str(directory / "app-release.apk"),
+        command = [sys.executable, "tools/release_artifacts.py", "--apk", str(directory / CANDIDATES["video"]),
+                   "--no-video-apk", str(directory / CANDIDATES["no-video"]),
                    "--repo", repo, "--tag", tag, "--notes", str(directory / "notes.md"),
-                   "--expected-sha256", receipt["sha256"]]
+                   "--expected-sha256", *(receipt["sha256"][edition] for edition in CANDIDATES)]
         if resume:
             command.append("--resume")
         run(command)
@@ -304,7 +322,7 @@ def resume() -> None:
     receipt_file = directory / "receipt.json"
     if not receipt_file.is_file():
         if out(["git", "tag", "-l", tag]):
-            die(f"{tag} is tagged, but its verified APK snapshot ({directory}) is gone — for example "
+            die(f"{tag} is tagged, but its verified APK snapshots ({directory}) are gone — for example "
                 "build/ was deleted. Resume only publishes the exact bytes that passed the gate, so it "
                 f"cannot finish {tag}. Check whether GitHub already has the {tag} release; if not, "
                 f"publish {tag} from its tag with the manual release workflow, or leave {tag} unreleased "
@@ -332,9 +350,10 @@ def resume() -> None:
         die(f"HEAD does not contain the {tag} release commit {release_commit} (a rebase or reset rewrote "
             f"it?). Check out a branch that contains it — merge rather than rebase — and rerun --resume")
     from tools.release_artifacts import digest
-    candidate = directory / "app-release.apk"
-    if not candidate.is_file() or digest(candidate) != receipt.get("sha256"):
-        die(f"the verified APK snapshot in {directory} is missing or changed; it cannot be published")
+    candidates = {edition: directory / name for edition, name in CANDIDATES.items()}
+    if (not all(candidate.is_file() for candidate in candidates.values())
+            or {edition: digest(candidate) for edition, candidate in candidates.items()} != receipt.get("sha256")):
+        die(f"a verified APK snapshot in {directory} is missing or changed; neither edition can be published")
     if out(["git", "tag", "-l", tag]):
         if out(["git", "rev-parse", f"{tag}^{{commit}}"]) != release_commit:
             die(f"tag {tag} does not point at the release commit {release_commit}")
@@ -396,36 +415,30 @@ def main() -> None:
     if not notes:
         print("    note: the [Unreleased] changelog section was empty")
 
-    # Nothing is committed until the exact APK is built, launched, and upgrade-checked.
+    # Nothing is committed until both exact APKs are built, launched, and upgrade-checked.
     # Any failure in this block leaves only the version edits, so say how to undo them.
     directory = candidate_dir(tag)
     try:
-        step("Building the debug-signed release APK")
-        run(["./gradlew", ":app:assembleRelease", "--console=plain"], env=env)
-        if not RELEASE_APK.exists():
-            die(f"the build finished but {RELEASE_APK} is missing")
-
-        # Keep the verified build private across commit/tag/push/upload, and after a failed
+        step("Building the debug-signed release APKs with and without the video player")
+        # Keep the verified builds private across commit/tag/push/upload, and after a failed
         # publication so --resume uploads the same bytes. Another local build may replace
         # Gradle's output while those commands or the upload are running.
         shutil.rmtree(directory, ignore_errors=True)
         directory.mkdir(parents=True)
-        candidate = directory / "app-release.apk"
-        shutil.copyfile(RELEASE_APK, candidate)
-        candidate.chmod(0o444)
+        candidates = build_candidates(directory, env)
         (directory / "notes.md").write_text((notes or f"Release {new_name}") + "\n")
 
-        step("Launching the exact release APK on a disposable emulator")
+        step("Launching both exact release APKs on a disposable emulator")
         from tools.release_artifacts import digest, verify_candidate
-        sha256 = digest(candidate)
+        sha256 = {edition: digest(candidate) for edition, candidate in candidates.items()}
         (REPO / SMOKE_RECEIPT).unlink(missing_ok=True)
-        run([sys.executable, "tools/verify_release.py", "--smoke-apk", str(candidate)], env=env)
-        smoked = json.loads((REPO / SMOKE_RECEIPT).read_text()).get("apk_sha256")
-        if smoked != sha256 or digest(candidate) != sha256:
-            die(f"the smoke-tested APK ({smoked}) is not the release candidate ({sha256})")
+        run([sys.executable, "tools/verify_release.py", "--smoke-apk", *map(str, candidates.values())], env=env)
+        smoked = [item["apk_sha256"] for item in json.loads((REPO / SMOKE_RECEIPT).read_text())["apks"]]
+        if smoked != [*sha256.values()] or {key: digest(apk) for key, apk in candidates.items()} != sha256:
+            die(f"the smoke-tested APKs ({smoked}) are not the release candidates ({sha256})")
 
         step("Verifying upgrade compatibility before committing or pushing")
-        verify_candidate(candidate, repo, tag, before_commit=True)
+        verify_candidate(candidates, repo, tag, before_commit=True)
         require_release_source(source_head, version_files)
         receipt = {"tag": tag, "version_name": new_name, "version_code": new_code, "sha256": sha256,
                    "smoke_passed": True, "source_head": source_head, "branch": branch, "commit": None}

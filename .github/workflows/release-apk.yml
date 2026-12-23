@@ -198,67 +198,65 @@ jobs:
           fi
           echo "version_code=${version_code}" >> "${GITHUB_OUTPUT}"
 
-      - name: Build and check release APK
-        shell: bash
-        run: |
-          ./gradlew --no-daemon lintVitalRelease assembleRelease \
-            -PreleaseVersionName=${{ needs.resolve-release.outputs.version_name }} \
-            -PreleaseVersionCode=${{ steps.version.outputs.version_code }}
-
-      - name: Verify APK metadata matches tag
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import json
-          from pathlib import Path
-
-          expected_name = "${{ needs.resolve-release.outputs.version_name }}"
-          expected_code = int("${{ steps.version.outputs.version_code }}")
-          metadata_path = Path("app/build/outputs/apk/release/output-metadata.json")
-          metadata = json.loads(metadata_path.read_text())
-          element = metadata["elements"][0]
-          actual_name = element["versionName"]
-          actual_code = element["versionCode"]
-
-          if actual_name != expected_name or actual_code != expected_code:
-              raise SystemExit(
-                  f"Release APK metadata mismatch: "
-                  f"versionName={actual_name}, versionCode={actual_code}; "
-                  f"expected versionName={expected_name}, versionCode={expected_code}"
-              )
-          PY
-
-      - name: Prepare release assets
+      - name: Build and check both release APKs
         id: assets
         shell: bash
+        env:
+          EXPECTED_NAME: ${{ needs.resolve-release.outputs.version_name }}
+          EXPECTED_CODE: ${{ steps.version.outputs.version_code }}
+          TAG: ${{ needs.resolve-release.outputs.tag }}
         run: |
           set -euo pipefail
-          tag="${{ needs.resolve-release.outputs.tag }}"
           apk_source="app/build/outputs/apk/release/app-release.apk"
-          # Asset name must match the in-app updater's expected pattern in
-          # GitHubReleaseUpdateRepository.availableUpdateOrNull so users on older
-          # installs auto-upgrade in place. Keep this in lockstep with release.py.
-          apk_asset="Hoshi-Manga-${tag}.apk"
+          # Asset names must match AppEdition.kt so installed apps update in place.
+          # release_artifacts.py checks that each file really is the edition it names.
+          for edition in video no-video; do
+            if [[ "${edition}" == "video" ]]; then
+              video_player=true
+              apk_asset="Hoshi-Manga-${TAG}.apk"
+              echo "apk_asset=${apk_asset}" >> "${GITHUB_OUTPUT}"
+            else
+              video_player=false
+              apk_asset="Hoshi-Manga-${TAG}-no-video.apk"
+              echo "no_video_apk_asset=${apk_asset}" >> "${GITHUB_OUTPUT}"
+            fi
+            # Both editions share one output path. Never copy the previous one again.
+            rm -f "${apk_source}"
+            ./gradlew --no-daemon lintVitalRelease assembleRelease \
+              -PvideoPlayer="${video_player}" \
+              -PreleaseVersionName="${EXPECTED_NAME}" \
+              -PreleaseVersionCode="${EXPECTED_CODE}"
 
-          if [[ ! -f "${apk_source}" ]]; then
-            echo "Expected signed APK was not found at ${apk_source}" >&2
-            find app/build/outputs/apk -type f -name '*.apk' -print >&2 || true
-            exit 1
-          fi
+            python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
 
-          build_tools="${ANDROID_HOME}/build-tools/36.0.0"
-          "${build_tools}/apksigner" verify --print-certs "${apk_source}"
-          cp "${apk_source}" "${apk_asset}"
+          expected = os.environ["EXPECTED_NAME"], int(os.environ["EXPECTED_CODE"])
+          metadata = json.loads(Path("app/build/outputs/apk/release/output-metadata.json").read_text())
+          element = metadata["elements"][0]
+          actual = element["versionName"], element["versionCode"]
+          if actual != expected:
+              raise SystemExit(f"Release APK metadata mismatch: {actual}; expected {expected}")
+          PY
 
-          echo "apk_asset=${apk_asset}" >> "${GITHUB_OUTPUT}"
+            if [[ ! -f "${apk_source}" ]]; then
+              echo "Expected signed APK was not found at ${apk_source}" >&2
+              find app/build/outputs/apk -type f -name '*.apk' -print >&2 || true
+              exit 1
+            fi
+            "${ANDROID_HOME}/build-tools/36.0.0/apksigner" verify --print-certs "${apk_source}"
+            cp "${apk_source}" "${apk_asset}"
+          done
 
       # The gate above runs the debug build. This installs and launches the exact minified
-      # APK that will be published. It fails, rather than skips, when the runner's emulator
-      # image cannot execute the APK's ABIs.
-      - name: Launch the release APK on a disposable emulator
+      # APKs that will be published. It fails, rather than skips, when the runner's emulator
+      # image cannot execute the APKs' ABIs.
+      - name: Launch both release APKs on a disposable emulator
         shell: bash
-        run: python3 tools/verify_release.py --smoke-apk "${{ steps.assets.outputs.apk_asset }}"
+        run: |
+          python3 tools/verify_release.py --smoke-apk \
+            "${{ steps.assets.outputs.apk_asset }}" "${{ steps.assets.outputs.no_video_apk_asset }}"
 
       - name: Preserve release APK smoke reports
         if: always()
@@ -319,5 +317,6 @@ jobs:
           fi
 
           python3 tools/release_artifacts.py \
-            --apk "${apk_asset}" --repo "${GITHUB_REPOSITORY}" --tag "${tag}" \
+            --apk "${apk_asset}" --no-video-apk "${{ steps.assets.outputs.no_video_apk_asset }}" \
+            --repo "${GITHUB_REPOSITORY}" --tag "${tag}" \
             --notes release_notes.md "${prerelease_flag[@]}"

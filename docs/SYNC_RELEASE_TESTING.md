@@ -32,11 +32,12 @@ it afterward. It never selects an existing connected phone, tablet, or emulator.
    class must run; skipped tests, crashes, incomplete output, and zero-test success
    messages are failures, even when `adb` itself exits successfully.
 5. The gate runs the debug build. After the version bump, `release.py` builds the minified,
-   resource-shrunk, arm64-only release APK and snapshots it. It runs
-   `tools/verify_release.py --smoke-apk <snapshot>`, which boots another disposable AVD.
-   That check installs the exact bytes that will be published, launches the launcher
-   activity, waits for it to hold window focus, sends key presses, and watches it for
-   20 seconds. It covers startup and first-screen breakage (R8 or resource shrinking on
+   resource-shrunk, arm64-only release APK twice and snapshots both editions: with the video
+   player, and with `-PvideoPlayer=false`. It runs
+   `tools/verify_release.py --smoke-apk <video> <no video>`, which boots another disposable AVD.
+   For each APK, that check installs the exact bytes that will be published, launches the
+   launcher activity, waits for it to hold window focus, sends key presses, and watches it for
+   20 seconds. The second edition is installed over the first, as when a user switches. It covers startup and first-screen breakage (R8 or resource shrinking on
    the launch path); code the launch never runs is not exercised.
    - Any of these fails the release: a crash or native crash (including secondary `:name`
      processes), an ANR, the process restarting or dying, a failed launch, or the activity
@@ -46,14 +47,19 @@ it afterward. It never selects an existing connected phone, tablet, or emulator.
      Silicon hosts use an arm64 image. An x86_64 image must report `arm64-v8a` (ARM
      translation) in `ro.product.cpu.abilist`.
    - Logs are the `release-smoke*` files in the reports directory.
-   - Nothing is committed until this passes and its recorded SHA-256 matches the candidate.
-6. Before publication, the candidate must meet three conditions:
-   - it can update the previous APK's package and signature;
-   - its version code is higher;
-   - it matches its tag.
+   - Nothing is committed until this passes and the recorded SHA-256 of both APKs match the candidates.
+6. Before publication, the candidates must meet these conditions:
+   - both share one package, signing certificate, version name and version code;
+   - they can update the previous APK's package and signature;
+   - their version code is higher;
+   - they match their tag;
+   - the video edition contains VLC, the other contains no VLC library or class, and each
+     declares its edition in the manifest, where the in-app updater reads it.
 
-   The same private snapshot is used for the smoke test, commit, push, and upload. The
-   draft's downloaded APK must match its SHA-256 before it becomes public/latest. Published
+   The same private snapshots are used for the smoke test, commit, push, and upload. The
+   release is a draft until both downloaded APKs match their SHA-256. Only then does it become
+   public/latest, so a public release never has just one of them. Installed updaters look for
+   `Hoshi-Manga-vX.Y.Z.apk`, so that name always belongs to the video edition. Published
    releases and assets are never overwritten. Competing publishers fail safely.
 
 The local release script also rejects source/HEAD changes during verification or build.
@@ -79,24 +85,24 @@ Where the failure happens decides the fix. `release.py` prints the matching inst
     `git pull --no-rebase origin <branch>` (never rebase: that rewrites the release commit),
     then resume. Resume accepts any HEAD on the release branch that contains the release
     commit, pushes the branch, and keeps the tag on the release commit.
-  - The verified snapshot, notes, and a receipt stay in `build/release-candidates/<tag>/`.
-    The receipt records the SHA-256, the release commit and branch, and that the smoke
+  - The verified snapshots, notes, and a receipt stay in `build/release-candidates/<tag>/`.
+    The receipt records both SHA-256 values, the release commit and branch, and that the smoke
     test passed. `./release.py` refuses to start another release while one is pending.
   - Resume refuses to continue in any of these cases:
     - HEAD is detached, on another branch, or no longer contains the release commit;
     - the tag points elsewhere;
-    - the snapshot bytes changed;
+    - either snapshot is missing or its bytes changed;
     - the smoke test never passed.
   - If the tag is missing, resume recreates it on the recorded commit. It then pushes
     missing refs (already-pushed refs are no-ops).
   - It deletes only a single unpublished draft that this tooling created. Drafts it creates
     carry a hidden `<!-- sui-release-tool -->` marker; the title must be `Seiun – Japanese Immersion
-    <tag>` and the assets only the APK and `LICENSE`. It re-reads the draft by id and deletes
+    <tag>` and the assets only the two APKs and `LICENSE`. It re-reads the draft by id and deletes
     that id, so a release published meanwhile is never removed. The tag stays.
-  - It then uploads the same snapshot (checked against the receipt's SHA-256), checks its
-    downloaded SHA-256, and publishes.
+  - It then uploads the same snapshots (checked against the receipt), checks both downloaded
+    files, and publishes.
   - If publication already happened but the response was lost, a published release whose
-    APK matches the receipt counts as done. A published release with other or missing
+    two APKs match the receipt counts as done. A published release with other or missing
     bytes is never changed. Several drafts or an unmarked, renamed, or extra-asset draft stop
     the run for manual review.
   - The directory is removed after a successful publish. If it is gone (for example,
