@@ -40,7 +40,7 @@ class HttpSyncOnboardingTest {
         compose.onNodeWithText("Do you have a sync token?").assertIsDisplayed()
         compose.onNodeWithText("Sync now").assertIsNotEnabled()
         compose.onNodeWithText("I don’t have a token").performClick()
-        compose.onNodeWithText("Settings → Advanced → HTTP Sync", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Settings → Advanced → Book Sync", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Done").performClick()
         compose.runOnIdle { assertEquals(1, finishes) }
     }

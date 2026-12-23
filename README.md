@@ -57,7 +57,7 @@ to **Manhhao** for the original Hoshi Reader. Both are GPLv3, as is this fork.
   [Lapis](https://github.com/donkuri/lapis)-style configurations and duplicate checks.
 - **E-ink mode.** Pure black-and-white rendering, immersive system bars, no
   page-turn animation, high-contrast matched-word highlight via the CSS Custom Highlight API.
-- **HTTP sync.** Optional self-hosted key/value blob server keeps books, reading progress,
+- **Book Sync.** An optional self-hosted key/value blob server keeps books, reading progress,
   shelves, reader data, and manga ChatGPT history in sync across devices. A manga that is
   only on the server is listed under **Not downloaded** with its cover and downloads when
   tapped. See
@@ -118,7 +118,7 @@ usage report you can turn off (below).
 
 - **ChatGPT integration** is opt-in: you provide your own OpenAI API key, and the app
   posts directly to `api.openai.com`.
-- **HTTP sync** is opt-in and points at your own server. The protocol is documented in
+- **Book Sync** is opt-in and points at your own server. The protocol is documented in
   [docs/HTTP_SYNC_KV.md](docs/HTTP_SYNC_KV.md).
 - **Update checks** read GitHub release metadata from `api.github.com` (with optional
   mirrors).
@@ -130,10 +130,10 @@ usage report you can turn off (below).
   sync token. No names, titles or account details are sent. The first report waits a day
   after you install or update; turning it off deletes the install ID, which is never backed
   up. Apart from this report, no other network traffic happens by default.
-- **Reading statistics and the usage log** stay in app storage unless you set up HTTP
-  sync. The usage log (a timestamped record of reading sessions, page turns, looked-up
+- **Reading statistics and the usage log** stay in app storage unless you set up Book
+  Sync. The usage log (a timestamped record of reading sessions, page turns, looked-up
   words and manga bubble actions, which powers Statistics → Today and Trends) is excluded
-  from Android backups; with HTTP sync, each device sends its own reading statistics and
+  from Android backups; with Book Sync, each device sends its own reading statistics and
   usage log to your server so Statistics counts every device.
 
 ## License

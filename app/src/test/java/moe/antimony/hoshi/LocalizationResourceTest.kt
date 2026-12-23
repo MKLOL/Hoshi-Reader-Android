@@ -73,6 +73,25 @@ class LocalizationResourceTest {
         assertEquals(emptyList<String>(), mismatches)
     }
 
+    /** Texts sent people to a "Book Sync" that Settings listed as "HTTP Sync", and Chinese had four names. */
+    @Test
+    fun bookSyncHasOneNameInEachLanguage() {
+        for ((folder, name, others) in listOf(
+            Triple("values", "Book Sync", Regex("HTTP Sync|over HTTP\\b", RegexOption.IGNORE_CASE)),
+            Triple("values-zh-rCN", "书籍同步", Regex("HTTP ?同步|图书同步|Book Sync", RegexOption.IGNORE_CASE)),
+        )) {
+            val resources = readStringResources(File(resDir, "$folder/strings.xml"))
+            // The settings entry, its screen, and what the video library calls the same thing.
+            for (key in listOf("advanced_http_sync", "http_sync_title", "video_sync")) {
+                assertEquals(key, name, resources.strings.getValue(key).value)
+            }
+            assertEquals(folder, emptyList<String>(), resources.strings.filterValues { others.containsMatchIn(it.value) }.keys.toList())
+            for (key in listOf("http_sync_not_configured", "http_sync_onboarding_later_description", "video_no_account")) {
+                assertTrue(key, "→ $name" in resources.strings.getValue(key).value)
+            }
+        }
+    }
+
     @Test
     fun translatedResourcesAreNotBlank() {
         val zhResources = readStringResources(File(resDir, "values-zh-rCN/strings.xml"))

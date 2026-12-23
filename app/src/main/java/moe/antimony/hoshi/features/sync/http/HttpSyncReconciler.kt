@@ -89,10 +89,10 @@ class HttpSyncReconciler(
         transportOverride: HttpSyncKvTransport? = null,
         onProgress: suspend (HttpSyncProgress) -> Unit = {},
     ): HttpSyncResult = BookCollectionAccess.use(ioDispatcher) {
-        require(settings.isConfigured) { "HTTP sync is not configured." }
+        require(settings.isConfigured) { "Book Sync is not configured." }
         val transport = transportOverride ?: transportFactory(settings)
 
-        onProgress(HttpSyncProgress(message = "Preparing sync", detail = "Connecting to the HTTP sync server."))
+        onProgress(HttpSyncProgress(message = "Preparing sync", detail = "Connecting to the Book Sync server."))
         val inbound = pullChangedKeys(transport, settings.account, settings.lastSyncedAt, onProgress, settings.exchangeLegacyBookmarks)
         val outbound = pushAllLocal(transport, settings.account, onProgress, settings.exchangeLegacyBookmarks)
         val appSettings = syncAppSettings(transport, onProgress)
@@ -308,7 +308,7 @@ class HttpSyncReconciler(
      * `HttpSyncReconciler.syncAppSettings` directly.
      */
     suspend fun syncAppSettingsOnly(settings: HttpSyncSettings): List<String> = withContext(ioDispatcher) {
-        require(settings.isConfigured) { "HTTP sync is not configured." }
+        require(settings.isConfigured) { "Book Sync is not configured." }
         syncAppSettings(transportFactory(settings)) { }.errors
     }
 

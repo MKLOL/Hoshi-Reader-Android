@@ -77,7 +77,7 @@ Seiun（星雲）是一款面向 Android 日语沉浸学习的 EPUB 与 mokuro �
 ### 数据同步与迁移
 
 - 通过 Google Drive 同步阅读进度和统计数据，兼容 ッツ Reader。
-- 通过可选的自托管 HTTP 服务同步书籍、阅读进度、书架和阅读器数据。
+- 通过书籍同步（可选的自托管 HTTP 服务）同步书籍、阅读进度、书架和阅读器数据。
 - 使用 `.hoshi` 归档备份或恢复书籍和辞典，兼容 Hoshi Reader iOS。
 
 ## 下载 Seiun APK

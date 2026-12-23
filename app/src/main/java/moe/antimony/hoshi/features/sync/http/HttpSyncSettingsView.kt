@@ -45,9 +45,9 @@ import moe.antimony.hoshi.ui.asString
 import moe.antimony.hoshi.network.HttpEndpoints
 
 /**
- * Settings screen for the Android-only HTTP sync — base URL, bearer token, and a manual
+ * Settings screen for Book Sync (the v2 KV HTTP sync) — base URL, bearer token, and a manual
  * "Sync now" button. Sync (including auto-push) is active whenever both fields are set.
- * Lives under Settings → Advanced → HTTP Sync alongside (but independent of) the
+ * Lives under Settings → Advanced → Book Sync alongside (but independent of) the
  * iOS-shared Google Drive sync.
  */
 @Composable
