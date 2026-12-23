@@ -947,14 +947,9 @@ private class LookupPopupHostView(
                         val lookup = withContext(popupChildLookupDispatcher) {
                             lookupChildPopup(selection)
                         }
-                        if (lookup == null) {
-                            selectionHighlightView.update(emptyList(), state.darkMode, state.eInkMode)
-                            reply(null)
-                        } else {
-                            val (childPopup, highlightCount) = lookup
-                            onPopupsChange(closeChildPopups(allPopups, index) + childPopup.withoutRootInsets())
-                            reply(highlightCount)
-                        }
+                        if (lookup == null) selectionHighlightView.update(emptyList(), state.darkMode, state.eInkMode)
+                        onPopupsChange(popupsAfterChildLookup(allPopups, index, lookup?.first?.withoutRootInsets()))
+                        reply(lookup?.second)
                     }
                 }
             },

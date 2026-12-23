@@ -98,6 +98,7 @@ import moe.antimony.hoshi.features.dictionary.PopupSelectionEInkStyle
 import moe.antimony.hoshi.features.dictionary.closeChildPopupsForScrolledParent
 import moe.antimony.hoshi.features.dictionary.clearPopupSelectionHighlights
 import moe.antimony.hoshi.features.dictionary.createLookupPopupItem
+import moe.antimony.hoshi.features.dictionary.popupsAfterChildLookup
 import moe.antimony.hoshi.features.dictionary.dismissPopupAt
 import moe.antimony.hoshi.features.dictionary.openPopupExternalLink
 import moe.antimony.hoshi.features.dictionary.withLookupPopupVisualOptions
@@ -944,13 +945,8 @@ fun ReaderWebView(
                     usageSession?.logLookup(message.selection, lookup?.first, UsageLookupSource.Popup)
                     // The parent may have been closed while the query ran.
                     val index = popupIndex(message.popupId).takeIf { it >= 0 } ?: return@launchPopupLookup
-                    if (lookup == null) {
-                        highlightReaderPopupSelection(message.popupId, 0)
-                        return@launchPopupLookup
-                    }
-                    val (childPopup, highlightCount) = lookup
-                    setLookupPopups(stateHolder.lookupPopups.take(index + 1) + childPopup)
-                    highlightReaderPopupSelection(message.popupId, highlightCount)
+                    setLookupPopups(popupsAfterChildLookup(stateHolder.lookupPopups, index, lookup?.first))
+                    highlightReaderPopupSelection(message.popupId, lookup?.second ?: 0)
                 }
             }
             is ReaderLookupPopupBridgeMessage.PlayWordAudio -> {
@@ -1647,6 +1643,7 @@ fun ReaderWebView(
                             jumpToPositionWithHistory(target.position, target.fragment)
                         },
                         scanNonJapaneseText = dictionarySettings.scanNonJapaneseText,
+                        scanLength = dictionarySettings.normalized().scanLength,
                         readerSettings = effectiveSettings,
                         chapterHighlightsJson = ReaderHighlights.chapterHighlightsJson(
                             highlights = highlights.orEmpty(),

@@ -72,3 +72,15 @@ test('a note without an audio field can be added while playback is still fetchin
     view.requests[0].complete('kuru.mp3');
     await playback;
 });
+
+test('a voicing mark is looked up with the kana it belongs to', () => {
+    const source = fs.readFileSync(new URL('../../main/assets/hoshi-popup/selection.js', import.meta.url), 'utf8');
+    const window = {};
+    vm.runInNewContext(source, { window, Node: {}, NodeFilter: {}, document: { addEventListener() {} } });
+    const start = (text, offset) => window.hoshiSelection.voicedKanaOffset(text, offset);
+    assert.equal(start('ｶﾞﾗｽ', 1), 0);
+    assert.equal(start('か\u3099', 1), 0);
+    assert.equal(start('ｶﾞﾗｽ', 2), 2);
+    assert.equal(start('赤ﾞ', 1), 1);
+    assert.equal(start('ﾞ', 0), 0);
+});

@@ -201,6 +201,11 @@ internal object ReaderSelectionScripts {
             return unit >= 0xdc00 && unit <= 0xdfff && previous >= 0xd800 && previous <= 0xdbff
               ? offset - 1 : offset;
           },
+          // A voicing mark belongs to the kana before it, so a word never starts at one.
+          voicedKanaOffset: function(text, offset) {
+            var pair = offset > 0 ? text.slice(offset - 1, offset + 1) : '';
+            return /^[\u3041-\u3096\u309d\u30a1-\u30fd\uff66-\uff9d][\u3099\u309a\uff9e\uff9f]$/.test(pair) ? offset - 1 : offset;
+          },
           isFurigana: function(node) {
             var el = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
             return !!(el && el.closest('rt, rp'));
@@ -355,7 +360,7 @@ internal object ReaderSelectionScripts {
               charRange.setEnd(node, offset + char.length);
               if (this.inCharRange(charRange, x, y)) {
                 if (this.isScanBoundary(char)) return null;
-                return { node: node, offset: offset };
+                return { node: node, offset: this.voicedKanaOffset(text, offset) };
               }
             }
             return null;

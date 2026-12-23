@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import moe.antimony.hoshi.features.dictionary.DictionarySettings
 import moe.antimony.hoshi.features.reader.ReaderSelectionScripts
 import moe.antimony.hoshi.mokuro.MangaSmallTextRules
 import moe.antimony.hoshi.mokuro.MokuroBook
@@ -29,6 +30,8 @@ internal data class MangaPageRenderConfig(
     val textSizePreview: Boolean = false,
     val translateLabel: String = "",
     val copyLabel: String = "",
+    /** The most characters one tap may look up. */
+    val scanLength: Int = DictionarySettings().scanLength,
 )
 
 /**
@@ -102,6 +105,7 @@ internal class MangaPageRenderCache(
             copyLabel = config.copyLabel,
             imageUrl = imageUrl,
             furigana = furigana,
+            scanLength = config.scanLength,
         )
 
         synchronized(lock) {
