@@ -318,7 +318,8 @@ private fun MovieRow(movie: VideoMovie, play: () -> Unit, remove: (VideoMovie) -
             Icon(if (movie.playable) Icons.Rounded.PlayCircle else Icons.Rounded.CloudDownload, null,
                 Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(movie.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                Text(movie.title.ifEmpty { stringResource(R.string.video_damaged) }, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                 val subs = when {
                     !movie.playable -> R.string.video_cloud_download
                     movie.translation != null -> R.string.video_bilingual

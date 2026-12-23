@@ -2,6 +2,7 @@ package moe.antimony.hoshi.features.video
 
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -43,21 +44,22 @@ class VideoShowBrowserTest {
     private fun action(id: Int, item: CloudVideo) =
         compose.onNodeWithContentDescription(compose.activity.getString(id, item.title))
 
-    private fun show() {
-        compose.setContent {
-            MaterialTheme {
-                VideoShowBrowser(
-                    state = state, modifier = Modifier,
-                    onPlay = { plays.add(it) },
-                    onBrowse = { requests++; state = state.copy(cloud = episodes) },
-                    onDownload = {
-                        downloads.add(it.id)
-                        state = state.copy(downloads = mapOf(it.id to VideoDownload(progress = 0.42f)))
-                    },
-                    onCancel = { cancellations.add(it); state = state.copy(downloads = emptyMap()) },
-                    onAdd = {}, onSeparate = {}, onRemove = {}, onUpload = {},
-                )
-            }
+    private fun show(remove: (VideoMovie) -> Unit = {}) = compose.setContent { Browser(remove) }
+
+    @Composable
+    private fun Browser(remove: (VideoMovie) -> Unit = {}) {
+        MaterialTheme {
+            VideoShowBrowser(
+                state = state, modifier = Modifier,
+                onPlay = { plays.add(it) },
+                onBrowse = { requests++; if (state.cloud == null) state = state.copy(cloud = episodes) },
+                onDownload = {
+                    downloads.add(it.id)
+                    state = state.copy(downloads = mapOf(it.id to VideoDownload(progress = 0.42f)))
+                },
+                onCancel = { cancellations.add(it); state = state.copy(downloads = emptyMap()) },
+                onAdd = {}, onSeparate = {}, onRemove = remove, onUpload = {},
+            )
         }
     }
 
@@ -113,6 +115,18 @@ class VideoShowBrowserTest {
         compose.onNodeWithText(text(R.string.video_no_account)).assertIsDisplayed()
         compose.onNodeWithText("Frieren").assertDoesNotExist()
         compose.onNode(isDialog()).assertDoesNotExist()
+    }
+
+    @Test
+    fun damagedVideoCanBeRemoved() {
+        val damaged = VideoMovie("d".repeat(64), "", File("movie.json"), playable = false)
+        val removed = mutableListOf<VideoMovie>()
+        state = state.copy(movies = listOf(damaged))
+        show { removed.add(it) }
+        compose.onNodeWithText(text(R.string.video_damaged)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(text(R.string.video_actions)).performClick()
+        compose.onNodeWithText(text(R.string.video_remove)).performClick()
+        compose.runOnIdle { assertEquals(listOf(damaged), removed) }
     }
 
     private fun editUpload() {

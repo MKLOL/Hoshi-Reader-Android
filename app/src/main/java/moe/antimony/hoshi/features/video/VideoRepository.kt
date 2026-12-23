@@ -25,6 +25,7 @@ import moe.antimony.hoshi.storage.writeSidecarAtomically
 /** Each private movie folder has a single atomic pointer to its current sidecars and progress. */
 internal class VideoRepository(
     private val root: File,
+    private val saveBookmark: (File, String) -> Unit = { file, text -> writeSidecarAtomically(file, text) },
 ) {
     constructor(context: Context) : this(File(context.noBackupFilesDir, "videos"))
 
@@ -134,6 +135,13 @@ internal class VideoRepository(
         return entry
     }
 
+    /** Null only when the index is damaged or gone. A read that merely failed must not look like that. */
+    private fun readable(dir: File): Entry? = try {
+        if (Files.notExists(File(dir, INDEX).toPath())) null else read(dir)
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
     private fun write(dir: File, entry: Entry) = write(dir, INDEX, json.encodeToString(entry))
 
     private fun write(dir: File, name: String, text: String) {
@@ -180,33 +188,32 @@ internal class VideoRepository(
         // this name was left by an interrupted import or removal, never by a published movie.
         folders.filter { it.name.startsWith(".staging-") && it !in staging }.forEach { it.deleteRecursively() }
         folders.filter { it.isDirectory && idPattern.matches(it.name) }
-            .mapNotNull { dir ->
-                // Keep a damaged folder untouched, without hiding the remaining library.
+            .map { dir ->
+                // Keep a damaged folder untouched, without hiding the remaining library. Its title
+                // is lost, but it can still be removed, downloaded or added again.
                 runCatching { read(dir).let {
                     it.added to it.movie(dir, account).copy(playable = !missingMedia(dir, it))
-                } }.getOrNull()
+                } }.getOrElse { dir.lastModified() to VideoMovie(dir.name, "", File(dir, INDEX), playable = false) }
             }.sortedByDescending { it.first }.map { it.second }
     }
 
-    // Only a confirmed missing file is repairable. Unreadable or corrupt indexes
-    // must never grant permission to replace a potentially healthy local copy.
     private fun missingMedia(dir: File, entry: Entry) = Files.notExists(entry.movie(dir).file.toPath())
+
+    // Only a confirmed missing file or a damaged index is repairable. An index that could not
+    // be read this time must never grant permission to replace a healthy local copy.
+    private fun needsMedia(dir: File) = !dir.exists() || readable(dir)?.let { missingMedia(dir, it) } ?: true
 
     suspend fun availableDownloads(entries: List<CloudVideo>): List<CloudVideo> = io {
         val installed = root.list()?.toHashSet() ?: throw VideoException(VideoProblem.STORAGE)
         entries.filter { item ->
-            item.id !in installed || runCatching {
-                val dir = directory(item.id)
-                missingMedia(dir, read(dir))
-            }.getOrDefault(false)
+            item.id !in installed || runCatching { needsMedia(directory(item.id)) }.getOrDefault(false)
         }
     }
 
     // Recheck a potentially stale catalogue before fetching any bytes. Do not hold the
     // library lock during network I/O. adopt() makes the final check under the same lock.
     suspend fun checkDownload(id: String) = io {
-        val dir = directory(id)
-        if (dir.exists() && !missingMedia(dir, read(dir))) throw VideoException(VideoProblem.DUPLICATE)
+        if (!needsMedia(directory(id))) throw VideoException(VideoProblem.DUPLICATE)
     }
 
     private suspend fun <T> staged(block: suspend (File) -> T): T {
@@ -275,18 +282,43 @@ internal class VideoRepository(
             val dir = directory(VideoFormats.movieId(media))
             val entry = Entry(title, media.name, sub?.name, tr?.name, added = System.currentTimeMillis())
             lock.withLock {
-                val old = if (dir.exists()) read(dir) else null
+                val old = if (dir.exists()) readable(dir) else null
                 when {
-                    old == null -> {
+                    !dir.exists() -> {
                         if (sub == null && tr != null) throw VideoException(VideoProblem.SOURCE)
                         publish(stage, dir, entry)
                     }
+                    old == null -> repair(dir, entry) { replace(dir, it, sub, tr, media) }
                     missingMedia(dir, old) -> replace(dir, old, sub, tr, media)
                     sub != null || tr != null -> replace(dir, old, sub, tr)
                     else -> old.movie(dir)
                 }
             }
         }
+    }
+
+    /**
+     * Rebuilds a folder whose index is damaged from a verified copy of the same movie. Its subtitles
+     * are listed as kept, so the Japanese track finds its notes again. The old media goes last.
+     */
+    private suspend fun repair(dir: File, entry: Entry, install: suspend (Entry) -> VideoMovie): VideoMovie {
+        val known = kept(dir)
+        val named = known.flatMap { listOf(it.source, it.translation) }.toSet()
+        val loose = dir.listFiles().orEmpty().filter { VideoFormats.isSubtitle(it.name) && it.name !in named }
+        val pairs = loose.flatMap { source ->
+            loose.filter { it != source && it.extension == "srt" && fits(source, it) }.map { Track(source.name, it.name) }
+        }
+        if (pairs.isNotEmpty()) write(dir, KEPT, json.encodeToString(known + pairs))
+        val movie = install(entry.copy(source = null, translation = null))
+        dir.listFiles().orEmpty().filter { VideoFormats.isVideo(it.name) && it != movie.file }.forEach { it.delete() }
+        return movie
+    }
+
+    private fun fits(source: File, translation: File) = try {
+        VideoSubtitles.read(source, translation)
+        true
+    } catch (_: VideoException) {
+        false
     }
 
     private suspend fun publish(stage: File, dir: File, entry: Entry): VideoMovie {
@@ -313,7 +345,7 @@ internal class VideoRepository(
 
     suspend fun organize(id: String, series: VideoSeries?) = io {
         val dir = directory(id)
-        val prior = read(dir)
+        val prior = readable(dir) ?: return@io
         val updated = prior.organized(series)
         if (prior != updated) write(dir, updated)
     }
@@ -324,18 +356,22 @@ internal class VideoRepository(
         series: VideoSeries? = videoSeries(title),
     ): VideoMovie = io {
         val dir = directory(VideoFormats.movieId(file))
-        val prior = if (dir.exists()) read(dir) else null
-        if (prior != null && !missingMedia(dir, prior)) throw VideoException(VideoProblem.DUPLICATE)
+        if (!needsMedia(dir)) throw VideoException(VideoProblem.DUPLICATE)
         if (!VideoFormats.isVideo(file.name)) throw VideoException(VideoProblem.VIDEO)
         if (!source.extension.equals("srt", true)) throw VideoException(VideoProblem.SOURCE)
         VideoSubtitles.read(source, translation)
-        if (prior != null) {
+        if (dir.exists()) {
             // Prefer any local notes to an older cloud copy. Only add a missing
             // translation to an existing track if the Japanese cues match.
-            val old = prior.movie(dir).source
-            val useSource = old?.isFile != true || sameTrack(old, source)
-            val useTranslation = useSource && matching(dir, prior, source)?.notes(dir) == null
-            return@io replace(dir, prior.organized(series), source.takeIf { useSource }, translation.takeIf { useTranslation }, file)
+            suspend fun restore(prior: Entry): VideoMovie {
+                val old = prior.movie(dir).source
+                val useSource = old?.isFile != true || sameTrack(old, source)
+                val useTranslation = useSource && matching(dir, prior, source)?.notes(dir) == null
+                return replace(dir, prior.organized(series), source.takeIf { useSource },
+                    translation.takeIf { useTranslation }, file)
+            }
+            return@io readable(dir)?.let { restore(it) }
+                ?: repair(dir, Entry(title, file.name, added = System.currentTimeMillis()), ::restore)
         }
         staged { stage ->
             val media = "movie.${file.extension.lowercase()}"
@@ -424,11 +460,19 @@ internal class VideoRepository(
         val dir = directory(id)
         val trash = File(root, ".staging-${UUID.randomUUID()}")
         if (dir.exists()) {
-            val old = read(dir)
+            val old = readable(dir)
             val bookmark = resumeFile(dir)
-            if (old.positionMs != 0L || old.durationMs != 0L || old.delayMs != 0L || old.stamp != null) {
-                writeSidecarAtomically(bookmark, json.encodeToString(old.resume()))
-            } else if (bookmark.isFile) {
+            if (old != null && (old.positionMs != 0L || old.durationMs != 0L || old.delayMs != 0L || old.stamp != null)) {
+                val text = json.encodeToString(old.resume())
+                try {
+                    saveBookmark(bookmark, text)
+                } catch (e: IOException) {
+                    // Full storage must not block the removal that frees it. The index still
+                    // holds the position if this attempt fails too.
+                    if (!old.movie(dir).file.delete()) throw e
+                    saveBookmark(bookmark, text)
+                }
+            } else if (old != null && bookmark.isFile) {
                 bookmark.delete()
             }
             Files.move(dir.toPath(), trash.toPath(), StandardCopyOption.ATOMIC_MOVE)

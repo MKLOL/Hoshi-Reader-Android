@@ -2,6 +2,7 @@ package moe.antimony.hoshi.features.video
 
 import android.os.CancellationSignal
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.attribute.BasicFileAttributes
@@ -11,6 +12,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import moe.antimony.hoshi.storage.writeSidecarAtomically
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -146,6 +148,55 @@ class VideoRepositoryTest {
         assertEquals(1, root.listFiles()!!.size)
     }
 
+    @Test fun damagedVideoCanBeAddedAgainWithItsNotes() = runBlocking {
+        val movie = repository.add(video, japanese("食べる"), translated("Eat\nMy note"))
+        val index = File(movie.file.parentFile, "movie.json").apply { writeText("{") }
+        val damaged = repository.list().single()
+        assertEquals(movie.id, damaged.id)
+        assertFalse(damaged.playable)
+        repository.organize(movie.id, VideoSeries("Show")) // A catalogue refresh must not trip over it.
+        repository.checkDownload(movie.id)
+
+        val failure = runCatching { repository.add(video, null, translated("Drink")) }.exceptionOrNull()
+        assertEquals(VideoProblem.SOURCE, (failure as VideoException).problem)
+        assertEquals("sample", movie.file.readText())
+        assertTrue(movie.translation!!.readText().contains("My note"))
+        assertEquals("{", index.readText())
+
+        val restored = repository.add(video, japanese("食べる"), null)
+        assertEquals("Show-e1", restored.title)
+        assertEquals("sample", restored.file.readText())
+        assertEquals(listOf("Eat\nMy note"), restored.notes())
+        assertEquals(restored, repository.list().single())
+        assertFalse(movie.file.exists())
+    }
+
+    @Test fun damagedVideoCanBeDownloadedAgainOrRemoved() = runBlocking {
+        val movie = install()
+        movie.translation!!.writeText(movie.translation.readText().replace("Japanese", "My note"))
+        File(movie.file.parentFile, "movie.json").delete()
+        val restored = install()
+        assertEquals("Lesson", restored.title)
+        assertEquals(listOf("My note"), restored.notes())
+        assertEquals(restored, repository.list().single())
+        File(restored.file.parentFile, "movie.json").writeText("null")
+        repository.remove(movie.id)
+        assertTrue(root.listFiles()!!.isEmpty())
+    }
+
+    @Test fun watchedVideoCanBeRemovedFromFullStorageWithoutLosingItsPlace() = runBlocking {
+        val movie = install()
+        repository.save(movie.id, 1690, 3500, -80)
+        val full = VideoRepository(root) { file, text ->
+            if (movie.file.exists()) throw IOException("No space left on device")
+            writeSidecarAtomically(file, text)
+        }
+        full.remove(movie.id)
+        assertTrue(repository.list().isEmpty())
+        assertFalse(movie.file.exists())
+        assertEquals(movie.copy(positionMs = 1690, durationMs = 3500, delayMs = -80), install())
+    }
+
     @Test fun restoresWholeBundleAndProgressAcrossReopensAndRemovesAllThreeFiles() = runBlocking {
         val movie = install()
         assertEquals("sample", movie.file.readText())
@@ -255,7 +306,9 @@ class VideoRepositoryTest {
         val other = install("movie two")
         val invalid = File(root, first.id).resolve("movie.json").apply { writeText("{") }
         val staging = File(root, ".staging-interrupted").apply { mkdir() }
-        assertEquals(listOf(other), repository.list())
+        val listed = repository.list()
+        assertEquals(setOf(first.id, other.id), listed.map { it.id }.toSet())
+        assertEquals(listOf(other), listed.filter { it.playable })
         assertFalse(staging.exists())
         assertTrue(invalid.exists())
         assertTrue(first.file.exists())

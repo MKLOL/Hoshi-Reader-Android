@@ -67,7 +67,8 @@ internal fun VideoLibrary(
         model.separate(video, source, translation)
     }
     remove?.let { movie ->
-        VideoConfirmation(movie.title, R.string.video_remove_message, R.string.video_remove, { remove = null }) {
+        VideoConfirmation(movie.title.ifEmpty { stringResource(R.string.video_damaged) },
+            R.string.video_remove_message, R.string.video_remove, { remove = null }) {
             remove = null
             model.remove(movie.id)
         }
