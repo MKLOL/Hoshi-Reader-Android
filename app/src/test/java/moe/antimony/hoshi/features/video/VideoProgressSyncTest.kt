@@ -68,6 +68,25 @@ class VideoProgressSyncTest {
         assertFalse(isReconcileKey(key(movie)))
     }
 
+    @Test fun failedCatalogueReadDoesNotCacheOldProgressUnderNewEtag() = runBlocking {
+        val movie = install()
+        val entry = CloudVideo(movie.id, "A-e1", 10, "mp4", movie.id, movie.id, movie.id, account = "account-a")
+        put(movie, VideoProgress(9000, 12000, NOW - 100))
+        assertEquals(9000L, sync.catalogue(listOf(entry)).single().positionMs)
+
+        put(movie, VideoProgress(700, 12000, NOW))
+        client = object : HttpSyncKvTransport by server {
+            override suspend fun getBounded(key: String, maxBytes: Int): HttpSyncKvFetched? =
+                throw java.io.IOException("Offline")
+        }
+        assertEquals(9000L, sync.catalogue(listOf(entry)).single().positionMs)
+
+        client = server
+        assertEquals(700L, sync.resume(movie, this).movie.positionMs)
+        assertEquals(700L, sync.catalogue(listOf(entry)).single().positionMs)
+        assertEquals(2, server.gets)
+    }
+
     @Test fun newestSeekWinsEvenWhenAnOlderDeviceReconnectsLast() = runBlocking {
         val a = install()
         val bRepo = VideoRepository(temp.newFolder())

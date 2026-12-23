@@ -191,15 +191,18 @@ internal class VideoProgressSync(
             val cacheKey = owner to meta.key
             val hit = cached[cacheKey]?.takeIf { it.first == meta.etag && it.first.isNotBlank() }
             val value = hit?.second ?: try {
-                read(transport, meta.key)
+                val fetched = read(transport, meta.key) ?: continue
+                if (!fetched.valid(now())) continue
+                cached[cacheKey] = meta.etag to fetched
+                fetched
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
                 if (!tolerateMissing) throw failure
+                // The catalogue can show the old position, but sync must retry the new ETag.
                 cached[cacheKey]?.second
             } ?: continue
             if (!value.valid(now())) continue
-            cached[cacheKey] = meta.etag to value
             latest = maxOf(latest ?: value, value)
         }
         return latest
