@@ -430,7 +430,40 @@ class HttpSyncBookmarkSchedulerTest {
         saveMetadata(root, moe.antimony.hoshi.epub.BookMetadata(
             id = BOOK_ID, title = "Book", cover = null, folder = "book", lastAccess = 0.0, syncId = "book",
         ))
+        moe.antimony.hoshi.features.sync.integration.SyncCorpus.writeContainer(root)
         return root
+    }
+
+    /** Each failed pass of a first sync over a bad connection still brought another book. */
+    @Test
+    fun aFullPassThatDownloadedSomethingIsTriedAgainAfterAMinute() = runBlocking<Unit> {
+        val phone = BookRepository(temporaryFolder.newFolder())
+        phone.installedBook()
+        val server = ContentAddressedKv()
+        for (book in 0..9) server.put("books/b$book/epub.zip", "application/zip", byteArrayOf(book.toByte()))
+        val now = java.util.concurrent.atomic.AtomicLong(1_000_000)
+        val passes = java.util.concurrent.atomic.AtomicInteger()
+        val downloads = temporaryFolder.newFolder()
+        val scheduler = HttpSyncBookmarkScheduler(
+            state = HttpSyncBatchState(phone),
+            currentSettings = { configured },
+            syncBooksNow = { _, transport, _ ->
+                val pass = passes.getAndIncrement()
+                transport.downloadToFile("books/b${minOf(pass, 3)}/epub.zip", downloads.resolve("$pass"))
+                throw HttpSyncException("Network error.")
+            },
+            fullCycleRunner = HttpSyncFullCycleRunner(scope),
+            scope = scope,
+            transportFactory = { server },
+            fullRetry = FullSyncRetry(now::get),
+        )
+        suspend fun passesAfterAnotherMinute(): Int {
+            now.addAndGet(60_000)
+            repeat(3) { scheduler.refreshNow(); kotlinx.coroutines.delay(100) }
+            return passes.get()
+        }
+        // The fifth pass downloads the fourth's book again, so the sixth waits for two minutes.
+        assertEquals(listOf(1, 2, 3, 4, 5, 5, 6), (1..7).map { passesAfterAnotherMinute() })
     }
 
     @Test

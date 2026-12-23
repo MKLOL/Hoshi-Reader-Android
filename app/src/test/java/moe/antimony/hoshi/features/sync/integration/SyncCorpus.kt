@@ -95,6 +95,12 @@ internal object SyncCorpus {
         return root
     }
 
+    /** The least that makes [root] an EPUB, for a test that is not about its text. */
+    fun writeContainer(root: File): File = root.resolve("META-INF/container.xml").apply {
+        parentFile!!.mkdirs()
+        writeText("<container/>")
+    }
+
     fun writeEpub(root: File, title: String, chapterText: String) {
         root.resolve("META-INF").mkdirs()
         root.resolve("OEBPS/images").mkdirs()

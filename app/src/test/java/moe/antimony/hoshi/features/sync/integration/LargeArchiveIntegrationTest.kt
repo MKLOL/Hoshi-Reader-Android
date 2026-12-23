@@ -155,6 +155,7 @@ class LargeArchiveIntegrationTest {
         Thread.sleep(2_100)
         failing = false
         assertEquals(emptyList<String>(), phone.sync().errors)
+        assertEquals("it is the same archive", 1, sent.map { it.substringBeforeLast('/') }.toSet().size)
         assertEquals("no part is sent twice", sent.toSet().size, sent.size)
         assertEquals(sent.toSet(), serverKeys("book-parts/v1/$ID/"))
         assertNotNull(manifest(splitKeys.manifest))

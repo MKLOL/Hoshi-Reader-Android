@@ -135,6 +135,10 @@ private class HttpSyncWriteTrackingTransport(
     override val cacheIdentity: String? get() = delegate.cacheIdentity
     private data class Mutation(val key: String, val etag: String?)
     private val mutations = mutableListOf<Mutation>()
+    private val transfers = mutableSetOf<String>()
+
+    /** The keys sent or downloaded completely so far. */
+    val transferredKeys: Set<String> get() = synchronized(mutations) { transfers.toSet() }
 
     override suspend fun put(key: String, contentType: String, body: ByteArray): HttpSyncKvWriteResponse =
         delegate.put(key, contentType, body).also { response -> record(key, response.etag) }
@@ -168,7 +172,9 @@ private class HttpSyncWriteTrackingTransport(
         key: String,
         targetFile: File,
         onByteProgress: ((Long, Long) -> Unit)?,
-    ): HttpSyncKvFileFetched? = delegate.downloadToFile(key, targetFile, onByteProgress)
+    ): HttpSyncKvFileFetched? = delegate.downloadToFile(key, targetFile, onByteProgress).also { fetched ->
+        if (fetched != null) synchronized(mutations) { transfers += key }
+    }
 
     override suspend fun list(
         prefix: String?,
@@ -196,6 +202,7 @@ private class HttpSyncWriteTrackingTransport(
 
     private fun record(key: String, etag: String?) = synchronized(mutations) {
         mutations += Mutation(key, etag)
+        transfers += key
     }
 }
 
@@ -1211,6 +1218,7 @@ class HttpSyncBookmarkScheduler(
     },
     initiallyForeground: Boolean = true,
     private val scheduleBackgroundFlush: () -> Unit = {},
+    private val fullRetry: FullSyncRetry = FullSyncRetry(),
 ) {
     private val jobLock = Any()
     private var pollingJob: Job? = null
@@ -1220,13 +1228,7 @@ class HttpSyncBookmarkScheduler(
     private var readerSettingsFlight: Job? = null
     private var readerSettingsEditJob: Job? = null
     private var fullRetryDeferredForReader = false
-    private var fullRetryAfterMillis = 0L
-    /** Full passes that failed in a row on [failedWork]. */
-    private var fullFailures = 0
-    private var lastFullFailureMillis = 0L
-    private var failedWork: FullWork? = null
-
-    /** What a full pass has to do. The same work failing again and again is tried less often. */
+    /** What a full pass has to do. */
     private data class FullWork(val localGeneration: String, val booksChanged: Boolean, val remoteEtags: Map<String, String>)
 
     /**
@@ -1489,9 +1491,7 @@ class HttpSyncBookmarkScheduler(
     ) = synchronized(jobLock) {
         if (backgroundFullJob?.isActive == true) return
         val work = FullWork(changes.localGeneration, changes.booksChanged, changes.observedLegacyEtags)
-        // An edit here or on another device is new work and does not wait out the longer pauses.
-        val now = System.currentTimeMillis()
-        if (now < if (work == failedWork) fullRetryAfterMillis else minOf(fullRetryAfterMillis, lastFullFailureMillis + FULL_SYNC_RETRY_BACKOFF_MS)) return
+        if (!fullRetry.isDue(work)) return
         if (fullRetryDeferredForReader) fullRetryDeferredForReader = false
 
         backgroundFullJob = scope.launch {
@@ -1520,10 +1520,7 @@ class HttpSyncBookmarkScheduler(
                 if (succeeded) {
                     resetFullRetryLocked()
                 } else {
-                    fullFailures = if (work == failedWork) fullFailures + 1 else 1
-                    failedWork = work
-                    lastFullFailureMillis = System.currentTimeMillis()
-                    fullRetryAfterMillis = lastFullFailureMillis + fullSyncRetryPause(fullFailures)
+                    fullRetry.failed(work, client.transferredKeys)
                 }
                 fullRetryDeferredForReader = readerDeletionDeferred
             }
@@ -1538,9 +1535,7 @@ class HttpSyncBookmarkScheduler(
 
     private fun resetFullRetryLocked() {
         fullRetryDeferredForReader = false
-        fullRetryAfterMillis = 0L
-        fullFailures = 0
-        failedWork = null
+        fullRetry.reset()
     }
 
     companion object {
@@ -1548,12 +1543,44 @@ class HttpSyncBookmarkScheduler(
 
         /** Longest a reader waits on the pre-open map refresh before opening on the local bookmark. */
         const val REFRESH_BEFORE_OPEN_TIMEOUT_MS: Long = 1_500L
-        private const val FULL_SYNC_RETRY_BACKOFF_MS: Long = 60_000L
-        private const val FULL_SYNC_RETRY_MAX_MS: Long = 30 * 60_000L
+    }
+}
+
+/** When a failed full pass is tried again. */
+class FullSyncRetry(private val now: () -> Long = System::currentTimeMillis) {
+    private var failures = 0
+    private var failedAt = 0L
+    private var failedWork: Any? = null
+    private val transferred = mutableSetOf<String>()
+
+    /** An edit here or on another device is new [work] and does not wait out the longer pauses. */
+    fun isDue(work: Any): Boolean = failures == 0 || now() >= failedAt + pause(if (work == failedWork) failures else 1)
+
+    /**
+     * The same work failing again and again is tried less often, unless the pass got further than
+     * the ones before it: [transferredKeys] are those it sent or downloaded completely. An archive
+     * that is transferred again for nothing is no progress.
+     */
+    fun failed(work: Any, transferredKeys: Set<String>) {
+        if (work != failedWork) transferred.clear()
+        val progressed = transferred.addAll(transferredKeys)
+        failures = if (work == failedWork && !progressed) failures + 1 else 1
+        failedWork = work
+        failedAt = now()
+    }
+
+    fun reset() {
+        failures = 0
+        failedWork = null
+        transferred.clear()
+    }
+
+    companion object {
+        private const val SHORTEST_MILLIS = 60_000L
+        private const val LONGEST_MILLIS = 30 * 60_000L
 
         /** One minute, doubling to half an hour: a retry can send hundreds of megabytes. */
-        internal fun fullSyncRetryPause(failures: Int): Long =
-            (FULL_SYNC_RETRY_BACKOFF_MS shl (failures - 1).coerceIn(0, 5)).coerceAtMost(FULL_SYNC_RETRY_MAX_MS)
+        fun pause(failures: Int): Long = (SHORTEST_MILLIS shl (failures - 1).coerceIn(0, 5)).coerceAtMost(LONGEST_MILLIS)
     }
 }
 
