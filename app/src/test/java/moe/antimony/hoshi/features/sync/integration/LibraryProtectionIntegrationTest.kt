@@ -77,4 +77,82 @@ class LibraryProtectionIntegrationTest {
         tablet.sync()
         assertEquals(SyncCorpus.NOVEL_SYNC_ID, tablet.books().single().metadata.syncId)
     }
+
+    @Test
+    fun aBookDeletedWithoutAnAccountStaysInTheAccountConnectedLater() = runBlocking {
+        val tablet = device("tablet")
+        tablet.importNovel()
+        tablet.sync()
+        // The phone has its own copy and no sync token; the user deletes it to free space.
+        val phone = device("phone").apply { connected = false }
+        phone.importNovel()
+        phone.deleteBook(phone.books().single())
+        assertEquals(emptySet<String>(), phone.stagedDeletions())
+
+        phone.connected = true
+        assertEquals(emptyList<String>(), phone.sync().errors)
+        tablet.sync()
+
+        assertNull(remoteMetadata(SyncCorpus.NOVEL_SYNC_ID).deletedAt)
+        assertEquals("the tablet keeps its book", 1, tablet.books().size)
+        assertEquals("the phone gets the account's copy", 1, phone.books().size)
+    }
+
+    @Test
+    fun aDeletionStaysWithTheAccountItWasMadeIn() = runBlocking {
+        SyncTestServer.start().use { other ->
+            val owner = device("owner")
+            owner.importNovel()
+            owner.sync()
+            val phone = device("phone")
+            phone.sync()
+            val id = SyncCorpus.NOVEL_SYNC_ID
+            val elsewhere = SyncDevice("other-owner", SyncEngine.V3, files("other-owner"), other).also { devices += it }
+            elsewhere.importNovel()
+            elsewhere.sync()
+
+            // Deleted while the first account cannot be reached; then the second one is entered.
+            phone.repo.deleteBookOffline(phone)
+            val switched = SyncDevice("phone", SyncEngine.V3, files("phone"), other).also { devices += it }
+            assertEquals(emptyList<String>(), switched.sync().errors)
+
+            val blob = other.client().get(metadataKey(id))!!.body.toString(Charsets.UTF_8)
+            assertNull("another account keeps its copy", json.decodeFromString<HttpSyncMetadataBlob>(blob).deletedAt)
+            assertEquals("it still waits for its own account", setOf(id), switched.stagedDeletions(phone.settings.account))
+            switched.books().forEach { switched.repo.deleteBook(it.root) }
+
+            assertEquals(emptyList<String>(), phone.sync().errors)
+            assertNotNull(remoteMetadata(id).deletedAt)
+            assertEquals(emptySet<String>(), phone.stagedDeletions())
+        }
+    }
+
+    /** Builds up to 1.2.5 staged deletions in one list for whichever account came next. */
+    @Test
+    fun deletionsStagedByAnOlderBuildAreNeverPublished() = runBlocking {
+        val tablet = device("tablet")
+        tablet.importNovel()
+        tablet.sync()
+        val phone = device("phone")
+        phone.repo.booksDirectory.mkdirs()
+        phone.repo.booksDirectory.resolve(".http_sync_deleted_books.json").writeText(
+            """{"${SyncCorpus.NOVEL_SYNC_ID}":{"title":"${SyncCorpus.NOVEL_TITLE}","contentType":"epub","deletedAt":"${Instant.now()}"}}""",
+        )
+        assertEquals(emptyList<String>(), phone.sync().errors)
+        tablet.sync()
+        assertEquals(1, tablet.books().size)
+        assertEquals(1, phone.books().size)
+        // The old list does not get in the way of a new deletion.
+        phone.deleteBook(phone.books().single())
+        phone.sync()
+        tablet.sync()
+        assertEquals("a deletion made now is one", 0, tablet.books().size)
+    }
+
+    /** The staged record alone, as when the immediate push finds no network. */
+    private suspend fun moe.antimony.hoshi.epub.BookRepository.deleteBookOffline(device: SyncDevice) {
+        val entry = device.books().single()
+        device.autoPush.stageBookDeletion(entry.metadata.syncId!!, entry.metadata.title!!, moe.antimony.hoshi.features.sync.http.HttpSyncContentType.Epub)
+        deleteBook(entry.root)
+    }
 }

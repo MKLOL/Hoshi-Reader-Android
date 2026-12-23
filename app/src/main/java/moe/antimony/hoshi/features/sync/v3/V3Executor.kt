@@ -83,13 +83,15 @@ class V3Executor(
     suspend fun run(
         plan: V3Plan,
         transport: HttpSyncKvTransport,
+        /** Whose staged deletions [plan] holds (see [HttpSyncDeletedBookStateStore]). */
+        account: String,
         onProgress: suspend (V3Progress) -> Unit,
     ): V3SyncResult {
         // Shelf-state mutations are tracked so the sidecar is saved exactly once.
-        val state = RunState(shelfStateStore.load(bookRepository.booksDirectory).toMutableMap())
+        val state = RunState(account, shelfStateStore.load(bookRepository.booksDirectory).toMutableMap())
         // Bug 3: the deleted-book sidecar must NOT be mutated through a
         // snapshot + dirty-flag + final-save pattern. The same file is also
-        // written by `BookshelfRepository.recordHttpSyncTombstone` on
+        // written by `HttpSyncAutoPush.stageBookDeletion` on
         // user-initiated deletes, which can happen during sync. If we held a
         // snapshot here and wrote it back at the end of sync, we'd clobber any
         // concurrent user delete recorded mid-sync. Instead, mutate via the
@@ -184,7 +186,7 @@ class V3Executor(
         // Bug 3: no final `save(pendingDeletions)` here — every mutation has
         // already gone through the atomic per-key store helpers. A trailing
         // full-map write would clobber any tombstone recorded concurrently by
-        // the user's delete path (BookshelfRepository.recordHttpSyncTombstone).
+        // the user's delete path (HttpSyncAutoPush.stageBookDeletion).
 
         onProgress(V3Progress(V3Phase.Done, "Sync complete"))
         return V3SyncResult(
@@ -230,6 +232,7 @@ class V3Executor(
                 // key (Bug 3) survives.
                 deletedBookStateStore.removeDeletedBook(
                     bookRepository.booksDirectory,
+                    state.account,
                     action.syncId,
                 )
                 state.existingShelfState.remove(action.syncId)
@@ -811,7 +814,7 @@ private fun V3CloudBook.toListing() = HttpSyncCloudBookListing(
  * ([V3Executor.runAction]): a single method holding every action grew past the 65,535 DEX code
  * units Android's runtime executes reliably, which crashed or mis-routed exceptions on a device.
  */
-private class RunState(val existingShelfState: MutableMap<String, HttpSyncShelfPlacementRecord>) {
+private class RunState(val account: String, val existingShelfState: MutableMap<String, HttpSyncShelfPlacementRecord>) {
     var appliedBookmarks = 0
     var appliedChatEntries = 0
     val translationTitles = mutableMapOf<String, String>()

@@ -15,13 +15,12 @@ import moe.antimony.hoshi.epub.DeviceIdentity
 import moe.antimony.hoshi.epub.bookContentType
 import moe.antimony.hoshi.features.ai.AiChatEntry
 import moe.antimony.hoshi.features.ai.AiChatHistoryStore
+import moe.antimony.hoshi.features.bookshelf.deleteBookFromShelf
 import moe.antimony.hoshi.features.sync.http.HttpSyncAutoPush
 import moe.antimony.hoshi.features.sync.http.HttpSyncBatchState
-import moe.antimony.hoshi.features.sync.http.HttpSyncContentType
 import moe.antimony.hoshi.features.sync.http.HttpSyncBookLocks
 import moe.antimony.hoshi.features.sync.http.HttpSyncCloudBooks
 import moe.antimony.hoshi.features.sync.http.HttpSyncResult
-import moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookRecord
 import moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookStateStore
 import moe.antimony.hoshi.features.sync.http.HttpSyncEngineDispatcher
 import moe.antimony.hoshi.features.sync.http.HttpSyncFastSync
@@ -37,7 +36,6 @@ import moe.antimony.hoshi.features.sync.http.PAYLOAD_EXCLUDED_DIRS
 import moe.antimony.hoshi.features.sync.http.PAYLOAD_EXCLUDED_FILES
 import moe.antimony.hoshi.features.sync.v3.V3SyncEngine
 import java.io.File
-import java.time.Instant
 import java.util.UUID
 
 /** Which "Sync now" engine a simulated install runs. Production defaults to [V3]; [V2] is the rollback path. */
@@ -93,6 +91,8 @@ class SyncDevice(
     val history = AiChatHistoryStore()
     val codec = HttpSyncPayloadCodec()
     val settings = HttpSyncSettings(server.baseUrl, server.token, useV3Sync = engine == SyncEngine.V3)
+    /** False while the user has no sync token entered: the shelf's hooks then see no account. */
+    var connected = true
     private var cursor: String? = null
     /** The full result of the latest [sync]. */
     var lastResult: HttpSyncResult? = null
@@ -135,7 +135,7 @@ class SyncDevice(
         bookRepository = repo,
         pusher = pusher,
         reconciler = reconciler,
-        currentSettings = { settings },
+        currentSettings = { settings.takeIf { connected } },
         scope = pushScope,
         pushDispatcher = Dispatchers.IO,
     )
@@ -212,19 +212,16 @@ class SyncDevice(
     }
 
     /**
-     * Deleting from the shelf, as `BookshelfRepository.deleteBook` does it: stage the tombstone
-     * sidecar (the retry path and the re-import guard), remove the directory, push immediately.
+     * Deleting from the shelf: the production path, then its fire-and-forget push. Without
+     * [waitForPush] the caller may itself run inside this install's sync.
      */
-    suspend fun deleteBook(entry: BookEntry) {
-        val syncId = requireNotNull(entry.metadata.syncId) { "${entry.root} has no sync id" }
-        val title = entry.metadata.title ?: syncId
-        val contentType = HttpSyncContentType.fromLocal(bookContentType(entry.root))
-        val deletedAt = Instant.now().toString()
-        deletedBooks.recordDeletedBook(repo.booksDirectory, syncId, HttpSyncDeletedBookRecord(title, contentType, deletedAt))
-        repo.deleteBook(entry.root)
-        autoPush.onBookDeleted(syncId, title, contentType, deletedAt)
-        awaitPushes()
+    suspend fun deleteBook(entry: BookEntry, waitForPush: Boolean = true) {
+        repo.deleteBookFromShelf(entry, autoPush)
+        if (waitForPush) awaitPushes()
     }
+
+    /** Deletions this install still has to tell [settings]'s account about. */
+    fun stagedDeletions(account: String = settings.account): Set<String> = deletedBooks.load(repo.booksDirectory, account).keys
 
     /** Moving a book onto a shelf (`null` = unshelved), as `BookshelfRepository.moveBooks` does it. */
     suspend fun placeOnShelf(entry: BookEntry, shelfName: String?) {

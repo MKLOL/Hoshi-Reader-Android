@@ -9,7 +9,6 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.dictionary.DictionaryRepository
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.BOOKINFO_FILE_NAME
@@ -31,8 +30,6 @@ import moe.antimony.hoshi.features.sync.SyncManager
 import moe.antimony.hoshi.features.sync.SyncResult
 import moe.antimony.hoshi.features.sync.http.HttpSyncAutoPush
 import moe.antimony.hoshi.features.sync.http.HttpSyncContentType
-import moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookRecord
-import moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookStateStore
 import moe.antimony.hoshi.features.sync.http.deriveSyncId
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import moe.antimony.hoshi.importing.importDisplayName
@@ -94,12 +91,6 @@ internal class AndroidBookshelfRepository(
     private val httpSyncAutoPush: HttpSyncAutoPush? = null,
 ) : BookshelfRepository {
     private val contentResolver = context.contentResolver
-    private val httpSyncDeletedBookStateStore = HttpSyncDeletedBookStateStore(
-        Json {
-            ignoreUnknownKeys = true
-            encodeDefaults = true
-        },
-    )
 
     override suspend fun loadBooks(sortOption: BookSortOption): BookshelfLoadResult = withContext(ioDispatcher) {
         loadBookshelfResult(
@@ -162,20 +153,10 @@ internal class AndroidBookshelfRepository(
         readerBookId(root)
     }
 
-    override suspend fun deleteBook(entry: BookEntry) = BookCollectionAccess.use(ioDispatcher) {
-        val tombstone = recordHttpSyncTombstone(entry)
-        bookRepository.deleteBook(entry.root, ::releasePersistedSasayakiAudioUri)
-        // Push the tombstone immediately; the staged record above stays as the retry
-        // path for the next manual sync.
-        notifyBookDeleted(tombstone)
-    }
+    override suspend fun deleteBook(entry: BookEntry) = deleteBooks(listOf(entry))
 
     override suspend fun deleteBooks(entries: Collection<BookEntry>) = BookCollectionAccess.use(ioDispatcher) {
-        entries.forEach { entry ->
-            val tombstone = recordHttpSyncTombstone(entry)
-            bookRepository.deleteBook(entry.root, ::releasePersistedSasayakiAudioUri)
-            notifyBookDeleted(tombstone)
-        }
+        entries.forEach { bookRepository.deleteBookFromShelf(it, httpSyncAutoPush, ::releasePersistedSasayakiAudioUri) }
     }
 
     override suspend fun moveBooks(bookIds: Set<String>, shelfName: String?) = withContext(ioDispatcher) {
@@ -320,27 +301,6 @@ internal class AndroidBookshelfRepository(
     private suspend fun readerBookId(root: File): String =
         bookRepository.loadMetadata(root)?.id ?: root.name
 
-    private fun recordHttpSyncTombstone(entry: BookEntry): StagedTombstone? {
-        val title = entry.metadata.title?.takeIf { it.isNotBlank() } ?: return null
-        val syncId = syncIdForMetadata(entry.metadata) ?: return null
-        val record = HttpSyncDeletedBookRecord(
-            title = title,
-            contentType = HttpSyncContentType.fromLocal(bookContentType(entry.root)),
-            deletedAt = Instant.now().toString(),
-        )
-        httpSyncDeletedBookStateStore.recordDeletedBook(
-            booksRoot = bookRepository.booksDirectory,
-            syncId = syncId,
-            record = record,
-        )
-        return StagedTombstone(syncId = syncId, record = record)
-    }
-
-    private data class StagedTombstone(
-        val syncId: String,
-        val record: HttpSyncDeletedBookRecord,
-    )
-
     // ----- Fire-and-forget HTTP-sync notifications (mirror iOS BookshelfViewModel hooks) ---
 
     private suspend fun notifyBookImported(root: File) {
@@ -352,17 +312,6 @@ internal class AndroidBookshelfRepository(
             contentType = bookContentType(root),
             importedAt = metadata.importedAt,
             persistedSyncId = syncIdForMetadata(metadata),
-        )
-    }
-
-    private suspend fun notifyBookDeleted(tombstone: StagedTombstone?) {
-        val autoPush = httpSyncAutoPush ?: return
-        val staged = tombstone ?: return
-        autoPush.onBookDeleted(
-            syncId = staged.syncId,
-            title = staged.record.title,
-            contentType = staged.record.contentType,
-            deletedAt = staged.record.deletedAt,
         )
     }
 
@@ -395,6 +344,25 @@ internal class AndroidBookshelfRepository(
             Uri.parse(uriString),
             Intent.FLAG_GRANT_READ_URI_PERMISSION,
         )
+    }
+}
+
+/** The user deleted [entry]: it leaves this device, and the connected sync account hears of it. */
+internal suspend fun BookRepository.deleteBookFromShelf(
+    entry: BookEntry,
+    autoPush: HttpSyncAutoPush?,
+    releasePersistedSasayakiAudioUri: (String) -> Unit = {},
+) {
+    val title = entry.metadata.title?.takeIf { it.isNotBlank() }
+    val syncId = syncIdForMetadata(entry.metadata)
+    // Staged before the files go, so an interrupted delete still reaches the other devices.
+    val staged = if (title == null || syncId == null) null else {
+        autoPush?.stageBookDeletion(syncId, title, HttpSyncContentType.fromLocal(bookContentType(entry.root)))
+    }
+    deleteBook(entry.root, releasePersistedSasayakiAudioUri)
+    // Published now; the staged record stays as the retry path for the next sync.
+    if (staged != null && syncId != null) {
+        autoPush?.onBookDeleted(syncId, staged.title, staged.contentType, staged.deletedAt)
     }
 }
 

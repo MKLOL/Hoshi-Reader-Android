@@ -93,8 +93,8 @@ class HttpSyncReconciler(
         val transport = transportOverride ?: transportFactory(settings)
 
         onProgress(HttpSyncProgress(message = "Preparing sync", detail = "Connecting to the HTTP sync server."))
-        val inbound = pullChangedKeys(transport, settings.lastSyncedAt, onProgress, settings.exchangeLegacyBookmarks)
-        val outbound = pushAllLocal(transport, onProgress, settings.exchangeLegacyBookmarks)
+        val inbound = pullChangedKeys(transport, settings.account, settings.lastSyncedAt, onProgress, settings.exchangeLegacyBookmarks)
+        val outbound = pushAllLocal(transport, settings.account, onProgress, settings.exchangeLegacyBookmarks)
         val appSettings = syncAppSettings(transport, onProgress)
 
         val newCursor = safeNewCursor(currentCursor = settings.lastSyncedAt, inbound = inbound)
@@ -384,6 +384,7 @@ class HttpSyncReconciler(
 
     private suspend fun pullChangedKeys(
         transport: HttpSyncKvTransport,
+        account: String,
         sinceCursor: String?,
         onProgress: suspend (HttpSyncProgress) -> Unit,
         legacyBookmarks: Boolean = true,
@@ -442,7 +443,7 @@ class HttpSyncReconciler(
         // computes an empty `tombstonesToPush`, and the user's delete is silently lost on
         // their other devices. The outbound pass owns the actual tombstone write — it's the
         // one that clears the sidecar atomically — so we only READ the map here.
-        val pendingTombstoneSyncIds = deletedBookStateStore.load(bookRepository.booksDirectory).keys
+        val pendingTombstoneSyncIds = deletedBookStateStore.load(bookRepository.booksDirectory, account).keys
         val remoteSyncIds = mutableSetOf<String>()
 
         // ── Pass 1: page through the entire listing and buffer keys by kind. We can't
@@ -1231,6 +1232,7 @@ class HttpSyncReconciler(
 
     private suspend fun pushAllLocal(
         transport: HttpSyncKvTransport,
+        account: String,
         onProgress: suspend (HttpSyncProgress) -> Unit,
         legacyBookmarks: Boolean = true,
     ): OutboundResult {
@@ -1247,9 +1249,9 @@ class HttpSyncReconciler(
         // Snapshot the deleted-book sidecar ONLY to drive iteration. Every
         // mutation of the sidecar below goes through the store's atomic per-key
         // helpers (`recordDeletedBook` / `removeDeletedBook`) so a concurrent
-        // `BookshelfRepository.recordHttpSyncTombstone` mid-sync survives —
+        // `HttpSyncAutoPush.stageBookDeletion` mid-sync survives —
         // same Bug 3 fix the v3 executor applies.
-        val pendingDeletedBooks = deletedBookStateStore.load(bookRepository.booksDirectory)
+        val pendingDeletedBooks = deletedBookStateStore.load(bookRepository.booksDirectory, account)
         val localBooks = entries.mapNotNull { entry ->
             val title = entry.metadata.title.orEmpty().ifBlank { return@mapNotNull null }
             val syncId = syncIdForMetadata(entry.metadata) ?: return@mapNotNull null
@@ -1269,7 +1271,7 @@ class HttpSyncReconciler(
         val tombstonesToPush = pendingDeletedBooks.filterKeys { it !in liveLocalSyncIds }
         for (syncId in pendingDeletedBooks.keys) {
             if (syncId in liveLocalSyncIds) {
-                deletedBookStateStore.removeDeletedBook(bookRepository.booksDirectory, syncId)
+                deletedBookStateStore.removeDeletedBook(bookRepository.booksDirectory, account, syncId)
             }
         }
         val payloadBookCount = localBooks.size
@@ -1309,7 +1311,7 @@ class HttpSyncReconciler(
                 // tombstone after the remote PUT succeeded — matching the
                 // previous behavior where `pendingDeletedBooks.remove(syncId)`
                 // sat inside the same try block.
-                deletedBookStateStore.removeDeletedBook(bookRepository.booksDirectory, syncId)
+                deletedBookStateStore.removeDeletedBook(bookRepository.booksDirectory, account, syncId)
                 updatedShelfState.remove(syncId)
             } catch (e: HttpSyncException) {
                 errors += "${deleted.title}: ${e.message}"

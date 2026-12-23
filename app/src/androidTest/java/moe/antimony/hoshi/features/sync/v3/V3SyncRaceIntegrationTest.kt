@@ -763,6 +763,7 @@ internal fun stageTombstoneFor(device: SimDevice, title: String) {
     val store = HttpSyncDeletedBookStateStore(Json { encodeDefaults = true })
     store.recordDeletedBook(
         booksRoot = booksRoot,
+        account = device.settings.account,
         syncId = syncId,
         record = HttpSyncDeletedBookRecord(
             title = title,
@@ -774,11 +775,8 @@ internal fun stageTombstoneFor(device: SimDevice, title: String) {
 
 internal fun clearTombstoneFor(device: SimDevice, title: String) {
     val syncId = deriveSyncId(title) ?: return
-    val booksRoot = device.repo.booksDirectory
-    val store = HttpSyncDeletedBookStateStore(Json { encodeDefaults = true })
-    val current = store.load(booksRoot).toMutableMap()
-    current.remove(syncId)
-    store.save(booksRoot, current)
+    HttpSyncDeletedBookStateStore(Json { encodeDefaults = true })
+        .removeDeletedBook(device.repo.booksDirectory, device.settings.account, syncId)
 }
 
 private fun moe.antimony.hoshi.features.ai.AiChatEntry.matchesContent(other: moe.antimony.hoshi.features.ai.AiChatEntry): Boolean =
