@@ -11,7 +11,7 @@ Semantic Versioning.
 
 - Choose whether Seiun includes the video player. Turn off **Include the video player** in Settings → About for a smaller app, for example on an e-ink device. Books, settings and videos stay on the device, and you can switch back at any time.
 - Books larger than 900 MB sync between Android and iPhone in parts, and interrupted transfers continue where they stopped. Large books that were already uploaded appear with the first sync after the update.
-- Restoring a backup asks first and names the file.
+- Restoring a backup asks first and names the file. You can cancel it until your library is replaced.
 
 ### Changed
 

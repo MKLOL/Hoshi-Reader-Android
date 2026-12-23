@@ -350,9 +350,9 @@ class HttpSyncBatchState(
     internal fun hasPending(): Boolean = synchronized(stateLock) { loadPendingLocked().isNotEmpty() }
 
     /** Check the opened book against a fresh server listing, independent of the library poll. */
-    internal suspend fun pullReaderBookmark(transport: HttpSyncKvTransport, bookId: String) = BookCollectionAccess.use(ioDispatcher) {
+    internal suspend fun pullReaderBookmark(transport: HttpSyncKvTransport, bookId: String) = BookCollectionAccess.useUntilRestore(ioDispatcher) {
         val entry = bookRepository.loadBookEntry(bookId) ?: throw IllegalStateException("Reader book disappeared")
-        val id = syncIdForMetadata(entry.metadata) ?: return@use
+        val id = syncIdForMetadata(entry.metadata) ?: return@useUntilRestore
         // The two representations are independently published. A late or failed request on
         // either must not prevent the other from delivering a newer position to an open reader.
         supervisorScope {
@@ -446,7 +446,7 @@ class HttpSyncBatchState(
         transport: HttpSyncKvTransport,
         onProgress: suspend (HttpSyncProgress) -> Unit = {},
         onMapsApplied: (HttpSyncMapChanges) -> Unit = {},
-    ): HttpSyncMapChanges = BookCollectionAccess.use(ioDispatcher) {
+    ): HttpSyncMapChanges = BookCollectionAccess.useUntilRestore(ioDispatcher) {
         onProgress(HttpSyncProgress(messageResource = R.string.http_sync_checking_changes))
         val catalogueActive = cloudCatalogueActive()
         var listed: List<HttpSyncKvKeyMeta>? = null
@@ -722,7 +722,7 @@ class HttpSyncBatchState(
         flush: Boolean = false,
         retryFailed: Boolean = false,
         onProgress: suspend (HttpSyncProgress) -> Unit = {},
-    ): StatisticsLaneResult = BookCollectionAccess.use(ioDispatcher) {
+    ): StatisticsLaneResult = BookCollectionAccess.useUntilRestore(ioDispatcher) {
         statisticsMutex.withLock {
             try {
                 statisticsLane.run(transport, listing, flush, retryFailed, onProgress)

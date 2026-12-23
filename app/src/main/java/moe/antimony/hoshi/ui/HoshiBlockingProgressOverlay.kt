@@ -15,13 +15,16 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import moe.antimony.hoshi.R
 import moe.antimony.hoshi.ui.theme.LocalHoshiEInkMode
 
 @Composable
@@ -30,6 +33,7 @@ fun HoshiBlockingProgressOverlay(
     modifier: Modifier = Modifier,
     progress: Float? = null,
     supportingText: String? = null,
+    onCancel: (() -> Unit)? = null,
 ) {
     val eInkMode = LocalHoshiEInkMode.current
     val scrimColor = if (eInkMode) Color.Transparent else MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f)
@@ -86,6 +90,9 @@ fun HoshiBlockingProgressOverlay(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+                onCancel?.let { cancel ->
+                    TextButton(onClick = cancel) { Text(stringResource(R.string.action_cancel)) }
                 }
             }
         }

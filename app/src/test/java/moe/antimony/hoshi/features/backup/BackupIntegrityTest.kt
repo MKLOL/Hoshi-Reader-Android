@@ -12,17 +12,25 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.Bookmark
+import moe.antimony.hoshi.features.sync.http.HttpSyncBatchState
 import moe.antimony.hoshi.features.sync.http.HttpSyncFullCycleRunner
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvFetched
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvKeyMeta
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvList
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvWriteResponse
 import moe.antimony.hoshi.features.sync.integration.SyncCorpus
 import moe.antimony.hoshi.importing.ArchiveLimitException
 import moe.antimony.hoshi.importing.importMessageResource
@@ -336,6 +344,61 @@ class BackupIntegrityTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    /** Reading time and positions go to the server on their own, and a slow one can take minutes over them. */
+    @Test fun aRestoreEndsAWaitingExchangeOfPositionsAndReadingTime() = runBlocking {
+        val files = temp.newFolder()
+        val answering = CompletableDeferred<Unit>()
+        val slow = object : HttpSyncKvTransport {
+            var asked = CompletableDeferred<Unit>()
+            override val cacheIdentity = "test"
+            private suspend fun answer() {
+                asked.complete(Unit)
+                answering.await()
+            }
+            override suspend fun list(prefix: String?, since: String?, cursor: String?, limit: Int?): HttpSyncKvList {
+                answer()
+                return HttpSyncKvList()
+            }
+            override suspend fun get(key: String): HttpSyncKvFetched? = answer().let { null }
+            override suspend fun put(key: String, contentType: String, body: ByteArray): HttpSyncKvWriteResponse {
+                answer()
+                return HttpSyncKvWriteResponse(key, "2026-12-22T00:00:00Z", "sha256:2", body.size.toLong(), contentType)
+            }
+            override suspend fun delete(key: String) = Unit
+        }
+        val state = HttpSyncBatchState(BookRepository(files))
+        val readElsewhere = listOf(HttpSyncKvKeyMeta("books/elsewhere/statistics", "2026-12-22T00:00:00Z", "sha256:1", 10, "application/json"))
+        for (exchange in listOf<suspend () -> Unit>({ state.syncMaps(slow) }, { state.runStatistics(slow, readElsewhere) })) {
+            slow.asked = CompletableDeferred()
+            val running = async(Dispatchers.IO) { runCatching { exchange() }.exceptionOrNull() }
+            withTimeout(10_000) {
+                slow.asked.await()
+                HoshiBackupRepository(files).restoreBooks(archive(*epub("a", "A")).inputStream())
+            }
+            assertTrue(running.await() is java.io.IOException)
+        }
+        assertEquals("A", BookRepository(files).loadBookEntries().single().metadata.title)
+    }
+
+    /** The screen takes its Cancel button away in this step, so a tap comes before it or not at all. */
+    @Test fun aRestoreCancelledBeforeItReplacesTheLibraryLeavesTheOldOne() = runBlocking {
+        val files = temp.newFolder()
+        val library = HoshiBackupRepository(files)
+        library.restoreBooks(archive(*epub("kept", "Kept")).inputStream())
+        val before = files.walkTopDown().map { it.relativeTo(files).path }.toSet()
+        val restore = launch(Dispatchers.IO) {
+            val job = coroutineContext.job
+            library.restoreBooks(archive(*epub("new", "New")).inputStream()) {
+                job.cancel()
+                yield()
+            }
+        }
+        restore.join()
+        assertTrue(restore.isCancelled)
+        assertEquals("nothing is replaced or left behind", before, files.walkTopDown().map { it.relativeTo(files).path }.toSet())
+        assertEquals("Kept", BookRepository(files).loadBookEntries().single().metadata.title)
     }
 
     /** What the ZIP library says ("zip END header not found") is neither plain nor translated. */

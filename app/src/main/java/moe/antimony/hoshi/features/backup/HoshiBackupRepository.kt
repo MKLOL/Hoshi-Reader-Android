@@ -70,10 +70,12 @@ class HoshiBackupRepository(
         exportFolder(BackupTarget.Books, output)
     }
 
-    suspend fun restoreBooks(contentResolver: ContentResolver, uri: Uri): BackupRestoreReport =
-        restoreFolder(contentResolver, uri, BackupTarget.Books)
+    /** Cancelling changes nothing until [beforeReplacing] has returned. From then on it is too late to. */
+    suspend fun restoreBooks(contentResolver: ContentResolver, uri: Uri, beforeReplacing: suspend () -> Unit = {}): BackupRestoreReport =
+        restoreFolder(contentResolver, uri, BackupTarget.Books, beforeReplacing)
 
-    suspend fun restoreBooks(input: InputStream): BackupRestoreReport = restoreFolder(BackupTarget.Books, input)
+    suspend fun restoreBooks(input: InputStream, beforeReplacing: suspend () -> Unit = {}): BackupRestoreReport =
+        restoreFolder(BackupTarget.Books, input, beforeReplacing)
 
     /** Like [exportBooks]. */
     suspend fun exportDictionaries(contentResolver: ContentResolver, uri: Uri): Boolean =
@@ -83,10 +85,11 @@ class HoshiBackupRepository(
         exportFolder(BackupTarget.Dictionaries, output)
     }
 
-    suspend fun restoreDictionaries(contentResolver: ContentResolver, uri: Uri): BackupRestoreReport =
-        restoreFolder(contentResolver, uri, BackupTarget.Dictionaries)
+    /** Like [restoreBooks]. */
+    suspend fun restoreDictionaries(contentResolver: ContentResolver, uri: Uri, beforeReplacing: suspend () -> Unit = {}): BackupRestoreReport =
+        restoreFolder(contentResolver, uri, BackupTarget.Dictionaries, beforeReplacing)
 
-    suspend fun restoreDictionaries(input: InputStream): BackupRestoreReport = restoreFolder(BackupTarget.Dictionaries, input)
+    suspend fun restoreDictionaries(input: InputStream): BackupRestoreReport = restoreFolder(BackupTarget.Dictionaries, input) {}
 
     private suspend fun exportFolder(document: UserDocument, target: BackupTarget): Boolean =
         withContext(ioDispatcher) {
@@ -315,14 +318,19 @@ class HoshiBackupRepository(
         if (!deleteRecursively()) throw IOException("Unable to remove $name from the unpacked backup")
     }
 
-    private suspend fun restoreFolder(contentResolver: ContentResolver, uri: Uri, target: BackupTarget): BackupRestoreReport =
+    private suspend fun restoreFolder(
+        contentResolver: ContentResolver,
+        uri: Uri,
+        target: BackupTarget,
+        beforeReplacing: suspend () -> Unit,
+    ): BackupRestoreReport =
         withContext(ioDispatcher) {
             contentResolver.openInputStream(uri)?.use { input ->
-                restoreFolder(target, input)
+                restoreFolder(target, input, beforeReplacing)
             } ?: error("Unable to open backup file.")
         }
 
-    private suspend fun restoreFolder(target: BackupTarget, input: InputStream): BackupRestoreReport =
+    private suspend fun restoreFolder(target: BackupTarget, input: InputStream, beforeReplacing: suspend () -> Unit): BackupRestoreReport =
         withContext(ioDispatcher) {
             val destination = filesDir.resolve(target.folderName)
             val archiveFile = filesDir.resolve(".${target.folderName.lowercase()}-restore-${UUID.randomUUID()}.hoshi")
@@ -356,7 +364,7 @@ class HoshiBackupRepository(
                     tempRoot.resolve(RESTORED_POSITION_STORE).writeText(UUID.randomUUID().toString())
                     markBooksImportedNow(tempRoot)
                 }
-                replaceDestinationWithRestoredFolder(target, tempRoot, destination)
+                replaceDestinationWithRestoredFolder(target, tempRoot, destination, beforeReplacing)
                 report
             } finally {
                 tempRoot.deleteRecursively()
@@ -387,6 +395,7 @@ class HoshiBackupRepository(
         target: BackupTarget,
         restoredFolder: File,
         destination: File,
+        beforeReplacing: suspend () -> Unit,
     ) {
         val job = currentCoroutineContext()
         fun publish() {
@@ -402,18 +411,22 @@ class HoshiBackupRepository(
                 if (moe.antimony.hoshi.features.sync.http.HttpSyncActiveBooks.hasAny()) {
                     throw moe.antimony.hoshi.importing.RestoreWhileReadingException()
                 }
+                beforeReplacing()
                 publish()
             }
-            BackupTarget.Dictionaries -> synchronized(moe.antimony.hoshi.dictionary.DictionaryRepository.lookupQueryLock) {
-                val hadOriginal = destination.exists()
-                publish()
-                try {
-                    dictionariesRestored()
-                } catch (error: Exception) {
-                    if (hadOriginal) uniffi.hoshiepub.exchangeDirectories(restoredFolder.path, destination.path)
-                    else Files.move(destination.toPath(), restoredFolder.toPath(), StandardCopyOption.ATOMIC_MOVE)
-                    runCatching(dictionariesRestored).exceptionOrNull()?.let(error::addSuppressed)
-                    throw error
+            BackupTarget.Dictionaries -> {
+                beforeReplacing()
+                synchronized(moe.antimony.hoshi.dictionary.DictionaryRepository.lookupQueryLock) {
+                    val hadOriginal = destination.exists()
+                    publish()
+                    try {
+                        dictionariesRestored()
+                    } catch (error: Exception) {
+                        if (hadOriginal) uniffi.hoshiepub.exchangeDirectories(restoredFolder.path, destination.path)
+                        else Files.move(destination.toPath(), restoredFolder.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                        runCatching(dictionariesRestored).exceptionOrNull()?.let(error::addSuppressed)
+                        throw error
+                    }
                 }
             }
         }
