@@ -7,6 +7,16 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- Browse local and Book Sync videos by show. Choose a show or create one when uploading, and find the next episode using your watch history.
+- Tap the download arrow for one episode. A progress ring shows the transfer while you browse, then turns into Play when the video and subtitles are ready.
+
+### Fixed
+
+- Highlighting words such as 近い now leaves the empty space above kana clear when nearby characters have furigana.
+- Finished episodes stay marked as watched on your other devices and still replay from the beginning.
+
 ## [v1.2.4] - 2026-12-22
 
 ### Changed

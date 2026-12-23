@@ -97,6 +97,22 @@ class VideoBookSyncTest {
         assertTrue(cache.listFiles()!!.isEmpty())
     }
 
+    @Test fun uploadAndInstallPreserveTheChosenShowAcrossRestartsWithoutRenamingTheVideo() = runBlocking {
+        val series = VideoSeries("フリーレン", 1, 13)
+        store.upload(movie.copy(series = series)) {}
+        val entry = store.list().single()
+        assertEquals(series, entry.series)
+        val root = temp.newFolder("local")
+        val installed = store.download(entry, {}) { file, source, translation ->
+            VideoRepository(root).adopt(entry.title, file, source, translation, entry.series)
+        }
+        assertEquals(ID, installed.id)
+        assertEquals(series, VideoRepository(root).list().single().series)
+        VideoRepository(root).organize(ID, null)
+        assertEquals(null, VideoRepository(root).list().single().series)
+        assertEquals("movie", installed.file.readText())
+    }
+
     @Test fun invalidIndexRecordsAreSkippedWithoutDereferencingTheirPaths() = runBlocking {
         server.put(KEY, "application/json", ENTRY.encodeToByteArray())
         val invalid = listOf(

@@ -254,8 +254,27 @@ class VideoProgressSyncTest {
         val failed = checkNotNull(active.capture(0, 12000, 0, true, true, true))
         assertNull(failed.changedAtMs)
         val nearEnd = checkNotNull(active.capture(11000, 12000, 0, false, false, true, NOW))
-        assertEquals(0L, nearEnd.positionMs)
+        assertEquals(11000L, nearEnd.positionMs)
+        assertEquals(0L, videoResumePosition(nearEnd.positionMs, nearEnd.durationMs))
         assertEquals(NOW, nearEnd.changedAtMs)
+    }
+
+    @Test fun finishingAdvancesSuggestionOnFreshDeviceButReplayingStartsAtZero() = runBlocking {
+        val movie = install()
+        val session = VideoCheckpoints(VideoResume(movie, "account-a"))
+        val end = checkNotNull(session.capture(0, 12000, 0, false, true, true, NOW))
+        sync.save(movie.id, end)
+        assertEquals(12000L, saved(movie).positionMs)
+        val other = VideoProgressSync(VideoRepository(temp.newFolder()), { NOW }) { server }
+        val first = CloudVideo(movie.id, "A-e1", 10, "mp4", movie.id, movie.id, movie.id, account = "account-a")
+        val next = first.copy(id = "1".repeat(64), title = "A-e2")
+        val entries = other.catalogue(listOf(first, next))
+        assertEquals(next, suggestedEpisode(entries, emptyList()))
+        assertEquals(0L, videoResumePosition(entries.first().positionMs, entries.first().durationMs))
+        session.seeking = true
+        val rewind = checkNotNull(session.capture(0, 12000, 0, false, false, true, NOW + 5))
+        sync.save(movie.id, rewind)
+        assertEquals(first.id, suggestedEpisode(other.catalogue(listOf(first, next)), emptyList())?.id)
     }
 
     @Test fun delayedClockAndImmediateRewindStillAdvanceTheRevision() = runBlocking {

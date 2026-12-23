@@ -4,6 +4,8 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvKeyMeta
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -136,16 +138,7 @@ internal class VideoProgressSync(
         var failure: Exception? = null
         for (movie in ids) {
             try {
-                var latest: VideoProgress? = null
-                for (meta in records[movie].orEmpty()) {
-                    if (meta.size !in 1L..MAX_PROGRESS_BYTES.toLong()) continue
-                    val cacheKey = owner to meta.key
-                    val hit = cached[cacheKey]?.takeIf { it.first == meta.etag && it.first.isNotBlank() }
-                    val value = hit?.second ?: read(transport, meta.key) ?: continue
-                    if (!value.valid(now())) continue
-                    cached[cacheKey] = meta.etag to value
-                    latest = maxOf(latest ?: value, value)
-                }
+                val latest = latest(transport, owner, records[movie].orEmpty())
                 currentCoroutineContext().ensureActive()
                 check(account() == owner)
                 val result = repository.mergeProgress(movie, owner, latest, now())
@@ -161,6 +154,55 @@ internal class VideoProgressSync(
         if (changed) revision.update { it + 1 }
         failure?.let { throw it }
         Unit
+    }
+
+    /** A new device can suggest the right episode without fetching any media or
+     * creating local resume files for the rest of the catalogue. */
+    suspend fun catalogue(entries: List<CloudVideo>): List<CloudVideo> = withContext(Dispatchers.IO) {
+        val owner = entries.firstOrNull()?.account ?: return@withContext entries
+        val transport = client() ?: throw VideoSyncNotConfigured()
+        check(transport.cacheIdentity == owner && entries.all { it.account == owner })
+        val records = transport.listReaderKeys(VIDEO_PROGRESS_PREFIX)
+            .groupBy { progressKey.matchEntire(it.key)?.groupValues?.get(1) }
+        val known = repository.progressIds()
+        val result = entries.chunked(6).flatMap { group ->
+            group.map { entry ->
+                async {
+                    val remote = latest(transport, owner, records[entry.id].orEmpty(), tolerateMissing = true)
+                    val local = if (entry.id in known) repository.savedProgress(entry.id, owner) else null
+                    val progress = listOfNotNull(remote, local?.takeIf { it.valid(now()) }).maxOrNull()
+                    if (progress == null) entry else entry.copy(
+                        positionMs = progress.positionMs, durationMs = progress.durationMs,
+                        updatedAtMs = progress.updatedAtMs,
+                    )
+                }
+            }.awaitAll()
+        }
+        check(account() == owner)
+        result
+    }
+
+    private suspend fun latest(
+        transport: HttpSyncKvTransport, owner: String, records: List<HttpSyncKvKeyMeta>, tolerateMissing: Boolean = false,
+    ): VideoProgress? {
+        var latest: VideoProgress? = null
+        for (meta in records) {
+            if (meta.size !in 1L..MAX_PROGRESS_BYTES.toLong()) continue
+            val cacheKey = owner to meta.key
+            val hit = cached[cacheKey]?.takeIf { it.first == meta.etag && it.first.isNotBlank() }
+            val value = hit?.second ?: try {
+                read(transport, meta.key)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                if (!tolerateMissing) throw failure
+                cached[cacheKey]?.second
+            } ?: continue
+            if (!value.valid(now())) continue
+            cached[cacheKey] = meta.etag to value
+            latest = maxOf(latest ?: value, value)
+        }
+        return latest
     }
 
     private suspend fun read(transport: HttpSyncKvTransport, key: String): VideoProgress? {

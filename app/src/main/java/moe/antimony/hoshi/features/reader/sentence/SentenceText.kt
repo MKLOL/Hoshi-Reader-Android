@@ -15,7 +15,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -144,26 +146,15 @@ internal fun SentenceText(
         val currentGroups by rememberUpdatedState(measuredGroups)
         // The atoms that fit this pane; placeholders below are numbered in this same order.
         val fittedGroups = measuredGroups.map { it.group }
-        val annotated = remember(sentence.text, fittedGroups, highlight, foreground) {
+        val annotated = remember(sentence.text, fittedGroups) {
             buildAnnotatedString {
                 var position = 0
-                fun appendPlain(end: Int) {
-                    append(sentence.text.substring(position, end))
-                    highlight?.let { range ->
-                        val start = maxOf(position, range.first)
-                        val highlightEnd = minOf(end, range.last + 1)
-                        if (start < highlightEnd) addStyle(
-                            SpanStyle(background = foreground.copy(alpha = 0.18f)), start, highlightEnd,
-                        )
-                    }
-                    position = end
-                }
                 fittedGroups.forEachIndexed { index, group ->
-                    appendPlain(group.start)
+                    append(sentence.text.substring(position, group.start))
                     appendInlineContent("ruby-$index", group.base)
                     position = group.end
                 }
-                appendPlain(sentence.text.length)
+                append(sentence.text.substring(position))
             }
         }
         val inlineContent = measuredGroups.mapIndexed { index, measured ->
@@ -210,6 +201,29 @@ internal fun SentenceText(
             onTextLayout = { layout = it },
             modifier = modifier
                 .testTag("sentence-text")
+                .drawBehind {
+                    val range = highlight ?: return@drawBehind
+                    val paragraph = layout ?: return@drawBehind
+                    // A paragraph background spans all the space reserved for readings.
+                    // Align plain characters to the inline base, including on wrapped lines.
+                    val reference = measuredGroups.indexOfFirst { it.placement.scale == 1f }
+                    val placeholder = paragraph.placeholderRects.getOrNull(reference)
+                    val base = measuredGroups.getOrNull(reference)?.base
+                        ?: textMeasurer.measure("あ", plainStyle)
+                    val descent = if (placeholder != null) {
+                        val line = paragraph.getLineForOffset(fittedGroups[reference].start)
+                        placeholder.bottom - paragraph.getLineBaseline(line)
+                    } else base.size.height - base.firstBaseline
+                    for (offset in maxOf(0, range.first)..minOf(sentence.text.lastIndex, range.last)) {
+                        if (fittedGroups.any { offset >= it.start && offset < it.end }) continue
+                        val box = paragraph.getBoundingBox(offset)
+                        if (box.width <= 0f) continue
+                        val line = paragraph.getLineForOffset(offset)
+                        val bottom = paragraph.getLineBaseline(line) + descent
+                        drawRect(foreground.copy(alpha = 0.18f), Offset(box.left, bottom - base.size.height),
+                            Size(box.width, base.size.height.toFloat()))
+                    }
+                }
                 .onGloballyPositioned { origin = it.positionInRoot() }
                 .pointerInput(sentence) {
                     detectTapGestures { tap ->

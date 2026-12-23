@@ -44,6 +44,7 @@ REQUIRED_JVM_CLASSES = {
         "features.web.WebReaderTest",
         "features.video.VideoBarDetectionTest",
         "features.video.VideoBookSyncTest",
+        "features.video.VideoSeriesTest",
         "features.video.VideoCaptionTextTest",
         "features.video.VideoPlaybackTest",
         "features.video.VideoRepositoryTest",
@@ -99,6 +100,7 @@ ANDROID_CLASSES = tuple(PREFIX + name for name in (
     "features.web.WebLookupInstrumentedTest",
     "features.web.WebArchiveInstrumentedTest",
     "features.video.VideoCaptionInstrumentedTest",
+    "features.video.VideoShowBrowserTest",
     "features.video.VideoSurfaceCropInstrumentedTest",
     "features.reader.sentence.SentenceTextTest",
 ))

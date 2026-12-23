@@ -6,6 +6,15 @@ import android.provider.OpenableColumns
 import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import moe.antimony.hoshi.features.sync.http.httpSyncCacheIdentity
+import moe.antimony.hoshi.features.sync.http.httpSyncSettingsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,6 +47,9 @@ internal data class VideoLibraryState(
     val movies: List<VideoMovie> = emptyList(),
     val ready: Boolean = false,
     val cloud: List<CloudVideo>? = null,
+    val listing: Boolean = false,
+    @param:StringRes val listError: Int? = null,
+    val downloads: Map<String, VideoDownload> = emptyMap(),
     val prompt: VideoSelection<VideoDocument>? = null,
     val openId: String? = null,
     @param:StringRes val operation: Int? = null,
@@ -66,10 +78,51 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
     private val mutable = MutableStateFlow(VideoLibraryState())
     val state = mutable.asStateFlow()
     private var job: Job? = null
+    private var listing: Job? = null
+    private val manager = WorkManager.getInstance(application)
+    private val accounts = application.httpSyncSettingsRepository().settings.map {
+        if (it.isConfigured) httpSyncCacheIdentity(it.baseUrl, it.bearerToken) else null
+    }.distinctUntilChanged()
+    private var account: String? = null
     private val progress: (Float) -> Unit = { n -> mutable.update { it.copy(progress = n) } }
 
     init {
         viewModelScope.launch { positions.revision.collect { refresh() } }
+        viewModelScope.launch {
+            accounts.catch {
+                mutable.update { it.copy(cloud = null, downloads = emptyMap(), listError = R.string.video_sync_failed) }
+                emit(null)
+            }.collectLatest { owner ->
+                if (account != null && account != owner) {
+                    listing?.cancel()
+                    listing = null
+                    mutable.update { it.copy(cloud = null, listing = false,
+                        listError = if (owner == null) R.string.video_no_account else null, downloads = emptyMap()) }
+                    refresh()
+                }
+                account = owner
+                if (owner == null) return@collectLatest
+                var completed = emptySet<java.util.UUID>()
+                manager.videoTransfers(owner).catch {
+                    mutable.update { it.copy(downloads = emptyMap(), listError = R.string.video_sync_failed) }
+                }.collect { work ->
+                    val installed = work.filter { it.state == WorkInfo.State.SUCCEEDED }.map { it.id }.toSet()
+                    val downloads = work.mapNotNull { it.videoTransfer() }.toMap()
+                    if (installed.any { it !in completed }) {
+                        // Publish Play and the installed copy together. Never route into playback here.
+                        try {
+                            val movies = positions.movies()
+                            mutable.update { it.copy(movies = movies, downloads = downloads, ready = true) }
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (error: Exception) {
+                            mutable.update { it.copy(downloads = downloads, listError = videoProblemText(error)) }
+                        }
+                    } else mutable.update { it.copy(downloads = downloads) }
+                    completed = installed
+                }
+            }
+        }
     }
 
     fun refresh() {
@@ -145,27 +198,57 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
     }
 
     fun remove(id: String) = run(R.string.video_removing) { repository.remove(id) }
-    fun browse() = run(R.string.video_listing, cloud = true) {
-        val entries = repository.availableDownloads(sync.list())
-        mutable.update { it.copy(cloud = entries) }
+    fun browse() {
+        if (listing?.isActive == true) return
+        mutable.update { it.copy(listing = true, listError = null) }
+        listing = viewModelScope.launch {
+            try {
+                val owner = accounts.first() ?: throw VideoSyncNotConfigured()
+                val entries = sync.list()
+                var catalogue = entries
+                // The catalogue is still usable if this separate progress read is offline.
+                retryVideoSyncLater { catalogue = positions.catalogue(entries) }
+                if (owner != accounts.first() || entries.any { it.account != owner }) throw VideoSyncNotConfigured()
+                val local = state.value.movies.associateBy { it.id }
+                for (item in entries) {
+                    val movie = local[item.id] ?: continue
+                    if (item.show != null && item.series != movie.series && account == owner) {
+                        repository.organize(item.id, item.series)
+                    }
+                }
+                val movies = positions.movies()
+                if (owner != accounts.first()) throw VideoSyncNotConfigured()
+                mutable.update { it.copy(cloud = catalogue, listing = false, movies = movies, ready = true) }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                val message = if (error is VideoSyncNotConfigured) R.string.video_no_account else R.string.video_sync_failed
+                mutable.update { it.copy(listError = message, listing = false) }
+            }
+        }
     }
 
-    fun download(item: CloudVideo) = run(R.string.video_downloading, cloud = true) {
-        mutable.update { it.copy(cloud = null) }
-        repository.checkDownload(item.id)
-        val movie = sync.download(item, repository, progress)
-        val movies = positions.movies()
-        mutable.update { it.copy(movies = movies, openId = movie.id) }
+    fun download(item: CloudVideo) {
+        val owner = item.account ?: return
+        if (owner != account) return
+        manager.enqueueVideo(owner, item.id)
     }
 
-    fun upload(movie: VideoMovie) = run(R.string.video_uploading, cloud = true) {
-        sync.upload(movie, progress)
+    fun cancelDownload(id: String) {
+        account?.let { manager.cancelUniqueWork(videoDownloadKey(it, id)) }
+    }
+
+    fun upload(movie: VideoMovie, series: VideoSeries?) = run(R.string.video_uploading, cloud = true) {
+        require(series == null || series.isValid())
+        sync.upload(movie.copy(series = series), progress)
+        repository.organize(movie.id, series)
         retryVideoSyncLater { positions.sync(movie.id) }
         mutable.update { it.copy(message = R.string.video_uploaded) }
+        browse()
     }
 
     fun cancel() { job?.cancel() }
-    fun dismiss() { mutable.update { it.copy(prompt = null, cloud = null, message = null) } }
+    fun dismiss() { mutable.update { it.copy(prompt = null, message = null) } }
     fun consumed() { mutable.update { it.copy(openId = null) } }
 
     suspend fun resume(movie: VideoMovie) = positions.resume(movie, container.appScope)

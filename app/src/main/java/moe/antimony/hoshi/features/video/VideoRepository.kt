@@ -70,6 +70,9 @@ internal class VideoRepository(
         val durationMs: Long = 0,
         val delayMs: Long = 0,
         val added: Long,
+        val show: String? = null,
+        val season: Int? = null,
+        val episode: Int? = null,
         val stamp: VideoProgressStamp? = null,
     ) {
         fun resume() = Resume(positionMs, durationMs, delayMs, stamp)
@@ -97,6 +100,7 @@ internal class VideoRepository(
                 directory.name, title, child(media), source?.let(::child), translation?.let(::child),
                 if (otherAccount) waiting?.positionMs ?: 0L else positionMs,
                 waiting?.durationMs ?: durationMs, delayMs,
+                videoSeries(title, show, season, episode),
             )
         }
     }
@@ -148,7 +152,9 @@ internal class VideoRepository(
         folders.filter { it.isDirectory && idPattern.matches(it.name) }
             .mapNotNull { dir ->
                 // Keep a damaged folder untouched, without hiding the remaining library.
-                runCatching { read(dir).let { it.added to it.movie(dir, account) } }.getOrNull()
+                runCatching { read(dir).let {
+                    it.added to it.movie(dir, account).copy(playable = !missingMedia(dir, it))
+                } }.getOrNull()
             }.sortedByDescending { it.first }.map { it.second }
     }
 
@@ -260,8 +266,23 @@ internal class VideoRepository(
         return movie
     }
 
+    private fun Entry.organized(series: VideoSeries?): Entry {
+        require(series == null || series.isValid())
+        return copy(show = series?.show ?: "", season = series?.season, episode = series?.episode)
+    }
+
+    suspend fun organize(id: String, series: VideoSeries?) = io {
+        val dir = directory(id)
+        val prior = read(dir)
+        val updated = prior.organized(series)
+        if (prior != updated) write(dir, updated)
+    }
+
     /** Consumes the verified transfer's private staging files. Never replaces a local copy. */
-    suspend fun adopt(title: String, file: File, source: File, translation: File): VideoMovie = io {
+    suspend fun adopt(
+        title: String, file: File, source: File, translation: File,
+        series: VideoSeries? = videoSeries(title),
+    ): VideoMovie = io {
         val dir = directory(VideoFormats.movieId(file))
         val prior = if (dir.exists()) read(dir) else null
         if (prior != null && !missingMedia(dir, prior)) throw VideoException(VideoProblem.DUPLICATE)
@@ -274,7 +295,7 @@ internal class VideoRepository(
             val old = prior.movie(dir)
             val keep = old.source?.isFile == true
             val useTranslation = !keep || (old.translation?.isFile != true && sameTrack(old.source, source))
-            return@io replace(dir, prior, source.takeIf { useTranslation }, translation.takeIf { useTranslation }, file)
+            return@io replace(dir, prior.organized(series), source.takeIf { useTranslation }, translation.takeIf { useTranslation }, file)
         }
         staged { stage ->
             val media = "movie.${file.extension.lowercase()}"
@@ -283,7 +304,7 @@ internal class VideoRepository(
                 // so even a multi-gigabyte transfer never creates a second full copy.
                 Files.move(from.toPath(), File(stage, name).toPath(), StandardCopyOption.ATOMIC_MOVE)
             }
-            publish(stage, dir, Entry(title, media, "source.srt", "translation.srt", added = System.currentTimeMillis()))
+            publish(stage, dir, Entry(title, media, "source.srt", "translation.srt", added = System.currentTimeMillis()).organized(series))
         }
     }
 
@@ -463,6 +484,12 @@ internal class VideoRepository(
                 else -> before to VideoMerge()
             }
         }
+
+    suspend fun savedProgress(id: String, owner: String): VideoProgress? = editResume(id, null) { saved ->
+        val point = saved.stamp?.otherPending?.get(owner)
+            ?: saved.progress()?.takeIf { saved.stamp?.account == null || saved.stamp.account == owner }
+        saved to point
+    }
 
     suspend fun pending(id: String, owner: String): VideoProgress? = editResume(id, null) { before ->
         before to before.progress()?.takeIf { before.stamp?.pending == true && before.stamp.account == owner }

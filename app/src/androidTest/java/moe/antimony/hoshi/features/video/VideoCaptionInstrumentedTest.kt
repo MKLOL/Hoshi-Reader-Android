@@ -73,12 +73,13 @@ class VideoCaptionInstrumentedTest {
         fullWidth: Boolean = false,
         noMatch: Boolean = false,
         captionHeight: Dp = 200.dp,
+        matchLength: Int = 1,
         beforeLookup: (String) -> Unit = {},
     ) {
         val container = (compose.activity.application as HoshiApplication).appContainer
         showFurigana.value = furigana
         val lookup: (String, Int, Int) -> List<LookupResult> = { query, _, _ ->
-            val word = query.take(1)
+            val word = query.take(matchLength)
             lookedUp.set(word)
             beforeLookup(word)
             val term = TermResult(
@@ -181,6 +182,35 @@ class VideoCaptionInstrumentedTest {
         compose.runOnIdle { assertEquals(listOf(true), transitions) }
         compose.onNodeWithText(compose.activity.getString(R.string.action_done)).performClick()
         compose.runOnIdle { assertEquals(listOf(true, false), transitions) }
+    }
+
+    @Test
+    fun mixedWordHighlightStopsAtTheBaseAboveKana() {
+        cue.value = VideoCue(0, 1000, "近(ちか)いし", "It’s close.")
+        showCaption(furigana = true, matchLength = 2)
+        val node = compose.onNodeWithTag("sentence-text", useUnmergedTree = true)
+        val layouts = mutableListOf<TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        val ruby = requireNotNull(layout.placeholderRects.single())
+        val before = node.captureToImage().toPixelMap()
+        tapRuby(0)
+        awaitCardAboveRow("近い")
+        val after = node.captureToImage().toPixelMap()
+
+        // Compare painted rows, excluding the glyph ink and edges shared with neighbours.
+        fun changedRows(box: androidx.compose.ui.geometry.Rect) = (0 until before.height).filter { y ->
+            (box.left.toInt() + 2 until box.right.toInt() - 2).any { x ->
+                after[x, y].red - before[x, y].red > 0.1f
+            }
+        }
+        val kanji = changedRows(ruby)
+        val kana = changedRows(layout.getBoundingBox(1))
+        assertTrue("Both characters must be highlighted", kanji.isNotEmpty() && kana.isNotEmpty())
+        assertTrue("The reading must stay clear", kanji.first() > ruby.top + ruby.height * 0.2f)
+        assertEquals("No highlight above い", kanji.first().toFloat(), kana.first().toFloat(), 1f)
+        assertEquals("Match the bottom of 近", kanji.last().toFloat(), kana.last().toFloat(), 1f)
+        assertTrue("し is outside the match", changedRows(layout.getBoundingBox(2)).isEmpty())
     }
 
     @Test

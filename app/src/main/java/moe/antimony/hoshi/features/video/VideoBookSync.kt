@@ -11,6 +11,10 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.security.MessageDigest
 import java.text.Collator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
@@ -24,6 +28,8 @@ import moe.antimony.hoshi.features.sync.http.httpSyncSettingsRepository
 import moe.antimony.hoshi.features.sync.http.listReaderKeys
 
 private const val INDEX = "videos/v1/index/"
+private const val BUNDLE = "${INDEX}catalogue.json"
+private const val BUNDLE_LIMIT = 2 * 1024 * 1024
 private const val INDEX_LIMIT = 16 * 1024
 private const val PART_SIZE = 32L * 1024 * 1024
 private const val SRT_LIMIT = VideoSubtitles.MAX_BYTES
@@ -83,7 +89,14 @@ internal data class CloudVideo(
     val japanese: String,
     val translated: String,
     @Transient val account: String? = null,
+    val show: String? = null,
+    val season: Int? = null,
+    val episode: Int? = null,
+    @Transient val positionMs: Long = 0L,
+    @Transient val durationMs: Long = 0L,
+    @Transient val updatedAtMs: Long = 0L,
 ) {
+    val series get() = videoSeries(title, show, season, episode)
     val key get() = "$INDEX$id/entry.json"
     private val folder get() = "videos/v1/files/$id/"
     val partPrefix get() = "$folder$digest/"
@@ -92,6 +105,7 @@ internal data class CloudVideo(
     val translationKey get() = "$folder$translated/translation.translated.srt"
 
     fun isValid() = bytes > 0 &&
+        (if (show.isNullOrEmpty()) season == null && episode == null else series != null) &&
         listOf(id, digest, japanese, translated).all(digestPattern::matches) &&
         title.isNotEmpty() && title.encodeToByteArray().size <= 1024 && !invalidTitle.containsMatchIn(title) &&
         container.matches(Regex("[a-z0-9]{1,12}")) && VideoFormats.isVideo("video.$container")
@@ -103,14 +117,22 @@ internal class VideoSyncNotConfigured : Exception()
 internal class VideoBookSync(context: Context) {
     private val app = context.applicationContext
 
+    private val metadata = VideoCatalogueCache()
+
     private suspend fun client(): VideoBookSyncStore {
         val repository = app.httpSyncSettingsRepository()
         val settings = repository.settings.first()
         if (!settings.isConfigured) throw VideoSyncNotConfigured()
-        return VideoBookSyncStore(repository.transportFor(settings), app.cacheDir)
+        return VideoBookSyncStore(repository.transportFor(settings), app.cacheDir, metadata)
     }
 
     suspend fun list(): List<CloudVideo> = withContext(Dispatchers.IO) { client().list() }
+
+    suspend fun fetch(id: String, owner: String): CloudVideo = withContext(Dispatchers.IO) {
+        val current = client()
+        if (current.account != owner) throw VideoSyncNotConfigured()
+        current.fetch(id) ?: throw IOException()
+    }
 
     suspend fun upload(movie: VideoMovie, progress: (Float) -> Unit): Unit = withContext(Dispatchers.IO) {
         client().upload(movie, transferProgress(progress))
@@ -124,36 +146,88 @@ internal class VideoBookSync(context: Context) {
         client().download(item, transferProgress(progress)) { file, source, translation ->
             // Decoding and verification may take time after the last account-checked GET.
             if (client().account != item.account) throw VideoSyncNotConfigured()
-            repository.adopt(item.title, file, source, translation)
+            repository.adopt(item.title, file, source, translation, item.series)
         }
     }
 }
 
-internal class VideoBookSyncStore(private val transport: HttpSyncKvTransport, private val cache: File) {
+// Only catalogue metadata is cached. A changed ETag or library always requires a fresh read.
+internal class VideoCatalogueCache {
+    private val entries = java.util.concurrent.ConcurrentHashMap<String, Pair<String, CloudVideo>>()
+
+    fun get(key: String, etag: String, account: String?): CloudVideo? {
+        if (etag.isBlank() || account == null) return null
+        val (version, movie) = entries[key] ?: return null
+        return movie.takeIf { version == etag && movie.account == account }
+    }
+
+    fun put(key: String, etag: String, movie: CloudVideo) {
+        if (etag.isNotBlank() && movie.account != null) entries[key] = etag to movie
+    }
+}
+
+internal class VideoBookSyncStore(
+    private val transport: HttpSyncKvTransport, private val cache: File,
+    private val metadata: VideoCatalogueCache = VideoCatalogueCache(),
+) {
     val account get() = transport.cacheIdentity
 
-    suspend fun list(): List<CloudVideo> {
-        val keys = transport.listReaderKeys(INDEX).asSequence()
-            .filter { it.size in 1L..INDEX_LIMIT.toLong() && indexKey.matches(it.key) }
-            .map { it.key }.distinct()
-        val items = mutableListOf<CloudVideo>()
-        for (key in keys) {
-            currentCoroutineContext().ensureActive()
-            // A broken or deleted item should not hide the rest of the library.
-            val entry = try {
-                val bytes = transport.getBounded(key, INDEX_LIMIT)?.body ?: continue
-                catalogueJson.decodeFromString(CloudVideo.serializer(), bytes.decodeToString(throwOnInvalidSequence = true))
-            } catch (_: HttpSyncTooLargeException) {
-                continue
-            } catch (_: IllegalArgumentException) {
-                continue
-            } catch (_: CharacterCodingException) {
-                continue
-            }
-            if (entry.key == key && entry.isValid()) items += entry.copy(account = account)
+    suspend fun fetch(id: String): CloudVideo? {
+        if (!digestPattern.matches(id)) return null
+        val key = "$INDEX$id/entry.json"
+        return try {
+            val bytes = transport.getBounded(key, INDEX_LIMIT)?.body ?: return null
+            decode(key, bytes.decodeToString(throwOnInvalidSequence = true))
+        } catch (_: HttpSyncTooLargeException) {
+            null
+        } catch (_: CharacterCodingException) {
+            null
+        }
+    }
+
+    private fun decode(key: String, text: String): CloudVideo? = try {
+        val entry = catalogueJson.decodeFromString(CloudVideo.serializer(), text)
+        entry.takeIf { it.key == key && it.isValid() }?.copy(account = account)
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
+    // An optional bulk index saves hundreds of round trips on a fresh device. Individual
+    // entry keys remain authoritative, including deletions and changes from older apps.
+    private suspend fun bundle(): Map<String, String> = try {
+        val bytes = transport.getBounded(BUNDLE, BUNDLE_LIMIT)?.body
+        if (bytes == null) emptyMap() else catalogueJson.decodeFromString<Map<String, String>>(
+            bytes.decodeToString(throwOnInvalidSequence = true),
+        )
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (_: Exception) {
+        emptyMap()
+    }
+
+    suspend fun list(): List<CloudVideo> = coroutineScope {
+        val listing = transport.listReaderKeys(INDEX)
+        val keys = listing.filter { it.size in 1L..INDEX_LIMIT.toLong() && indexKey.matches(it.key) }
+            .distinctBy { it.key }
+        val available = listing.any { it.key == BUNDLE && it.size in 1L..BUNDLE_LIMIT.toLong() }
+        val packed = if (available && keys.count { metadata.get(it.key, it.etag, account) == null } > 1)
+            bundle() else emptyMap()
+        val items = keys.chunked(6).flatMap { batch ->
+            batch.map { meta ->
+                async {
+                    metadata.get(meta.key, meta.etag, account)?.let { return@async it }
+                    val id = meta.key.removePrefix(INDEX).substringBefore('/')
+                    val verified = packed[id]?.takeIf {
+                        val bytes = it.encodeToByteArray()
+                        bytes.size.toLong() == meta.size && "sha256:" + sha256().digest(bytes).toHexString() == meta.etag
+                    }
+                    val entry = if (verified != null) decode(meta.key, verified) else fetch(id)
+                    entry?.also { metadata.put(meta.key, meta.etag, it) }
+                }
+            }.awaitAll().filterNotNull()
         }
         val order = Collator.getInstance()
-        return items.sortedWith { a, b -> order.compare(a.title, b.title) }
+        items.sortedWith { a, b -> order.compare(a.title, b.title) }
     }
 
     private suspend fun <T> staged(block: suspend (File) -> T): T {
@@ -241,6 +315,8 @@ internal class VideoBookSyncStore(private val transport: HttpSyncKvTransport, pr
         val entry = CloudVideo(
             movie.id, movie.title, size, video.extension.lowercase(),
             whole.digest().toHexString(), japanese.hash(), translated.hash(),
+            show = movie.series?.show ?: if (videoSeries(movie.title) != null) "" else null,
+            season = movie.series?.season, episode = movie.series?.episode,
         )
         verify(entry.isValid())
         currentCoroutineContext().ensureActive()

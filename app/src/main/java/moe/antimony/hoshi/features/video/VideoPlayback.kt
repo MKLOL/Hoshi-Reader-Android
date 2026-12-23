@@ -102,7 +102,7 @@ internal data class VideoCheckpoint(
  * a completed episode, or an explicit seek can create a new position timestamp. */
 internal class VideoCheckpoints(resume: VideoResume) {
     private val account = resume.account
-    private var last = videoResumePosition(resume.movie.positionMs, resume.movie.durationMs)
+    private var last = resume.movie.positionMs
     private var lastFlush = System.currentTimeMillis()
     var active = false
     var seeking = false
@@ -111,7 +111,10 @@ internal class VideoCheckpoints(resume: VideoResume) {
         position: Long, duration: Long, delay: Long, failed: Boolean, ended: Boolean,
         force: Boolean, now: Long = System.currentTimeMillis(),
     ): VideoCheckpoint? {
-        val next = if (ended) 0L else videoResumePosition(position, duration)
+        // Retain completion for other devices. Only the player maps the final second
+        // to the beginning, so finishing and intentionally rewinding stay distinct.
+        val next = if (ended && duration > 0) duration
+            else position.coerceIn(0L, duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
         val changed = !failed && (seeking || ended || active && position > 0) && next != last
         seeking = false
         if (!changed && !force) return null

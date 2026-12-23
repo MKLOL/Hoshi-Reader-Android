@@ -13,6 +13,8 @@ internal data class VideoMovie(
     val positionMs: Long = 0,
     val durationMs: Long = 0,
     val delayMs: Long = 0,
+    val series: VideoSeries? = videoSeries(title),
+    val playable: Boolean = true,
 )
 
 internal data class VideoReading(val offset: Int, val surface: String, val reading: String)

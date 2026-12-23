@@ -1,0 +1,136 @@
+package moe.antimony.hoshi.features.video
+
+import java.io.File
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.features.sync.http.ContentAddressedKv
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class VideoSeriesTest {
+    @get:Rule val temp = TemporaryFolder()
+
+    private fun episode(number: Int, season: Int = 1, name: String = "Frieren"): CloudVideo {
+        val id = (season * 10000 + number).toString().padStart(64, '0')
+        return CloudVideo(id, "$name-e$number", 100, "mp4", id, id, id,
+            account = "account-a", show = name, season = season, episode = number)
+    }
+
+    private fun local(item: CloudVideo) = VideoMovie(item.id, item.title, File("copy.mkv"), series = item.series)
+
+    @Test fun legacyNamesAndStandaloneOptOut() {
+        assertEquals(VideoSeries("Frieren", episode = 13), videoSeries("Frieren-e13"))
+        assertEquals(VideoSeries("Show", 2, 3), videoSeries("Show S02E03 - Picnic"))
+        assertEquals(VideoSeries("Detective Conan", episode = 6), videoSeries("Detective Conan - 006"))
+        assertNull(videoSeries("Frieren-e13", ""))
+        assertNull(videoSeries("A Film 2025"))
+        assertNull(videoSeries("Movie"))
+        assertEquals(VideoSeries("My series", episode = 50), videoSeries("Frieren-e13", "My series", episode = 50))
+    }
+
+    @Test fun foldersMergeCaseAndOrderNumericallyAcrossSeasons() {
+        val first = episode(2)
+        val tenth = episode(10, name = "FRIEREN")
+        val next = episode(1, 2)
+        val standalone = first.copy(show = "", season = null, episode = null)
+        val folders = videoFolders(listOf(next, standalone, tenth, first)) { it.series }
+        assertEquals(listOf(first, tenth, next), folders.first().episodes)
+        assertEquals(listOf(standalone), folders.last().episodes)
+        assertNull(folders.last().name)
+    }
+
+    @Test fun progressIsNotTheSameAsAlreadyDownloaded() {
+        val episodes = (12..16).map { episode(it) }
+        val current = episodes[1]
+        val watching = current.copy(positionMs = 783599, durationMs = 1470143, updatedAtMs = 100)
+        val rows = episodes.map { if (it == current) watching else it }
+        assertEquals(episodes.first(), suggestedEpisode(episodes, emptyList()))
+        assertEquals(watching, suggestedEpisode(rows, emptyList()))
+        assertEquals(episodes[2], suggestedEpisode(rows, listOf(local(current), local(episodes.last()))))
+        assertEquals(watching, suggestedEpisode(rows, listOf(local(current).copy(playable = false))))
+        assertEquals(episodes[2], suggestedEpisode(rows.map {
+            if (it.id == current.id) it.copy(positionMs = 1469000) else it
+        }, emptyList()))
+        assertNull(suggestedEpisode(rows, rows.map(::local)))
+    }
+
+    @Test fun catalogueKeepsCurrentPositionOfUninstalledMovieWithoutCreatingMedia() = runBlocking {
+        val root = temp.newFolder()
+        val server = ContentAddressedKv("account-a")
+        val entry = episode(13)
+        val sync = VideoProgressSync(VideoRepository(root)) { server }
+        suspend fun put(writer: String, position: Long, time: Long) {
+            server.put("$VIDEO_PROGRESS_PREFIX${entry.id}/${writer.repeat(32)}.json", "application/json",
+                Json.encodeToString(VideoProgress(position, 100000, time)).encodeToByteArray())
+        }
+        put("a", 99000, 1000)
+        put("b", 50000, 2000)
+        val progress = sync.catalogue(listOf(entry, episode(14)))
+        assertEquals(50000L, progress.first().positionMs)
+        assertEquals(2, server.gets)
+        assertEquals(progress, sync.catalogue(listOf(entry, episode(14))))
+        assertEquals(2, server.gets)
+        assertTrue(root.list()!!.isEmpty())
+        assertTrue(runCatching { sync.catalogue(listOf(entry.copy(account = "b"))) }.isFailure)
+    }
+
+    @Test fun onlyChangedCatalogueEntriesAreReadAgainAndSingleFetchIsIsolated() = runBlocking {
+        val server = ContentAddressedKv("account-a")
+        val store = VideoBookSyncStore(server, temp.newFolder())
+        suspend fun publish(item: CloudVideo) {
+            server.put(item.key, "application/json", Json.encodeToString(item).encodeToByteArray())
+        }
+        for (n in 1..250) publish(episode(n))
+        assertEquals(250, store.list().size)
+        assertEquals(250, server.gets)
+        assertEquals(250, store.list().size)
+        assertEquals(250, server.gets)
+        val changed = episode(2).copy(show = "Another show")
+        publish(changed)
+        assertEquals(changed, store.list().single { it.id == changed.id })
+        assertEquals(251, server.gets)
+        server.resetCounts()
+        val previousLists = server.lists
+        assertEquals(changed, store.fetch(changed.id))
+        assertNull(store.fetch("../bad"))
+        assertEquals(previousLists, server.lists)
+        assertEquals(1, server.gets)
+    }
+
+    @Test fun coldOpenUsesOnePackedIndexButIgnoresDeletedAndStaleRows() = runBlocking {
+        val server = ContentAddressedKv("account-a")
+        val rows = (1..250).map { episode(it) }
+        val packed = rows.associate { it.id to Json.encodeToString(it) }
+        val key = "videos/v1/index/catalogue.json"
+        for (item in rows) server.put(item.key, "application/json", packed.getValue(item.id).encodeToByteArray())
+        server.put(key, "application/json", Json.encodeToString(packed).encodeToByteArray())
+        val store = VideoBookSyncStore(server, temp.newFolder())
+        assertEquals(rows.toSet(), store.list().toSet())
+        assertEquals(1, server.gets)
+        server.delete(rows.first().key)
+        val replacement = rows[1].copy(show = "New name")
+        server.put(replacement.key, "application/json", Json.encodeToString(replacement).encodeToByteArray())
+        server.resetCounts()
+        val result = VideoBookSyncStore(server, temp.newFolder()).list()
+        assertEquals(249, result.size)
+        assertTrue(replacement in result)
+        assertTrue(rows.first() !in result)
+        assertEquals(2, server.gets)
+        server.put(key, "application/json", "{".encodeToByteArray())
+        assertEquals(result, VideoBookSyncStore(server, temp.newFolder()).list())
+    }
+
+    @Test fun invalidShowMetadataIsRejected() {
+        val row = episode(1)
+        assertFalse(row.copy(show = "a\nb").isValid())
+        assertFalse(row.copy(show = "春".repeat(86)).isValid())
+        assertFalse(row.copy(show = " ").isValid())
+        assertFalse(row.copy(season = -1).isValid())
+        assertFalse(row.copy(episode = 10000).isValid())
+        assertFalse(row.copy(show = "").isValid())
+        assertTrue(row.copy(show = "", season = null, episode = null).isValid())
+    }
+}
