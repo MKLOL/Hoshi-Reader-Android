@@ -7,144 +7,242 @@
 [![Download](https://img.shields.io/github/downloads/MKLOL/Hoshi-Reader-Android/total?label=download)](https://github.com/MKLOL/Hoshi-Reader-Android/releases)
 [![Latest download](https://img.shields.io/github/downloads/MKLOL/Hoshi-Reader-Android/latest/total?label=latest%20download)](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest)
 
-Seiun (星雲, Japanese for “nebula”) is a native Android **EPUB and mokuro manga reader** for Japanese learners, with text and
-OCR dictionary lookup, AnkiDroid card mining, manga translation, audiobook read-along,
-sync, and an e-ink reading mode.
+**English** | [简体中文](README.zh-CN.md)
 
 </div>
 
----
+Seiun (星雲, Japanese for “nebula”) is a Japanese immersion app for Android. Read manga and
+books, watch videos with Japanese subtitles, listen to podcasts, follow the news in easy
+Japanese and browse the web. When you meet a word you don't know, tap it to see what it means
+and save it to Anki.
 
-## Fork &amp; attribution
+It is free and open source. Once your dictionaries are downloaded, looking up words works offline.
 
-**Seiun is a fork** of [HuangAntimony / Hoshi-Reader-Android](https://github.com/HuangAntimony/Hoshi-Reader-Android),
-which is itself a native Android recreation of [Manhhao / Hoshi-Reader](https://github.com/Manhhao/Hoshi-Reader)
-(the original Hoshi Reader web + iOS project).
+<!-- SCREENSHOTS A: uncomment when the files exist.
+<p align="center">
+  <img src="docs/images/readme/library.jpg" alt="The library with manga and books" width="165">
+  <img src="docs/images/readme/manga-lookup.jpg" alt="A word looked up in a manga speech bubble" width="165">
+  <img src="docs/images/readme/book-vertical.jpg" alt="A book with vertical text and a dictionary card" width="165">
+  <img src="docs/images/readme/web-lookup.jpg" alt="A word looked up on a web page" width="165">
+</p>
+-->
 
-This fork keeps Hoshi Reader's EPUB reading, audiobook, highlights, appearance, and sync
-features while extending the same bookshelf, dictionary, and Anki workflow to mokuro
-manga. Its manga-specific additions include:
+**[Download the latest version](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest)** ·
+[Which file do I need?](#install) · [First steps](#first-steps) · [What's new](docs/CHANGELOG.md)
 
-- A Gnathonic-style OCR shrink-to-fit + word-wrap fallback for mis-detected horizontal bubbles
-- An adaptive font-size clamp tuned to mokuro's tendency to overshoot character heights
-- Per-bubble ChatGPT translation button + ChatGPT history popup
-- Tap-to-reveal then tap-to-lookup, with a single-tap toggle for users who don't use the action buttons
-- "Go to page…" jump dialog
-- Native dictionary lookup engine ([hoshidicts](https://github.com/Manhhao/hoshidicts), Rust + C++)
+## What you can do
 
-Huge credit to **HuangAntimony** for the Kotlin/Compose Android codebase this stands on, and
-to **Manhhao** for the original Hoshi Reader. Both are GPLv3, as is this fork.
+### Read manga
 
-## Features
+- Tap a speech bubble to show its text in clear type, then tap a word to look it up. Seiun can
+  add furigana to the text.
+- Ask for a translation of a bubble, with the words and grammar explained. Crop any part of
+  the page to translate text outside the bubbles.
+- Pages turn from right to left. Pinch to zoom, enlarge small text, or jump to a page.
 
-- **EPUB reading.** Imports one or more EPUB files, recursively imports EPUB folders, and
-  accepts EPUBs from Android's Open-with menu. Read vertical or horizontal text in paged
-  or continuous mode with highlights, appearance controls, dictionary lookup, Sasayaki
-  audiobook read-along, and ッツ-compatible Google Drive progress sync.
-- **Mokuro manga reading.** Imports a mokuro `.zip` / `.cbz` bundle and renders each page
-  with selectable OCR text overlaid on the artwork. Tap a bubble to reveal it (white plate
-  + black text); tap again to look the word up in your dictionaries.
-- **Dictionary lookup.** Yomitan term/frequency/pitch dictionaries are imported as `.zip`s
-  and queried via the native [hoshidicts](https://github.com/Manhhao/hoshidicts) engine.
-  Recursive lookup inside definitions; configurable popup size and swipe-to-dismiss.
-- **ChatGPT bubble translation.** Each revealed bubble has a "✨" button that sends the
-  bubble text to your OpenAI account with a configurable prompt. Per-volume history is
-  kept and can be reviewed from the overflow menu. Bring your own API key.
-- **Screenshot translation.** Crop any region of the page and send it to ChatGPT as an
-  image (separate prompt, separate history).
-- **AnkiDroid card mining.** Tap a word, then "Add" — fields are populated from the
-  manga's metadata, the page image, and the surrounding bubble. Supports
-  [Lapis](https://github.com/donkuri/lapis)-style configurations and duplicate checks.
-- **E-ink mode.** Pure black-and-white rendering, immersive system bars, no
-  page-turn animation, high-contrast matched-word highlight via the CSS Custom Highlight API.
-- **HTTP sync.** Optional self-hosted key/value blob server keeps books, reading progress,
-  shelves, reader data, and manga ChatGPT history in sync across devices. A manga that is
-  only on the server is listed under **Not downloaded** with its cover and downloads when
-  tapped. See
-  [docs/HTTP_SYNC.md](docs/HTTP_SYNC.md).
-- **Right-to-left manga reading**, configurable single-tap-to-lookup, optional Noto Sans
-  JP font for the OCR overlay, and a "Go to page…" jump dialog under the overflow menu.
+Seiun reads manga prepared with [mokuro](https://github.com/kha-white/mokuro), which finds the
+text on each page. Import the `.zip`, `.cbz` or folder it makes. Plain scans without mokuro text
+won't open.
 
-## Requirements
+### Watch videos
 
-- Android 9 (API 28) or later
-- Enough app storage for imported EPUBs or extracted mokuro page images (a typical manga
-  volume can use about 150 MB)
-- A Yomitan dictionary `.zip` — the official JMdict from
-  [yomidevs/jmdict-yomitan](https://github.com/yomidevs/jmdict-yomitan) is a good start
+- Open your own videos (MP4, MKV, WebM and others) together with a Japanese subtitle file (SRT,
+  ASS, SSA or WebVTT). Furigana is shown above the subtitles.
+- Tap a word in the subtitles. The video pauses while you read the dictionary card.
+- Add a translated SRT and keep it out of sight until you need it. **Show translation** opens the
+  translation and notes for the current line.
+- Search the subtitles, jump to any line, fix the timing, change the speed, or crop black bars.
+- Keep episodes together by show and continue where you stopped.
 
-## Download
+<!-- SCREENSHOTS B: uncomment when the file exists.
+<p align="center">
+  <img src="docs/images/readme/video-lookup.jpg" alt="A word looked up in the subtitles of a paused video" width="560">
+</p>
+-->
 
-Latest signed APK: [GitHub Releases](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest).
-Sideload-install (Settings → Apps → Special access → Install unknown apps → allow
-your file manager / browser).
+### Read books
 
-## Building from source
+- Read EPUB books with vertical or horizontal text, page by page or in one long scroll.
+- Choose the font, size, spacing and theme. Highlight passages in five colors.
+- Use sentence mode to read one sentence at a time.
+- Read along with an audiobook. Match a book with its SRT file and your MP3 or M4B, and Seiun
+  highlights each sentence as it is spoken and turns the pages.
 
-Prerequisites:
+### Listen, follow the news and browse
+
+- **Podcasts:** follow the Japanese transcript while an episode plays. Tap a word to pause and
+  look it up, tap a time to hear a line again, and show the English only when you want it.
+  Podcasts come from a [Book Sync](#sync-and-backup) server that offers them, so you need an
+  access token for one.
+- **News:** read articles from NHK Easier, Slow Communication and MATCHA Easy Japanese, or add
+  your own RSS feeds. Save an article to your library to read it like a book.
+- **Web:** open a page or search the web, and tap Japanese text to look it up. Save an article to
+  your library to read it offline.
+
+### Look up words anywhere
+
+- Seiun understands conjugated words, so tapping 食べなかった finds 食べる. Tap a word inside a
+  definition to look that one up too.
+- Import any Yomitan term, frequency or pitch accent dictionary. On first start, Seiun offers to
+  download JMdict (Japanese to English) and Jiten (how common a word is).
+- Hear words from online audio sources or from a local audio database.
+- Select text in another app and send it to Seiun for the same dictionary card.
+
+### Save words to Anki
+
+- Add a word with its reading, meaning and sentence from the dictionary card. Cards can also hold
+  pronunciation audio, pitch accent and word frequency. From a book, they can include the cover
+  and the audiobook sentence.
+- Works with [AnkiDroid](https://github.com/ankidroid/Anki-Android) on the same device or with
+  AnkiConnect. [Lapis](https://github.com/donkuri/lapis) note types are filled in for you, and
+  Seiun checks for duplicates.
+
+### See your progress
+
+- Keep a reading streak with a daily goal you choose.
+- See today's reading time, the words you looked up more than once, and how your reading changes
+  over weeks and months.
+- Get an estimate of the time left in the manga or book you are reading.
+
+<!-- SCREENSHOTS C: uncomment when the files exist.
+<p align="center">
+  <img src="docs/images/readme/translation.jpg" alt="A translation with a table of words, readings and meanings" width="165">
+  <img src="docs/images/readme/podcast-transcript.jpg" alt="A podcast transcript that follows the recording" width="165">
+  <img src="docs/images/readme/statistics.jpg" alt="Reading streak and statistics" width="165">
+  <img src="docs/images/readme/eink-mode.jpg" alt="A book in E-ink Mode" width="165">
+</p>
+-->
+
+### Read on an e-ink device
+
+Turn on **E-ink Mode** for pure black and white without page animations, and turn pages with the
+volume buttons. There is also a [smaller download](#install) without the video player.
+
+## Install
+
+You need Android 9 or later on a 64-bit ARM device. That covers most Android phones, tablets and
+e-readers.
+
+<!-- PLACEHOLDER 1.2.6: replace [[SMALL_APK_NAME]], [[FULL_APK_SIZE]] and [[SMALL_APK_SIZE]]. -->
+
+1. Go to the [latest release](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest) and
+   download one of these files:
+   - `Hoshi-Manga-vX.Y.Z.apk` (**[[FULL_APK_SIZE]]**) for phones and tablets. It has everything.
+   - **[[SMALL_APK_NAME]]** (**[[SMALL_APK_SIZE]]**) for e-ink devices, or if you want a smaller app.
+     It has no video player.
+2. Open it. If Android asks, allow your browser or file manager to install apps.
+
+Both files are the same app and install over each other, so you can change your mind later without
+losing your library. The app's update screen has a checkbox to include or leave out the video
+player. Seiun also checks for new versions and offers to install them.
+
+## First steps
+
+1. On first start, Seiun asks for a sync token. Choose **I don't have a token** if you don't have one.
+   Then let it download the two dictionaries.
+2. In **Books**, tap **+** to add manga or EPUB books. In **Video**, add a video and its subtitles.
+   News, Podcasts, Dictionary and Web are under **Extra**.
+3. Tap a word.
+4. To save words, install AnkiDroid, open **Settings → Anki** and choose a deck and note type.
+
+Translations are optional. In **Settings → ChatGPT**, enter your own API key for OpenAI, Anthropic,
+Google, DeepSeek, Qwen or Kimi. You can also download a model and translate on the device without
+an internet connection. That needs a recent device and gives simpler results.
+
+### Sync and backup
+
+- **Book Sync** keeps books, manga, reading positions, statistics and settings the same on all your
+  devices, including the [iPhone and iPad app](https://github.com/MKLOL/Seiun-iOS). You can upload
+  videos too. In the settings it is called **HTTP Sync**. It needs an access token for a server. The
+  [protocol is documented](docs/HTTP_SYNC_KV.md) if you want to run your own.
+- **ッツ Sync** shares reading progress and statistics for books with
+  [ッツ Ebook Reader](https://github.com/ttu-ttu/ebook-reader) through your Google Drive.
+- **Backup** saves all your books or all your dictionaries to one file.
+
+## Privacy
+
+Your books, manga, videos, dictionaries, reading history and settings are stored **on your
+device**. The app has no ads and no account of its own. It goes online for these things:
+
+- **Anonymous usage report.** This is on by default. Turn it off in **Settings → Advanced → Share
+  anonymous usage statistics**. At most once a day the app sends a random install ID, the app and
+  Android version, device model, screen size, language, the number of books, manga and
+  dictionaries, and a few settings (sync on or off, reader layout) to
+  `https://dragos.games/api/book_sync/v1/stats`. It never goes to your sync server and never
+  includes your sync token, names, titles or account details. The first report waits about a day
+  after you install or update. Turning it off deletes the install ID, which is never backed up.
+- **Update checks** read release information from `api.github.com`. Downloads can use a mirror.
+  You can turn off automatic checks in **Settings → App & reading**.
+- **Pages, articles and downloads you ask for.** Web, News and dictionary downloads connect to the
+  sites they come from. Searches in Web go to DuckDuckGo. Playing a word's audio sends the word and
+  its reading to the audio source you use.
+- **Translation,** if you set it up. The text or the part of the page you chose, and your prompt, go
+  straight to the provider you picked. Your API key stays on the device. With an on-device model
+  nothing is sent.
+- **Book Sync and ッツ Sync,** if you set them up. Book Sync sends your library, reading history and
+  usage log to the server you entered. The usage log is a record of reading sessions, page turns,
+  looked-up words and manga bubbles. It powers the Today and Trends statistics and is left out of
+  Android backups.
+
+## For developers
+
+You need:
 
 - JDK 21
-- Android SDK with build-tools 36.0.0 and platform 36, NDK r28+
-- Rust toolchain + `cargo-ndk` (used to build the native hoshiepub/hoshidicts bridges)
-- CMake 3.22.1+
-- Git with submodule support and read access to the private [Sui Study Core](https://github.com/MKLOL/Sui-Study-Core) dependency. The native dictionary engine is pinned through `third_party/hoshidicts-kotlin-bridge`.
-
-Setup:
+- Android SDK with platform 36 and build-tools 36, NDK 28.2.13676358 and CMake 3.22.1
+- Rust with `cargo-ndk`
+- Git with submodules, and read access to the private
+  [Sui Study Core](https://github.com/MKLOL/Sui-Study-Core) repository
 
 ```bash
 git clone --recurse-submodules https://github.com/MKLOL/Hoshi-Reader-Android.git
 cd Hoshi-Reader-Android
-./bootstrap.sh                       # installs Rust targets etc.
-./gradlew :app:assembleDebug         # builds app/build/outputs/apk/debug/app-debug.apk
+./bootstrap.sh                       # macOS with Homebrew: installs the tools above
+source ./.bootstrap-env
+./gradlew :app:assembleDebug         # app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Release builds default to a fallback debug-signing setup (same keystore each build) so
-the unsigned upstream APK still installs side-by-side with your debug builds. To use
-your own signing key, set `ANDROID_KEYSTORE_FILE`, `ANDROID_KEYSTORE_PASSWORD`,
-`ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` in your environment.
+On Linux, install the tools yourself. `./install.sh` builds the app and installs it on a connected
+device.
 
-## Privacy
+Without a signing key, release builds use the Android debug key and the same package name as debug
+builds, so each installs over the other. To sign with your own key, set `ANDROID_KEYSTORE_FILE`,
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`.
 
-Seiun stores imported EPUBs and manga, dictionaries, fonts, reading progress,
-ChatGPT history, and settings **locally in app storage**. The only analytics is an anonymous
-usage report you can turn off (below).
+More documentation: [manga file format](docs/MOKURO_ZIP_FORMAT.md),
+[sync protocol](docs/HTTP_SYNC_KV.md), [podcasts](docs/PODCASTS.md) and
+[tests](docs/VALIDATION.md).
 
-- **ChatGPT integration** is opt-in: you provide your own OpenAI API key, and the app
-  posts directly to `api.openai.com`.
-- **HTTP sync** is opt-in and points at your own server. The protocol is documented in
-  [docs/HTTP_SYNC_KV.md](docs/HTTP_SYNC_KV.md).
-- **Update checks** read GitHub release metadata from `api.github.com` (with optional
-  mirrors).
-- **Anonymous usage statistics** are on by default and can be turned off in
-  **Settings → Advanced → Share anonymous usage statistics**. At most once a day the app
-  POSTs a random install ID, the app and Android version, device model, screen size,
-  language, book/manga/dictionary counts and a few settings (sync on/off, reader layout) to
-  `https://dragos.games/api/book_sync/v1/stats`, never to your sync server and without your
-  sync token. No names, titles or account details are sent. The first report waits a day
-  after you install or update; turning it off deletes the install ID, which is never backed
-  up. Apart from this report, no other network traffic happens by default.
-- **Reading statistics and the usage log** stay in app storage unless you set up HTTP
-  sync. The usage log (a timestamped record of reading sessions, page turns, looked-up
-  words and manga bubble actions, which powers Statistics → Today and Trends) is excluded
-  from Android backups; with HTTP sync, each device sends its own reading statistics and
-  usage log to your server so Statistics counts every device.
+## Credits
+
+Seiun is a fork of [Hoshi Reader Android](https://github.com/HuangAntimony/Hoshi-Reader-Android) by
+**HuangAntimony**, which brought [Hoshi Reader](https://github.com/Manhhao/Hoshi-Reader) by
+**Manhhao** to Android. The book reader, audiobooks, highlights and much of the app's design come
+from them. Thank you both.
+
+It also builds on:
+
+- [hoshidicts](https://github.com/Manhhao/hoshidicts) and
+  [hoshidicts-kotlin-bridge](https://github.com/Manhhao/hoshidicts-kotlin-bridge), which look up
+  words in Yomitan dictionaries
+- [Yomitan](https://github.com/yomidevs/yomitan), for the dictionary format and the popup
+- [mokuro](https://github.com/kha-white/mokuro), which finds the text in manga pages
+- [mokuro-reader, Gnathonic's fork](https://github.com/Gnathonic/mokuro-reader), for fitting text
+  into speech bubbles
+- [AnkiDroid](https://github.com/ankidroid/Anki-Android), for adding cards
+- [AnkiConnect Android](https://github.com/KamWithK/AnkiconnectAndroid), for local audio and
+  duplicate checks
+- [ッツ Ebook Reader](https://github.com/ttu-ttu/ebook-reader), for progress sync and statistics
+- [libVLC](https://code.videolan.org/videolan/libvlcjni) by VideoLAN and
+  [AndroidX Media3](https://github.com/androidx/media), for video and audio
+- [kuromoji](https://github.com/atilika/kuromoji), for furigana
+- [llama.cpp](https://github.com/ggml-org/llama.cpp), for translation on the device
+
+The suggested dictionaries are [JMdict](https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project)
+by the Electronic Dictionary Research and Development Group and
+[Jiten's frequency list](https://jiten.moe/frequency-dictionaries). Both are licensed under CC BY-SA 4.0.
 
 ## License
 
-Distributed under the **GNU General Public License v3.0**. See [LICENSE](LICENSE).
-
-Seiun, like the upstream Hoshi Reader projects it forks from, is free software.
-Source code, license terms, and full third-party attribution are available in this repo
-and in **Settings → About** inside the app.
-
-## Acknowledgements
-
-In addition to the two upstream projects called out above, this app stands on:
-
-- [hoshidicts](https://github.com/Manhhao/hoshidicts) + [hoshidicts-kotlin-bridge](https://github.com/Manhhao/hoshidicts-kotlin-bridge) — native Yomitan dictionary lookup
-- [Yomitan](https://github.com/yomidevs/yomitan) — dictionary format
-- [mokuro](https://github.com/kha-white/mokuro) — the OCR pipeline that produces the manga sidecars this reader consumes
-- [mokuro-reader (Gnathonic fork)](https://github.com/Gnathonic/mokuro-reader) — the reference web reader whose OCR shrink-to-fit + word-wrap algorithm this app ports
-- [AnkiDroid](https://github.com/ankidroid/Anki-Android) — host for the Anki card mining integration
-- [AnkiConnect Android](https://github.com/KamWithK/AnkiconnectAndroid) — local-audio behavior + duplicate-scope query references
-- [ッツ Ebook Reader](https://github.com/ttu-ttu/ebook-reader) — EPUB progress-sync compatibility reference
+Seiun is free software under the **GNU General Public License v3.0**, like the Hoshi Reader
+projects it is based on. See [LICENSE](LICENSE).

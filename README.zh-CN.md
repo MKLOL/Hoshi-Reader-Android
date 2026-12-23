@@ -9,120 +9,174 @@
 
 [English](README.md) | **简体中文**
 
-Seiun（星雲）是一款面向 Android 日语沉浸学习的 EPUB 与 mokuro 漫画阅读器 App，支持 Yomitan 辞典查词、Anki 制卡、有声书跟读、漫画翻译、同步，以及墨水屏专用的模式选项。
-
-本项目派生自 [HuangAntimony 的 Hoshi Reader Android](https://github.com/HuangAntimony/Hoshi-Reader-Android)，其上游是 [Manhhao 的 Hoshi Reader](https://github.com/Manhhao/Hoshi-Reader)。
-
-<table>
-  <tr>
-    <td><img src="docs/images/readme/bookshelf.jpg" alt="书架" width="100%"></td>
-    <td><img src="docs/images/readme/reader-lookup-popup.jpg" alt="阅读器查词弹窗" width="100%"></td>
-    <td><img src="docs/images/readme/reader-dark-theme.jpg" alt="深色阅读器" width="100%"></td>
-    <td><img src="docs/images/readme/reader-eink-mode.jpg" alt="墨水屏阅读器" width="100%"></td>
-  </tr>
-  <tr>
-    <td><img src="docs/images/readme/sasayaki-audiobook.jpg" alt="Sasayaki 有声书" width="100%"></td>
-    <td><img src="docs/images/readme/reader-statistics.jpg" alt="阅读统计" width="100%"></td>
-    <td><img src="docs/images/readme/reader-highlights.jpg" alt="阅读器高亮" width="100%"></td>
-    <td><img src="docs/images/readme/dictionary-recursive-lookup.jpg" alt="辞典递归查词" width="100%"></td>
-  </tr>
-  <tr>
-    <td><img src="docs/images/readme/reader-appearance-settings.jpg" alt="阅读器外观设置" width="100%"></td>
-    <td><img src="docs/images/readme/dictionary-management.jpg" alt="辞典管理" width="100%"></td>
-    <td><img src="docs/images/readme/anki-card-settings.jpg" alt="Anki 制卡设置" width="100%"></td>
-    <td><img src="docs/images/readme/sync-settings.jpg" alt="同步设置" width="100%"></td>
-  </tr>
-</table>
-
 </div>
+
+Seiun（星雲，日语“星云”）是一款 Android 日语沉浸学习应用。你可以看漫画、读书、看带日语字幕的视频、听播客、读简单日语新闻，还可以浏览日语网页。遇到不认识的词，点一下就能查看释义，并保存到 Anki。
+
+本应用免费且开源。下载好辞典后，查词无需联网。
+
+<!-- SCREENSHOTS A: uncomment when the files exist.
+<p align="center">
+  <img src="docs/images/readme/library.jpg" alt="包含漫画和书籍的书库" width="165">
+  <img src="docs/images/readme/manga-lookup.jpg" alt="在漫画气泡中查词" width="165">
+  <img src="docs/images/readme/book-vertical.jpg" alt="竖排书籍与辞典卡片" width="165">
+  <img src="docs/images/readme/web-lookup.jpg" alt="在网页中查词" width="165">
+</p>
+-->
+
+**[下载最新版本](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest)** ·
+[该下载哪个文件？](#下载与安装) · [开始使用](#开始使用) · [更新日志](docs/CHANGELOG.md)
 
 ## 功能
 
-### 书架
+### 看漫画
 
-- 导入单本或多本 EPUB，并在书架查看阅读进度。
-- 导入 mokuro `.zip` / `.cbz` 文件或输出文件夹，在漫画页面上显示可选择的 OCR 文本。
-- 使用自定义书架整理书籍。
+- 点击对话气泡，显示清晰的文字；再点击其中的词即可查词。Seiun 可以为文字自动加上假名注音。
+- 翻译整个气泡，并查看词汇和语法讲解。也可以框选页面的任意部分，翻译气泡以外的文字。
+- 从右向左翻页，支持双指缩放、放大小字和跳转到指定页。
 
-### 阅读
+Seiun 读取由 [mokuro](https://github.com/kha-white/mokuro) 处理过的漫画。mokuro 会识别每一页上的文字，导入它生成的 `.zip`、`.cbz` 或文件夹即可。没有 mokuro 文本的普通扫描图无法导入。
 
-- 以竖排或横排阅读日文书籍，并在分页和连续滚动之间切换。
-- 自定义主题、字体、间距。
-- 支持专注模式、音量键翻页和墨水屏显示选项。
+### 看视频
 
-### 查词
+- 打开自己的视频（MP4、MKV、WebM 等）和日语字幕文件（SRT、ASS、SSA 或 WebVTT），字幕上方会显示假名注音。
+- 点击字幕中的词查词。查看辞典卡片时，视频会暂停。
+- 可以添加翻译好的 SRT 字幕。译文平时不显示，需要时点击 **查看译文**，即可看到当前这句的翻译和讲解。
+- 搜索字幕、跳转到任意一句、校准字幕时间、调整播放速度、裁掉黑边。
+- 按节目整理剧集，并从上次的位置继续观看。
 
-- 导入和管理 Yomitan 辞典，支持一键更新。
-- 在阅读器中点击文本查词，在辞典页搜索，或从其他 Android App 选中文本查词。
-- 点击释义中的生词进行递归查询。
-- 注入自定义 CSS 样式。
-- 使用在线或本地单词音频。
+<!-- SCREENSHOTS B: uncomment when the file exists.
+<p align="center">
+  <img src="docs/images/readme/video-lookup.jpg" alt="暂停视频，查询字幕中的词" width="560">
+</p>
+-->
 
-### 标注与统计
+### 读书
 
-- 阅读时添加五色高亮标注，并随时进行跳转。
-- 阅读数据统计，包括阅读的字符数、时长、阅读速度，可在阅读时实时显示。
+- 以竖排或横排阅读 EPUB，可以逐页翻阅，也可以连续滚动。
+- 自定义字体、字号、间距和主题，并用五种颜色标注重点。
+- 使用逐句模式，一次只读一句。
+- 跟读有声书：为书籍匹配 SRT 文件和 MP3 或 M4B 音频后，Seiun 会高亮正在朗读的句子并自动翻页。
 
-### Anki 制卡
+### 播客、新闻与网页
 
-- 通过 AnkiDroid 或 AnkiConnect 制卡。
-- 使用 [Lapis](https://github.com/donkuri/lapis) 兼容字段、支持重复检查。
+- **播客：** 播放时日语文稿会同步跟随。点击词语即可暂停并查词，点击时间可以重听该句，需要时再显示英文翻译。播客由提供该功能的 [Book Sync](#同步与备份) 服务器提供，因此需要访问令牌。
+- **新闻：** 阅读 NHK Easier、Slow Communication 和 MATCHA Easy Japanese 的文章，也可以添加自己的 RSS 订阅。把文章保存到书库，就能像读书一样阅读。
+- **网页：** 打开网页或搜索，点击日语文字即可查词。可以把文章保存到书库，离线阅读。
 
-### 有声书跟读
+### 随处查词
 
-- 将有声书字幕文件匹配到书籍以高亮当前句子。
-- 跟随高亮自动翻页。
-- 控制播放速度、跳转动作和 Android 系统媒体控制。
+- Seiun 能识别活用形，例如点击 食べなかった 会找到 食べる。释义中的词也可以继续点击查询。
+- 支持导入 Yomitan 的词义、词频和音调辞典。首次启动时，可以下载 JMdict（日英辞典）和 Jiten（词频）。
+- 通过在线音源或本地音频数据库播放单词发音。
+- 在其他应用中选中文本并发送到 Seiun，即可打开同样的辞典卡片。
 
-### 数据同步与迁移
+### 保存到 Anki
 
-- 通过 Google Drive 同步阅读进度和统计数据，兼容 ッツ Reader。
-- 通过可选的自托管 HTTP 服务同步书籍、阅读进度、书架和阅读器数据。
-- 使用 `.hoshi` 归档备份或恢复书籍和辞典，兼容 Hoshi Reader iOS。
+- 在辞典卡片中一键添加单词，并附上读音、释义和例句。卡片还可以包含发音、音调和词频；从书籍制卡时，还可以加入封面和有声书的句子录音。
+- 支持本机的 [AnkiDroid](https://github.com/ankidroid/Anki-Android) 和 AnkiConnect。[Lapis](https://github.com/donkuri/lapis) 笔记类型会自动填好字段，并支持重复检查。
 
-## 下载 Seiun APK
+### 查看学习进度
 
-请从 [GitHub Releases](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest) 下载最新的 Seiun APK。
+- 设定每日目标，保持连续阅读。
+- 查看今天的阅读时间、多次查询的词，以及数周、数月的变化趋势。
+- 估算读完当前漫画或书籍还需要多久。
 
-Seiun 需要 Android 9 或更高版本。
+<!-- SCREENSHOTS C: uncomment when the files exist.
+<p align="center">
+  <img src="docs/images/readme/translation.jpg" alt="带有单词、读音和释义表格的翻译" width="165">
+  <img src="docs/images/readme/podcast-transcript.jpg" alt="跟随录音的播客文稿" width="165">
+  <img src="docs/images/readme/statistics.jpg" alt="连续阅读天数与阅读统计" width="165">
+  <img src="docs/images/readme/eink-mode.jpg" alt="墨水屏模式下的书籍" width="165">
+</p>
+-->
 
-## 使用指南
+### 墨水屏设备
 
-App 交互指南可以参考这篇 Hoshi Reader iOS 使用文档：[Hoshi Reader 使用文档](https://my.feishu.cn/wiki/SXzUw9F6AiPw99kdzwac5Cv8n0f)。
+开启 **墨水屏模式** 后，界面只使用纯黑和纯白，并关闭翻页动画。还可以用音量键翻页。另有不含视频播放器的[较小安装包](#下载与安装)。
 
-日语学习方法可以参考这篇基于二语习得理论的指南：[基于二语习得理论的日语学习指南](https://my.feishu.cn/wiki/YeOSwsG7giLuQxkcDFscUXVZn2f)。
+## 下载与安装
 
-## 开发状态
+需要 Android 9 或更高版本，以及 64 位 ARM 设备。大多数 Android 手机、平板和电子书阅读器都符合要求。
 
-已完成与 iOS 版的功能对齐，当前的开发重点是打磨 UI 与用户交互。
+<!-- PLACEHOLDER 1.2.6: replace [[SMALL_APK_NAME]], [[FULL_APK_SIZE]] and [[SMALL_APK_SIZE]]. -->
 
-已发布的用户可见变化见 [docs/CHANGELOG.md](docs/CHANGELOG.md)。
+1. 打开[最新版本](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest)页面，下载其中一个文件：
+   - `Hoshi-Manga-vX.Y.Z.apk`（**[[FULL_APK_SIZE]]**）：适用于手机和平板，包含全部功能。
+   - **[[SMALL_APK_NAME]]**（**[[SMALL_APK_SIZE]]**）：适用于墨水屏设备，或想要更小的应用。不含视频播放器。
+2. 打开文件。如果 Android 提示，请允许浏览器或文件管理器安装应用。
 
-## 功能请求
+两个文件是同一个应用，可以互相覆盖安装，书库不会丢失，以后也可以随时更换。应用的更新页面有一个复选框，用来选择是否包含视频播放器。Seiun 也会检查新版本，并提示安装。
 
-通用功能请求请优先提交到 iOS 仓库。
+## 开始使用
 
-若为 Android 特有功能，或因 iOS 系统限制无法实现的功能（例如墨水屏主题、音量键翻页等），请在本仓库提交 Issue。
+1. 首次打开时，Seiun 会先询问同步令牌，没有的话直接跳过即可。然后按提示下载两部辞典。
+2. 在 **书库** 中点击 **+** 添加漫画或 EPUB；在 **视频** 中添加视频和字幕。新闻、播客、查词和网页在 **更多** 中。
+3. 点击任意一个词。
+4. 如果要保存单词，请安装 AnkiDroid，然后打开 **设置 → Anki**，选择牌组和笔记类型。
 
-## 隐私与数据
+翻译是可选功能。在 **设置 → ChatGPT** 中填入你自己的 OpenAI、Anthropic、Google、DeepSeek、通义千问（Qwen）或 Kimi API 密钥即可使用。也可以下载模型，在设备上离线翻译，但需要性能较好的设备，结果也较为简单。
 
-Seiun 会把导入的书籍、辞典、字体、有声书数据、阅读进度、高亮、统计和设置保存在 App 本地存储中。
+交互方式与原版 Hoshi Reader 相近，可以参考这篇 iOS 版指南：[Hoshi Reader 使用文档](https://my.feishu.cn/wiki/SXzUw9F6AiPw99kdzwac5Cv8n0f)。学习方法可以参考：[基于二语习得理论的日语学习指南](https://my.feishu.cn/wiki/YeOSwsG7giLuQxkcDFscUXVZn2f)。
 
-Google Drive 同步使用由用户配置的 Google Cloud OAuth 设备代码流程。Anki 制卡会与 AnkiDroid 或已配置的 AnkiConnect 地址通信。更新检查会读取 GitHub Release 元数据。
+### 同步与备份
 
-匿名使用统计默认开启，可在 **设置 → 高级 → 共享匿名使用统计** 中关闭。App 每天最多一次向 `https://dragos.games/api/book_sync/v1/stats` 发送随机安装 ID、App 与 Android 版本、设备型号、屏幕尺寸、语言、书籍 / 漫画 / 辞典数量，以及少量设置（同步是否开启、阅读排版）；不会发送到你的同步服务器，也不带同步令牌，不包含名称、书名或账号信息。安装或更新后的首次报告会等待一天；关闭后会删除安装 ID，该 ID 不会被备份。
+- **Book Sync** 在你的所有设备之间同步书籍、漫画、阅读进度、统计和设置，包括 [iPhone 和 iPad 版](https://github.com/MKLOL/Seiun-iOS)，也可以上传视频。它在设置中名为 **HTTP 同步**，需要服务器的访问令牌。如果想自己搭建服务器，请参阅[协议文档](docs/HTTP_SYNC_KV.md)。
+- **ッツ 同步** 通过你的 Google Drive，与 [ッツ Ebook Reader](https://github.com/ttu-ttu/ebook-reader) 同步书籍的阅读进度和统计。
+- **备份** 可以把全部书籍或全部辞典保存为一个文件。
+
+## 隐私
+
+你的书籍、漫画、视频、辞典、阅读记录和设置都保存在**你的设备上**。应用没有广告，也不需要注册账号。应用会在以下情况联网：
+
+- **匿名使用统计。** 默认开启，可在 **设置 → 高级 → 共享匿名使用统计** 中关闭。应用每天最多一次向 `https://dragos.games/api/book_sync/v1/stats` 发送随机安装 ID、应用与 Android 版本、设备型号、屏幕尺寸、语言、书籍 / 漫画 / 辞典数量，以及少量设置（同步是否开启、阅读排版）。统计不会发送到你的同步服务器，也不包含同步令牌、名称、书名或账号信息。安装或更新后的首次报告会等待约一天。关闭后会删除安装 ID，该 ID 不会被备份。
+- **检查更新** 会从 `api.github.com` 读取版本信息，下载时可能使用镜像。可在 **设置 → 应用与阅读** 中关闭自动检查。
+- **你主动打开的内容。** 网页、新闻和辞典下载会连接相应的网站。网页中的搜索使用 DuckDuckGo。播放单词发音时，会把单词和读音发送到你使用的音源。
+- **翻译**（设置后才会使用）。你选择的文字或页面截图，以及提示词，会直接发送给你选择的服务商。API 密钥只保存在设备上。使用设备上的模型时，不会发送任何内容。
+- **Book Sync 和 ッツ 同步**（设置后才会使用）。Book Sync 会把书库、阅读记录和使用日志发送到你填写的服务器。使用日志记录阅读时段、翻页、查过的词和漫画气泡，用于“今天”和“趋势”统计，不会包含在 Android 备份中。
+
+## 开发者指南
+
+需要准备：
+
+- JDK 21
+- Android SDK（platform 36、build-tools 36）、NDK 28.2.13676358 和 CMake 3.22.1
+- Rust 与 `cargo-ndk`
+- 支持子模块的 Git，以及私有仓库 [Sui Study Core](https://github.com/MKLOL/Sui-Study-Core) 的读取权限
+
+```bash
+git clone --recurse-submodules https://github.com/MKLOL/Hoshi-Reader-Android.git
+cd Hoshi-Reader-Android
+./bootstrap.sh                       # macOS（Homebrew）：安装上述工具
+source ./.bootstrap-env
+./gradlew :app:assembleDebug         # app/build/outputs/apk/debug/app-debug.apk
+```
+
+在 Linux 上请自行安装这些工具。`./install.sh` 会构建应用并安装到已连接的设备。
+
+没有签名密钥时，release 构建会使用 Android 调试密钥和与 debug 构建相同的包名，因此两者可以互相覆盖安装。如需使用自己的密钥签名，请设置 `ANDROID_KEYSTORE_FILE`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD`。
+
+更多文档：[漫画文件格式](docs/MOKURO_ZIP_FORMAT.md)、[同步协议](docs/HTTP_SYNC_KV.md)、[播客](docs/PODCASTS.md)、[测试](docs/VALIDATION.md)。
 
 ## 鸣谢
 
-Seiun 基于以下生态：
+Seiun 派生自 **HuangAntimony** 的 [Hoshi Reader Android](https://github.com/HuangAntimony/Hoshi-Reader-Android)，后者把 **Manhhao** 的 [Hoshi Reader](https://github.com/Manhhao/Hoshi-Reader) 带到了 Android。书籍阅读器、有声书、高亮和大部分界面设计都来自这两个项目，感谢两位作者。
 
-- [Hoshi Reader iOS](https://github.com/Manhhao/Hoshi-Reader)：参考实现。
-- [hoshidicts](https://github.com/Manhhao/hoshidicts) 及 [hoshidicts-kotlin-bridge](https://github.com/Manhhao/hoshidicts-kotlin-bridge)：Yomitan 辞典支持。
-- [Yomitan](https://github.com/yomidevs/yomitan)：辞典格式和查词体验参考。
-- [AnkiDroid](https://github.com/ankidroid/Anki-Android)：Android 制卡集成。
-- [Ankiconnect Android](https://github.com/KamWithK/AnkiconnectAndroid)：本地音频行为和 AnkiDroid 重复范围 / checksum 查询参考。
-- [ッツ Ebook Reader](https://github.com/ttu-ttu/ebook-reader)：阅读器、统计和同步兼容性参考。
+Seiun 还基于以下项目：
+
+- [hoshidicts](https://github.com/Manhhao/hoshidicts) 和 [hoshidicts-kotlin-bridge](https://github.com/Manhhao/hoshidicts-kotlin-bridge)：查询 Yomitan 辞典
+- [Yomitan](https://github.com/yomidevs/yomitan)：辞典格式和查词弹窗
+- [mokuro](https://github.com/kha-white/mokuro)：识别漫画页面中的文字
+- [mokuro-reader（Gnathonic 分支）](https://github.com/Gnathonic/mokuro-reader)：让文字适应对话气泡
+- [AnkiDroid](https://github.com/ankidroid/Anki-Android)：添加卡片
+- [AnkiConnect Android](https://github.com/KamWithK/AnkiconnectAndroid)：本地音频和重复检查
+- [ッツ Ebook Reader](https://github.com/ttu-ttu/ebook-reader)：进度同步和统计
+- VideoLAN 的 [libVLC](https://code.videolan.org/videolan/libvlcjni) 和 [AndroidX Media3](https://github.com/androidx/media)：播放视频和音频
+- [kuromoji](https://github.com/atilika/kuromoji)：假名注音
+- [llama.cpp](https://github.com/ggml-org/llama.cpp)：设备上的翻译
+
+推荐辞典为 Electronic Dictionary Research and Development Group 的 [JMdict](https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project) 和 [Jiten 词频表](https://jiten.moe/frequency-dictionaries)，两者均采用 CC BY-SA 4.0 许可。
 
 ## 许可证
 
-本项目基于 GNU General Public License v3.0 发布。详情见 [LICENSE](LICENSE)。
+与上游 Hoshi Reader 项目一样，Seiun 是基于 **GNU General Public License v3.0** 发布的自由软件。详情见 [LICENSE](LICENSE)。
