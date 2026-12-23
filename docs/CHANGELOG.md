@@ -7,6 +7,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [v1.2.7] - 2026-12-23
+
 ### Added
 
 - Choose whether Seiun includes the video player. Turn off **Include the video player** in Settings → About for a smaller app, for example on an e-ink device. Books, settings and videos stay on the device, and you can switch back at any time.
