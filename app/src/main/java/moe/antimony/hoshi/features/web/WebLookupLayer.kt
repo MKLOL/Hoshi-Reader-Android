@@ -167,7 +167,8 @@ internal fun WebLookupLayer(
                 }
             },
             rootHighlightRects = highlights,
-            rootHighlightDarkMode = settings.darkMode,
+            // Sites choose their own background, whatever the app's theme.
+            rootHighlightDarkMode = null,
             rootHighlightEInkMode = settings.eInkMode,
             rootHighlightVerticalWriting = cards.firstOrNull()?.state?.isVertical == true,
             rootHighlightEInkStyle = PopupSelectionEInkStyle.Box,
