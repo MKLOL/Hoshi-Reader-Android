@@ -5,6 +5,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.features.sync.integration.SyncCorpus
 import moe.antimony.hoshi.epub.BookMetadata
@@ -168,27 +169,40 @@ class HttpSyncDurabilityTest {
     }
 
     @Test
-    fun brokenMapDoesNotVerifyEvenAfterPollingAndRecoversWhenFixed() = runBlocking<Unit> {
+    fun aBrokenMapOfAnotherDeviceHoldsUpNoOpenButAFailedRequestDoes() = runBlocking<Unit> {
         val repo = BookRepository(tmp.newFolder())
         val id = repo.loadMetadata(repo.book())!!.id
         val state = HttpSyncBatchState(repo)
         val server = ContentAddressedKv()
         state.publishMaps(server)
-        val reader = scheduler(state, server)
         val key = BOOKMARKS_MAP_PREFIX + "tablet.json"
+        var reachable = true
+        val reader = scheduler(state, object : HttpSyncKvTransport by server {
+            override suspend fun get(key: String): HttpSyncKvFetched? =
+                if (reachable) server.get(key) else throw HttpSyncException("Network error.")
+        })
         for (bad in listOf("{", """{"book":{"etag":"a","lastModified":"bad","value":{
             "chapterIndex":35,"progress":0.0,"characterCount":36,"lastModified":"bad"}}}""")) {
             server.put(key, "application/json", bad.toByteArray())
+            // Whether it is readable is not known until it is here. Retry can help with that.
+            reachable = false
             assertFalse(reader.refreshBeforeOpen(id, timeoutMillis = 5000))
+            reachable = true
+            assertTrue(reader.refreshBeforeOpen(id, timeoutMillis = 5000))
             state.syncMaps(server)
-            assertFalse(reader.refreshBeforeOpen(id, timeoutMillis = 5000))
+            assertTrue(reader.refreshBeforeOpen(id, timeoutMillis = 5000))
+            assertEquals(null, repo.loadBookmark(repo.loadBookEntries().single().root)?.chapterIndex)
         }
-        server.put(key, "application/json", "{}".toByteArray())
+        // Once the other device writes it again, its place arrives as before.
+        val place = HttpSyncBookmarkBlob(35, 0.0, 36, appleSecondsToRfc3339(800_000_000.0))
+        server.put(key, "application/json",
+            json.encodeToString(mapOf("book" to HttpSyncBookmarkMapEntry("a", place.lastModified, place))).toByteArray())
         assertTrue(reader.refreshBeforeOpen(id, timeoutMillis = 5000))
+        assertEquals(35, repo.loadBookmark(repo.loadBookEntries().single().root)?.chapterIndex)
     }
 
     @Test
-    fun unreadableLegacyTimestampCannotVerifyBeforeBootstrap() = runBlocking<Unit> {
+    fun anUnreadableLegacyBookmarkHoldsUpNoOpenBeforeBootstrap() = runBlocking<Unit> {
         val repo = BookRepository(tmp.newFolder())
         val id = repo.loadMetadata(repo.book())!!.id
         val server = ContentAddressedKv()
@@ -196,11 +210,11 @@ class HttpSyncDurabilityTest {
         val bad = HttpSyncBookmarkBlob(35, 0.0, 36, "invalid")
         server.put(bookmarkKey("book"), "application/json",
             json.encodeToString(HttpSyncBookmarkBlob.serializer(), bad).toByteArray())
-        assertFalse(reader.refreshBeforeOpen(id, timeoutMillis = 5000))
+        assertTrue(reader.refreshBeforeOpen(id, timeoutMillis = 5000))
     }
 
     @Test
-    fun corruptJournalCannotFalselyVerifyAGoodMap() = runBlocking<Unit> {
+    fun aCorruptJournalHoldsUpNoOpen() = runBlocking<Unit> {
         val repo = BookRepository(tmp.newFolder())
         val id = repo.loadMetadata(repo.book())!!.id
         val state = HttpSyncBatchState(repo)
@@ -209,9 +223,9 @@ class HttpSyncDurabilityTest {
         val reader = scheduler(state, server)
         val key = READING_POSITION_PREFIX + "book/tablet.json"
         server.put(key, "application/json", "{".toByteArray())
-        assertFalse(reader.refreshBeforeOpen(id, timeoutMillis = 5000))
+        assertTrue(reader.refreshBeforeOpen(id, timeoutMillis = 5000))
         state.syncMaps(server)
-        assertFalse(reader.refreshBeforeOpen(id, timeoutMillis = 5000))
+        assertTrue(reader.refreshBeforeOpen(id, timeoutMillis = 5000))
         server.delete(key)
         assertTrue(reader.refreshBeforeOpen(id, timeoutMillis = 5000))
     }

@@ -57,6 +57,13 @@ private data class CachedMapState(
     val bookmarkShards: Map<String, Map<String, HttpSyncBookmarkMapEntry>> = emptyMap(),
     // Null identifies pre-upgrade caches which also acknowledged malformed shards.
     val unreadableShards: Set<String>? = null,
+    /**
+     * This installation's own shard while its body cannot be decoded: damaged, or written by a
+     * newer build. It may hold places that are no longer on this device, after a reinstall for
+     * example, so it is never replaced. Nothing else is held up by it, and this device's positions
+     * still leave through its histories. A readable or deleted shard ends this.
+     */
+    val ownShardKept: Boolean = false,
     val ownedBookmarks: Map<String, HttpSyncBookmarkMapEntry> = emptyMap(),
     val legacyEtags: Map<String, String> = emptyMap(),
     val initialized: Boolean = false,
@@ -105,6 +112,9 @@ internal data class HttpSyncMapChanges(
     /** Books of the server's map the last full pass could not get (see [HttpSyncResult.unavailableBooks]). */
     val unavailableBooks: Set<String> = emptySet(),
 )
+
+/** Among a pass's errors: this device's own bookmark map on the server is unreadable and was left alone. */
+private const val OWN_SHARD_KEPT = "bookmarks: this device's map on the server could not be read"
 
 /** Per-book reading statistics keys; the statistics lane owns them (see [HttpSyncStatisticsLane]). */
 internal fun isStatisticsKey(key: String): Boolean = key.startsWith("books/") &&
@@ -250,6 +260,8 @@ class HttpSyncBatchState(
 
     private val revisionStore = HttpSyncRevisionStore(json)
     private val syncMutex = Mutex()
+    /** A kept own shard is read again once per process: an app update may understand it. */
+    private var ownShardReadAgain = false
     private val metadataIndex = HttpSyncMetadataIndex(bookRepository.booksDirectory)
     private val statisticsLane = HttpSyncStatisticsLane(
         bookRepository, bookLocks, statisticsPreferences, usageLane = usageLog?.let { HttpSyncUsageLane(it) },
@@ -363,8 +375,10 @@ class HttpSyncBatchState(
         // After migration it can be stale indefinitely, so only consult it when no maps exist.
         if (shards.isEmpty()) {
             transport.get(bookmarkKey(id))?.let { fetched ->
-                val blob = json.decodeFromString(HttpSyncBookmarkBlob.serializer(), fetched.body.toString(Charsets.UTF_8))
-                rfc3339ToAppleSecondsStrict(blob.lastModified)
+                val blob = runCatching {
+                    json.decodeFromString(HttpSyncBookmarkBlob.serializer(), fetched.body.toString(Charsets.UTF_8))
+                        .also { rfc3339ToAppleSecondsStrict(it.lastModified) }
+                }.getOrNull() ?: return
                 apply(HttpSyncBookmarkMapEntry(fetched.etag, blob.lastModified, blob))
             }
             return
@@ -376,10 +390,14 @@ class HttpSyncBatchState(
                     val candidate = permits.withPermit {
                         val previous = cached.bookmarkShards[meta.key]
                         if (previous != null && cached.bookmarkEtags[meta.key] == meta.etag &&
-                            cached.unreadableShards?.contains(meta.key) == false
-                        ) previous[id] else decodeBookmarksMap(transport.get(meta.key)) { malformed ->
-                            if (malformed == id) throw HttpSyncException("Unreadable bookmark timestamp")
-                        }[id]
+                            cached.unreadableShards != null
+                        ) previous[id] else {
+                            val fetched = transport.get(meta.key)
+                            // No retry makes a damaged shard readable, so it must not hold up every
+                            // open. This device's own is no exception: its place is saved here, and
+                            // the poll never replaces what it could not read.
+                            runCatching { decodeBookmarksMap(fetched) {}[id] }.getOrNull()
+                        }
                     }
                     if (candidate != null) apply(candidate)
                     null
@@ -549,14 +567,17 @@ class HttpSyncBatchState(
         val ownShardKey = bookmarkMapKey(loadDeviceIdLocked())
         val acknowledgedShards = before.bookmarkEtags.filterKeys { key -> bookmarkMetas.any { it.key == key } }.toMutableMap()
         val unreadable = before.unreadableShards.orEmpty().intersect(acknowledgedShards.keys).toMutableSet()
+        var ownShardKept = before.ownShardKept && ownShardKey in acknowledgedShards
         for (meta in bookmarkMetas) {
             shardBodies[meta.key] = if (!before.initialized || before.unreadableShards == null ||
-                before.bookmarkEtags[meta.key] != meta.etag
+                before.bookmarkEtags[meta.key] != meta.etag ||
+                meta.key == ownShardKey && before.ownShardKept && !ownShardReadAgain
             ) {
-                // A failed request aborts this poll, so the shard is fetched again. Only
-                // another device's unreadable or just-deleted shard is passed over (until it
+                // A failed request aborts this poll, so the shard is fetched again. An
+                // unreadable one, or another device's just-deleted one, is passed over (until it
                 // changes), so it cannot stop every other device's positions from applying.
                 val fetched = transport.get(meta.key)
+                if (meta.key == ownShardKey) ownShardReadAgain = true
                 try {
                     // This installation's own shard deleted on the server: its owned
                     // positions are merged below and published again.
@@ -564,9 +585,10 @@ class HttpSyncBatchState(
                     val decoded = if (fetched == null && meta.key == ownShardKey) emptyMap()
                         else decodeBookmarksMap(fetched) { unreadable.add(meta.key) }
                     acknowledgedShards[meta.key] = fetched?.let { acknowledgedEtag(meta.etag, it) } ?: meta.etag
+                    if (meta.key == ownShardKey) ownShardKept = false
                     decoded
-                } catch (error: HttpSyncException) {
-                    if (meta.key == ownShardKey) throw error
+                } catch (_: HttpSyncException) {
+                    if (meta.key == ownShardKey) ownShardKept = true
                     unreadable.add(meta.key)
                     acknowledgedShards[meta.key] = meta.etag
                     before.bookmarkShards[meta.key].orEmpty()
@@ -606,7 +628,7 @@ class HttpSyncBatchState(
         }
         var uploadedKeys = emptySet<String>()
         var ownEtag = bookmarkMetas.firstOrNull { it.key == deviceKey }?.etag
-        if (owned != ownRemote) {
+        if (owned != ownRemote && !ownShardKept) {
             val body = json.encodeToString(
                 bookmarkMapSerializer,
                 owned.toSortedMap(),
@@ -615,6 +637,7 @@ class HttpSyncBatchState(
             ownEtag = transport.put(deviceKey, JSON_CONTENT_TYPE, body).etag
             uploadedKeys = uploadedKeys + pendingSnapshot.map { it.key }
             shardBodies[deviceKey] = owned
+            unreadable.remove(deviceKey)
         }
         requireCurrentAccount(transport)
         // Remove only mutations captured by this pass. A page turn queued while the PUT was
@@ -634,6 +657,7 @@ class HttpSyncBatchState(
                     },
                     bookmarkShards = shardBodies,
                     unreadableShards = unreadable,
+                    ownShardKept = ownShardKept,
                     ownedBookmarks = mergeBookmarkMaps(owned, latest.ownedBookmarks) - ambiguous,
                     // Do not acknowledge a changed legacy snapshot until the full reconcile
                     // succeeds; a crash between preflight and reconcile must retry it.
@@ -665,7 +689,8 @@ class HttpSyncBatchState(
                 !HttpSyncActiveBooks.contains(id) && remoteBooks[id] != sha
             }
         return HttpSyncMapChanges(
-            positionErrors = syncShelfRecents(listing.keys, localEntries, remoteBookmarks),
+            positionErrors = syncShelfRecents(listing.keys, localEntries, remoteBookmarks) +
+                listOfNotNull(OWN_SHARD_KEPT.takeIf { ownShardKept }),
             needsBootstrap = !before.initialized,
             booksChanged = localBookMismatch,
             otherChanged = legacyChangedBeforeWrites || before.reconciledLocalGeneration != localGeneration,
@@ -801,7 +826,7 @@ class HttpSyncBatchState(
             )
             val deviceKey = bookmarkMapKey(synchronized(stateLock) { loadDeviceIdLocked() })
             requireCurrentAccount(transport)
-            val bookmarksResponse = transport.put(
+            val published = if (before.ownShardKept) null else transport.put(
                 deviceKey,
                 JSON_CONTENT_TYPE,
                 json.encodeToString(bookmarkMapSerializer, owned.toSortedMap())
@@ -815,9 +840,13 @@ class HttpSyncBatchState(
                         account = transport.cacheIdentity,
                         booksEtag = booksResponse.etag,
                         books = books,
-                        bookmarkEtags = before.bookmarkEtags + (deviceKey to bookmarksResponse.etag),
-                        bookmarkShards = before.bookmarkShards + (deviceKey to owned),
-                        unreadableShards = before.unreadableShards.orEmpty() - deviceKey,
+                        bookmarkEtags = if (published == null) before.bookmarkEtags
+                            else before.bookmarkEtags + (deviceKey to published.etag),
+                        bookmarkShards = if (published == null) before.bookmarkShards
+                            else before.bookmarkShards + (deviceKey to owned),
+                        unreadableShards = if (published == null) before.unreadableShards
+                            else before.unreadableShards.orEmpty() - deviceKey,
+                        ownShardKept = before.ownShardKept,
                         ownedBookmarks = mergeBookmarkMaps(owned, latest.ownedBookmarks) - ambiguous,
                         // A write arriving after preflight was not reconciled. Acknowledge only
                         // that exact snapshot so the next five-second list notices the new ETag.
@@ -1179,6 +1208,8 @@ class HttpSyncFastSync(
             uploadedReaderSettings = result.uploadedReaderSettings || preferences.uploaded,
             downloadedReaderSettings = result.downloadedReaderSettings || preferences.downloaded,
             errors = (bookmarkErrors + statistics.errors + result.errors).distinct(),
+            localizedErrors = if (OWN_SHARD_KEPT !in bookmarkErrors) result.localizedErrors else result.localizedErrors +
+                (OWN_SHARD_KEPT to HttpSyncLocalizedError(null, R.string.http_sync_own_bookmarks_unreadable)),
             readerSettingsErrors = (result.readerSettingsErrors + preferences.errors).distinct(),
         )
     }

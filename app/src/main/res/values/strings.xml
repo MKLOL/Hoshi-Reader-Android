@@ -1006,6 +1006,7 @@
     <string name="http_sync_background_start_failed">Could not start background sync. Open Seiun and try again.</string>
     <string name="http_sync_download_failed">The server could not provide this download. Check your sync settings and try again.</string>
     <string name="http_sync_no_space">Not enough storage to download this book. Free up some space and sync again.</string>
+    <string name="http_sync_own_bookmarks_unreadable">The bookmarks this device saved on the server cannot be read, so they were left unchanged. Your place in each book is still saved here and still syncs.</string>
     <string name="http_sync_part_missing">Part of this large book is missing on the server. Sync again from the device that has it.</string>
     <string name="http_sync_archive_too_large">The sync server does not accept a file this large. The book stays on this device and is tried again after a day.</string>
     <string name="http_sync_storage_format_changed">This replacement changes the book\'s storage format on the server. Import it with a different title.</string>
