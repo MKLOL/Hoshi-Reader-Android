@@ -296,6 +296,22 @@ class LookupPopupHtmlTest {
     }
 
     @Test
+    fun cardPagesReceiveTranslatedButtonNames() {
+        val labels = PopupLabels(
+            playAudio = "播放音频", addToAnki = "添加到 Anki", back = "返回", forward = "前进", close = "关闭",
+            replayCue = "重播", playCue = "播放", pauseCue = "暂停", playFromCue = "从此播放</script>",
+        )
+        for (html in listOf(
+            LookupPopupHtml.render(emptyList(), reusableRoot = true, labels = labels),
+            LookupPopupHtml.renderIframeDocument(labels = labels),
+        )) {
+            val value = html.substringAfter("window.hoshiPopupLabels = ").substringBefore(";\n")
+            assertFalse(value.contains("</script>"))
+            assertEquals(labels, Json.decodeFromString(PopupLabels.serializer(), value))
+        }
+    }
+
+    @Test
     fun eInkPopupCssTargetsNativeButtonSlots() {
         val html = LookupPopupHtml.render(
             listOf(lookupResult(expression = "食べる", reading = "たべる", glossary = "to eat")),

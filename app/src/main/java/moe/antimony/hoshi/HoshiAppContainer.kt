@@ -145,7 +145,16 @@ internal class HoshiAppContainer(context: Context) {
     val updateDownloadStore: UpdateDownloadStore = appContext.updateDownloadStore()
     val readerFontManager: ReaderFontManager = ReaderFontManager(appContext.filesDir)
     val localAudioRepository: LocalAudioRepository = LocalAudioRepository(appContext.filesDir)
-    val backupRepository: HoshiBackupRepository = HoshiBackupRepository(appContext.filesDir, dictionariesRestored = dictionaryRepository::rebuildLookupQuery)
+    val backupRepository: HoshiBackupRepository = HoshiBackupRepository(
+        appContext.filesDir,
+        dictionariesRestored = dictionaryRepository::rebuildLookupQuery,
+        stopSync = ::stopSyncForRestore,
+    )
+    private fun stopSyncForRestore() {
+        httpSyncManualSync.cancel()
+        // A pass the app started by itself is not the manual sync's to stop.
+        httpSyncFullCycleRunner.cancelActive()
+    }
     val storageCleanupRepository: StorageCleanupRepository = StorageCleanupRepository(appContext.filesDir, appContext.cacheDir)
     val deviceCodeDriveAuthorizer: DeviceCodeDriveAuthorizer = DeviceCodeDriveAuthorizer(appContext)
     val driveAuthorizer: DriveAuthorizer = deviceCodeDriveAuthorizer
@@ -313,7 +322,7 @@ internal class HoshiAppContainer(context: Context) {
                 break
             }
         }
-        try {
+        if (BuildConfig.VIDEO_PLAYER) try {
             videoProgress.sync(expectedAccount = httpSyncSettingsRepository.transportFor(settings).cacheIdentity)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled

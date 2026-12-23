@@ -18,6 +18,7 @@ import moe.antimony.hoshi.features.update.UpdateConfig
 import moe.antimony.hoshi.features.update.UpdateScheduler
 import moe.antimony.hoshi.features.update.UpdateStartup
 import moe.antimony.hoshi.features.update.UpdateStartupSnapshot
+import moe.antimony.hoshi.features.video.removeVideoDownloadChannel
 import moe.antimony.hoshi.features.video.retryVideoSyncLater
 import moe.antimony.hoshi.features.update.updateDownloadStore
 
@@ -63,7 +64,9 @@ class HoshiApplication : Application() {
                 if (!inForeground) {
                     inForeground = true
                     appContainer.anonymousStatsReporter.onForeground()
-                    appContainer.appScope.launch { retryVideoSyncLater { appContainer.videoProgress.sync() } }
+                    if (BuildConfig.VIDEO_PLAYER) {
+                        appContainer.appScope.launch { retryVideoSyncLater { appContainer.videoProgress.sync() } }
+                    }
                 }
             }
 
@@ -88,6 +91,7 @@ class HoshiApplication : Application() {
         // model dir moved to external app-specific storage (one-time, in the background).
         CoroutineScope(Dispatchers.IO).launch {
             runCatching { OfflineLlmManager.cleanupLegacyInternalModels(this@HoshiApplication) }
+            if (!BuildConfig.VIDEO_PLAYER) runCatching { removeVideoDownloadChannel() }
         }
         // The GitHub-release auto-updater is gated by UpdateConfig.AUTO_UPDATE_ENABLED.
         // When it is on, run upstream's startup snapshot + scheduler-sync. When it is off,

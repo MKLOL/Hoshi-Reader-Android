@@ -152,8 +152,9 @@ class SasayakiSettingsRepository(
             val after = SasayakiSettingsSyncCodec.values(preferences.toSasayakiSettings())
             val changes = after.filter { (name, value) -> value != before[name] }
             if (changes.isNotEmpty()) {
+                preferences.correctFutureRecords()
                 val records = SasayakiSettingsSyncCodec.decode(preferences[KEY_SYNC_JOURNAL]).toMutableMap()
-                val editedAt = ReaderSettingsSyncCodec.nextTimestamp(nowMillis(), records)
+                val editedAt = ReaderSettingsSyncCodec.nextTimestamp(preferences.now(), records)
                 val deviceId = requireNotNull(preferences[KEY_SYNC_DEVICE_ID])
                 changes.forEach { (name, value) ->
                     val record = ReaderSettingRecord(value, editedAt, deviceId)
@@ -173,9 +174,21 @@ class SasayakiSettingsRepository(
         if (syncChanged) onSyncRelevantEdit?.invoke()
     }
 
+    private fun Preferences.now(): Long = maxOf(nowMillis(), this[KEY_SYNC_SERVER_TIME] ?: 0L)
+
+    private fun MutablePreferences.correctFutureRecords() {
+        val records = SasayakiSettingsSyncCodec.decode(this[KEY_SYNC_JOURNAL])
+        val corrected = ReaderSettingsSyncCodec.correctFutureRecords(records, this[KEY_SYNC_DEVICE_ID].orEmpty(), now())
+        if (corrected != records) this[KEY_SYNC_JOURNAL] = ReaderSettingsSyncCodec.encode(corrected)
+    }
+
+    override suspend fun noteServerTime(millis: Long) {
+        if ((dataStore.data.first()[KEY_SYNC_SERVER_TIME] ?: 0L) != millis) dataStore.edit { it[KEY_SYNC_SERVER_TIME] = millis }
+    }
+
     override suspend fun snapshot(): ReaderSettingsSyncSnapshot {
         migrateLegacySettingsIfNeeded()
-        val preferences = dataStore.data.first()
+        val preferences = dataStore.edit { it.correctFutureRecords() }
         return ReaderSettingsSyncSnapshot(
             deviceId = requireNotNull(preferences[KEY_SYNC_DEVICE_ID]),
             records = SasayakiSettingsSyncCodec.decode(preferences[KEY_SYNC_JOURNAL]),
@@ -189,7 +202,7 @@ class SasayakiSettingsRepository(
         stillCurrent: suspend () -> Boolean,
     ): Boolean {
         migrateLegacySettingsIfNeeded()
-        val now = nowMillis()
+        val now = dataStore.data.first().now()
         val accepted = SasayakiSettingsSyncCodec.validateIncomingRecords(
             ReaderSettingsSyncCodec.validateIncomingRecords(remote, now)
                 .filterKeys { it.startsWith("sasayaki.") },
@@ -282,6 +295,7 @@ class SasayakiSettingsRepository(
 
         private val KEY_SYNC_DEVICE_ID = stringPreferencesKey("sasayakiReaderSettingsSyncDeviceId")
         private val KEY_SYNC_JOURNAL = stringPreferencesKey("sasayakiReaderSettingsSyncJournal")
+        private val KEY_SYNC_SERVER_TIME = longPreferencesKey("sasayakiSettingsSyncServerTime")
         private val KEY_MIGRATED_FROM_SHARED_PREFERENCES =
             booleanPreferencesKey("sasayakiSettingsMigratedFromSharedPreferences")
         private val KEY_ENABLE = booleanPreferencesKey("enableSasayaki")

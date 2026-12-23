@@ -11,10 +11,11 @@ const script = [
 function popup(needsAudio = true) {
     const played = [];
     const mined = [];
+    const audio = [];
     const requests = [];
     const webkit = { messageHandlers: {
         playWordAudio: { postMessage: value => played.push(value.url) },
-        mineEntry: { postMessage: value => { mined.push(value.expression); return true; } },
+        mineEntry: { postMessage: value => { mined.push(value.expression); audio.push(value.audio); return true; } },
         duplicateCheck: { postMessage: async () => false },
     } };
     const window = {
@@ -38,15 +39,16 @@ function popup(needsAudio = true) {
         window.lookupEntries = [{expression, reading: expression, glossaries: [], frequencies: [], pitches: [], rules: ''}];
         window.entryCount = 1;
     }
-    return { ...api, played, mined, requests, select };
+    return { ...api, played, mined, audio, requests, select };
 }
 
-test('a dismissed audio or mining request cannot play, cache audio or add a note for the next word', async () => {
+test('a dismissed word cannot play or cache audio, and its note is already on its way', async () => {
     const popupView = popup();
     popupView.select('来る');
     const audio = popupView.playEntryAudio(0);
     const mine = popupView.mineEntryAtIndex(0);
-    assert.equal(popupView.requests.length, 1, 'audio and mining should share the same pending fetch');
+    assert.deepEqual(popupView.mined, ['来る'], 'the note must not wait for its recording');
+    assert.equal(popupView.requests.length, 1);
     popupView.select('今日');
     assert.equal(popupView.requests[0].signal.aborted, true);
     const next = popupView.playEntryAudio(0);
@@ -54,9 +56,9 @@ test('a dismissed audio or mining request cannot play, cache audio or add a note
     popupView.requests[1].complete('today.mp3');
     await Promise.all([audio, mine, next]);
     assert.deepEqual(popupView.played, ['today.mp3']);
-    assert.deepEqual(popupView.mined, []);
     await popupView.mineEntryAtIndex(0);
-    assert.deepEqual(popupView.mined, ['今日']);
+    assert.deepEqual(popupView.mined, ['来る', '今日']);
+    assert.deepEqual(popupView.audio, ['', 'today.mp3'], 'Android looks up a recording the card did not have');
     assert.equal(popupView.requests.length, 2);
 });
 
@@ -69,4 +71,16 @@ test('a note without an audio field can be added while playback is still fetchin
     assert.deepEqual(view.mined, ['来る']);
     view.requests[0].complete('kuru.mp3');
     await playback;
+});
+
+test('a voicing mark is looked up with the kana it belongs to', () => {
+    const source = fs.readFileSync(new URL('../../main/assets/hoshi-popup/selection.js', import.meta.url), 'utf8');
+    const window = {};
+    vm.runInNewContext(source, { window, Node: {}, NodeFilter: {}, document: { addEventListener() {} } });
+    const start = (text, offset) => window.hoshiSelection.voicedKanaOffset(text, offset);
+    assert.equal(start('ｶﾞﾗｽ', 1), 0);
+    assert.equal(start('か\u3099', 1), 0);
+    assert.equal(start('ｶﾞﾗｽ', 2), 2);
+    assert.equal(start('赤ﾞ', 1), 1);
+    assert.equal(start('ﾞ', 0), 0);
 });

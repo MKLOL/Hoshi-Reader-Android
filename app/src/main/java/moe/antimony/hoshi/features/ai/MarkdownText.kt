@@ -106,7 +106,7 @@ private val PARSER: Parser = Parser.builder()
 private val TABLE_DELIMITER = Regex("""^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$""")
 
 /**
- * Inserts the blank line GFM requires before a table.
+ * Inserts the blank lines GFM requires around a table.
  *
  * commonmark-java only starts a table when the paragraph directly above the delimiter row is
  * exactly one line — the header row. A tutor reply almost always reads
@@ -120,13 +120,26 @@ private val TABLE_DELIMITER = Regex("""^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s
  * and that lead-in line makes the whole thing parse as one paragraph, which is exactly the
  * "renders as literal pipes" bug this is meant to fix. Separating the lead-in with a blank line is
  * a whitespace normalisation, not Markdown parsing — commonmark still owns every token.
+ *
+ * A table also runs on until a blank line, so a note directly below it (`Grammar: …` in study
+ * subtitles) would become its last row. When the rows start with a pipe, the first line without
+ * one ends the table.
  */
 internal fun normalizeTables(markdown: String): String {
     val lines = markdown.replace("\r\n", "\n").split("\n")
     val out = ArrayList<String>(lines.size + 4)
     var inFence = false
+    var inPipeTable = false
+    fun startsWithPipe(line: String) = line.trimStart().startsWith("|")
     for ((index, line) in lines.withIndex()) {
+        if (inPipeTable && !startsWithPipe(line)) {
+            inPipeTable = false
+            if (line.isNotBlank()) out += ""
+        }
         if (line.trimStart().startsWith("```")) inFence = !inFence
+        if (!inFence && index >= 1 && startsWithPipe(line) && TABLE_DELIMITER.matches(line)) {
+            inPipeTable = startsWithPipe(lines[index - 1])
+        }
         // A delimiter row needs a header row above it and a non-blank line above THAT for the
         // ambiguity to arise; fenced code is left completely untouched.
         if (!inFence && index >= 2 && TABLE_DELIMITER.matches(line)) {

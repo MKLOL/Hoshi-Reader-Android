@@ -37,7 +37,7 @@ class BookIdentityRecoveryTest {
         assertNull(repo.openReadingPosition(b).initialBookmark)
         assertNull(repo.loadBookmark(b))
         assertEquals(35, repo.openReadingPosition(a).initialBookmark?.chapterIndex)
-        assertEquals(expected, V3LocalState(repo, AiChatHistoryStore(), null).read().books.map { it.syncId }.toSet())
+        assertEquals(expected, V3LocalState(repo, AiChatHistoryStore(), null).read("account").books.map { it.syncId }.toSet())
     }
 
     @Test fun upgradeSplitsOnlyCollidingLegacySlugsAndLeavesTheMixedJournalBehind() = runBlocking {

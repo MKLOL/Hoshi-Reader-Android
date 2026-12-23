@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.features.reader.sentence.JapaneseGlyphs
 
 @Composable
 internal fun VideoStudyPanel(@StringRes name: Int, close: () -> Unit, contents: @Composable ColumnScope.() -> Unit) {
@@ -53,9 +54,7 @@ internal fun VideoTranscript(
         val active = remember(cues, time, keep) { VideoSubtitles.activeIndices(cues, time, keep) }
         val first = rememberLazyListState(((active.firstOrNull() ?: 0) - 1).coerceAtLeast(0))
         val filtered = remember(search, cues) {
-            if (search.isBlank()) cues.indices.toList() else cues.indices.filter {
-                cues[it].text.contains(search, true)
-            }
+            if (search.isBlank()) cues.indices.toList() else cues.indices.filter { cues[it].matches(search.trim()) }
         }
         OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth().padding(12.dp), singleLine = true,
             leadingIcon = { Icon(Icons.Rounded.Search, null) },
@@ -68,7 +67,8 @@ internal fun VideoTranscript(
                 Row(Modifier.fillMaxWidth().background(background).clickable { seek(cue) }.padding(horizontal = 18.dp, vertical = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     Text(videoTime(cue.startMs + delay), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-                    Text(remember(cue) { videoCaptionSentence(cue).text }, Modifier.weight(1f))
+                    Text(remember(cue) { videoCaptionSentence(cue).text }, Modifier.weight(1f),
+                        style = LocalTextStyle.current.copy(localeList = JapaneseGlyphs))
                 }
             }
         }

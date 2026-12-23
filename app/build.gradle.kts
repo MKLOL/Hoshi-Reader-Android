@@ -61,6 +61,9 @@ val releaseKeyAlias = providers.environmentVariable("ANDROID_KEY_ALIAS").orNull
 val releaseKeyPassword = providers.environmentVariable("ANDROID_KEY_PASSWORD").orNull
 val releaseVersionName = providers.gradleProperty("releaseVersionName").orNull
 val releaseVersionCode = providers.gradleProperty("releaseVersionCode").orNull?.toIntOrNull()
+// One app, two editions with the same package, key and version: -PvideoPlayer=false builds the
+// smaller one without libVLC and without anything about video.
+val videoPlayer = providers.gradleProperty("videoPlayer").orNull?.toBooleanStrict() ?: true
 // Short git commit of the build, surfaced in-app (Settings) so a build can be identified at a
 // glance — e.g. to confirm a new APK actually installed over an old one.
 val gitSha: String = runCatching {
@@ -106,13 +109,15 @@ android {
         applicationId = "moe.antimony.hoshi"
         minSdk = 28
         targetSdk = 36
-        versionCode = 10306
-        versionName = "1.2.5"
+        versionCode = 10307
+        versionName = "1.2.6"
         releaseVersionCode?.let { versionCode = it }
         releaseVersionName?.let { versionName = it }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
+        buildConfigField("boolean", "VIDEO_PLAYER", "$videoPlayer")
+        manifestPlaceholders["videoPlayer"] = "$videoPlayer"
         externalNativeBuild {
             cmake {
                 targets += "hoshidicts_jni"
@@ -239,7 +244,9 @@ dependencies {
     implementation(libs.androidx.webkit)
     implementation(libs.androidx.media3.datasource)
     implementation(libs.androidx.media3.exoplayer)
-    implementation(libs.videolan.libvlc)
+    // Compile-only still builds the player's sources, but packages nothing. R8 then drops the
+    // video screens, which BuildConfig.VIDEO_PLAYER makes unreachable.
+    if (videoPlayer) implementation(libs.videolan.libvlc) else compileOnly(libs.videolan.libvlc)
     implementation(libs.okhttp)
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.media3.session)

@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.reader.sentence
 
+import moe.antimony.hoshi.features.dictionary.DictionarySettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -7,12 +8,12 @@ import org.junit.Test
 class SentenceLookupQueryTest {
     @Test
     fun scanLimitKeepsSupplementaryCharacterWhole() {
-        val prefix = "あ".repeat(31)
+        val prefix = "あ".repeat(63)
 
         val query = requireNotNull(sentenceLookupQuery(prefix + "𠮷野", tapOffset = 0))
 
         assertEquals(prefix + "𠮷", query.text)
-        assertEquals(32, query.text.codePointCount(0, query.text.length))
+        assertEquals(DictionarySettings.MAX_SCAN_LENGTH, query.text.codePointCount(0, query.text.length))
         assertEquals(0, query.startOffset)
     }
 
@@ -29,9 +30,16 @@ class SentenceLookupQueryTest {
 
     @Test
     fun bmpTextKeepsExistingQueryLimitAndUtf16Start() {
-        val query = sentenceLookupQuery("𠮷" + "あ".repeat(33), tapOffset = 2)
+        val query = sentenceLookupQuery("𠮷" + "あ".repeat(65), tapOffset = 2)
 
-        assertEquals(SentenceLookupQuery(startOffset = 2, text = "あ".repeat(32)), query)
+        assertEquals(SentenceLookupQuery(startOffset = 2, text = "あ".repeat(64)), query)
+    }
+
+    @Test
+    fun tappingAVoicingMarkSelectsItsKana() {
+        assertEquals(SentenceLookupQuery(1, "ｶﾞﾗｽ"), sentenceLookupQuery("赤ｶﾞﾗｽ", tapOffset = 2))
+        assertEquals(SentenceLookupQuery(0, "か\u3099"), sentenceLookupQuery("か\u3099", tapOffset = 1))
+        assertEquals("A mark on its own stays where it is", SentenceLookupQuery(1, "ﾞ"), sentenceLookupQuery("赤ﾞ", tapOffset = 1))
     }
 
     @Test

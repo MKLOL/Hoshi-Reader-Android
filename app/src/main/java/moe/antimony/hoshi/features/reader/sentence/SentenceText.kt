@@ -38,12 +38,17 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.intl.Locale
+import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
 import moe.antimony.hoshi.features.reader.ReaderSelectionData
 import moe.antimony.hoshi.features.reader.ReaderSelectionRect
 import moe.antimony.hoshi.ui.theme.LocalPlatformDensity
+
+/** Without this a device in another language draws characters such as 直 and 誤 with their Chinese shapes. */
+internal val JapaneseGlyphs = LocaleList(Locale("ja-JP"))
 
 /**
  * Native paragraph layout with each complete ruby base in one inline placeholder. Alternate
@@ -64,11 +69,14 @@ internal fun SentenceText(
     onWordTap: (ReaderSelectionData) -> Unit,
     modifier: Modifier = Modifier.fillMaxWidth(),
     textAlign: TextAlign = TextAlign.Start,
+    /** A tap on punctuation or a space, where no word can start. */
+    onTapSeparator: () -> Unit = onTapOutside,
 ) {
     val density = LocalDensity.current
     val selectionDensity by rememberUpdatedState(LocalPlatformDensity.current ?: density)
     val currentScreenOrigin by rememberUpdatedState(screenOrigin)
     val currentOnTapOutside by rememberUpdatedState(onTapOutside)
+    val currentOnTapSeparator by rememberUpdatedState(onTapSeparator)
     val currentOnWordTap by rememberUpdatedState(onWordTap)
     val textMeasurer = rememberTextMeasurer()
     val groups = remember(sentence.text, sentence.ruby) { sentenceRubyGroups(sentence.text, sentence.ruby) }
@@ -80,6 +88,7 @@ internal fun SentenceText(
         fontSize = fontSizeSp.sp,
         fontWeight = FontWeight.Normal,
         textAlign = TextAlign.Start,
+        localeList = JapaneseGlyphs,
     )
     val readingStyle = plainStyle.copy(fontSize = (fontSizeSp * 0.5f).sp)
 
@@ -259,7 +268,7 @@ internal fun SentenceText(
                         }
                         val query = sentenceLookupQuery(sentence.text, hit.first)
                         if (query == null || query.text.isBlank()) {
-                            currentOnTapOutside()
+                            currentOnTapSeparator()
                             return@detectTapGestures
                         }
                         val box = hit.second

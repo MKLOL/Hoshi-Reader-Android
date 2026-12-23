@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.update
 
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import android.content.pm.PackageManager
@@ -12,11 +13,11 @@ import moe.sui.study.ApkUpdates
 import java.io.File
 
 @Suppress("DEPRECATION")
-internal fun Context.isHoshiUpgrade(file: File, expectedVersion: String): Boolean = runCatching {
-    val flags = PackageManager.GET_SIGNING_CERTIFICATES
+internal fun Context.isHoshiUpgrade(file: File, record: UpdateDownloadRecord): Boolean = runCatching {
+    val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_META_DATA
     val installed = packageManager.getPackageInfo(packageName, flags)
     val apk = packageManager.getPackageArchiveInfo(file.absolutePath, flags) ?: return false
-    apk.isUpgradeOf(installed, expectedVersion)
+    apk.edition == record.edition && apk.isUpgradeOf(installed, record.versionName)
 }.getOrDefault(false)
 
 internal fun PackageInfo.isUpgradeOf(installed: PackageInfo, expectedVersion: String): Boolean {
@@ -26,23 +27,25 @@ internal fun PackageInfo.isUpgradeOf(installed: PackageInfo, expectedVersion: St
     return isVerifiedUpgrade(
         installed.packageName, installed.longVersionCode, installedSigners,
         apk.packageName, apk.longVersionCode, apk.versionName, expectedVersion, signing.apkContentsSigners.toSet(),
-        signing.signingCertificateHistory.orEmpty().toSet(),
+        signing.signingCertificateHistory.orEmpty().toSet(), changesEdition = apk.edition != installed.edition,
     )
 }
 
 internal fun <T> isVerifiedUpgrade(
     currentPackage: String, currentCode: Long, currentSigners: Set<T>,
     apkPackage: String, apkCode: Long, apkVersion: String?, releaseVersion: String,
-    apkSigners: Set<T>, history: Set<T>,
+    apkSigners: Set<T>, history: Set<T>, changesEdition: Boolean = false,
 ): Boolean =
-    ApkVersion.isUpgrade(currentPackage, currentCode, currentSigners, apkPackage, apkCode,
+    // The other edition of the installed version has the same version code. Older ones stay refused.
+    ApkVersion.isUpgrade(currentPackage, if (changesEdition) currentCode - 1 else currentCode, currentSigners, apkPackage, apkCode,
         apkVersion, releaseVersion, apkSigners, history)
 
 
 internal suspend fun openDownloadedUpdate(context: Context, file: File, record: UpdateDownloadRecord): String? {
     val valid = withContext(Dispatchers.IO) {
         file.parentFile == File(context.filesDir, "verified-updates") && file.name == record.fileName &&
-            record.downloadIsInstallable(file) && context.isHoshiUpgrade(file, record.versionName)
+            record.edition == context.updateDownloadStore().edition.first() &&
+            record.downloadIsInstallable(file) && context.isHoshiUpgrade(file, record)
     }
     if (!valid) return context.getString(R.string.update_invalid_apk)
     val appName = context.getString(R.string.app_name)

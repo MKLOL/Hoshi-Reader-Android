@@ -38,6 +38,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CancellationException
 import moe.antimony.hoshi.ui.resolve
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +61,8 @@ import moe.antimony.hoshi.features.settings.SettingsLoadState
 import moe.antimony.hoshi.features.settings.collectAsSettingsLoadState
 import moe.antimony.hoshi.features.storage.StorageCleanupCategoryId
 import moe.antimony.hoshi.features.storage.StorageCleanupReport
+import moe.antimony.hoshi.features.video.StoredVideos
+import moe.antimony.hoshi.features.video.storedVideos
 import java.io.File
 import java.util.Locale
 
@@ -102,6 +105,50 @@ fun AboutScreen(
     var pendingCleanupConfirmation by remember { mutableStateOf<StorageCleanupReport?>(null) }
     var pendingAvailableUpdate by remember { mutableStateOf<AvailableUpdate?>(null) }
     var updatePromptMessage by remember { mutableStateOf<String?>(null) }
+    val edition by appContainer.updateDownloadStore.edition.collectAsState(initial = null)
+    var videosToLeave by remember { mutableStateOf<StoredVideos?>(null) }
+
+    suspend fun checkForUpdate() {
+        checkState = AboutUpdateCheckState.Checking
+        checkState = runCatching {
+            withContext(Dispatchers.IO) {
+                appContainer.updateCheckService.check(ignoreSkipped = true)
+            }
+        }.fold(
+            onSuccess = { outcome ->
+                if (outcome is UpdateCheckOutcome.Available) {
+                    pendingAvailableUpdate = outcome.update
+                }
+                AboutUpdateCheckState.Result(outcome)
+            },
+            onFailure = { error ->
+                AboutUpdateCheckState.Error(
+                    error.localizedMessage
+                        ?: resources.getString(R.string.about_update_check_failed),
+                )
+            },
+        )
+    }
+
+    /** Looks for the chosen edition at once, so the checkbox leads straight to its download. */
+    fun chooseEdition(chosen: AppEdition) {
+        transferBusy = true
+        scope.launch {
+            try {
+                appContainer.updateDownloadManager.chooseEdition(chosen)
+                checkForUpdate()
+            } finally {
+                transferBusy = false
+            }
+        }
+    }
+
+    videosToLeave?.let { videos ->
+        LeaveVideosDialog(videos, onCancel = { videosToLeave = null }) {
+            videosToLeave = null
+            chooseEdition(AppEdition.WithoutVideo)
+        }
+    }
 
     pendingCleanupConfirmation?.let { report ->
         AlertDialog(
@@ -150,6 +197,7 @@ fun AboutScreen(
     pendingAvailableUpdate?.let { update ->
         AvailableUpdatePromptDialog(
             versionName = update.versionName,
+            edition = update.edition,
             message = updatePromptMessage,
             onLater = {
                 pendingAvailableUpdate = null
@@ -452,29 +500,7 @@ fun AboutScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Button(
-                                onClick = {
-                                    scope.launch {
-                                        checkState = AboutUpdateCheckState.Checking
-                                        checkState = runCatching {
-                                            withContext(Dispatchers.IO) {
-                                                appContainer.updateCheckService.check(ignoreSkipped = true)
-                                            }
-                                        }.fold(
-                                            onSuccess = { outcome ->
-                                                if (outcome is UpdateCheckOutcome.Available) {
-                                                    pendingAvailableUpdate = outcome.update
-                                                }
-                                                AboutUpdateCheckState.Result(outcome)
-                                            },
-                                            onFailure = { error ->
-                                                AboutUpdateCheckState.Error(
-                                                    error.localizedMessage
-                                                        ?: resources.getString(R.string.about_update_check_failed),
-                                                )
-                                            },
-                                        )
-                                    }
-                                },
+                                onClick = { scope.launch { checkForUpdate() } },
                                 enabled = checkState !is AboutUpdateCheckState.Checking,
                             ) {
                                 if (checkState is AboutUpdateCheckState.Checking) {
@@ -582,6 +608,19 @@ fun AboutScreen(
                                         }
                                     },
                                 ) { Text(stringResource(R.string.action_cancel)) }
+                            }
+                        }
+                        edition?.let { wanted ->
+                            VideoEditionCheckbox(
+                                edition = wanted,
+                                enabled = !transferBusy && checkState !is AboutUpdateCheckState.Checking,
+                            ) { chosen ->
+                                scope.launch {
+                                    val videos = if (BuildConfig.VIDEO_PLAYER && chosen == AppEdition.WithoutVideo) {
+                                        appContainer.videoProgress.repository.storedVideos()
+                                    } else null
+                                    if (videos != null) videosToLeave = videos else chooseEdition(chosen)
+                                }
                             }
                         }
                         TextButton(

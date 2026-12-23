@@ -109,6 +109,8 @@ class V3RemoteState(cacheDirectory: File? = null) {
             var metadataMalformed = false
             var legacyManifestKey: RemoteKey? = null
             var epubManifestKey: RemoteKey? = null
+            var payloadPartsKey: RemoteKey? = null
+            var epubPartsKey: RemoteKey? = null
             var bookmark: HttpSyncBookmarkBlob? = null
             var bookmarkLastModified: String? = null
             var bookmarkMalformed = false
@@ -155,6 +157,8 @@ class V3RemoteState(cacheDirectory: File? = null) {
                     }
                     BookKind.LegacyManifest -> legacyManifestKey = k
                     BookKind.EpubManifest -> epubManifestKey = k
+                    BookKind.PayloadParts -> payloadPartsKey = k
+                    BookKind.EpubParts -> epubPartsKey = k
                     BookKind.Bookmark -> if (readBookmarks) {
                         try {
                             val fetched = readBody(k)
@@ -209,49 +213,35 @@ class V3RemoteState(cacheDirectory: File? = null) {
                 val keys: HttpSyncPayloadKeys,
                 val expectedFormat: HttpSyncContentType?,
             )
-            var selectionError: String? = null
-            val candidate = when (metadata?.contentType) {
-                HttpSyncContentType.Epub -> when {
-                    epubManifestKey != null -> ManifestCandidate(
-                        epubManifestKey!!,
-                        HttpSyncPayloadKeys.forFormat(HttpSyncContentType.Epub, syncId),
-                        HttpSyncContentType.Epub,
-                    )
-                    legacyManifestKey != null -> ManifestCandidate(
-                        legacyManifestKey!!,
-                        HttpSyncPayloadKeys.legacy(syncId),
-                        HttpSyncContentType.Epub,
-                    )
-                    else -> null
-                }
-                HttpSyncContentType.Mokuro -> when {
-                    legacyManifestKey != null -> ManifestCandidate(
-                        legacyManifestKey!!,
-                        HttpSyncPayloadKeys.legacy(syncId),
-                        HttpSyncContentType.Mokuro,
-                    )
-                    else -> null
-                }
-                null -> when {
-                    epubManifestKey != null && legacyManifestKey != null -> {
-                        selectionError = "both EPUB and payload manifest families exist without metadata"
-                        null
-                    }
-                    epubManifestKey != null -> ManifestCandidate(
-                        epubManifestKey!!,
-                        HttpSyncPayloadKeys.forFormat(HttpSyncContentType.Epub, syncId),
-                        HttpSyncContentType.Epub,
-                    )
-                    legacyManifestKey != null -> ManifestCandidate(
-                        legacyManifestKey!!,
-                        HttpSyncPayloadKeys.legacy(syncId),
-                        null,
-                    )
-                    else -> null
-                }
+            fun epub(key: RemoteKey?) = key?.let {
+                ManifestCandidate(it, HttpSyncPayloadKeys.forFormat(HttpSyncContentType.Epub, syncId), HttpSyncContentType.Epub)
+            }
+            fun parts(key: RemoteKey?, format: HttpSyncContentType) = key?.let {
+                ManifestCandidate(it, HttpSyncPayloadKeys.split(format, syncId), format)
+            }
+            fun payload(key: RemoteKey?, expectedFormat: HttpSyncContentType?) = key?.let {
+                ManifestCandidate(it, HttpSyncPayloadKeys.legacy(syncId), expectedFormat)
+            }
+            // Two manifests of one book name two archives, and nothing says which one is current:
+            // installing either could undo the other device's edition, so neither is used.
+            val candidates = when (metadata?.contentType) {
+                HttpSyncContentType.Epub -> listOfNotNull(epub(epubManifestKey), parts(epubPartsKey, HttpSyncContentType.Epub))
+                    // Android 0.11 stored EPUBs under the manga keys.
+                    .ifEmpty { listOfNotNull(payload(legacyManifestKey, HttpSyncContentType.Epub)) }
+                HttpSyncContentType.Mokuro -> listOfNotNull(
+                    payload(legacyManifestKey, HttpSyncContentType.Mokuro), parts(payloadPartsKey, HttpSyncContentType.Mokuro),
+                )
+                null -> listOfNotNull(
+                    epub(epubManifestKey), parts(epubPartsKey, HttpSyncContentType.Epub),
+                    payload(legacyManifestKey, null), parts(payloadPartsKey, HttpSyncContentType.Mokuro),
+                )
+            }
+            val candidate = candidates.singleOrNull()
+            val selectionError = if (candidates.size < 2) null else {
+                "Conflicting archive versions on the server: " + candidates.joinToString { it.keys.manifest.substringAfterLast('/') }
             }
             if (selectionError != null) {
-                errors += V3Error(syncId, "SelectRemoteManifest", selectionError!!)
+                errors += V3Error(syncId, "SelectRemoteManifest", selectionError)
             }
             var manifest: HttpSyncPayloadManifest? = null
             var manifestLastModified: String? = null
@@ -359,6 +349,8 @@ class V3RemoteState(cacheDirectory: File? = null) {
         Metadata,
         LegacyManifest,
         EpubManifest,
+        PayloadParts,
+        EpubParts,
         Bookmark,
         Chat,
         PayloadZip,
@@ -388,6 +380,8 @@ class V3RemoteState(cacheDirectory: File? = null) {
             suffix == "payload.zip" -> BookKind.PayloadZip
             suffix == "epub.manifest" -> BookKind.EpubManifest
             suffix == "epub.zip" -> BookKind.EpubZip
+            suffix == "payload.parts.v1" -> BookKind.PayloadParts
+            suffix == "epub.parts.v1" -> BookKind.EpubParts
             suffix == "sentences" -> BookKind.Sentences
             suffix == "statistics" -> BookKind.Statistics
             suffix == "manga_statistics" -> BookKind.MangaStatistics

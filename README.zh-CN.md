@@ -84,6 +84,11 @@ Seiun（星雲）是一款面向 Android 日语沉浸学习的 EPUB 与 mokuro �
 
 请从 [GitHub Releases](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest) 下载最新的 Seiun APK。
 
+- `Hoshi-Manga-vX.Y.Z.apk` 包含视频播放器。如果不确定，请选择这个。
+- `Hoshi-Manga-vX.Y.Z-no-video.apk` 更小，不含视频播放器，适合墨水屏设备。
+
+之后可在 **设置 → 关于** 中切换，书籍和设置都会保留。
+
 Seiun 需要 Android 9 或更高版本。
 
 ## 使用指南

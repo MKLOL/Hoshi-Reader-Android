@@ -2,6 +2,7 @@ package moe.antimony.hoshi.features.video
 
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -9,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import moe.antimony.hoshi.R
@@ -43,21 +45,22 @@ class VideoShowBrowserTest {
     private fun action(id: Int, item: CloudVideo) =
         compose.onNodeWithContentDescription(compose.activity.getString(id, item.title))
 
-    private fun show() {
-        compose.setContent {
-            MaterialTheme {
-                VideoShowBrowser(
-                    state = state, modifier = Modifier,
-                    onPlay = { plays.add(it) },
-                    onBrowse = { requests++; state = state.copy(cloud = episodes) },
-                    onDownload = {
-                        downloads.add(it.id)
-                        state = state.copy(downloads = mapOf(it.id to VideoDownload(progress = 0.42f)))
-                    },
-                    onCancel = { cancellations.add(it); state = state.copy(downloads = emptyMap()) },
-                    onAdd = {}, onSeparate = {}, onRemove = {}, onUpload = {},
-                )
-            }
+    private fun show(remove: (VideoMovie) -> Unit = {}) = compose.setContent { Browser(remove) }
+
+    @Composable
+    private fun Browser(remove: (VideoMovie) -> Unit = {}) {
+        MaterialTheme {
+            VideoShowBrowser(
+                state = state, modifier = Modifier,
+                onPlay = { plays.add(it) },
+                onBrowse = { requests++; if (state.cloud == null) state = state.copy(cloud = episodes) },
+                onDownload = {
+                    downloads.add(it.id)
+                    state = state.copy(downloads = mapOf(it.id to VideoDownload(progress = 0.42f)))
+                },
+                onCancel = { cancellations.add(it); state = state.copy(downloads = emptyMap()) },
+                onAdd = {}, onSeparate = {}, onRemove = remove, onUpload = {},
+            )
         }
     }
 
@@ -88,6 +91,26 @@ class VideoShowBrowserTest {
     }
 
     @Test
+    fun failedRefreshKeepsTheFolderAndTransferWithoutStaleUpNext() {
+        show()
+        compose.onNodeWithContentDescription(text(R.string.video_sync)).performClick()
+        val upNext = compose.onNodeWithText(text(R.string.video_up_next), substring = true)
+        upNext.assertIsDisplayed()
+        compose.runOnIdle { state = state.copy(listing = true) }
+        upNext.assertDoesNotExist()
+        compose.runOnIdle { state = state.copy(listing = false, listError = R.string.video_sync_failed) }
+        compose.onNodeWithText("Frieren").assertIsDisplayed()
+        action(R.string.video_download_named, episodes[1]).assertDoesNotExist()
+        upNext.assertDoesNotExist()
+        compose.runOnIdle { state = state.copy(listError = null) }
+        upNext.assertIsDisplayed()
+        action(R.string.video_download_named, episodes[1]).performClick()
+        compose.runOnIdle { state = state.copy(listError = R.string.video_sync_failed) }
+        action(R.string.video_cancel_named, episodes[1]).assertIsDisplayed()
+        upNext.assertDoesNotExist()
+    }
+
+    @Test
     fun bothFoldersOpenAndCancellationAndRetryStayInsideTheShow() {
         val item = episodes.last()
         show()
@@ -113,6 +136,55 @@ class VideoShowBrowserTest {
         compose.onNodeWithText(text(R.string.video_no_account)).assertIsDisplayed()
         compose.onNodeWithText("Frieren").assertDoesNotExist()
         compose.onNode(isDialog()).assertDoesNotExist()
+    }
+
+    @Test
+    fun playingFromTheShowRowOffersTheNextEpisodeOnReturn() {
+        val item = episodes[1]
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent { Browser() }
+        compose.onNodeWithContentDescription(text(R.string.video_sync)).performClick()
+        action(R.string.video_download_named, item).performClick()
+        compose.runOnIdle { state = state.copy(movies = state.movies + copyOf(item), downloads = emptyMap()) }
+        action(R.string.video_play_named, item).performClick()
+        restoration.emulateSavedInstanceStateRestore()
+        compose.runOnIdle {
+            assertEquals(listOf(item.id), plays)
+            state = state.copy(movies = listOf(current, copyOf(item).copy(positionMs = 100_000, durationMs = 100_000)))
+        }
+        action(R.string.video_download_named, episodes[2]).assertIsDisplayed()
+        action(R.string.video_play_named, item).assertDoesNotExist()
+    }
+
+    @Test
+    fun abandonedFailureLeavesTheShowRowToTheNextEpisode() {
+        state = state.copy(cloud = episodes, downloads = mapOf(episodes[0].id to VideoDownload(error = R.string.video_sync_failed)))
+        show()
+        compose.onNodeWithContentDescription(text(R.string.video_sync)).performClick()
+        action(R.string.video_download_named, episodes[1]).assertIsDisplayed()
+        action(R.string.video_play_named, episodes[0]).assertDoesNotExist()
+    }
+
+    @Test
+    fun damagedVideoCanBeRemoved() {
+        val damaged = VideoMovie("d".repeat(64), "", File("movie.json"), playable = false)
+        val removed = mutableListOf<VideoMovie>()
+        state = state.copy(movies = listOf(damaged))
+        show { removed.add(it) }
+        compose.onNodeWithText(text(R.string.video_damaged)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(text(R.string.video_actions)).performClick()
+        compose.onNodeWithText(text(R.string.video_remove)).performClick()
+        compose.runOnIdle { assertEquals(listOf(damaged), removed) }
+    }
+
+    @Test
+    fun rowsWithoutWatchHistoryExplainTheMissingSuggestion() {
+        state = state.copy(cloud = episodes.map { it.copy(historyKnown = false) }, historyFailed = true)
+        show()
+        compose.onNodeWithContentDescription(text(R.string.video_sync)).performClick()
+        compose.onNodeWithText(text(R.string.video_history_failed)).assertIsDisplayed()
+        compose.onNodeWithText("Frieren").assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.video_up_next), substring = true).assertDoesNotExist()
     }
 
     private fun editUpload() {

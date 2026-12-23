@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.mangareader
 import java.util.concurrent.Executors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -16,6 +17,27 @@ class MangaFuriganaTest {
         // These cannot be read by assigning a fixed reading to each character.
         assertEquals(listOf(MangaFuriganaSpan(0, 2, "おとな")), MangaFurigana.annotations("大人"))
         assertEquals(listOf(MangaFuriganaSpan(0, 2, "きょう")), MangaFurigana.annotations("今日"))
+    }
+
+    @Test
+    fun oneOrTwoPeopleHaveTheirOwnReadingsButLongerNumbersDoNot() {
+        fun readings(text: String) = MangaFurigana.annotations(text).map { text.substring(it.start, it.start + it.length) + it.reading }
+        assertEquals(listOf("一人ひとり", "行い"), readings("一人で行く"))
+        assertEquals(listOf("二人ふたり", "話はなし"), readings("二人の話"))
+        assertEquals(listOf("一人ひとり", "一人ひとり"), readings("一人一人"))
+        assertEquals(listOf("十じゅう", "一いち", "人にん"), readings("十一人"))
+        assertEquals(listOf("二に", "十じゅう", "二に", "人にん"), readings("二十二人"))
+        assertEquals(listOf("三さん", "人にん"), readings("三人"))
+        assertEquals(listOf("一いち", "人前にんまえ"), readings("一人前"))
+    }
+
+    @Test
+    fun knownReadingsNeverTokenize() {
+        val text = "既知の読み方"
+        assertNull(MangaFurigana.known(text))
+        val spans = MangaFurigana.annotations(text)
+        assertEquals(spans, MangaFurigana.known(text))
+        assertEquals(emptyList<MangaFuriganaSpan>(), MangaFurigana.known("かなだけ"))
     }
 
     @Test

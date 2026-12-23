@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.mangareader
 
+import moe.antimony.hoshi.features.dictionary.DictionarySettings
 import moe.antimony.hoshi.ui.theme.largeScreenUiScale
 import moe.antimony.hoshi.mokuro.MangaSmallTextRules
 import moe.antimony.hoshi.mokuro.MokuroPage
@@ -46,7 +47,6 @@ import moe.antimony.hoshi.mokuro.MokuroTextBox
  */
 internal object MangaPageHtml {
     const val BASE_URL: String = "https://hoshi.local/manga/"
-    private const val MANGA_MAX_SELECTION_LENGTH = 16
 
     /**
      * Builds the full HTML document for [page].
@@ -98,6 +98,7 @@ internal object MangaPageHtml {
         translateLabel: String = "",
         copyLabel: String = "",
         furigana: Map<Int, List<MangaFuriganaSpan>> = emptyMap(),
+        scanLength: Int = DictionarySettings().scanLength,
     ): String {
         val imageWidth = page.imageWidth.coerceAtLeast(1)
         val imageHeight = page.imageHeight.coerceAtLeast(1)
@@ -273,7 +274,7 @@ internal object MangaPageHtml {
                 window.visualViewport.addEventListener('scroll', refitPreviewAfterViewportChange);
               }
             } else {
-              window.hoshiManga && window.hoshiManga.installTapListener($MANGA_MAX_SELECTION_LENGTH);
+              window.hoshiManga && window.hoshiManga.installTapListener($scanLength);
             }
             </script>
             </body>

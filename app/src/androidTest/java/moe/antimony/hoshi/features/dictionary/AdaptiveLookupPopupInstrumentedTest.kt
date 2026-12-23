@@ -587,6 +587,23 @@ class AdaptiveLookupPopupInstrumentedTest {
         compose.waitUntil(5_000) { stack.value.isEmpty() }
     }
 
+    @Test fun aSupersededFirstCardStillLeavesTheDictionaryStylesForTheNextOne() {
+        val (stack, web) = openSwitchFixture()
+        evaluate(web, "parent.hoshiSelection = {selection:{mangaSelectionSequence:2},highlightSelection() {}}")
+        fun styled(word: String, sequence: Long): LookupPopupItem {
+            val item = switchItem(word, 75.0, false)
+            return item.copy(state = item.state.copy(
+                dictionaryStyles = mapOf("Test" to "span { color: red }"),
+                selection = item.state.selection.copy(mangaSelectionSequence = sequence),
+            ))
+        }
+        // The page has already moved on to the second word when the first card arrives.
+        compose.runOnIdle { stack.value = listOf(styled("古", 1)) }
+        compose.runOnIdle { stack.value = listOf(styled("新", 2)) }
+        compose.waitUntil(5_000) { evaluate(web, "document.querySelector('.expression')?.textContent") == "\"新\"" }
+        assertEquals("\"span { color: red }\"", evaluate(web, "window.dictionaryStyles.Test"))
+    }
+
     @Test fun retiredSelectionCannotSendRequestsWhileNativeStillOwnsTheOldWord() {
         val (_, web) = openSwitchFixture()
         val result = evaluate(web, """

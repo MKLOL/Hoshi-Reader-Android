@@ -75,7 +75,13 @@ to **Manhhao** for the original Hoshi Reader. Both are GPLv3, as is this fork.
 
 ## Download
 
-Latest signed APK: [GitHub Releases](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest).
+Latest signed APKs: [GitHub Releases](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest).
+
+- `Hoshi-Manga-vX.Y.Z.apk` includes the video player. Choose this one if you are not sure.
+- `Hoshi-Manga-vX.Y.Z-no-video.apk` is smaller and has no video player. It suits e-ink devices.
+
+You can switch later in **Settings → About**. Your books and settings stay in place.
+
 Sideload-install (Settings → Apps → Special access → Install unknown apps → allow
 your file manager / browser).
 
@@ -96,6 +102,7 @@ git clone --recurse-submodules https://github.com/MKLOL/Hoshi-Reader-Android.git
 cd Hoshi-Reader-Android
 ./bootstrap.sh                       # installs Rust targets etc.
 ./gradlew :app:assembleDebug         # builds app/build/outputs/apk/debug/app-debug.apk
+                                     # add -PvideoPlayer=false to leave out the video player
 ```
 
 Release builds default to a fallback debug-signing setup (same keystore each build) so

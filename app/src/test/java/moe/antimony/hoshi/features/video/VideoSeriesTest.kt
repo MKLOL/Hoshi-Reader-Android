@@ -32,6 +32,7 @@ class VideoSeriesTest {
     }
 
     @Test fun numberInsideTheShowNameIsNotTheEpisode() {
+        assertEquals(VideoSeries("Series 42", episode = 4), videoSeries("Series 42 Episode 4 - Title"))
         assertEquals(VideoSeries("Mob Psycho 100", 1, 1), videoSeries("Mob Psycho 100 - S01E01"))
         assertEquals(VideoSeries("Mob Psycho 100", 1, 12), videoSeries("Mob Psycho 100 - S01E12 - Finale 2"))
         assertEquals(VideoSeries("Kaiju No. 8", 1, 2), videoSeries("Kaiju No. 8 - S01E02"))
@@ -43,6 +44,28 @@ class VideoSeriesTest {
         assertEquals(VideoSeries("Show", episode = 7), videoSeries("Show_07_1080p"))
     }
 
+    @Test fun bonusClipsFollowAllSeasonsAndCannotAdvanceOrInterruptTheShow() {
+        val finale = episode(25).copy(positionMs = 10000, durationMs = 10000)
+        val next = episode(1, 2)
+        val clip = episode(99).copy(title = "Opening", season = null, episode = null)
+        val watched = clip.copy(positionMs = 7500, durationMs = 9000)
+        val rows = listOf(clip, next, finale)
+        assertEquals(listOf(finale, next, clip), videoFolders(rows) { it.series }.single().episodes)
+        assertEquals(next, suggestedEpisode(rows, emptyList()))
+        assertEquals(next, suggestedEpisode(listOf(watched.copy(historyKnown = false), next, finale), emptyList()))
+        val start = episode(1)
+        assertEquals(start, suggestedEpisode(listOf(watched, next, start), emptyList()))
+        assertNull(suggestedEpisode(rows, listOf(local(next))))
+    }
+
+    @Test fun showsWithoutNumbersStillSuggestTheNextFile() {
+        val opening = episode(1).copy(title = "First", episode = null, season = null)
+        val other = episode(2).copy(title = "Second", episode = null, season = null)
+        val rows = listOf(opening, other)
+        assertEquals(opening, suggestedEpisode(rows, emptyList()))
+        assertEquals(other, suggestedEpisode(rows, listOf(local(opening))))
+    }
+
     @Test fun foldersMergeCaseAndOrderNumericallyAcrossSeasons() {
         val first = episode(2)
         val tenth = episode(10, name = "FRIEREN")
@@ -52,6 +75,25 @@ class VideoSeriesTest {
         assertEquals(listOf(first, tenth, next), folders.first().episodes)
         assertEquals(listOf(standalone), folders.last().episodes)
         assertNull(folders.last().name)
+    }
+
+    @Test fun foldersAreSortedByNameHoweverTheyWereAdded() {
+        val rows = listOf("Yuru Camp", "Show 10", "angel beats", "Show 2").mapIndexed { i, name -> episode(i + 1, name = name) }
+        val loose = episode(9).copy(show = "", season = null, episode = null)
+        assertEquals(listOf("angel beats", "Show 2", "Show 10", "Yuru Camp", null), videoFolders(listOf(loose) + rows) { it.series }.map { it.name })
+    }
+
+    /** A tab can keep showing a request that was already handled. It must not import the file again. */
+    @Test fun videoOpenedFromAnotherAppIsImportedOnce() {
+        val incoming = IncomingVideo<String>()
+        assertNull(incoming.take("a", busy = true))
+        assertTrue(incoming.isWaiting("a"))
+        assertEquals("a", incoming.take("a", busy = false))
+        repeat(3) { assertNull(incoming.take("a", busy = false)) }
+        assertFalse(incoming.isWaiting("a"))
+        assertEquals("b", incoming.take("b", busy = false))
+        assertNull(incoming.take(null, busy = false))
+        assertEquals("b", incoming.take("b", busy = false))
     }
 
     @Test fun progressIsNotTheSameAsAlreadyDownloaded() {
@@ -67,6 +109,90 @@ class VideoSeriesTest {
             if (it.id == current.id) it.copy(positionMs = 1469000) else it
         }, emptyList()))
         assertNull(suggestedEpisode(rows, rows.map(::local)))
+    }
+
+    @Test fun specialsFollowTheSeasonsButAStartedOneIsResumed() {
+        val special = episode(1, season = 0)
+        val second = episode(2, season = 0)
+        val show = listOf(episode(2), special, episode(1), second)
+        fun CloudVideo.at(position: Long) = copy(positionMs = position, durationMs = 100_000, updatedAtMs = 5)
+        assertEquals(episode(1), suggestedEpisode(show, emptyList()))
+        assertEquals(episode(1), suggestedEpisode(show.map { if (it == special) it.at(100_000) else it }, emptyList()))
+        assertEquals(special.at(30_000), suggestedEpisode(show.map { if (it == special) it.at(30_000) else it }, emptyList()))
+        val finished = show.map { if (it.season == 1) it.at(100_000) else it }
+        assertEquals(special, suggestedEpisode(finished, emptyList()))
+        assertEquals(second, suggestedEpisode(finished.map { if (it == special) it.at(100_000) else it }, emptyList()))
+    }
+
+    @Test fun searchIgnoresHowAnAccentedKanaIsStored() {
+        assertTrue(videoMatches("カ\u3099ンタ\u3099ム 01", "ガンダム"))
+        assertTrue(videoMatches("ガンダム 01", "カ\u3099ンタ\u3099ム"))
+        assertTrue(videoMatches("Frieren", "FRI"))
+        assertFalse(videoMatches("カンタム", "ガンダム"))
+    }
+
+    @Test fun looseTitlesSortByNumber() {
+        val titles = listOf("Yuru Camp [10]", "yuru camp [2]", "Yuru Camp [01]", "Movie 1080", "Movie 720", "Zoo")
+        assertEquals(listOf("Movie 720", "Movie 1080", "Yuru Camp [01]", "yuru camp [2]", "Yuru Camp [10]", "Zoo"),
+            titles.sortedWith(videoTitleOrder { it }))
+    }
+
+    @Test fun videoTypesUploadedFromIosAreListedAndInstalled() = runBlocking {
+        val server = ContentAddressedKv("account-a")
+        val rows = listOf("mp4", "mts", "vob", "qt", "rmvb").mapIndexed { i, type -> episode(i + 1).copy(container = type) }
+        for (item in rows + episode(9).copy(container = "txt")) {
+            server.put(item.key, "application/json", Json.encodeToString(item).encodeToByteArray())
+        }
+        assertEquals(rows, VideoBookSyncStore(server, temp.newFolder()).list())
+        val dir = temp.newFolder()
+        val cue = "1\n00:00:01,000 --> 00:00:02,000\n"
+        val repository = VideoRepository(temp.newFolder())
+        val movie = repository.adopt("Clip", File(dir, "episode.vob").apply { writeText("clip") },
+            File(dir, "a.srt").apply { writeText(cue + "猫") }, File(dir, "b.srt").apply { writeText(cue + "Cat") })
+        assertEquals(movie, repository.list().single())
+    }
+
+    @Test fun failedDownloadDoesNotTakeOverTheShow() {
+        val episodes = (1..5).map { episode(it) }
+        val entries = episodes.map { LibraryEntry(if (it.episode == 2) local(it) else null, it) }
+        fun shortcut(pinned: String?, vararg downloads: Pair<CloudVideo, VideoDownload>) =
+            showShortcut(entries, pinned, downloads.associate { it.first.id to it.second }, episodes[4])?.remote
+        assertEquals(episodes[4], shortcut(null))
+        assertEquals(episodes[4], shortcut(null, episodes[1] to VideoDownload(error = 1)))
+        assertEquals(episodes[3], shortcut(null, episodes[1] to VideoDownload(error = 1), episodes[3] to VideoDownload(0.5f)))
+        assertEquals(episodes[2], shortcut(null, episodes[2] to VideoDownload()))
+        // The user pressed this one, so its Retry button stays where the finger is.
+        assertEquals(episodes[0], shortcut(episodes[0].id, episodes[0] to VideoDownload(error = 1)))
+    }
+
+    @Test fun rowsAppearBeforeHistoryAndUnreadHistorySuggestsNothing() = runBlocking {
+        val episodes = (1..3).map { episode(it) }
+        val shown = mutableListOf<Pair<List<CloudVideo>, Boolean>>()
+        val watched = episodes.map { if (it.episode == 1) it.copy(positionMs = 100, durationMs = 100, updatedAtMs = 5) else it }
+        loadVideoCatalogue(episodes, null, {
+            assertEquals(episodes.map { row -> row.id }, shown.single().first.map { row -> row.id })
+            watched
+        }) { rows, failed -> shown += rows to failed }
+        assertNull(suggestedEpisode(shown.first().first, emptyList()))
+        assertEquals(watched to false, shown.last())
+        assertEquals(episodes[1], suggestedEpisode(shown.last().first, emptyList()))
+
+        // A failed refresh keeps the positions on the rows, but they may be stale, so nothing is suggested.
+        val stale = watched.map { it.copy(historyKnown = false) }
+        val failures = listOf<suspend (List<CloudVideo>) -> List<CloudVideo>>(
+            { throw java.io.IOException("Offline") }, { rows -> rows.map { it.copy(historyKnown = false) } },
+        )
+        for (history in failures) {
+            shown.clear()
+            loadVideoCatalogue(episodes, watched, history) { rows, failed -> shown += rows to failed }
+            assertEquals(listOf(stale to false, stale to true), shown)
+            assertNull(suggestedEpisode(stale, emptyList()))
+        }
+        shown.clear()
+        loadVideoCatalogue(episodes, null, { throw java.io.IOException("Offline") }) { rows, failed -> shown += rows to failed }
+        assertTrue(shown.last().second)
+        assertEquals(3, shown.last().first.size)
+        assertNull(suggestedEpisode(shown.last().first, emptyList()))
     }
 
     @Test fun catalogueKeepsCurrentPositionOfUninstalledMovieWithoutCreatingMedia() = runBlocking {

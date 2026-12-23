@@ -22,6 +22,7 @@ import moe.antimony.hoshi.features.dictionary.LookupPopupAssets
 import moe.antimony.hoshi.features.dictionary.LookupPopupHtml
 import moe.antimony.hoshi.features.dictionary.LookupPopupItem
 import moe.antimony.hoshi.features.dictionary.LookupPopupLayout
+import moe.antimony.hoshi.features.dictionary.PopupLabels
 import moe.antimony.hoshi.features.dictionary.popupSelectionOffsetY
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -430,9 +431,10 @@ internal class ReaderLookupPopupResourceHandler(
     private val fontManager: ReaderFontManager,
     private val audioRequestHandler: AudioRequestHandler,
     private val imageRequestHandler: DictionaryImageRequestHandler = DictionaryImageRequestHandler(),
+    private val labels: PopupLabels? = null,
     private val iframeDocument: () -> String,
 ) {
-    val popupHostScript: String get() = assets.readerPopupHostJs
+    val popupHostScript: String get() = "window.hoshiPopupLabels = ${labels?.toJson()};\n" + assets.readerPopupHostJs
 
     fun handle(uri: Uri): WebResourceResponse? =
         handlePopupAssetRequest(uri)

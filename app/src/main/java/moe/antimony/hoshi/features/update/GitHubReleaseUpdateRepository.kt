@@ -5,6 +5,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 
 internal data class AppVersion(
@@ -67,21 +68,26 @@ internal fun AvailableUpdate.downloadUrlAfterFailed(failedDownloadUrl: String?):
 internal fun GitHubRelease.availableUpdateOrNull(
     currentVersionName: String,
     supportedAbis: List<String> = AndroidSupportedAbis.current(),
+    edition: AppEdition = AppEdition.installed,
+    installedEdition: AppEdition = AppEdition.installed,
 ): AvailableUpdate? {
     val releaseVersion = AppVersion.parse(tagName) ?: return null
     val currentVersion = AppVersion.parse(currentVersionName) ?: return null
-    if (releaseVersion <= currentVersion) return null
+    if (!releaseVersion.replaces(currentVersion, edition, installedEdition)) return null
 
     val normalizedVersion = releaseVersion.toString()
     val apkAssets = assets.filter {
-        it.name.endsWith(".apk", ignoreCase = true) && isHttpsUpdateUrl(it.browserDownloadUrl)
+        it.name.endsWith(".apk", ignoreCase = true) && isHttpsUpdateUrl(it.browserDownloadUrl) &&
+            AppEdition.ofAsset(it.name) == edition
     }
     // Manga-era APK name (v1.0.0+) takes priority. We fall back to upstream's split-ABI
     // selector (matches "Hoshi-Reader-v…-<abi>.apk") so the app stays compatible if a
     // release ever ships ABI-split assets, then to the legacy single "Hoshi-Reader-v…"
     // name for releases predating the rename, then to a lone APK asset. This keeps users
     // on 0.8.x auto-updating across the boundary as long as the release ships a single APK.
-    val expectedManga = "Hoshi-Manga-v$normalizedVersion.apk"
+    // Only this one name is ever the edition without video, and the filter above keeps it away
+    // from every fallback. A release without the wanted edition has no update for this device.
+    val expectedManga = edition.assetName(normalizedVersion)
     val expectedReaderLegacy = "Hoshi-Reader-v$normalizedVersion.apk"
     val selectedAsset = apkAssets.firstOrNull { it.name == expectedManga }
         ?: apkAssets.selectCompatibleAbiAsset(normalizedVersion, supportedAbis)
@@ -139,7 +145,7 @@ internal interface GitHubHttpClient {
 internal class GitHubReleaseUpdateRepository(
     private val latestReleaseUrl: String = LatestReleaseUrl,
     private val downloadMirrorPrefixes: List<String> = DefaultDownloadMirrorPrefixes,
-    private val httpClient: GitHubHttpClient = UrlConnectionGitHubHttpClient,
+    private val httpClient: GitHubHttpClient = UrlConnectionGitHubHttpClient(),
 ) : ReleaseUpdateRepository {
     override suspend fun latestRelease(): GitHubRelease {
         val headers = mapOf(
@@ -159,10 +165,31 @@ internal class GitHubReleaseUpdateRepository(
     }
 }
 
-internal object UrlConnectionGitHubHttpClient : GitHubHttpClient {
+internal class UrlConnectionGitHubHttpClient(
+    private val open: (URL) -> HttpURLConnection = { it.openConnection() as javax.net.ssl.HttpsURLConnection },
+) : GitHubHttpClient {
+    /** GitHub answers for a renamed repository with a redirect to its permanent address. */
     override fun get(url: String, headers: Map<String, String>): String {
+        var target = url
+        repeat(MAX_REDIRECTS + 1) {
+            when (val reply = request(target, headers)) {
+                is Reply.Body -> return reply.text
+                is Reply.Redirect -> target = sameHostRedirect(target, reply.location)
+                    ?: throw GitHubReleaseException("GitHub update check was redirected to an unexpected address.")
+            }
+        }
+        throw GitHubReleaseException("GitHub update check was redirected too many times.")
+    }
+
+    private sealed interface Reply {
+        data class Body(val text: String) : Reply
+        data class Redirect(val location: String?) : Reply
+    }
+
+    private fun request(url: String, headers: Map<String, String>): Reply {
         require(isHttpsUpdateUrl(url))
-        val connection = URL(url).openConnection() as javax.net.ssl.HttpsURLConnection
+        val connection = open(URL(url))
+        // HttpURLConnection would follow to any host. Every hop is checked here instead.
         connection.instanceFollowRedirects = false
         connection.requestMethod = "GET"
         headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
@@ -170,6 +197,7 @@ internal object UrlConnectionGitHubHttpClient : GitHubHttpClient {
         connection.readTimeout = 15_000
         return connection.use {
             val code = it.responseCode
+            if (code in REDIRECT_CODES) return@use Reply.Redirect(it.getHeaderField("Location"))
             if (code !in 200..299) {
                 val retryAfter = it.getHeaderField("Retry-After")
                 throw GitHubReleaseException("GitHub update check failed with HTTP $code${retryAfter?.let { value -> " (retry after $value)" }.orEmpty()}.")
@@ -183,11 +211,25 @@ internal object UrlConnectionGitHubHttpClient : GitHubHttpClient {
                     if (result.size() + read > 2 * 1024 * 1024) throw GitHubReleaseException("Release metadata too large")
                     result.write(buffer, 0, read)
                 }
-                result.toString("UTF-8")
+                Reply.Body(result.toString("UTF-8"))
             }
         }
     }
+
+    private companion object {
+        const val MAX_REDIRECTS = 3
+        val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+    }
 }
+
+/** The redirect target, resolved against [current], or null unless it stays on the same HTTPS origin. */
+internal fun sameHostRedirect(current: String, location: String?): String? = runCatching {
+    val from = URI(current)
+    val to = from.resolve(requireNotNull(location?.takeIf(String::isNotBlank)))
+    to.toString().takeIf {
+        isHttpsUpdateUrl(it) && to.host.equals(from.host, ignoreCase = true) && to.port == from.port
+    }
+}.getOrNull()
 
 private val DefaultDownloadMirrorPrefixes = listOf(
     "https://gh-proxy.com/",

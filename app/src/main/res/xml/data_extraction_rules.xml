@@ -15,6 +15,7 @@
     <device-transfer>
         <exclude domain="file" path="ImportTemp/" />
         <exclude domain="file" path=".http-sync-downloads/" />
+        <exclude domain="file" path=".http-sync-uploads/" />
         <exclude domain="file" path="downloads/" />
         <exclude domain="file" path="verified-updates/" />
         <exclude domain="file" path="diagnostics/" />

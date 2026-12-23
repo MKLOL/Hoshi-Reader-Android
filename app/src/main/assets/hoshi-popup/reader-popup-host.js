@@ -4,6 +4,7 @@
     const ACTION_BAR_HEIGHT = 37;
     const SASAYAKI_BAR_HEIGHT = 37;
     const HIGHLIGHT_LINE_SIZE = 1.5;
+    const labels = window.hoshiPopupLabels || {};
     const HIGHLIGHT_INLINE_MERGE_TOLERANCE = 1;
     const frames = new Map();
     const frameSources = new WeakMap();
@@ -100,23 +101,24 @@
                     button('arrow_back', payload.backCount > 0, () => {
                         iframe.contentWindow?.postMessage({ type: 'navigateBack' }, ORIGIN);
                         postNative({ name: 'navigateBack', popupId: payload.id });
-                    }, 'Back'),
+                    }, labels.back ?? 'Back'),
                     button('arrow_forward', payload.forwardCount > 0, () => {
                         iframe.contentWindow?.postMessage({ type: 'navigateForward' }, ORIGIN);
                         postNative({ name: 'navigateForward', popupId: payload.id });
-                    }, 'Forward'),
+                    }, labels.forward ?? 'Forward'),
                     spacer(),
-                    button('close', true, () => postNative({ name: 'swipeDismiss', popupId: payload.id }), 'Close')
+                    button('close', true, () => postNative({ name: 'swipeDismiss', popupId: payload.id }), labels.close ?? 'Close')
                 ]),
                 iframe,
             );
         }
         if (payload.sasayakiVisible) {
+            const playing = payload.sasayakiIsPlaying || payload.sasayakiWasPaused;
             shell.insertBefore(
                 buildBar('hoshi-reader-popup-bar hoshi-reader-popup-sasayaki-bar', [
-                    button('replay', true, () => postNative({ name: 'sasayakiReplayCue', popupId: payload.id }), 'Replay cue', 'hoshi-reader-popup-sasayaki-control'),
-                    button((payload.sasayakiIsPlaying || payload.sasayakiWasPaused) ? 'pause' : 'play_arrow', true, () => postNative({ name: 'sasayakiTogglePlayback', popupId: payload.id }), 'Play or pause', 'hoshi-reader-popup-sasayaki-control'),
-                    button('start', true, () => postNative({ name: 'sasayakiPlayForward', popupId: payload.id }), 'Play from cue', 'hoshi-reader-popup-sasayaki-control')
+                    button('replay', true, () => postNative({ name: 'sasayakiReplayCue', popupId: payload.id }), labels.replayCue ?? 'Replay cue', 'hoshi-reader-popup-sasayaki-control'),
+                    button(playing ? 'pause' : 'play_arrow', true, () => postNative({ name: 'sasayakiTogglePlayback', popupId: payload.id }), (playing ? labels.pauseCue : labels.playCue) ?? 'Play or pause', 'hoshi-reader-popup-sasayaki-control'),
+                    button('start', true, () => postNative({ name: 'sasayakiPlayForward', popupId: payload.id }), labels.playFromCue ?? 'Play from cue', 'hoshi-reader-popup-sasayaki-control')
                 ]),
                 iframe,
             );

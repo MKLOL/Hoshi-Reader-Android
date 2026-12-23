@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.sync.v3
 import moe.antimony.hoshi.features.sync.http.MAX_STATISTICS_BLOB_BYTES
 import moe.antimony.hoshi.features.sync.http.StatisticsSyncKind
 import moe.antimony.hoshi.features.sync.http.HttpSyncContentType
+import moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookRecord
 import moe.antimony.hoshi.features.sync.http.HttpSyncPayloadKeys
 import moe.antimony.hoshi.features.sync.http.MAX_EPUB_SENTENCES_BLOB_BYTES
 import moe.antimony.hoshi.features.sync.http.SyncComparison
@@ -57,6 +58,7 @@ class V3Planner {
         val plannerErrors = mutableListOf<V3Error>()
 
         val pendingRemoteOnly = mutableSetOf<String>()
+        val outdatedDeletions = mutableMapOf<String, HttpSyncDeletedBookRecord>()
         val cloudRequests = local.cloudDownloadRequests
         val cloudBooks = mutableListOf<V3CloudBook>()
 
@@ -64,8 +66,17 @@ class V3Planner {
         val allSyncIds = (localBySyncId.keys + remote.books.keys).toSortedSet()
 
         for (syncId in allSyncIds) {
-            val l = localBySyncId[syncId]
+            val staged = localBySyncId[syncId]
             val r = remote.books[syncId]
+            // A deletion that waited here while the book was imported again elsewhere is about the
+            // earlier copy, and one the server already holds as recently has nothing to add.
+            // Publishing it would take the newer copy from every device.
+            val outdated = staged?.pendingDeletion?.let { deletion ->
+                localImportedAtOverridesRemoteDeletion(r?.metadata?.importedAt, deletion.deletedAt) ||
+                    r?.metadata?.deletedAt?.let { compareRfc3339(it, deletion.deletedAt) >= 0 } == true
+            } == true
+            if (outdated) staged?.pendingDeletion?.let { outdatedDeletions[syncId] = it }
+            val l = if (outdated) staged?.copy(pendingDeletion = null)?.takeIf { it.bookId.isNotEmpty() } else staged
 
             // Local pending-deletion wins over everything else for this syncId.
             val pending = l?.pendingDeletion
@@ -555,6 +566,7 @@ class V3Planner {
         return V3Plan(
             actions = actions,
             pendingRemoteOnlyBooks = pendingRemoteOnly,
+            outdatedDeletions = outdatedDeletions,
             errors = plannerErrors.toList(),
             cloudBooks = cloudRequests?.let { cloudBooks.toList() },
         )

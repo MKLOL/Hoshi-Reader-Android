@@ -1,13 +1,16 @@
 package moe.antimony.hoshi.features.video
 
 import android.app.Application
+import android.content.ContentResolver
 import android.net.Uri
+import android.os.CancellationSignal
 import android.provider.OpenableColumns
 import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -43,11 +46,31 @@ internal fun <T> videoSelection(items: List<T>, name: (T) -> String): VideoSelec
 
 internal data class VideoDocument(val uri: Uri, val name: String)
 
+private class ContentPick(private val resolver: ContentResolver, private val uri: Uri) : VideoPick {
+    override fun describe(signal: CancellationSignal): Pair<String, Long?>? {
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) return null
+        val projection = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        var expected: Long? = null
+        val name = resolver.query(uri, projection, null, null, null, signal)?.use { cursor ->
+            if (!cursor.moveToFirst()) return@use null
+            val size = cursor.getColumnIndex(OpenableColumns.SIZE)
+            if (size >= 0 && !cursor.isNull(size)) expected = cursor.getLong(size).takeIf { it > 0 }
+            val label = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (label >= 0) cursor.getString(label) else null
+        } ?: uri.lastPathSegment.orEmpty()
+        return name to expected
+    }
+
+    override fun open(signal: CancellationSignal) =
+        resolver.openAssetFileDescriptor(uri, "r", signal)?.createInputStream()
+}
+
 internal data class VideoLibraryState(
     val movies: List<VideoMovie> = emptyList(),
     val ready: Boolean = false,
     val cloud: List<CloudVideo>? = null,
     val listing: Boolean = false,
+    val historyFailed: Boolean = false,
     @param:StringRes val listError: Int? = null,
     val downloads: Map<String, VideoDownload> = emptyMap(),
     val prompt: VideoSelection<VideoDocument>? = null,
@@ -56,6 +79,44 @@ internal data class VideoLibraryState(
     val progress: Float? = null,
     @param:StringRes val message: Int? = null,
 )
+
+/**
+ * Publishes the rows first. Watch history takes a request for each started episode, and can fail
+ * on its own. Until an episode's history is read again its show has no suggestion, but the last
+ * position seen stays on its row.
+ */
+internal suspend fun loadVideoCatalogue(
+    entries: List<CloudVideo>, shown: List<CloudVideo>?,
+    history: suspend (List<CloudVideo>) -> List<CloudVideo>, publish: (List<CloudVideo>, failed: Boolean) -> Unit,
+) {
+    val previous = shown.orEmpty().associateBy { it.id }
+    fun CloudVideo.withShownPosition() = previous[id].let { old ->
+        copy(positionMs = old?.positionMs ?: 0L, durationMs = old?.durationMs ?: 0L,
+            updatedAtMs = old?.updatedAtMs ?: 0L, historyKnown = false)
+    }
+    publish(entries.map { it.withShownPosition() }, false)
+    var latest = entries.map { it.copy(historyKnown = false) }
+    retryVideoSyncLater { latest = history(entries) }
+    publish(latest.map { if (!it.historyKnown && it.updatedAtMs == 0L) it.withShownPosition() else it },
+        latest.any { !it.historyKnown })
+}
+
+/** Full storage fails every checkpoint. Say so once each time the player starts, not every five seconds. */
+internal class VideoSaveReporter(
+    private val write: suspend (String, VideoCheckpoint) -> Unit, private val report: (Exception) -> Unit,
+) {
+    private val reported = AtomicBoolean()
+    fun begin() = reported.set(false)
+    suspend fun save(id: String, checkpoint: VideoCheckpoint) {
+        try {
+            write(id, checkpoint)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            if (!reported.getAndSet(true)) report(error)
+        }
+    }
+}
 
 @StringRes
 internal fun videoProblemText(error: Exception): Int = when (error) {
@@ -84,6 +145,9 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
         if (it.isConfigured) httpSyncCacheIdentity(it.baseUrl, it.bearerToken) else null
     }.distinctUntilChanged()
     private var account: String? = null
+    private val saver = VideoSaveReporter(positions::save) { error ->
+        mutable.update { it.copy(message = videoProblemText(error)) }
+    }
     private val progress: (Float) -> Unit = { n -> mutable.update { it.copy(progress = n) } }
 
     init {
@@ -173,9 +237,11 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
         else add(selection)
     }
 
+    private fun pick(uri: Uri) = ContentPick(getApplication<Application>().contentResolver, uri)
+
     fun separate(movie: Uri, source: Uri?, translation: Uri?) = run(R.string.video_importing) {
         if (translation != null && source == null) throw VideoException(VideoProblem.SOURCE)
-        val video = repository.add(movie, source, translation)
+        val video = repository.add(pick(movie), source?.let(::pick), translation?.let(::pick))
         val movies = positions.movies()
         mutable.update { it.copy(movies = movies, openId = video.id) }
     }
@@ -186,13 +252,14 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
     }
 
     private suspend fun add(selection: VideoSelection<VideoDocument>) {
-        val movie = repository.add(selection.movie.uri, selection.source?.uri, selection.translation?.uri)
+        val movie = repository.add(pick(selection.movie.uri), selection.source?.let { pick(it.uri) },
+            selection.translation?.let { pick(it.uri) })
         val movies = positions.movies()
         mutable.update { it.copy(movies = movies, openId = movie.id) }
     }
 
     fun attach(id: String, uri: Uri, translated: Boolean) = run(R.string.video_importing) {
-        repository.attach(id, if (translated) null else uri, if (translated) uri else null)
+        repository.attach(id, if (translated) null else pick(uri), if (translated) pick(uri) else null)
         val movies = positions.movies()
         mutable.update { it.copy(movies = movies) }
     }
@@ -200,14 +267,11 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
     fun remove(id: String) = run(R.string.video_removing) { repository.remove(id) }
     fun browse() {
         if (listing?.isActive == true) return
-        mutable.update { it.copy(listing = true, listError = null) }
+        mutable.update { it.copy(listing = true, listError = null, historyFailed = false) }
         listing = viewModelScope.launch {
             try {
                 val owner = accounts.first() ?: throw VideoSyncNotConfigured()
                 val entries = sync.list()
-                var catalogue = entries
-                // The catalogue is still usable if this separate progress read is offline.
-                retryVideoSyncLater { catalogue = positions.catalogue(entries) }
                 if (owner != accounts.first() || entries.any { it.account != owner }) throw VideoSyncNotConfigured()
                 val local = state.value.movies.associateBy { it.id }
                 for (item in entries) {
@@ -218,7 +282,12 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
                 }
                 val movies = positions.movies()
                 if (owner != accounts.first()) throw VideoSyncNotConfigured()
-                mutable.update { it.copy(cloud = catalogue, listing = false, movies = movies, ready = true) }
+                mutable.update { it.copy(movies = movies, ready = true) }
+                loadVideoCatalogue(entries, state.value.cloud, { positions.catalogue(it) }) { rows, failed ->
+                    mutable.update { it.copy(cloud = rows, historyFailed = failed) }
+                }
+                if (owner != accounts.first()) throw VideoSyncNotConfigured()
+                mutable.update { it.copy(listing = false) }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
@@ -251,19 +320,14 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
     fun dismiss() { mutable.update { it.copy(prompt = null, message = null) } }
     fun consumed() { mutable.update { it.copy(openId = null) } }
 
-    suspend fun resume(movie: VideoMovie) = positions.resume(movie, container.appScope)
+    suspend fun resume(movie: VideoMovie): VideoResume {
+        saver.begin()
+        return positions.resume(movie, container.appScope)
+    }
 
     fun save(id: String, checkpoint: VideoCheckpoint) {
         // A route's ViewModel is cleared on back. The application owns the last local
         // save and subsequent upload, including when the UI is no longer collecting.
-        container.appScope.launch {
-            try {
-                positions.save(id, checkpoint)
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Exception) {
-                mutable.update { it.copy(message = videoProblemText(error)) }
-            }
-        }
+        container.appScope.launch { saver.save(id, checkpoint) }
     }
 }

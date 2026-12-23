@@ -7,10 +7,13 @@ on an existing device. Logs and the summary are in build/reports/release-gate/.
 Set HOSHI_TEST_SYSTEM_IMAGE to choose another installed system image if necessary.
 
     python3 tools/verify_release.py                   the full gate
-    python3 tools/verify_release.py --smoke-apk APK   launch the exact release APK that
+    python3 tools/verify_release.py --smoke-apk APK [APK]
+                                                       launch the exact release APKs that
                                                        will be published on another fresh
                                                        disposable emulator (release.py runs
-                                                       this after building it). It catches
+                                                       this after building them). The second
+                                                       edition is installed over the first,
+                                                       as when a user switches. It catches
                                                        startup and first-screen breakage
                                                        (R8/resource shrinking on the launch
                                                        path), not code the launch never runs.
@@ -172,47 +175,57 @@ def wait_for_focus(adb: str, serial: str, package: str, seconds: int) -> None:
                      "(still starting, hung, or replaced by a crash/ANR dialog)")
 
 
-def smoke_release_apk(apk: Path, env: dict[str, str]) -> dict[str, object]:
-    """Installs and launches the exact minified release APK, then sends input and watches it.
+def smoke_release_apks(apks: list[Path], env: dict[str, str]) -> list[dict[str, object]]:
+    """Installs and launches the exact minified release APKs, then sends input and watches them.
 
-    This catches startup and first-screen breakage that only the shipped build has (R8 or
+    This catches startup and first-screen breakage that only the shipped builds have (R8 or
     resource shrinking on the launch path). Code the launch never reaches is not exercised.
+    Each APK is installed over the one before it, so the second also proves the switch between
+    editions at the same version.
     """
     REPORTS.mkdir(parents=True, exist_ok=True)
     receipt = REPORTS / "release-smoke.json"
     receipt.unlink(missing_ok=True)
-    package, version_code, version_name, _ = apk_identity(apk)
-    apk_abis = checked_study_abis(apk)
-    sha256 = digest(apk)
+    abis = {apk: checked_study_abis(apk) for apk in apks}
+    results = []
     with disposable_emulator(env, label="release-smoke") as (adb, serial):
-        check_device_abi(apk_abis, adb_output(adb, serial, "shell", "getprop", "ro.product.cpu.abilist"))
-        run([adb, "-s", serial, "install", "-r", str(apk)], env=env,
-            log=REPORTS / "release-smoke-install.log", timeout=180)
-        component = launcher_component(
-            run([adb, "-s", serial, "shell", "cmd", "package", "resolve-activity", "--brief",
-                 "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", package],
-                env=env, log=REPORTS / "release-smoke-resolve.log", timeout=30),
-            package,
-        )
-        run([adb, "-s", serial, "logcat", "-c"], env=env, log=REPORTS / "release-smoke-logcat-clear.log", timeout=30)
-        launched = check_launch(run([adb, "-s", serial, "shell", "am", "start", "-W", "-n", component],
-                                    env=env, log=REPORTS / "release-smoke-launch.log", timeout=120))
-        pid_at_launch = adb_output(adb, serial, "shell", "pidof", package)
-        wait_for_focus(adb, serial, package, FOCUS_SECONDS if launched else SLOW_FOCUS_SECONDS)
-        for key in SMOKE_KEYS:
-            run([adb, "-s", serial, "shell", "input", "keyevent", key], env=env,
-                log=REPORTS / "release-smoke-input.log", timeout=30)
-            time.sleep(SMOKE_SECONDS / len(SMOKE_KEYS))
-        pid_after_wait = adb_output(adb, serial, "shell", "pidof", package)
-        logcat = run([adb, "-s", serial, "logcat", "-d"], env=env,
-                     log=REPORTS / "release-smoke-app-logcat.txt", timeout=60)
-        check_smoke(package, pid_at_launch, pid_after_wait, logcat)
-        if not app_has_focus(adb_output(adb, serial, "shell", "dumpsys", "window"), package):
-            raise ValueError("Release APK lost focus after input (hung, crashed, or showing an error dialog)")
-    result = {"apk_sha256": sha256, "package": package, "version_code": version_code,
-              "version_name": version_name, "abis": sorted(apk_abis), "seconds_alive": SMOKE_SECONDS}
-    receipt.write_text(json.dumps(result, indent=2) + "\n")
-    return result
+        for apk in apks:
+            check_device_abi(abis[apk], adb_output(adb, serial, "shell", "getprop", "ro.product.cpu.abilist"))
+        for apk in apks:
+            results.append(smoke_release_apk(apk, abis[apk], adb, serial, env, f"release-smoke-{apk.stem}"))
+    receipt.write_text(json.dumps({"apks": results}, indent=2) + "\n")
+    return results
+
+
+def smoke_release_apk(apk: Path, apk_abis: set[str], adb: str, serial: str, env: dict[str, str],
+                      label: str) -> dict[str, object]:
+    package, version_code, version_name, _ = apk_identity(apk)
+    sha256 = digest(apk)
+    run([adb, "-s", serial, "install", "-r", str(apk)], env=env,
+        log=REPORTS / f"{label}-install.log", timeout=180)
+    component = launcher_component(
+        run([adb, "-s", serial, "shell", "cmd", "package", "resolve-activity", "--brief",
+             "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", package],
+            env=env, log=REPORTS / f"{label}-resolve.log", timeout=30),
+        package,
+    )
+    run([adb, "-s", serial, "logcat", "-c"], env=env, log=REPORTS / f"{label}-logcat-clear.log", timeout=30)
+    launched = check_launch(run([adb, "-s", serial, "shell", "am", "start", "-W", "-n", component],
+                                env=env, log=REPORTS / f"{label}-launch.log", timeout=120))
+    pid_at_launch = adb_output(adb, serial, "shell", "pidof", package)
+    wait_for_focus(adb, serial, package, FOCUS_SECONDS if launched else SLOW_FOCUS_SECONDS)
+    for key in SMOKE_KEYS:
+        run([adb, "-s", serial, "shell", "input", "keyevent", key], env=env,
+            log=REPORTS / f"{label}-input.log", timeout=30)
+        time.sleep(SMOKE_SECONDS / len(SMOKE_KEYS))
+    pid_after_wait = adb_output(adb, serial, "shell", "pidof", package)
+    logcat = run([adb, "-s", serial, "logcat", "-d"], env=env,
+                 log=REPORTS / f"{label}-app-logcat.txt", timeout=60)
+    check_smoke(package, pid_at_launch, pid_after_wait, logcat)
+    if not app_has_focus(adb_output(adb, serial, "shell", "dumpsys", "window"), package):
+        raise ValueError("Release APK lost focus after input (hung, crashed, or showing an error dialog)")
+    return {"apk_sha256": sha256, "package": package, "version_code": version_code,
+            "version_name": version_name, "abis": sorted(apk_abis), "seconds_alive": SMOKE_SECONDS}
 
 
 def verify() -> None:
@@ -258,9 +271,10 @@ if __name__ == "__main__":
     arguments = sys.argv[1:]
     if arguments == ["--help"]:
         print(__doc__)
-    elif len(arguments) == 2 and arguments[0] == "--smoke-apk":
+    elif len(arguments) in (2, 3) and arguments[0] == "--smoke-apk" and not any(
+            item.startswith("-") for item in arguments[1:]):
         try:
-            smoke = smoke_release_apk(Path(arguments[1]).resolve(), smoke_environment())
+            smoke = smoke_release_apks([Path(item).resolve() for item in arguments[1:]], smoke_environment())
             print(f"Release APK smoke test passed: {smoke}. Reports: {REPORTS}", flush=True)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             sys.exit(f"Release APK smoke test failed: {error}. Reports: {REPORTS}")

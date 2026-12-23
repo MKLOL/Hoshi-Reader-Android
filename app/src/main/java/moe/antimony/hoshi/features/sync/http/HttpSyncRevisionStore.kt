@@ -46,12 +46,14 @@ class HttpSyncRevisionStore(
 
     /**
      * Registers a deliberate local edit of [key] and returns the new local rev:
-     * `max(localRev, baseRev) + 1`. Monotonic even if the subsequent push fails.
+     * `max(localRev, baseRev) + 1`. Monotonic even if the subsequent push fails. A damaged remote
+     * revision can be the largest there is; going past it would make this edit look like the
+     * oldest. Timestamps then decide.
      */
     fun bumpForLocalEdit(booksRoot: File?, key: String): Int = synchronized(lock) {
         val state = loadLocked(booksRoot).toMutableMap()
         val record = state[key] ?: HttpSyncRevisionRecord()
-        val bumped = record.copy(localRev = maxOf(record.localRev, record.baseRev) + 1)
+        val bumped = record.copy(localRev = (maxOf(record.localRev, record.baseRev) + 1L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
         state[key] = bumped
         saveLocked(booksRoot, state)
         bumped.localRev

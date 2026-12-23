@@ -64,12 +64,16 @@ class AiChatHistoryStore(
         }
     }
 
+    /** Fails when the book is gone: creating its folder again would put an untitled book on the shelf. */
     suspend fun save(bookRoot: File, log: AiChatLog) = withContext(ioDispatcher) {
-        bookRoot.mkdirs()
+        if (!bookRoot.isDirectory) throw java.io.FileNotFoundException(bookRoot.path)
         writeSidecarAtomically(bookRoot.resolve(FILE_NAME), json.encodeToString(AiChatLog.serializer(), log))
     }
 
-    /** The reader and sync serialize their entire load-modify-write against folder retirement. */
+    /**
+     * The reader and sync serialize their entire load-modify-write against folder retirement. A
+     * book deleted meanwhile keeps no conversation, and that is no error.
+     */
     suspend fun append(bookRoot: File, entry: AiChatEntry): AiChatLog = appendMutex.withLock {
         appendLocked(bookRoot, entry)
     }
@@ -83,6 +87,7 @@ class AiChatHistoryStore(
         }
 
     private suspend fun appendLocked(bookRoot: File, entry: AiChatEntry) = withContext(ioDispatcher) {
+        if (!bookRoot.isDirectory) return@withContext AiChatLog()
         val previous = read(bookRoot.resolve(FILE_NAME), preserveDamage = true)
         val updated = previous.copy(entries = previous.entries + entry)
         save(bookRoot, updated)

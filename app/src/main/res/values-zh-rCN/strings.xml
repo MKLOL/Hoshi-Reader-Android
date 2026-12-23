@@ -46,7 +46,7 @@
     <string name="import_archive_limit">压缩包超过可用空间或导入限制。</string>
     <string name="backup_close_reader_first">请先关闭阅读器，再恢复书库。</string>
     <string name="import_select_dictionary_archive">请选择 .zip 辞典压缩包文件。</string>
-    <string name="import_select_hoshi_backup">请选择 .hoshi 备份文件。</string>
+    <string name="import_select_hoshi_backup">请选择 .hoshi 或 .suimanga 备份文件。</string>
     <string name="import_select_font">请选择 .ttf、.otf、.woff 或 .woff2 字体文件。</string>
     <string name="main_tab_books" comment="Main navigation tab label, intentionally matching the backup Books section.">书库</string>
     <string name="main_tab_extra">更多</string>
@@ -96,6 +96,7 @@
     <string name="settings_backup" comment="Advanced settings row label, intentionally matching the Backup action noun.">备份</string>
     <string name="settings_title" comment="Shared label for settings page titles distinct from the main tab key.">设置</string>
     <string name="bookshelf_open_failed">无法打开书籍。</string>
+    <string name="bookshelf_change_failed">无法保存更改。请检查剩余存储空间后重试。</string>
     <string name="bookshelf_import_failed">无法导入书籍。</string>
     <string name="bookshelf_import_failed_list_format">导入失败：\n%1$s</string>
     <string name="bookshelf_importing_epub">正在导入书籍...</string>
@@ -494,6 +495,9 @@
     <string name="backup_books_restore_failed">无法恢复书籍备份。</string>
     <string name="backup_dictionaries_restored">辞典已恢复。</string>
     <string name="backup_dictionaries_restore_failed">无法恢复辞典备份。</string>
+    <string name="document_not_saved_completely">文件未能完整保存，无法使用。请使用新名称重新保存。</string>
+    <string name="backup_restored_kept">备份中已损坏，已保留此设备上的副本：%1$s</string>
+    <string name="backup_restored_lost">备份中已损坏，未能完整恢复：%1$s</string>
     <string name="backup_restore_overwrites">恢复会覆盖当前集合。</string>
     <string name="backup_action_backup" comment="Verb for creating a backup, intentionally matching the Backup settings noun.">备份</string>
     <string name="backup_action_restore">恢复</string>
@@ -601,7 +605,7 @@
     <string name="about_storage_category_dictionary_import_residue">中断的辞典导入</string>
     <string name="about_storage_category_local_audio_import_residue">中断的本地音频导入</string>
     <string name="about_storage_category_orphan_sasayaki_audio">未链接的有声书音频</string>
-    <string name="about_storage_category_sync_download_residue">中断的同步下载</string>
+    <string name="about_storage_category_sync_download_residue">中断的同步传输</string>
     <string name="about_clean_up">清理</string>
     <plurals name="about_item_count">
         <item quantity="one">%1$d 项</item>
@@ -628,6 +632,17 @@
     <string name="about_update_checking_github">正在检查 GitHub Releases...</string>
     <string name="about_update_latest">当前已是最新版本。</string>
     <string name="about_update_no_matching_apk">发现新版发布，但没有单个匹配的 APK。</string>
+    <string name="update_available_with_video_format">Seiun %1$s（带视频播放器）已可用。</string>
+    <string name="update_available_without_video_format">Seiun %1$s（不带视频播放器）已可用。</string>
+    <string name="about_update_no_video_apk">版本 %1$s 没有带视频播放器的安装包。应用保持不变。</string>
+    <string name="about_update_no_plain_apk">版本 %1$s 没有不带视频播放器的安装包。应用保持不变。</string>
+    <string name="about_video_player">包含视频播放器</string>
+    <string name="about_video_player_desc">关闭后应用更小，但没有视频功能。此设置仅在本设备上生效。</string>
+    <string name="about_video_player_leave_title">不包含视频播放器？</string>
+    <plurals name="about_video_player_leave_message">
+        <item quantity="one">%1$d 个视频（%2$s）会保留在此设备上。重新包含视频播放器后才能打开。</item>
+        <item quantity="other">%1$d 个视频（%2$s）会保留在此设备上。重新包含视频播放器后才能打开。</item>
+    </plurals>
     <string name="update_downloading_notification">正在下载更新</string>
     <string name="sasayaki_title">有声书</string>
     <string name="sasayaki_pause">暂停有声书</string>
@@ -871,6 +886,10 @@
         <item quantity="one">书架的“未下载”中有 %1$d 部新漫画，点按即可下载。</item>
         <item quantity="other">书架的“未下载”中有 %1$d 部新漫画，点按即可下载。</item>
     </plurals>
+    <plurals name="http_sync_unavailable_books">
+        <item quantity="one">服务器上有 %1$d 本书缺少文件。请同步拥有该书的设备。</item>
+        <item quantity="other">服务器上有 %1$d 本书缺少文件。请同步拥有这些书的设备。</item>
+    </plurals>
     <string name="http_sync_failed_format">同步失败：%1$s</string>
     <string name="http_sync_unknown_error">无法完成同步。</string>
     <string name="main_tab_podcasts">播客</string>
@@ -971,6 +990,11 @@
     <string name="bookshelf_pretranslated">已有预翻译</string>
     <string name="http_sync_background_start_failed">无法启动后台同步。请打开 Seiun 后重试。</string>
     <string name="http_sync_download_failed">服务器无法提供此下载。请检查同步设置后重试。</string>
+    <string name="http_sync_no_space">存储空间不足，无法下载这本书。请清理一些空间后重新同步。</string>
+    <string name="http_sync_part_missing">服务器上缺少这本大型书籍的一部分。请在拥有这本书的设备上重新同步。</string>
+    <string name="http_sync_archive_too_large">同步服务器不接受这么大的文件。书籍会保留在此设备上，一天后再次尝试。</string>
+    <string name="http_sync_storage_format_changed">此替换会改变书籍在服务器上的存储格式。请使用不同的标题导入。</string>
+    <string name="http_sync_book_changed_elsewhere">这本书已在其他设备上更改。请重新同步。</string>
     <string name="http_sync_no_network">没有网络连接。请在恢复联网后重试。</string>
     <string name="http_sync_stop">停止同步</string>
 
@@ -1165,7 +1189,8 @@
     <string name="video_actions">视频操作</string>
     <string name="video_upload">上传至图书同步</string>
     <string name="video_remove">从设备移除</string>
-    <string name="video_remove_message">移除此视频及字幕的本地副本吗？播放进度、原始文件和已同步的副本将保留。</string>
+    <string name="video_remove_message">从此设备移除视频及其字幕吗？播放进度将保留。添加时使用的原始文件以及图书同步中的副本（如有）不受影响。</string>
+    <string name="video_damaged">已损坏的视频</string>
     <string name="video_sync_message">上传视频、日语字幕和翻译 SRT 吗？如果已上传，将替换所有共享此图书同步书库的用户使用的副本。</string>
     <string name="video_missing_files">上传前请先在播放设置中添加日语字幕和译文 SRT。图书同步会同时保存这三个文件。</string>
     <string name="video_open">打开视频</string>
@@ -1206,6 +1231,7 @@
     <string name="video_sync_failed">传输失败。请检查网络和原始文件后重试。</string>
     <string name="video_importing">正在导入…</string>
     <string name="video_removing">正在移除…</string>
+    <string name="video_history_failed">无法加载观看记录。加载完成前，部分剧集不会推荐下一集。</string>
     <string name="video_listing">正在检查图书同步…</string>
     <string name="video_downloading">正在下载三个文件…</string>
     <string name="video_uploading">正在上传三个文件…</string>
