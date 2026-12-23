@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from tools.release_checks import (ANDROID_CLASSES, PREFIX, apk_native_abis, checked_study_abis, app_has_focus, check_device_abi,
-                                  check_instrumentation,
+                                  check_edition, check_instrumentation,
                                   check_junit, check_launch, check_smoke, launcher_component)
 
 
@@ -140,6 +140,36 @@ class JvmReportTest(unittest.TestCase):
         (self.directory / "TEST-copy.xml").write_bytes(source.read_bytes())
         with self.assertRaises(ValueError):
             check_junit(self.directory, set())
+
+
+class EditionCheckTest(unittest.TestCase):
+    VLC = ("lib/arm64-v8a/libvlc.so", "lib/arm64-v8a/libvlcjni.so")
+
+    def check(self, edition, *, libraries=(), dex=b"dex Lmoe/antimony/hoshi/MainActivity;", declared=None):
+        with tempfile.TemporaryDirectory() as directory:
+            apk = Path(directory) / "app.apk"
+            with zipfile.ZipFile(apk, "w") as archive:
+                for name in ("lib/arm64-v8a/libhoshiepub.so", *libraries):
+                    archive.writestr(name, b"native")
+                archive.writestr("classes.dex", b"dex")
+                archive.writestr("classes2.dex", dex)
+            check_edition(apk, edition, declared or edition)
+
+    def test_each_edition_is_accepted_only_with_its_own_contents(self):
+        player = b"dex Lorg/videolan/libvlc/MediaPlayer;"
+        self.check("video", libraries=self.VLC, dex=player)
+        self.check("no-video")
+        for label, arguments in {
+            "video without libraries": dict(edition="video", dex=player),
+            "video without its bridge": dict(edition="video", libraries=self.VLC[:1], dex=player),
+            "video without classes": dict(edition="video", libraries=self.VLC),
+            "leftover library": dict(edition="no-video", libraries=self.VLC[:1]),
+            "leftover classes": dict(edition="no-video", dex=player),
+            "wrong declaration": dict(edition="no-video", declared="video"),
+            "unknown edition": dict(edition="other"),
+        }.items():
+            with self.subTest(label), self.assertRaises(ValueError):
+                self.check(**arguments)
 
 
 class ReleaseApkSmokeReportTest(unittest.TestCase):

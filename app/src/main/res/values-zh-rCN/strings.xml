@@ -632,6 +632,17 @@
     <string name="about_update_checking_github">正在检查 GitHub Releases...</string>
     <string name="about_update_latest">当前已是最新版本。</string>
     <string name="about_update_no_matching_apk">发现新版发布，但没有单个匹配的 APK。</string>
+    <string name="update_available_with_video_format">Seiun %1$s（带视频播放器）已可用。</string>
+    <string name="update_available_without_video_format">Seiun %1$s（不带视频播放器）已可用。</string>
+    <string name="about_update_no_video_apk">版本 %1$s 没有带视频播放器的安装包。应用保持不变。</string>
+    <string name="about_update_no_plain_apk">版本 %1$s 没有不带视频播放器的安装包。应用保持不变。</string>
+    <string name="about_video_player">包含视频播放器</string>
+    <string name="about_video_player_desc">关闭后应用更小，但没有视频功能。此设置仅在本设备上生效。</string>
+    <string name="about_video_player_leave_title">不包含视频播放器？</string>
+    <plurals name="about_video_player_leave_message">
+        <item quantity="one">%1$d 个视频（%2$s）会保留在此设备上。重新包含视频播放器后才能打开。</item>
+        <item quantity="other">%1$d 个视频（%2$s）会保留在此设备上。重新包含视频播放器后才能打开。</item>
+    </plurals>
     <string name="update_downloading_notification">正在下载更新</string>
     <string name="sasayaki_title">有声书</string>
     <string name="sasayaki_pause">暂停有声书</string>

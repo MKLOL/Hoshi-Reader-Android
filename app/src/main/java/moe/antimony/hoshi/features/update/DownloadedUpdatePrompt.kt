@@ -53,6 +53,7 @@ internal fun DownloadedUpdatePrompt(
         availableRecord != null -> {
             AvailableUpdatePromptDialog(
                 versionName = availableRecord.versionName,
+                edition = availableRecord.edition,
                 message = promptMessage,
                 onLater = {
                     dismissedAvailableKey = availableRecord.promptKey()
@@ -135,6 +136,7 @@ internal fun DownloadedUpdatePrompt(
 @Composable
 internal fun AvailableUpdatePromptDialog(
     versionName: String,
+    edition: AppEdition,
     message: String?,
     onLater: () -> Unit,
     onSkip: () -> Unit,
@@ -144,7 +146,7 @@ internal fun AvailableUpdatePromptDialog(
         onDismissRequest = onLater,
         title = { Text(stringResource(R.string.update_available_title)) },
         text = {
-            Text(message ?: stringResource(R.string.update_available_message_format, versionName))
+            Text(message ?: stringResource(updateAvailableMessage(edition), versionName))
         },
         confirmButton = {
             Row(
@@ -165,9 +167,12 @@ internal fun AvailableUpdatePromptDialog(
     )
 }
 
-internal fun UpdateDownloadRecord.shouldPromptForAvailable(currentVersionName: String): Boolean {
+internal fun UpdateDownloadRecord.shouldPromptForAvailable(
+    currentVersionName: String,
+    installedEdition: AppEdition = AppEdition.installed,
+): Boolean {
     if (status != UpdateDownloadRecordStatus.Available) return false
-    return shouldSurfaceInAbout(currentVersionName)
+    return shouldSurfaceInAbout(currentVersionName, installedEdition)
 }
 
 internal fun UpdateDownloadRecord.shouldPromptForManualAvailable(currentVersionName: String): Boolean {
@@ -175,15 +180,21 @@ internal fun UpdateDownloadRecord.shouldPromptForManualAvailable(currentVersionN
     return shouldSurfaceInAbout(currentVersionName)
 }
 
-internal fun UpdateDownloadRecord.shouldPromptForInstall(currentVersionName: String): Boolean {
+internal fun UpdateDownloadRecord.shouldPromptForInstall(
+    currentVersionName: String,
+    installedEdition: AppEdition = AppEdition.installed,
+): Boolean {
     if (status != UpdateDownloadRecordStatus.Downloaded) return false
-    return shouldSurfaceInAbout(currentVersionName)
+    return shouldSurfaceInAbout(currentVersionName, installedEdition)
 }
 
-internal fun UpdateDownloadRecord.shouldSurfaceInAbout(currentVersionName: String): Boolean {
+internal fun UpdateDownloadRecord.shouldSurfaceInAbout(
+    currentVersionName: String,
+    installedEdition: AppEdition = AppEdition.installed,
+): Boolean {
     val downloadedVersion = AppVersion.parse(versionName) ?: return false
     val currentVersion = AppVersion.parse(currentVersionName) ?: return false
-    return downloadedVersion > currentVersion
+    return downloadedVersion.replaces(currentVersion, edition, installedEdition)
 }
 
 internal fun UpdateDownloadRecord.promptKey(): String =

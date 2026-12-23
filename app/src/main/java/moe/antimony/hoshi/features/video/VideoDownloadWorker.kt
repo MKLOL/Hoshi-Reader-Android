@@ -19,6 +19,7 @@ import androidx.work.workDataOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import moe.antimony.hoshi.BuildConfig
 import moe.antimony.hoshi.HoshiApplication
 import moe.antimony.hoshi.R
 
@@ -37,6 +38,10 @@ internal fun WorkManager.enqueueVideo(owner: String, id: String) {
         .addTag(ACCOUNT + owner).addTag(VIDEO + id).build()
     enqueueUniqueWork(videoDownloadKey(owner, id), ExistingWorkPolicy.KEEP, request)
 }
+
+/** Android's notification settings would otherwise still list video downloads in the edition without video. */
+internal fun Context.removeVideoDownloadChannel() =
+    getSystemService(NotificationManager::class.java).deleteNotificationChannel(CHANNEL)
 
 internal fun videoDownloadKey(owner: String, id: String) = "$ACCOUNT$owner/$id"
 internal fun WorkManager.videoTransfers(owner: String) = getWorkInfosByTagFlow(ACCOUNT + owner)
@@ -57,6 +62,8 @@ internal fun WorkInfo.videoTransfer(): Pair<String, VideoDownload>? {
  * read just this episode's index before requesting either subtitles or video parts. */
 class VideoDownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = slots.withPermit {
+        // Queued before a switch to the edition without video. Switching back offers Retry.
+        if (!BuildConfig.VIDEO_PLAYER) return@withPermit Result.failure()
         val owner = inputData.getString(ACCOUNT) ?: return@withPermit Result.failure()
         val video = inputData.getString(VIDEO) ?: return@withPermit Result.failure()
         val app = applicationContext as HoshiApplication

@@ -10,15 +10,18 @@ import moe.antimony.hoshi.BuildConfig
 internal data class UpdateApkArchiveInfo(
     val packageName: String?,
     val versionName: String?,
+    val edition: AppEdition,
 )
 
 internal fun shouldDeleteUpdateApk(
     archiveInfo: UpdateApkArchiveInfo?,
     currentPackageName: String,
     currentVersionName: String,
+    installedEdition: AppEdition = AppEdition.installed,
 ): Boolean =
     archiveInfo?.packageName == currentPackageName &&
-        archiveInfo.versionName == currentVersionName
+        archiveInfo.versionName == currentVersionName &&
+        archiveInfo.edition == installedEdition
 
 internal class UpdateApkCleanup(
     private val context: Context,
@@ -48,13 +51,14 @@ internal class UpdateApkCleanup(
 
 private fun PackageManager.archiveInfo(path: String): UpdateApkArchiveInfo? {
     val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(0))
+        getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(PackageManager.GET_META_DATA.toLong()))
     } else {
         @Suppress("DEPRECATION")
-        getPackageArchiveInfo(path, 0)
+        getPackageArchiveInfo(path, PackageManager.GET_META_DATA)
     } ?: return null
     return UpdateApkArchiveInfo(
         packageName = packageInfo.packageName,
         versionName = packageInfo.versionName,
+        edition = packageInfo.edition,
     )
 }

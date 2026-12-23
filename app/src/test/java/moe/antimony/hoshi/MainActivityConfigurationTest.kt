@@ -70,6 +70,18 @@ class MainActivityConfigurationTest {
     }
 
     @Test
+    fun theOpenWithEntryForVideosAndTheDeclaredEditionFollowTheBuild() {
+        val alias = applicationManifestElement().getElementsByTagName("activity-alias").item(0) as Element
+        assertTrue(alias.getAttribute("android:name").endsWith(".OpenVideo"))
+        assertTrue(alias.hasIntentFilter("android.intent.action.VIEW", "video/*", setOf("content")))
+        assertTrue(alias.getAttribute("android:enabled") == "\${videoPlayer}")
+        val declared = applicationManifestElement().getElementsByTagName("meta-data").let { items ->
+            (0 until items.length).map { items.item(it) as Element }
+        }.single { it.getAttribute("android:name") == "moe.antimony.hoshi.VIDEO_PLAYER" }
+        assertTrue(declared.getAttribute("android:value") == "\${videoPlayer}")
+    }
+
+    @Test
     fun processTextLookupActivityAppearsInAndroidSelectedTextProcessMenu() {
         val activity = processTextLookupActivityManifestElement()
 
