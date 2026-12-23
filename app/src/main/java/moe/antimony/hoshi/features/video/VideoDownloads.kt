@@ -35,6 +35,20 @@ internal data class VideoDownload(val progress: Float? = null, val error: Int? =
 /** [installed] counts copies finished in this process. The library reads its folder again when it grows. */
 internal data class VideoDownloadState(val items: Map<String, VideoDownload> = emptyMap(), val installed: Int = 0)
 
+/** One download as the app runs it, together with the place other devices have reached. */
+internal fun videoTransfer(
+    sync: VideoBookSync, positions: VideoProgressSync, scope: CoroutineScope,
+): suspend (owner: String, id: String, partial: File, progress: (Float) -> Unit) -> Unit = { owner, id, partial, progress ->
+    // The request may be days old. Read the current entry and check the library again.
+    val item = sync.fetch(id, owner)
+    positions.repository.checkDownload(id)
+    // Fetch the saved place first. The device may go offline right after the last byte.
+    retryVideoSyncLater { positions.sync(id, owner, create = true) }
+    sync.download(item, positions.repository, partial, progress)
+    // Someone may have watched on while it was downloading. The episode is ready without waiting for this.
+    scope.launch { retryVideoSyncLater { positions.sync(id, owner) } }
+}
+
 /**
  * The episodes someone asked for, in order. The list and every finished part are on disk, so a
  * lost connection, a stopped job or a killed process costs at most the part in progress.
@@ -47,6 +61,7 @@ internal class VideoDownloads(
     filesDir: File,
     private val file: File,
     private val account: suspend () -> String?,
+    /** Reports a progress of 1 once the episode is in the library. A cancel after that comes too late. */
     private val transfer: suspend (owner: String, id: String, partial: File, progress: (Float) -> Unit) -> Unit,
     /** Asks Android to call [run]. */
     private val start: () -> Unit,
@@ -206,6 +221,8 @@ internal class VideoDownloads(
         } finally {
             withContext(NonCancellable) {
                 locked {
+                    // Cancelled or stopped by Android, but the episode was installed just before.
+                    if (end == null && fractions[item.id] == 1f) end = End.INSTALLED
                     finish(item, end, stalls = if (kept(item.id) > before) 0 else item.stalls + 1, held)
                 }
             }

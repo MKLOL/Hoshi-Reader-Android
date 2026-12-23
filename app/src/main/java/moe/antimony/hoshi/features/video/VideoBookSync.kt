@@ -11,6 +11,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitAll
@@ -141,17 +142,13 @@ internal class VideoTransferRejected : IOException()
 internal class VideoPartDamaged(val part: String) : IOException()
 
 /** Transfers are initiated only by the user. The existing client checks the account on every request. */
-internal class VideoBookSync(context: Context) {
-    private val app = context.applicationContext
-
-    private val metadata = VideoCatalogueCache()
-
-    private suspend fun client(): VideoBookSyncStore {
+internal class VideoBookSync(private val client: suspend () -> VideoBookSyncStore) {
+    constructor(app: Context, metadata: VideoCatalogueCache = VideoCatalogueCache()) : this({
         val repository = app.httpSyncSettingsRepository()
         val settings = repository.settings.first()
         if (!settings.isConfigured) throw VideoSyncNotConfigured()
-        return VideoBookSyncStore(repository.transportFor(settings), app.cacheDir, metadata)
-    }
+        VideoBookSyncStore(repository.transportFor(settings), app.cacheDir, metadata)
+    })
 
     suspend fun list(): List<CloudVideo> = withContext(Dispatchers.IO) { client().list() }
 
@@ -412,7 +409,7 @@ internal class VideoBookSyncStore(
         throw VideoTransferRejected()
     }
 
-    /** With [partial], what was received stays there until [install] consumes it. */
+    /** With [partial], what was received stays there until [install] consumes it. [progress] reports 1 only after that. */
     suspend fun <T> download(
         item: CloudVideo,
         progress: (Float) -> Unit,
@@ -488,7 +485,8 @@ internal class VideoBookSyncStore(
             throw VideoTransferRejected()
         }
         currentCoroutineContext().ensureActive()
-        return install(video, source, translated).also { progress(1f) }
+        // From here on a cancel comes too late. It must not hide that the video is in the library.
+        return withContext(NonCancellable) { install(video, source, translated).also { progress(1f) } }
     }
 
     private fun sha256() = MessageDigest.getInstance("SHA-256")

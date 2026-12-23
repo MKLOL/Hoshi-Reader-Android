@@ -8,15 +8,25 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.sync.http.ContentAddressedKv
 import moe.antimony.hoshi.features.sync.http.HttpSyncDownloadSpool
@@ -101,6 +111,11 @@ class VideoDownloadsTest {
 
     /** Bytes that can be used by the next attempt. */
     private fun kept() = spool.walk().filter { it.name == "segment" || it.name == "episode.mkv" }.sumOf { it.length() }
+
+    private suspend fun tablet(id: String, positionMs: Long) {
+        server.put("$VIDEO_PROGRESS_PREFIX$id/${"b".repeat(32)}.json", "application/json",
+            Json.encodeToString(VideoProgress(positionMs, 1_400_000, clock++)).encodeToByteArray())
+    }
 
     @Test fun droppedConnectionContinuesWithTheMissingPartByItself() = runBlocking {
         val item = publish()
@@ -349,6 +364,68 @@ class VideoDownloadsTest {
         assertFalse(downloads.run())
         assertEquals(listOf(2), asked)
         assertEquals(item.id, library.list().single().id)
+    }
+
+    @Test fun episodeInstalledWhileItIsCancelledIsNotHidden() = runBlocking {
+        val item = publish(parts = 1)
+        lateinit var downloads: VideoDownloads
+        var cancelling: Job? = null
+        downloads = downloads { _, id, partial, progress ->
+            val transfer = currentCoroutineContext().job
+            withContext(Dispatchers.IO) {
+                val store = VideoBookSyncStore(server, cache)
+                store.download(store.current(id), progress, partial) { file, source, translation ->
+                    cancelling = this@runBlocking.launch(Dispatchers.Default) { downloads.cancel(id) }
+                    while (transfer.isActive) delay(1)
+                    library.adopt(item.title, file, source, translation)
+                }
+            }
+        }
+        downloads.add(OWNER, item.id)
+        assertFalse(downloads.run())
+        checkNotNull(cancelling).join()
+        assertEquals(item.id, library.list().single().id)
+        assertEquals("The library is read again", VideoDownloadState(installed = 1), downloads.state.value)
+        assertTrue(partials().isEmpty())
+    }
+
+    /** The app's own transfer, with the positions that belong to it. */
+    private fun positions(online: () -> Boolean = { true }): VideoProgressSync {
+        val link = object : HttpSyncKvTransport by flaky {
+            override suspend fun list(prefix: String?, since: String?, cursor: String?, limit: Int?) =
+                if (online()) server.list(prefix, since, cursor, limit) else awaitCancellation()
+        }
+        return VideoProgressSync(library, { clock }) { link }
+    }
+
+    private fun appTransfer(positions: VideoProgressSync, scope: CoroutineScope) =
+        videoTransfer(VideoBookSync { VideoBookSyncStore(flaky, cache) }, positions, scope)
+
+    @Test fun placeFromAnotherDeviceIsThereEvenIfTheServerGoesAwayWithTheLastByte() = runBlocking {
+        val item = publish(parts = 2)
+        tablet(item.id, 900_000)
+        var online = true
+        fault = { if (it == 1) online = false }
+        val scope = CoroutineScope(Dispatchers.Default)
+        val downloads = downloads(appTransfer(positions { online }, scope))
+        downloads.add(OWNER, item.id)
+        // The episode is ready although nobody answers any more.
+        assertFalse(withTimeout(30_000) { downloads.run() })
+        assertEquals(VideoDownloadState(installed = 1), downloads.state.value)
+        assertEquals(900_000L, library.list(OWNER).single().positionMs)
+        scope.cancel()
+    }
+
+    @Test fun placeThatMovesOnDuringTheDownloadArrivesAfterIt() = runBlocking {
+        val item = publish(parts = 2)
+        tablet(item.id, 900_000)
+        fault = { if (it == 1) tablet(item.id, 960_000) }
+        coroutineScope {
+            val downloads = downloads(appTransfer(positions(), this))
+            downloads.add(OWNER, item.id)
+            assertFalse(downloads.run())
+        }
+        assertEquals(960_000L, library.list(OWNER).single().positionMs)
     }
 
     @Test fun cancelledDownloadStaysCancelledAndLeavesNoData() = runBlocking {
