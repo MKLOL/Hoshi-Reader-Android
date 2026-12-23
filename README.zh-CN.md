@@ -15,14 +15,12 @@ Seiun（星雲，日语“星云”）是一款 Android 日语沉浸学习应用
 
 本应用免费且开源。下载好辞典后，查词无需联网。
 
-<!-- SCREENSHOTS A: uncomment when the files exist.
 <p align="center">
   <img src="Pictures/readme/library.jpg" alt="包含漫画和书籍的书库" width="165">
   <img src="Pictures/readme/manga-lookup.jpg" alt="在漫画气泡中查词" width="165">
   <img src="Pictures/readme/book-vertical.jpg" alt="竖排书籍与辞典卡片" width="165">
   <img src="Pictures/readme/web-lookup.jpg" alt="在网页中查词" width="165">
 </p>
--->
 
 **[下载最新版本](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest)** ·
 [该下载哪个文件？](#下载与安装) · [开始使用](#开始使用) · [更新日志](docs/CHANGELOG.md)
@@ -45,11 +43,9 @@ Seiun 读取由 [mokuro](https://github.com/kha-white/mokuro) 处理过的漫画
 - 搜索字幕、跳转到任意一句、校准字幕时间、调整播放速度、裁掉黑边。
 - 按节目整理剧集，并从上次的位置继续观看。之后单独打开的字幕文件，会加到同名视频中。
 
-<!-- SCREENSHOTS B: uncomment when the file exists.
 <p align="center">
   <img src="Pictures/readme/video-lookup.jpg" alt="暂停视频，查询字幕中的词" width="560">
 </p>
--->
 
 ### 读书
 
@@ -82,28 +78,24 @@ Seiun 读取由 [mokuro](https://github.com/kha-white/mokuro) 处理过的漫画
 - 查看今天的阅读时间、多次查询的词，以及数周、数月的变化趋势。
 - 估算读完当前漫画或书籍还需要多久。
 
-<!-- SCREENSHOTS C: uncomment when the files exist.
 <p align="center">
-  <img src="Pictures/readme/translation.jpg" alt="带有单词、读音和释义表格的翻译" width="165">
-  <img src="Pictures/readme/podcast-transcript.jpg" alt="跟随录音的播客文稿" width="165">
-  <img src="Pictures/readme/statistics.jpg" alt="连续阅读天数与阅读统计" width="165">
+  <img src="Pictures/readme/translation.jpg" alt="气泡翻译与词汇讲解" width="165">
+  <img src="Pictures/readme/podcast-transcript.jpg" alt="在播客文稿中查词" width="165">
+  <img src="Pictures/readme/statistics.jpg" alt="今天的阅读时间、阅读时段和多次查询的词" width="165">
   <img src="Pictures/readme/eink-mode.jpg" alt="墨水屏模式下的书籍" width="165">
 </p>
--->
 
 ### 墨水屏设备
 
-开启 **墨水屏模式** 后，界面只使用纯黑和纯白，并关闭翻页动画。还可以用音量键翻页。另有不含视频播放器的[较小安装包](#下载与安装)。
+开启 **墨水屏模式** 后，界面只使用纯黑和纯白，并关闭翻页动画。还可以设置用音量键翻页。另有不含视频播放器的[较小安装包](#下载与安装)。
 
 ## 下载与安装
 
 需要 Android 9 或更高版本，以及 64 位 ARM 设备。大多数 Android 手机、平板和电子书阅读器都符合要求。
 
-<!-- PLACEHOLDER: replace [[FULL_APK_SIZE]] and [[SMALL_APK_SIZE]] with the sizes of the release. -->
-
 1. 打开[最新版本](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest)页面，下载其中一个文件：
-   - `Hoshi-Manga-vX.Y.Z.apk`（**[[FULL_APK_SIZE]]**）：包含全部功能。如果不确定，请选择这个。
-   - `Hoshi-Manga-vX.Y.Z-no-video.apk`（**[[SMALL_APK_SIZE]]**）：更小，不含视频播放器，适合墨水屏设备。
+   - `Hoshi-Manga-vX.Y.Z.apk`（51 MB）：包含全部功能。如果不确定，请选择这个。
+   - `Hoshi-Manga-vX.Y.Z-no-video.apk`（29 MB）：更小，不含视频播放器，适合墨水屏设备。
 2. 打开文件。如果 Android 提示，请允许浏览器或文件管理器安装应用。
 
 两个文件是同一个应用，可以互相覆盖安装。之后可在 **设置 → 关于** 中通过 **包含视频播放器** 切换，书库和设置都会保留。Seiun 也会检查新版本，并提示安装。
@@ -181,6 +173,8 @@ Seiun 还基于以下项目：
 - [llama.cpp](https://github.com/ggml-org/llama.cpp)：设备上的翻译
 
 推荐辞典为 Electronic Dictionary Research and Development Group 的 [JMdict](https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project) 和 [Jiten 词频表](https://jiten.moe/frequency-dictionaries)，两者均采用 CC BY-SA 4.0 许可。
+
+截图中展示了他人的作品，这些作品均允许分享，[作者与许可信息见此](Pictures/readme/CREDITS.md)。
 
 ## 许可证
 

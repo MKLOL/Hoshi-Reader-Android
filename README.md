@@ -18,14 +18,12 @@ and save it to Anki.
 
 It is free and open source. Once your dictionaries are downloaded, looking up words works offline.
 
-<!-- SCREENSHOTS A: uncomment when the files exist.
 <p align="center">
   <img src="Pictures/readme/library.jpg" alt="The library with manga and books" width="165">
   <img src="Pictures/readme/manga-lookup.jpg" alt="A word looked up in a manga speech bubble" width="165">
   <img src="Pictures/readme/book-vertical.jpg" alt="A book with vertical text and a dictionary card" width="165">
   <img src="Pictures/readme/web-lookup.jpg" alt="A word looked up on a web page" width="165">
 </p>
--->
 
 **[Download the latest version](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest)** ·
 [Which file do I need?](#install) · [First steps](#first-steps) · [What's new](docs/CHANGELOG.md)
@@ -55,11 +53,9 @@ won't open.
 - Keep episodes together by show and continue where you stopped. A subtitle file you open later is
   added to the video with the same name.
 
-<!-- SCREENSHOTS B: uncomment when the file exists.
 <p align="center">
   <img src="Pictures/readme/video-lookup.jpg" alt="A word looked up in the subtitles of a paused video" width="560">
 </p>
--->
 
 ### Read books
 
@@ -105,31 +101,27 @@ won't open.
   over weeks and months.
 - Get an estimate of the time left in the manga or book you are reading.
 
-<!-- SCREENSHOTS C: uncomment when the files exist.
 <p align="center">
-  <img src="Pictures/readme/translation.jpg" alt="A translation with a table of words, readings and meanings" width="165">
-  <img src="Pictures/readme/podcast-transcript.jpg" alt="A podcast transcript that follows the recording" width="165">
-  <img src="Pictures/readme/statistics.jpg" alt="Reading streak and statistics" width="165">
+  <img src="Pictures/readme/translation.jpg" alt="A translated speech bubble with its words explained" width="165">
+  <img src="Pictures/readme/podcast-transcript.jpg" alt="A word looked up in a podcast transcript" width="165">
+  <img src="Pictures/readme/statistics.jpg" alt="Today's reading time, sessions and repeated words" width="165">
   <img src="Pictures/readme/eink-mode.jpg" alt="A book in E-ink Mode" width="165">
 </p>
--->
 
 ### Read on an e-ink device
 
-Turn on **E-ink Mode** for pure black and white without page animations, and turn pages with the
-volume buttons. There is also a [smaller download](#install) without the video player.
+Turn on **E-ink Mode** for pure black and white without page animations. You can also let the volume
+buttons turn the pages. There is a [smaller download](#install) without the video player.
 
 ## Install
 
 You need Android 9 or later on a 64-bit ARM device. That covers most Android phones, tablets and
 e-readers.
 
-<!-- PLACEHOLDER: replace [[FULL_APK_SIZE]] and [[SMALL_APK_SIZE]] with the sizes of the release. -->
-
 1. Go to the [latest release](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest) and
    download one of these files:
-   - `Hoshi-Manga-vX.Y.Z.apk` (**[[FULL_APK_SIZE]]**) has everything. Choose this one if you are not sure.
-   - `Hoshi-Manga-vX.Y.Z-no-video.apk` (**[[SMALL_APK_SIZE]]**) is smaller and has no video player. It
+   - `Hoshi-Manga-vX.Y.Z.apk` (51 MB) has everything. Choose this one if you are not sure.
+   - `Hoshi-Manga-vX.Y.Z-no-video.apk` (29 MB) is smaller and has no video player. It
      suits e-ink devices.
 2. Open it. If Android asks, allow your browser or file manager to install apps.
 
@@ -249,6 +241,9 @@ It also builds on:
 The suggested dictionaries are [JMdict](https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project)
 by the Electronic Dictionary Research and Development Group and
 [Jiten's frequency list](https://jiten.moe/frequency-dictionaries). Both are licensed under CC BY-SA 4.0.
+
+The screenshots show works by other people that may be shared. See
+[their authors and licenses](Pictures/readme/CREDITS.md).
 
 ## License
 
