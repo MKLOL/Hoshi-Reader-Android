@@ -19,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -34,15 +35,17 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.features.podcasts.PodcastConnection
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ExtraTab(
     modifier: Modifier,
     layoutSpec: MainShellLayoutSpec,
-    podcastsAvailable: Boolean,
+    podcasts: PodcastConnection,
     onSelectedTabChange: (MainTab) -> Unit,
     onPodcastSetup: () -> Unit = {},
+    onPodcastRetry: () -> Unit = {},
 ) {
     val columns = if (layoutSpec.navigationLayout == MainShellNavigationLayout.NavigationRail) 2 else 1
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -70,11 +73,18 @@ internal fun ExtraTab(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     tabs.forEach { tab ->
-                        val needsSetup = tab == MainTab.Podcasts && !podcastsAvailable
+                        val connection = if (tab == MainTab.Podcasts) podcasts else PodcastConnection.Available
                         ExtraDestination(
                             tab = tab,
-                            needsSetup = needsSetup,
-                            onClick = { if (needsSetup) onPodcastSetup() else onSelectedTabChange(tab) },
+                            connection = connection,
+                            onClick = {
+                                when (connection) {
+                                    PodcastConnection.Available -> onSelectedTabChange(tab)
+                                    PodcastConnection.Unreachable -> onPodcastRetry()
+                                    PodcastConnection.NotSetUp, PodcastConnection.Refused -> onPodcastSetup()
+                                    PodcastConnection.Checking -> Unit
+                                }
+                            },
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                         )
                     }
@@ -85,10 +95,16 @@ internal fun ExtraTab(
 }
 
 @Composable
-private fun ExtraDestination(tab: MainTab, needsSetup: Boolean, onClick: () -> Unit, modifier: Modifier) {
+private fun ExtraDestination(tab: MainTab, connection: PodcastConnection, onClick: () -> Unit, modifier: Modifier) {
     val description = when (tab) {
         MainTab.News -> R.string.extra_news
-        MainTab.Podcasts -> if (needsSetup) R.string.extra_podcasts_setup else R.string.extra_podcasts
+        MainTab.Podcasts -> when (connection) {
+            PodcastConnection.Available -> R.string.extra_podcasts
+            PodcastConnection.NotSetUp -> R.string.extra_podcasts_setup
+            PodcastConnection.Checking -> R.string.extra_podcasts_checking
+            PodcastConnection.Unreachable -> R.string.extra_podcasts_unreachable
+            PodcastConnection.Refused -> R.string.extra_podcasts_refused
+        }
         MainTab.Dictionary -> R.string.extra_dictionary
         MainTab.Web -> R.string.extra_web
         else -> error("Unexpected Extra destination: $tab")
@@ -127,7 +143,10 @@ private fun ExtraDestination(tab: MainTab, needsSetup: Boolean, onClick: () -> U
                     color = colors.onSurfaceVariant,
                 )
             }
-            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.onSurfaceVariant)
+            Icon(
+                if (connection == PodcastConnection.Unreachable) Icons.Rounded.Refresh else Icons.Rounded.ChevronRight,
+                contentDescription = null, tint = colors.onSurfaceVariant,
+            )
         }
     }
 }

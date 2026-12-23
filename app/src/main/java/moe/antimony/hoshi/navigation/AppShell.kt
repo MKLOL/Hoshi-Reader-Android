@@ -439,7 +439,9 @@ private fun TopLevelRouteContent(
     onOpenVideo: (String) -> Unit = {},
     onOpenArticle: (String) -> Unit = {},
 ) {
-    val podcastAccess by LocalHoshiAppContainer.current.podcastRepository.access.collectAsStateWithLifecycle()
+    val podcastRepository = LocalHoshiAppContainer.current.podcastRepository
+    val podcastAccess by podcastRepository.access.collectAsStateWithLifecycle()
+    val podcasts by podcastRepository.connection.collectAsStateWithLifecycle()
     LaunchedEffect(podcastAccess, selectedTab) {
         if (!podcastAccess && selectedTab == MainTab.Podcasts) onSelectedTabChange(MainTab.Extra)
     }
@@ -469,9 +471,10 @@ private fun TopLevelRouteContent(
             MainTab.Extra -> ExtraTab(
                 modifier = extraModifier,
                 layoutSpec = layoutSpec,
-                podcastsAvailable = podcastAccess,
+                podcasts = podcasts,
                 onSelectedTabChange = onSelectedTabChange,
                 onPodcastSetup = onPodcastSetup,
+                onPodcastRetry = podcastRepository::retry,
             )
             MainTab.News -> NewsFeedView(
                 onNavigateUp = backToExtra,

@@ -1201,7 +1201,6 @@ class HttpSyncTest {
 
         assertEquals(0, first.downloadedBookmarks)
         assertEquals(0, first.downloadedChatEntries)
-        assertEquals(1, first.remoteOnlyBooks)
         assertNull("unapplied bookmark/chat keys must keep the persisted cursor unchanged", first.newLastSyncedAt)
 
         uploadRemoteMokuroPayload(transport, syncId, "Late Payload Book", "late-payload-source")
@@ -1375,7 +1374,6 @@ class HttpSyncTest {
 
         assertEquals(emptyList<String>(), result.errors)
         assertTrue(repo.loadBookEntries().isEmpty())
-        assertEquals(0, result.remoteOnlyBooks)
     }
 
     @Test
@@ -1398,7 +1396,6 @@ class HttpSyncTest {
         val result = manager.syncOnce(configured.copy(lastSyncedAt = "2020-01-01T00:00:00Z"))
 
         assertEquals(emptyList<String>(), result.errors)
-        assertEquals(0, result.remoteOnlyBooks)
         assertNotNull("rootless tombstone should not pin the cursor", result.newLastSyncedAt)
     }
 
@@ -1435,7 +1432,6 @@ class HttpSyncTest {
 
         assertEquals(emptyList<String>(), result.errors)
         assertEquals(0, result.downloadedPayloads)
-        assertEquals(0, result.remoteOnlyBooks)
         assertNotNull("tombstoned payload manifest should not pin the cursor", result.newLastSyncedAt)
     }
 
@@ -2232,7 +2228,6 @@ class HttpSyncTest {
             uploadedMetadata = 0,
             downloadedBookmarks = 0,
             downloadedChatEntries = 0,
-            remoteOnlyBooks = 0,
             errors = emptyList(),
         )
         assertEquals("nothing to sync", empty.summary())
@@ -2245,7 +2240,6 @@ class HttpSyncTest {
             downloadedBookmarks = 0,
             downloadedChatEntries = 2,
             downloadedPayloads = 1,
-            remoteOnlyBooks = 1,
             errors = emptyList(),
         )
         val summary = mixed.summary()

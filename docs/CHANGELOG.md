@@ -15,7 +15,8 @@ Semantic Versioning.
 
 ### Changed
 
-- Before a book downloads, Seiun checks for free storage of about three times its size. A full phone says so instead of failing halfway.
+- HTTP Sync is now called Book Sync everywhere, and its settings ask before dropping an unsaved address or token.
+- Before a book downloads, Seiun checks for free storage of about three times its size, and before an upload for its own size. A full device says so instead of failing halfway.
 - When you update from 1.2.6 or earlier, a book you deleted without a connection just before the update can come back. Delete it again. Update all your devices around the same time if you sync very large books.
 
 ### Fixed
@@ -27,12 +28,13 @@ Semantic Versioning.
 - Importing a book that sync had already added no longer makes a second copy, and deleting one copy no longer removes the book everywhere.
 - A backup saved over a larger file can be restored. Backups with a damaged book restore everything else, and backups made on an iPhone are accepted.
 - The shelf shows books that sync adds or removes without switching tabs.
+- Books open without "Couldn't check your bookmark" when a bookmark on the server is damaged or comes from a newer version.
 - Full storage or a wrong clock no longer closes the app or stops settings from syncing.
 - Duplicate books left by older versions no longer keep open devices syncing without end, and a damaged shelf file no longer empties the shelves on other devices.
 
 **Video**
 
-- Opening a video from another app imports it once. It could import the same file again and again.
+- Opening a video from another app imports it once. It could import the same file again and again. A video that is already in your library opens without another copy.
 - Replacing the Japanese subtitles keeps the translation and study notes. They return with the matching subtitles.
 - A downloaded episode opens at the place you reached on another device, also offline, and no longer overwrites that place.
 - Some videos jumped to the beginning when you skipped or reopened them. They no longer do, and Seiun keeps your place.
@@ -41,7 +43,7 @@ Semantic Versioning.
 - Videos whose Japanese audio your device cannot decode no longer play the English dub instead. Some videos now resume after a phone call and keep your audio track.
 - Checking for black bars no longer cuts off the sides of some videos.
 - Video downloads continue where they stopped after a lost connection, a restart or closing the app, and work on networks without internet access.
-- Furigana appears together with the subtitles, 一人 and 二人 have the right readings, and subtitles use Japanese letter shapes in every app language.
+- Furigana appears together with the subtitles, words such as 一人, 王都 and 聖騎士 have the right readings, and subtitles use Japanese letter shapes in every app language.
 - Grammar notes appear below the word table. Tapping punctuation no longer closes the card and resumes the video. Anki cards contain only the line you tapped.
 - After you finish an episode, its show offers the next one. Large libraries load with their complete watch history.
 - You can cancel an import from a cloud app, remove videos when storage is full, and remove or replace a damaged video.
@@ -59,11 +61,13 @@ Semantic Versioning.
 - Searches such as Re:ゼロ and 2.5次元 work. Pages that cannot open say why, and Back returns to the page you were on.
 - The tapped word is visible in dark theme and E-ink Mode, pages follow the system font size, and long novels can be saved to Books.
 - Links in other scripts, such as English, open normally while you look up linked words.
+- Pages that fill the screen use its full height, and upload buttons explain that they are not supported.
 - An article saved on two devices stays one book, and the open page returns after Android closes the app.
 
 **App**
 
-- Back closes dictionary cards one at a time, then an open menu, before it leaves your book.
+- Back returns to the previous word in a dictionary card, closes cards one at a time, then an open menu, before it leaves your book.
+- The Podcasts tile says whether sync is not set up or the server cannot be reached, and lets you try again.
 - Looking up selected text from another app works with quotation marks, half-width kana and amounts such as 1,000円.
 
 ## [v1.2.6] - 2026-12-22

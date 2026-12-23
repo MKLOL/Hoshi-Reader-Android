@@ -130,6 +130,18 @@ class WebSessionTest {
         assertEquals(first, page.url)
     }
 
+    @Test fun anUploadButtonLeavesThePageAndOffersItToAnotherBrowser() {
+        val document = page.document
+        events.uploading()
+        assertEquals(listOf<WebNotice>(WebNotice.Upload(first)), notices)
+        assertTrue(page.ready)
+        assertEquals(document, page.document)
+        // A page left behind in another tab has nothing to say.
+        session.home()
+        events.uploading()
+        assertEquals(1, notices.size)
+    }
+
     @Test fun scriptsCannotRaiseMessagesByThemselves() {
         assertTrue(events.refuses("intent://example", gesture = false, redirect = false))
         assertTrue(notices.isEmpty())

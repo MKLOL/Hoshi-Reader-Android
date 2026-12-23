@@ -360,7 +360,6 @@ internal suspend fun BookRepository.writeMokuroSidecars(root: File, parser: Moku
     saveBookInfo(root, BookInfo(characterCount = book.pages.size, chapterInfo = emptyMap()))
 }
 
-/** Prepare navigation without reading EPUB chapter text before the reader loads it itself. */
 /**
  * Sync can remove a book between the shelf's last refresh and the tap, or while [block] works on
  * it. Whatever file is then missing first, the user is told that the book is gone.
@@ -375,6 +374,7 @@ private suspend fun <T> withInstalledBook(root: File, block: suspend (File) -> T
     }
 }
 
+/** Prepare navigation without reading EPUB chapter text before the reader loads it itself. */
 internal suspend fun openBookshelfBook(
     bookRepository: BookRepository,
     entry: BookEntry,

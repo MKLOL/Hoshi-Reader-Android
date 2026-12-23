@@ -299,7 +299,7 @@ class HttpSyncBookmarkSchedulerTest {
         syncBooksNow = { _, _, _ ->
             HttpSyncResult(
                 uploadedBookmarks = 0, uploadedChatEntries = 0, uploadedMetadata = 0,
-                downloadedBookmarks = 0, downloadedChatEntries = 0, remoteOnlyBooks = 0, errors = emptyList(),
+                downloadedBookmarks = 0, downloadedChatEntries = 0, errors = emptyList(),
             )
         },
         fullCycleRunner = HttpSyncFullCycleRunner(scope),
@@ -386,7 +386,7 @@ class HttpSyncBookmarkSchedulerTest {
 
     private fun emptyResult() = HttpSyncResult(
         uploadedBookmarks = 0, uploadedChatEntries = 0, uploadedMetadata = 0,
-        downloadedBookmarks = 0, downloadedChatEntries = 0, remoteOnlyBooks = 0, errors = emptyList(),
+        downloadedBookmarks = 0, downloadedChatEntries = 0, errors = emptyList(),
     )
 
     @Test

@@ -123,7 +123,6 @@ internal fun V3SyncResult.toHttpSyncResult(): HttpSyncResult = HttpSyncResult(
     uploadedStatistics = pushed.statistics,
     downloadedStatistics = applied.statistics,
     downloadedAppSettings = applied.aiSettings > 0,
-    remoteOnlyBooks = remoteOnlyBooks,
     newCloudBooks = newCloudBooks,
     unavailableBooks = unavailableBooks,
     errors = errors.map { it.userText() },

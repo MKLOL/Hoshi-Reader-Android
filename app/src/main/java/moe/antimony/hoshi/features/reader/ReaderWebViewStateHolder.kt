@@ -98,10 +98,13 @@ internal class ReaderWebViewStateHolder(
         focusMode = false
     }
 
-    /** Closes what is on top, one layer at a time. True when only the reader itself is left to close. */
-    fun handleBackNavigation(closePopup: (index: Int) -> Unit): Boolean {
+    /**
+     * Closes what is on top, one layer at a time. True when only the reader itself is left to close.
+     * [stepBackInPopup] first returns to the word a link was followed from, if there is one.
+     */
+    fun handleBackNavigation(stepBackInPopup: (popupId: String) -> Boolean, closePopup: (index: Int) -> Unit): Boolean {
         when {
-            lookupPopups.isNotEmpty() -> closePopup(lookupPopups.lastIndex)
+            lookupPopups.isNotEmpty() -> if (!stepBackInPopup(lookupPopups.last().id)) closePopup(lookupPopups.lastIndex)
             showReaderMenu -> dismissReaderMenu()
             focusMode -> exitFocusMode()
             else -> return true

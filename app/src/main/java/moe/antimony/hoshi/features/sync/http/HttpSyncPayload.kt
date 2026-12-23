@@ -4,6 +4,7 @@ import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import moe.antimony.hoshi.storage.STORAGE_RESERVE_BYTES
 import moe.antimony.hoshi.storage.writeSidecarAtomically
 import moe.antimony.hoshi.features.ai.PretranslationStore
 import moe.antimony.hoshi.storage.isSidecarTemporaryFile
@@ -290,15 +291,17 @@ class HttpSyncPayloadCodec(
     private fun cacheCurrentContent(root: File): String =
         computePayloadContentSha(root).also { rememberPayloadSha(root, it) }
 
+    /** The files of a book that travel in its archive. */
+    private fun payloadFiles(bookRoot: File): Sequence<File> = bookRoot.walkTopDown().filter { file ->
+        file.isFile && file.name !in PAYLOAD_EXCLUDED_FILES && !file.isSidecarTemporaryFile() && !file.isInsideExcludedDir(bookRoot)
+    }
+
     internal fun computePayloadContentSha(bookRoot: File, excludedRootFiles: Set<String> = emptySet()): String {
         require(bookRoot.isDirectory) { "Book root is not a directory: $bookRoot" }
         val digest = MessageDigest.getInstance("SHA-256")
-        val files = bookRoot.walkTopDown().filter { file ->
-            file.isFile && file.name !in PAYLOAD_EXCLUDED_FILES &&
-                !file.isSidecarTemporaryFile() &&
-                !file.isInsideExcludedDir(bookRoot) &&
-                // Root-level candidates only, compared in the same NFC form the hash uses.
-                !(file.parentFile == bookRoot && nfc(file.name) in excludedRootFiles)
+        val files = payloadFiles(bookRoot).filterNot { file ->
+            // Root-level candidates only, compared in the same NFC form the hash uses.
+            file.parentFile == bookRoot && nfc(file.name) in excludedRootFiles
         }.map { file ->
             file to nfc(file.relativeTo(bookRoot).invariantSeparatorsPath).toByteArray(Charsets.UTF_8)
         }
@@ -478,6 +481,7 @@ class HttpSyncPayloadCodec(
             synchronized(lock) {
                 generation = marker.takeIf { it.isFile }?.readText()
                 if (remoteManifest != null && generation == null) return@withArchive false
+                requireSpaceToPack(bookRoot, zipFile)
                 sha = zipDirectoryToFile(bookRoot, zipFile) { job.ensureActive() }
                 contentSha = cacheCurrentContent(bookRoot)
             }
@@ -739,6 +743,19 @@ class HttpSyncPayloadCodec(
         val free = usableSpace(directory)
         if (free < needed) {
             throw HttpSyncException(R.string.http_sync_no_space, "Not enough storage: $needed bytes needed, $free available.")
+        }
+    }
+
+    /**
+     * Refuses to pack a book there is no room for. Each attempt used to fill the storage, and page
+     * turns failed to save until the archive was gone. An archive of images is about as large as
+     * the book itself. The next full pass only looks again.
+     */
+    private fun requireSpaceToPack(bookRoot: File, archive: File) {
+        val needed = payloadFiles(bookRoot).sumOf(File::length) + STORAGE_RESERVE_BYTES
+        val free = usableSpace(archive.parentFile ?: bookRoot)
+        if (free < needed) {
+            throw HttpSyncException(R.string.http_sync_no_space_to_upload, "Not enough storage: $needed bytes needed, $free available.")
         }
     }
 

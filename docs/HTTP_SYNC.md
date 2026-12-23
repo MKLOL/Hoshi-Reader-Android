@@ -22,7 +22,7 @@ a `payload-files` extension later without breaking v1 clients.
 
 ## Configuration on the device
 
-Reader → ⚙ Settings → Advanced → **HTTP Sync**:
+Reader → ⚙ Settings → Advanced → **Book Sync**:
 
 | Field | Default |
 |---|---|

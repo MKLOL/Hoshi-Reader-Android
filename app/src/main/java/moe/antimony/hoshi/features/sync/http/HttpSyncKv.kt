@@ -747,7 +747,7 @@ class HttpSyncKvClient(
             } catch (e: HttpSyncException) {
                 throw e
             } catch (e: Exception) {
-                throw HttpSyncException(e.message ?: "HTTP sync request failed.")
+                throw HttpSyncException(e.message ?: "Book Sync request failed.")
             } finally {
                 connection.disconnect()
             }
@@ -901,7 +901,7 @@ class HttpSyncKvClient(
             }
             is kotlinx.serialization.SerializationException ->
                 "Sync server returned malformed JSON. Either the URL is wrong or the server crashed."
-            else -> raw.ifBlank { "HTTP sync request failed (${e.javaClass.simpleName})." }
+            else -> raw.ifBlank { "Book Sync request failed (${e.javaClass.simpleName})." }
         }
     }
 

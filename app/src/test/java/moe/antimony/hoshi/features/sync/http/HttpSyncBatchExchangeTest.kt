@@ -12,6 +12,7 @@ import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.Bookmark
+import moe.antimony.hoshi.epub.DeviceIdentity
 import moe.antimony.hoshi.epub.ReadingStatistics
 import moe.antimony.hoshi.epub.BookClock
 import moe.antimony.hoshi.epub.BookInfo
@@ -253,7 +254,6 @@ class HttpSyncBatchExchangeTest {
             uploadedMetadata = 0,
             downloadedBookmarks = 0,
             downloadedChatEntries = 0,
-            remoteOnlyBooks = 0,
             errors = emptyList(),
         )
 
@@ -350,7 +350,7 @@ class HttpSyncBatchExchangeTest {
                 finishOldPass.await()
                 HttpSyncResult(
                     uploadedBookmarks = 0, uploadedChatEntries = 0, uploadedMetadata = 0,
-                    downloadedBookmarks = 0, downloadedChatEntries = 0, remoteOnlyBooks = 0, errors = emptyList(),
+                    downloadedBookmarks = 0, downloadedChatEntries = 0, errors = emptyList(),
                 )
             }
         }
@@ -391,6 +391,77 @@ class HttpSyncBatchExchangeTest {
         state.syncMaps(server)
 
         assertTrue(server.body(ownShard).toString(Charsets.UTF_8).contains("\"progress\":0.7"))
+    }
+
+    /** Only this device writes its shard, so nothing else could ever clear the way again. */
+    @Test
+    fun aDamagedOwnShardIsLeftAloneAndHoldsUpNothing() = runBlocking {
+        val installation = "11111111-1111-1111-1111-111111111111"
+        val repository = BookRepository(temporaryFolder.newFolder(), deviceIdentity = DeviceIdentity(installation, "Phone"))
+        val state = HttpSyncBatchState(repository, installationId = installation)
+        val root = createBook(repository, "Example", "example")
+        val bookId = requireNotNull(repository.loadMetadata(root)).id
+        repository.saveBookmark(root, Bookmark(0, 0.6, 60, 800_000_000.0))
+        val server = ContentAddressedKv()
+        state.publishMaps(server)
+        val ownShard = "sync/maps/bookmarks/$installation.json"
+        val damaged = """{"example":"a newer format"}"""
+        server.put(ownShard, "application/json", damaged.toByteArray())
+        suspend fun peer(progress: Double, time: Double) {
+            val blob = HttpSyncBookmarkBlob(0, progress, 70, appleSecondsToRfc3339(time))
+            server.put("${BOOKMARKS_MAP_PREFIX}peer.json", "application/json", json.encodeToString(
+                MapSerializer(String.serializer(), HttpSyncBookmarkMapEntry.serializer()),
+                mapOf("example" to HttpSyncBookmarkMapEntry("peer", blob.lastModified, blob))).toByteArray())
+        }
+
+        // Opening a book needs no retry, before the poll has seen the shard and after.
+        state.pullReaderBookmark(server, bookId)
+        assertEquals(0.6, repository.loadBookmark(root)!!.progress, 0.0)
+        peer(0.7, 800_000_100.0)
+        val first = state.syncMaps(server)
+        assertEquals("the user can hear about it", 1, first.positionErrors.size)
+        assertEquals("another device's place still arrives", 0.7, repository.loadBookmark(root)!!.progress, 0.0)
+        state.pullReaderBookmark(server, bookId)
+
+        // A page turned here is not lost: it leaves through this device's history.
+        val session = repository.openReadingPosition(root)
+        repository.recordReadingPosition(root, session.navigate(Bookmark(0, 0.8, 80, 800_000_200.0))!!)
+        state.queueBookmark(root, "Example", "example")
+        state.syncMaps(server)
+        val history = server.keys().single { it == "${READING_POSITION_PREFIX}example/$installation.json" }
+        assertTrue(server.body(history).toString(Charsets.UTF_8).contains("\"progress\":0.8"))
+        assertFalse("nothing keeps waking the background job", state.hasPendingBookmarks())
+        state.publishMaps(server)
+        assertEquals("never overwritten", damaged, server.body(ownShard).toString(Charsets.UTF_8))
+        server.resetCounts()
+        state.syncMaps(server)
+        assertEquals("nor fetched on every poll", 0, server.gets)
+
+        // Once the shard is gone, everything this device knows is published there again.
+        server.delete(ownShard)
+        HttpSyncBatchState(repository, installationId = installation).syncMaps(server)
+        assertTrue(server.body(ownShard).toString(Charsets.UTF_8).contains("\"progress\":0.8"))
+    }
+
+    @Test
+    fun anAppUpdateReadsAKeptOwnShardAgain() = runBlocking {
+        val installation = "11111111-1111-1111-1111-111111111111"
+        val repository = BookRepository(temporaryFolder.newFolder())
+        val state = HttpSyncBatchState(repository, installationId = installation)
+        val root = createBook(repository, "Example", "example")
+        repository.saveBookmark(root, Bookmark(0, 0.6, 60, 800_000_000.0))
+        val server = ContentAddressedKv()
+        state.publishMaps(server)
+        val ownShard = "sync/maps/bookmarks/$installation.json"
+        val readable = server.body(ownShard)
+        val etag = server.put(ownShard, "application/json", "not json".toByteArray()).etag
+        state.syncMaps(server)
+        // The same version of the shard, now understood.
+        val updated = object : HttpSyncKvTransport by server {
+            override suspend fun get(key: String) = server.get(key)?.let { if (key == ownShard) it.copy(body = readable, etag = etag) else it }
+        }
+        val changes = HttpSyncBatchState(repository, installationId = installation).syncMaps(updated)
+        assertEquals(emptyList<String>(), changes.positionErrors)
     }
 
     @Test

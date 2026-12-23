@@ -472,8 +472,12 @@ class GateExecutionTest(unittest.TestCase):
             results.mkdir(parents=True)
             stale = results / "TEST-stale.xml"
             stale.write_text("stale")
+            scripts = root / "app/src/test/js"
+            scripts.mkdir(parents=True)
+            (scripts / "popup.test.mjs").write_text("")
             reports = root / "reports"
             with patch.object(verify_release, "REPO", root), \
+                    patch.object(verify_release.shutil, "which", return_value="/bin/node"), \
                     patch.object(verify_release, "REPORTS", reports), \
                     patch.object(verify_release, "resolve_ndk", return_value="/ndk"), \
                     patch.dict(os.environ, {"HOSHI_KV_TOKEN": "do-not-send", "HOSHI_KV_BASE_URL": "https://real.invalid", "ANDROID_KEYSTORE_PASSWORD": "secret"}), \
@@ -483,11 +487,30 @@ class GateExecutionTest(unittest.TestCase):
                 verify_release.verify()
                 self.assertFalse(stale.exists())
                 self.assertTrue((reports / "summary.json").exists())
+                self.assertIn(["node", "--test", "app/src/test/js/popup.test.mjs"],
+                              [call.args[0] for call in run.call_args_list])
                 for call in run.call_args_list:
                     self.assertNotIn("HOSHI_KV_TOKEN", call.kwargs["env"])
                     self.assertNotIn("HOSHI_KV_BASE_URL", call.kwargs["env"])
                     self.assertNotIn("ANDROID_KEYSTORE_PASSWORD", call.kwargs["env"])
                     self.assertEqual("0", call.kwargs["env"]["HOSHI_ENABLE_LIVE_SYNC_TESTS"])
+
+    def test_missing_web_scripts_or_node_stop_the_gate(self):
+        for scripts, node in ((False, "/bin/node"), (True, None)):
+            with self.subTest(scripts=scripts, node=node), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                if scripts:
+                    (root / "app/src/test/js").mkdir(parents=True)
+                    (root / "app/src/test/js/popup.test.mjs").write_text("")
+                with patch.object(verify_release, "REPO", root), \
+                        patch.object(verify_release, "REPORTS", root / "reports"), \
+                        patch.object(verify_release, "resolve_ndk", return_value="/ndk"), \
+                        patch.object(verify_release.shutil, "which", return_value=node), \
+                        patch.object(verify_release, "run"), \
+                        patch.object(verify_release, "run_android") as device:
+                    with self.assertRaises(ValueError):
+                        verify_release.verify()
+                    device.assert_not_called()
 
     def test_device_identity_mismatch_never_installs_or_kills_an_existing_device(self):
         with tempfile.TemporaryDirectory() as directory:

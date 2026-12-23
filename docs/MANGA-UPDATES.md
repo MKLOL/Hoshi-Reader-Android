@@ -1,6 +1,6 @@
 # Manga corrections over Book Sync
 
-Android discovers new corrections during the existing sync listing. Tap the bookshelf cloud or choose Settings → Advanced → HTTP Sync → Sync now. The report names books that received translations or Mokuro changes, including background updates since the last visible report. EPUBs still use full sentence packs. Reopen an active volume to pick up new OCR boxes. Offline lesson lookups refresh while the book is open.
+Android discovers new corrections during the existing sync listing. Tap the bookshelf cloud or choose Settings → Advanced → Book Sync → Sync now. The report names books that received translations or Mokuro changes, including background updates since the last visible report. EPUBs still use full sentence packs. Reopen an active volume to pick up new OCR boxes. Offline lesson lookups refresh while the book is open.
 
 Long-press an installed book and choose **Book info** to check each installed revision and local file date. A base file alone is labeled original. Repeated syncs leave the local date unchanged. File dates can change during a restore, so use the revision number to confirm the patch.
 

@@ -165,7 +165,7 @@ class V3SyncLargeLibraryTest {
             // The metadata blob is still on the server, so V3RemoteState observes the
             // book and registers it under pendingRemoteOnlyBooks (manifest GET returns
             // 404, so the importer can't run). Concretely: nothing landed locally,
-            // and remoteOnlyBooks counts the un-importable book.
+            // and unavailableBooks names the un-importable book.
             assertTrue(
                 "metadata for the pending book should still be on the server: ${server.keys()}",
                 metadataKey(syncId) in server.keys(),
@@ -174,10 +174,7 @@ class V3SyncLargeLibraryTest {
                 "B must not have imported the book locally — manifest is 404",
                 b.repo.loadBookEntries().any { it.metadata.title == "Pending Vol" },
             )
-            assertTrue(
-                "B should report at least one pending remote-only book: ${pulled.remoteOnlyBooks}",
-                pulled.remoteOnlyBooks >= 1,
-            )
+            assertTrue("B should report the pending book: ${pulled.unavailableBooks}", syncId in pulled.unavailableBooks)
         }
     }
 }

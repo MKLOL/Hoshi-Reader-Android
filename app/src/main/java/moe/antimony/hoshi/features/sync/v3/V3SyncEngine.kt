@@ -91,7 +91,7 @@ class V3SyncEngine(
         transportOverride: HttpSyncKvTransport? = null,
         onProgress: suspend (V3Progress) -> Unit = {},
     ): V3SyncResult = BookCollectionAccess.use(ioDispatcher) {
-        require(settings.isConfigured) { "HTTP sync is not configured." }
+        require(settings.isConfigured) { "Book Sync is not configured." }
         syncMutex.withLock {
             val transport = transportOverride ?: transportFactory(settings)
 

@@ -32,6 +32,29 @@ class MangaFuriganaTest {
     }
 
     @Test
+    fun wordsTheDictionarySplitsAreReadAsOneWord() {
+        fun readings(text: String) = MangaFurigana.annotations(text).map { text.substring(it.start, it.start + it.length) + it.reading }
+        for (sentence in listOf("%s", "この%sは強い。", "%sに行く。", "私は%sだ。")) {
+            for ((word, reading) in mapOf(
+                "王都" to "おうと", "聖剣" to "せいけん", "聖騎士" to "せいきし", "獣人" to "じゅうじん", "剣聖" to "けんせい",
+            )) {
+                assertTrue("$sentence $word", word + reading in readings(sentence.format(word)))
+            }
+        }
+        assertEquals(listOf("魔導まどう", "書しょ"), readings("魔導書"))
+        assertEquals(listOf("聖騎士せいきし", "団だん"), readings("聖騎士団"))
+        assertEquals(listOf("鍛冶かじ", "師し"), readings("鍛冶師"))
+        // Longer words that only contain the same characters keep their own reading.
+        assertEquals(listOf("女王じょおう", "都市とし"), readings("女王都市"))
+        assertEquals(listOf("魔王まおう", "都合つごう"), readings("魔王都合"))
+        // The dictionary already reads the usual fantasy vocabulary.
+        for ((word, reading) in mapOf(
+            "王国" to "おうこく", "王女" to "おうじょ", "王宮" to "おうきゅう", "魔王" to "まおう", "勇者" to "ゆうしゃ",
+            "帝都" to "ていと", "聖女" to "せいじょ", "騎士団" to "きしだん", "迷宮" to "めいきゅう", "召喚" to "しょうかん",
+        )) assertEquals(reading, MangaFurigana.annotations(word).joinToString("") { it.reading })
+    }
+
+    @Test
     fun knownReadingsNeverTokenize() {
         val text = "既知の読み方"
         assertNull(MangaFurigana.known(text))

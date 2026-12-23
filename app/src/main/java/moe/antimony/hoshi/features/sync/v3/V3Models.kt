@@ -273,7 +273,6 @@ data class V3CloudBook(
 data class V3SyncResult(
     val applied: V3AppliedCounts,
     val pushed: V3PushedCounts,
-    val remoteOnlyBooks: Int,
     val errors: List<V3Error>,
     /** Manga this pass added to the cloud catalogue. */
     val newCloudBooks: Int = 0,

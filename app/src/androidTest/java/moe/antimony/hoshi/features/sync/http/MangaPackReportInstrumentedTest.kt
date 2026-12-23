@@ -22,7 +22,7 @@ class MangaPackReportInstrumentedTest {
         val shown = AtomicBoolean()
         val result = HttpSyncResult(
             uploadedBookmarks = 0, uploadedChatEntries = 0, uploadedMetadata = 0,
-            downloadedBookmarks = 0, downloadedChatEntries = 0, remoteOnlyBooks = 0,
+            downloadedBookmarks = 0, downloadedChatEntries = 0,
             errors = listOf("Other error"),
             mangaPacks = MangaPackChanges(
                 translations = mapOf("a" to "Volume 2", "b" to "Volume 3"),
