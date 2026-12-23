@@ -503,6 +503,10 @@
     <string name="backup_restored_lost">Damaged in the backup and not fully restored: %1$s</string>
     <string name="backup_unusable">This file is damaged or is not a backup of this kind. Nothing was changed.</string>
     <string name="backup_nothing_to_save">There is nothing to back up yet.</string>
+    <string name="backup_replace_books_title">Replace all books?</string>
+    <string name="backup_replace_dictionaries_title">Replace all dictionaries?</string>
+    <string name="backup_replace_books_message">The books, bookmarks and reading history on this device will be replaced by “%1$s”.</string>
+    <string name="backup_replace_dictionaries_message">The dictionaries on this device will be replaced by “%1$s”.</string>
     <string name="backup_restore_overwrites">Restoring will overwrite the current collection.</string>
     <string name="backup_action_backup" comment="Verb for creating a backup, intentionally matching the Backup settings noun.">Backup</string>
     <string name="backup_action_restore">Restore</string>
