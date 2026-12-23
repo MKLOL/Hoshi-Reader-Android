@@ -16,21 +16,40 @@ import org.junit.runner.RunWith
 class VideoSessionRestoreTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun onlyOpeningAVideoStartsIt() {
+    private val continuation = VideoContinuation()
+
+    private fun rebuilt(leave: (VideoPlayback) -> Unit): VideoPlayback {
         val restoration = StateRestorationTester(compose)
         lateinit var session: VideoPlayback
         restoration.setContent {
             session = rememberVideoPlayback(
                 VideoMovie("restore-test", "Lesson", File("a.mkv")),
-                VideoPreferences(LocalContext.current, "restore-test"),
+                VideoPreferences(LocalContext.current, "restore-test"), continuation,
             ) { _, _ -> }
         }
         val first = compose.runOnIdle { session }
-        assertTrue(first.startPlaying)
+        assertTrue("Opening a video plays it", first.startPlaying)
+        compose.runOnIdle { leave(first) }
         restoration.emulateSavedInstanceStateRestore()
-        compose.runOnIdle {
-            assertTrue("The screen was rebuilt", session !== first)
-            assertFalse(session.startPlaying)
-        }
+        assertTrue("The screen was rebuilt", compose.runOnIdle { session !== first })
+        return session
+    }
+
+    @Test fun aRestartedProcessComesBackPaused() {
+        assertFalse(rebuilt { continuation.leave(it, rebuilding = false) }.startPlaying)
+    }
+
+    @Test fun aPausedVideoStaysPausedInANewWindow() {
+        assertFalse(rebuilt {
+            it.stop()
+            continuation.leave(it, rebuilding = true)
+        }.startPlaying)
+    }
+
+    @Test fun aPlayingVideoGoesOnInANewWindow() {
+        assertTrue(rebuilt {
+            continuation.leave(it, rebuilding = true)
+            it.stop()
+        }.startPlaying)
     }
 }

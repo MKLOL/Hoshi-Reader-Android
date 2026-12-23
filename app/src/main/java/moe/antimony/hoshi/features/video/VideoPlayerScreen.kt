@@ -51,6 +51,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.R
@@ -76,9 +77,10 @@ private enum class VideoPanel { Options, Transcript }
 @Composable
 private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: VideoLibraryModel, exit: () -> Unit) {
     val context = LocalContext.current
-    val window = LocalActivity.current?.window
+    val activity = LocalActivity.current
+    val window = activity?.window
     val options = remember { VideoPreferences(context.applicationContext, movie.id) }
-    val session = rememberVideoPlayback(movie, options, model::save)
+    val session = rememberVideoPlayback(movie, options, model.continuation, model::save)
     var panel by remember { mutableStateOf<VideoPanel?>(null) }
     var frozen by remember { mutableStateOf<VideoCaptionFrame?>(null) }
     val lookup = frozen != null
@@ -119,6 +121,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
         bars?.hide(WindowInsetsCompat.Type.systemBars())
         val start = scope.launch { session.start(context, model.resume(movie)) }
         onStopOrDispose {
+            model.continuation.leave(session, rebuilding = activity?.isChangingConfigurations == true)
             start.cancel()
             session.stop()
             if (oldBehavior != null) bars.systemBarsBehavior = oldBehavior
@@ -146,6 +149,11 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
             }
         }
         prepared = true
+    }
+    LaunchedEffect(session) {
+        // Only the end needs this, so leave the file alone while playback starts.
+        snapshotFlow { session.duration > 0L && session.position > session.duration / 2 }.first { it }
+        session.contentEndsAt(withContext(Dispatchers.IO) { videoContentEnd(movie.file) })
     }
     // Read ahead, so the next lines and the ones the step buttons reach show furigana at once.
     LaunchedEffect(cues, options.furigana) {

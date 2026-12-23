@@ -23,7 +23,6 @@ internal class VideoSoftwarePlayer(
     private val context: Context,
     private val session: VideoPlayback,
     private val startPlaying: Boolean,
-    private val hardware: Boolean,
 ) {
     private val vlc = LibVLC(context, mutableListOf("--android-display-chroma=RV32", "--no-video-title-show", "--no-sub-autodetect-file",
         "--audio-language=ja,jpn", "--no-metadata-network-access"))
@@ -110,8 +109,10 @@ internal class VideoSoftwarePlayer(
         engine.attachViews(view, null, true, false)
         val media = Media(vlc, Uri.fromFile(session.movie.file))
         try {
-            // Off when the platform rejects the picture itself. Forcing it is never needed.
-            media.setHWDecoderEnabled(hardware, false)
+            // Off also for pictures the platform can decode. With its decoder, libVLC sometimes came back
+            // to a paused video with the clock at 0:00, the first picture or none at all. Commit 7cee5dcc
+            // turned it on. First, many returns in a row must show the right picture on real phones.
+            media.setHWDecoderEnabled(false, false)
             media.addOption(":no-spu")
             engine.media = media
         } finally {
@@ -180,10 +181,10 @@ internal class VideoSoftwarePlayer(
         }
         hold.decided()
         renderStill = false
-        if (ended) {
-            reopen()
-            if (pendingSeek == null) pendingSeek = session.position
-        }
+        if (ended) reopen()
+        // Playback goes on from the place on screen. Give the clock time to say so.
+        pendingSeek = session.position
+        lastSeekAt = android.os.SystemClock.elapsedRealtime()
         engine.setVolume(100)
         engine.play()
         session.softwareState(true, !initialized)
@@ -232,13 +233,12 @@ internal class VideoSoftwarePlayer(
         val target = pendingSeek
         if (target != null && kotlin.math.abs(target - time) > 500 &&
             android.os.SystemClock.elapsedRealtime() - lastSeekAt < 1700) return
-        pendingSeek = null
         if (!frames && time > 2500 && engine.videoTracksCount == 0) {
             pause()
             session.softwareState(false, false, failed = true)
             return
         }
-        session.softwareTime(time, engine.length)
+        if (session.softwareTime(time, engine.length)) pendingSeek = null
     }
 
     fun close() {

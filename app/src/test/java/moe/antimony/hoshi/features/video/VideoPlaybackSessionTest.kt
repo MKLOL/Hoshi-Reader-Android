@@ -62,6 +62,16 @@ class VideoPlaybackSessionTest {
         assertEquals(listOf(30_000L), moved)
     }
 
+    @Test fun aPausedClockNearZeroDoesNotMoveTheViewer() {
+        val session = session(at = 90_000, autoplay = false)
+        session.softwareState(play = false, buffer = false)
+        assertFalse(session.softwareTime(10, LENGTH))
+        assertEquals("The place on screen", 90_000L, session.position)
+        session.seek(session.position + 10_000)
+        assertEquals(listOf(100_000L), moved)
+        assertTrue("The clock near the place counts", session.softwareTime(99_700, LENGTH))
+    }
+
     @Test fun aHandoverThatStartsAtZeroKeepsTheSavedPlace() {
         val session = session(at = 43_296)
         session.play(0L..5_000L step 250)
@@ -69,6 +79,34 @@ class VideoPlaybackSessionTest {
         assertEquals(emptyList<Long>(), moved)
         session.seek(10_000)
         assertEquals("A choice counts", listOf(10_000L), moved)
+    }
+
+    @Test fun aFileThatTurnsOutToBeWholeIsNotCalledIncomplete() {
+        val session = session()
+        session.play(250L..160_000L step 250)
+        session.softwareState(play = false, buffer = false, ended = true)
+        assertTrue(session.brokeOff)
+        session.contentEndsAt(161_000) // Subtitles run on for another 19 seconds.
+        assertFalse(session.brokeOff)
+        assertEquals(LENGTH, session.position)
+        assertEquals(listOf(160_000L, LENGTH), moved)
+    }
+
+    @Test fun onlyAPlayingVideoGoesOnInARebuiltScreen() {
+        val continuation = VideoContinuation()
+        val playing = session().apply { play(250L..1_000L step 250) }
+        continuation.leave(playing, rebuilding = false)
+        assertFalse("Home, or a restarted process", continuation.take("a"))
+        continuation.leave(playing, rebuilding = true)
+        playing.stop()
+        continuation.leave(playing, rebuilding = true) // The screen may report leaving twice.
+        assertTrue(continuation.take("a"))
+        assertFalse("Only once", continuation.take("a"))
+        val paused = session(autoplay = false)
+        continuation.leave(paused, rebuilding = true)
+        assertFalse(continuation.take("a"))
+        continuation.leave(session(), rebuilding = true)
+        assertFalse("Another video", continuation.take("b"))
     }
 
     @Test fun leavingBeforeThePlayerStartsDoesNotPlayOnReturn() {

@@ -149,6 +149,7 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
     private val sync by lazy { VideoBookSync(application) }
     private val mutable = MutableStateFlow(VideoLibraryState())
     val state = mutable.asStateFlow()
+    val continuation = VideoContinuation()
     private var job: Job? = null
     private var listing: Job? = null
     private val queue = container.videoDownloads
