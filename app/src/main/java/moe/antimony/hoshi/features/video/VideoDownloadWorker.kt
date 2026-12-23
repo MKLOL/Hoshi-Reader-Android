@@ -9,6 +9,7 @@ import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
 import android.app.job.JobService
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -27,6 +28,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,9 +48,9 @@ import moe.antimony.hoshi.R
 
 /**
  * Has Android run [VideoDownloads]. From Android 14 that is a user-initiated transfer job. The tap
- * grants it, so it may also start in the background once there is a network. It survives a restart
- * and is exempt from job quotas and from the six hours a day a foreground service gets. Earlier
- * versions use a foreground worker.
+ * grants it, so it may also start in the background once there is a network. It is exempt from job
+ * quotas and from the six hours a day a foreground service gets. Earlier versions use a foreground
+ * worker.
  */
 internal object VideoDownloadHost {
     private const val JOB_ID = 0x5644
@@ -58,6 +60,8 @@ internal object VideoDownloadHost {
     private const val OLD_ACCOUNT = "video-account:"
     const val NOTIFICATION_ID = 0x5645
     @Volatile private var prepared = false
+
+    fun list(context: Context) = File(context.noBackupFilesDir, "video-downloads.json")
 
     /**
      * Any network that offers internet access. The ready-made network types also demand that Android
@@ -85,6 +89,18 @@ internal object VideoDownloadHost {
         } catch (_: RuntimeException) {
             false
         }
+    }
+
+    /**
+     * Android restores the job after a restart, but not once it has been tried again: the pause is
+     * stored with it, and a user-initiated job may not have one. In the background the download then
+     * continues as ordinary work, under the same limits Android sets for that, such as Data Saver.
+     */
+    fun continueAfterRestart(context: Context) {
+        // WorkManager restores its own work.
+        if (!BuildConfig.VIDEO_PLAYER || Build.VERSION.SDK_INT < 34) return
+        if (context.getSystemService(JobScheduler::class.java).getPendingJob(JOB_ID) != null) return
+        if (VideoDownloads.isWaiting(list(context))) start(context)
     }
 
     /** Version 1.2.5 queued one piece of work per episode. A running one adds itself in the worker below. */
@@ -132,6 +148,13 @@ internal object VideoDownloadHost {
 /** Android's notification settings would otherwise still list video downloads in the edition without video. */
 internal fun Context.removeVideoDownloadChannel() =
     getSystemService(NotificationManager::class.java).deleteNotificationChannel(VideoDownloadHost.CHANNEL)
+
+/** Only the edition with the video player declares it as enabled. */
+class VideoDownloadRestart : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED) VideoDownloadHost.continueAfterRestart(context)
+    }
+}
 
 @RequiresApi(34)
 class VideoDownloadJob : JobService() {

@@ -79,6 +79,12 @@
         <service android:name=".features.video.VideoDownloadJob"
             android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE"
             tools:targetApi="34" />
+        <receiver android:name=".features.video.VideoDownloadRestart"
+            android:enabled="${videoPlayer}" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name=".features.ai.offline.ModelDownloadService"

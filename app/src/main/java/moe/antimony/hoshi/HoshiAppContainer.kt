@@ -177,7 +177,7 @@ internal class HoshiAppContainer(context: Context) {
     val videoDownloads: VideoDownloads by lazy {
         VideoDownloads(
             filesDir = appContext.filesDir,
-            file = java.io.File(appContext.noBackupFilesDir, "video-downloads.json"),
+            file = VideoDownloadHost.list(appContext),
             account = { httpSyncSettingsRepository.currentTransport()?.cacheIdentity },
             transfer = videoTransfer(VideoBookSync(appContext), videoProgress, appScope),
             start = { VideoDownloadHost.start(appContext) },

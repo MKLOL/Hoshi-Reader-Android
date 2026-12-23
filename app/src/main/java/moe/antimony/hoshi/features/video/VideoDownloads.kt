@@ -78,7 +78,6 @@ internal class VideoDownloads(
     )
 
     private val spool = File(filesDir, HttpSyncDownloadSpool.DIRECTORY)
-    private val json = Json { ignoreUnknownKeys = true }
     private val runs = Mutex()
     // Guards everything below. Never held during a transfer.
     private val lock = Mutex()
@@ -93,11 +92,7 @@ internal class VideoDownloads(
 
     private suspend fun <T> locked(block: () -> T): T = withContext(Dispatchers.IO) { lock.withLock { block() } }
 
-    private fun load(): List<Item> = items ?: try {
-        if (file.isFile) json.decodeFromString<List<Item>>(file.readText()) else emptyList()
-    } catch (_: IllegalArgumentException) {
-        emptyList()
-    }.also { items = it }
+    private fun load(): List<Item> = items ?: read(file).also { items = it }
 
     /** Memory follows a failed write unless [durable]. The next start then only repeats a finished step. */
     private fun edit(durable: Boolean = false, change: (List<Item>) -> List<Item>) {
@@ -311,11 +306,21 @@ internal class VideoDownloads(
         }
     }
 
-    private companion object {
-        const val PREFIX = "video-"
-        const val PARALLEL = 2
+    companion object {
+        private const val PREFIX = "video-"
+        private const val PARALLEL = 2
         /** With Android's growing pauses between runs, one to two hours without any data. */
-        const val MAX_STALLS = 8
-        val RETRY_MILLIS = longArrayOf(5_000L, 15_000L, 45_000L)
+        private const val MAX_STALLS = 8
+        private val RETRY_MILLIS = longArrayOf(5_000L, 15_000L, 45_000L)
+        private val json = Json { ignoreUnknownKeys = true }
+
+        private fun read(file: File): List<Item> = try {
+            if (file.isFile) json.decodeFromString<List<Item>>(file.readText()) else emptyList()
+        } catch (_: IllegalArgumentException) {
+            emptyList()
+        }
+
+        /** Whether the list in [file] has something to download. Needs nothing else of the app. */
+        fun isWaiting(file: File): Boolean = runCatching { read(file) }.getOrDefault(emptyList()).any { it.failure == null }
     }
 }

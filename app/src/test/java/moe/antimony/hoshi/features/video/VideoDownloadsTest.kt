@@ -428,6 +428,22 @@ class VideoDownloadsTest {
         assertEquals(960_000L, library.list(OWNER).single().positionMs)
     }
 
+    @Test fun restartOnlyContinuesAListWithSomethingToDownload() = runBlocking {
+        val list = File(files, "video-downloads.json")
+        assertFalse("Nothing was ever downloaded", VideoDownloads.isWaiting(list))
+        val item = publish()
+        val downloads = downloads()
+        downloads.add(OWNER, item.id)
+        assertTrue(VideoDownloads.isWaiting(list))
+        fault = { throw HttpSyncException("Invalid token", 401) }
+        assertFalse(downloads.run())
+        assertFalse("A failed download waits for the person", VideoDownloads.isWaiting(list))
+        downloads.cancel(item.id)
+        assertFalse(VideoDownloads.isWaiting(list))
+        list.writeText("{")
+        assertFalse(VideoDownloads.isWaiting(list))
+    }
+
     @Test fun cancelledDownloadStaysCancelledAndLeavesNoData() = runBlocking {
         val item = publish()
         val reached = CompletableDeferred<Unit>()
