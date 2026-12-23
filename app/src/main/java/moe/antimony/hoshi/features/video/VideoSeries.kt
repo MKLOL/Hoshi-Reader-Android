@@ -39,17 +39,23 @@ internal fun <T> videoFolders(items: List<T>, series: (T) -> VideoSeries?): List
         VideoFolder(series(entries.first())?.show, key, ordered)
     }
 
-/** A download is not proof of watching. Use the furthest started episode as the cursor. */
+/**
+ * A download is not proof of watching. Use the furthest started episode as the cursor.
+ * Specials follow the seasons.
+ */
 internal fun suggestedEpisode(entries: List<CloudVideo>, movies: List<VideoMovie>): CloudVideo? {
     val local = movies.associateBy { it.id }
     val ordered = entries.sortedWith(compareBy({ it.series?.season ?: 1 }, { it.series?.episode ?: Int.MAX_VALUE }))
     fun position(item: CloudVideo) = if (item.updatedAtMs > 0) item.positionMs else local[item.id]?.positionMs ?: item.positionMs
+    fun missing(item: CloudVideo) = local[item.id]?.playable != true
+    fun List<CloudVideo>.unstarted() = drop(indexOfLast { position(it) > 0 } + 1)
     val last = ordered.indexOfLast { position(it) > 0 }
     if (last >= 0) {
         val current = ordered[last]
         val duration = current.durationMs.takeIf { it > 0 } ?: local[current.id]?.durationMs ?: 0L
         val finished = duration > 0 && (position(current) >= duration - 1000 || position(current) >= duration * 0.95)
-        if (!finished && local[current.id]?.playable != true) return current
+        if (!finished && missing(current)) return current
     }
-    return ordered.drop(last + 1).firstOrNull { local[it.id]?.playable != true }
+    val (specials, episodes) = ordered.partition { it.series?.season == 0 }
+    return episodes.unstarted().firstOrNull(::missing) ?: specials.unstarted().firstOrNull(::missing)
 }

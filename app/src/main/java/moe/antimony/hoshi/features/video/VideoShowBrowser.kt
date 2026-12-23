@@ -27,11 +27,21 @@ import androidx.compose.ui.unit.dp
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.ui.theme.LocalHoshiEInkMode
 
-private class LibraryEntry(val local: VideoMovie?, val remote: CloudVideo?) {
+internal class LibraryEntry(val local: VideoMovie?, val remote: CloudVideo?) {
     val id = remote?.id ?: requireNotNull(local).id
     val title = remote?.title ?: requireNotNull(local).title
     val series = if (remote != null) remote.series else local?.series
 }
+
+/**
+ * Keep a shortcut the user pressed in place through completion. Play must not start the next download.
+ * An active transfer comes next. A failed one stays in the show's folder with its Retry button.
+ */
+internal fun showShortcut(
+    episodes: List<LibraryEntry>, pinned: String?, downloads: Map<String, VideoDownload>, next: CloudVideo?,
+): LibraryEntry? = episodes.firstOrNull { it.id == pinned }
+    ?: episodes.firstOrNull { it.remote != null && downloads[it.id]?.error == null && it.id in downloads }
+    ?: episodes.firstOrNull { it.id == next?.id }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -206,11 +216,8 @@ private fun ShowRow(
     group: VideoFolder<LibraryEntry>, next: CloudVideo?, downloads: Map<String, VideoDownload>,
     play: (String) -> Unit, download: (CloudVideo) -> Unit, cancel: (String) -> Unit, open: () -> Unit,
 ) {
-    // Keep a shortcut the user pressed in place through completion. Play must not start the next download.
     var pinned by rememberSaveable { mutableStateOf<String?>(null) }
-    val shortcut = group.episodes.firstOrNull { it.id == pinned }
-        ?: group.episodes.firstOrNull { it.remote != null && it.id in downloads }
-        ?: group.episodes.firstOrNull { it.id == next?.id }
+    val shortcut = showShortcut(group.episodes, pinned, downloads, next)
     Card(modifier = Modifier.fillMaxWidth()) {
         Surface(onClick = open, color = Color.Transparent) {
             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
@@ -227,7 +234,11 @@ private fun ShowRow(
         }
         if (shortcut?.remote != null) {
             HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-            EpisodeContent(shortcut, shortcut.id == next?.id, downloads[shortcut.id], play, {
+            EpisodeContent(shortcut, shortcut.id == next?.id, downloads[shortcut.id], {
+                // On return, offer the next episode again.
+                pinned = null
+                play(it)
+            }, {
                 pinned = it.id
                 download(it)
             }, { pinned = null; cancel(it) })

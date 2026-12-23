@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import moe.antimony.hoshi.R
@@ -115,6 +116,33 @@ class VideoShowBrowserTest {
         compose.onNodeWithText(text(R.string.video_no_account)).assertIsDisplayed()
         compose.onNodeWithText("Frieren").assertDoesNotExist()
         compose.onNode(isDialog()).assertDoesNotExist()
+    }
+
+    @Test
+    fun playingFromTheShowRowOffersTheNextEpisodeOnReturn() {
+        val item = episodes[1]
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent { Browser() }
+        compose.onNodeWithContentDescription(text(R.string.video_sync)).performClick()
+        action(R.string.video_download_named, item).performClick()
+        compose.runOnIdle { state = state.copy(movies = state.movies + copyOf(item), downloads = emptyMap()) }
+        action(R.string.video_play_named, item).performClick()
+        restoration.emulateSavedInstanceStateRestore()
+        compose.runOnIdle {
+            assertEquals(listOf(item.id), plays)
+            state = state.copy(movies = listOf(current, copyOf(item).copy(positionMs = 100_000, durationMs = 100_000)))
+        }
+        action(R.string.video_download_named, episodes[2]).assertIsDisplayed()
+        action(R.string.video_play_named, item).assertDoesNotExist()
+    }
+
+    @Test
+    fun abandonedFailureLeavesTheShowRowToTheNextEpisode() {
+        state = state.copy(cloud = episodes, downloads = mapOf(episodes[0].id to VideoDownload(error = R.string.video_sync_failed)))
+        show()
+        compose.onNodeWithContentDescription(text(R.string.video_sync)).performClick()
+        action(R.string.video_download_named, episodes[1]).assertIsDisplayed()
+        action(R.string.video_play_named, episodes[0]).assertDoesNotExist()
     }
 
     @Test

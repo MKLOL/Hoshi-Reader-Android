@@ -69,6 +69,32 @@ class VideoSeriesTest {
         assertNull(suggestedEpisode(rows, rows.map(::local)))
     }
 
+    @Test fun specialsFollowTheSeasonsButAStartedOneIsResumed() {
+        val special = episode(1, season = 0)
+        val second = episode(2, season = 0)
+        val show = listOf(episode(2), special, episode(1), second)
+        fun CloudVideo.at(position: Long) = copy(positionMs = position, durationMs = 100_000, updatedAtMs = 5)
+        assertEquals(episode(1), suggestedEpisode(show, emptyList()))
+        assertEquals(episode(1), suggestedEpisode(show.map { if (it == special) it.at(100_000) else it }, emptyList()))
+        assertEquals(special.at(30_000), suggestedEpisode(show.map { if (it == special) it.at(30_000) else it }, emptyList()))
+        val finished = show.map { if (it.season == 1) it.at(100_000) else it }
+        assertEquals(special, suggestedEpisode(finished, emptyList()))
+        assertEquals(second, suggestedEpisode(finished.map { if (it == special) it.at(100_000) else it }, emptyList()))
+    }
+
+    @Test fun failedDownloadDoesNotTakeOverTheShow() {
+        val episodes = (1..5).map { episode(it) }
+        val entries = episodes.map { LibraryEntry(if (it.episode == 2) local(it) else null, it) }
+        fun shortcut(pinned: String?, vararg downloads: Pair<CloudVideo, VideoDownload>) =
+            showShortcut(entries, pinned, downloads.associate { it.first.id to it.second }, episodes[4])?.remote
+        assertEquals(episodes[4], shortcut(null))
+        assertEquals(episodes[4], shortcut(null, episodes[1] to VideoDownload(error = 1)))
+        assertEquals(episodes[3], shortcut(null, episodes[1] to VideoDownload(error = 1), episodes[3] to VideoDownload(0.5f)))
+        assertEquals(episodes[2], shortcut(null, episodes[2] to VideoDownload()))
+        // The user pressed this one, so its Retry button stays where the finger is.
+        assertEquals(episodes[0], shortcut(episodes[0].id, episodes[0] to VideoDownload(error = 1)))
+    }
+
     @Test fun catalogueKeepsCurrentPositionOfUninstalledMovieWithoutCreatingMedia() = runBlocking {
         val root = temp.newFolder()
         val server = ContentAddressedKv("account-a")
