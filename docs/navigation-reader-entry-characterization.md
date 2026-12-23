@@ -18,7 +18,8 @@ This checklist records the durable emulator-only baseline for navigation and rea
 
 ## Android Back from reader
 
-- Android Back exits Reader through the same close path as the Reader chrome back action.
+- Android Back closes one layer at a time: the newest dictionary card, the card below it, an open menu or sheet, then focus mode.
+- With nothing open, Android Back exits Reader through the same close path as the Reader chrome back action.
 
 ## External EPUB open
 

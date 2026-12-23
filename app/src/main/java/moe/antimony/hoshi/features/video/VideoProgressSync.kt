@@ -43,7 +43,17 @@ internal data class VideoProgress(
     fun valid(now: Long) = updatedAtMs in 1..(now + 86_400_000L) &&
         durationMs in 0..Int.MAX_VALUE.toLong() && positionMs in 0..Int.MAX_VALUE.toLong() &&
         (durationMs == 0L || positionMs <= durationMs)
+
+    /** Where the player begins. A finished video starts over. */
+    val startMs get() = videoResumePosition(positionMs, durationMs)
 }
+
+/** One device's record as last read, with the ETag that identifies it. */
+@Serializable
+internal data class VideoProgressRecord(val etag: String, val progress: VideoProgress)
+
+/** By library, then by key. */
+internal typealias VideoProgressRecords = Map<String, Map<String, VideoProgressRecord>>
 
 /** Stored atomically with local timing, including on removal. Never sent over the wire. */
 @Serializable
@@ -52,7 +62,22 @@ internal data class VideoProgressStamp(
     val account: String?,
     val pending: Boolean,
     val otherPending: Map<String, VideoProgress> = emptyMap(),
-)
+    /** By library, for positions made while its server could not be asked: the last revision known then. */
+    val comparedUntil: Map<String, Long> = emptyMap(),
+    /** Positions other libraries already have. Shown again when one returns, also without a connection. */
+    val otherSent: Map<String, VideoProgress> = emptyMap(),
+) {
+    /** What an inactive library holds here. */
+    fun of(library: String) = otherPending[library] ?: otherSent[library]
+}
+
+/**
+ * The later position wins. One exception: the video opened without reaching the server, so nobody
+ * saw that another device had moved on since [comparedUntil]. This position then gives way while it
+ * is short of that place. Playing or seeking past it is real progress and wins as usual.
+ */
+internal fun VideoProgress.yieldsTo(remote: VideoProgress, comparedUntil: Long?) = remote >= this ||
+    comparedUntil != null && remote.updatedAtMs > comparedUntil && remote.startMs > positionMs
 
 /**
  * One small key per installation and episode. An offline save can only overwrite this
@@ -67,6 +92,22 @@ internal class VideoProgressSync(
     private val saves = Mutex()
     private val uploads = Mutex()
     private val cached = ConcurrentHashMap<Pair<String, String>, Pair<String, VideoProgress>>()
+    private val records = Mutex()
+    private var restored = false
+    @Volatile private var unsaved = false
+
+    /** What the last poll saw. A video whose records are still the same has nothing to do. */
+    private class Seen(val owner: String, val ids: Set<String>, val records: Map<String?, List<Pair<String, String>>>)
+
+    private val polls = Mutex()
+    private var settled: Seen? = null
+    private var retryAt = 0L
+    @Volatile private var unsent = true
+
+    // Videos opened before their saved place could be read, until it has been.
+    private val unchecked: MutableSet<Pair<String, String>> = ConcurrentHashMap.newKeySet()
+    // Such a place that arrived while the video was playing. The player never jumps by itself.
+    private val ahead = ConcurrentHashMap<Pair<String, String>, Long>()
     val revision = MutableStateFlow(0L)
 
     private suspend fun account() = client()?.cacheIdentity
@@ -78,7 +119,10 @@ internal class VideoProgressSync(
     suspend fun resume(movie: VideoMovie, scope: CoroutineScope): VideoResume {
         var owner: String? = null
         retryVideoSyncLater { owner = account() }
-        if (owner != null) {
+        val video = owner?.let { it to movie.id }
+        if (video != null) {
+            ahead.remove(video)
+            unchecked.add(video)
             val request = scope.async {
                 retryVideoSyncLater { sync(movie.id, owner) }
             }
@@ -89,7 +133,12 @@ internal class VideoProgressSync(
             }
         }
         val latest = try {
-            saves.withLock { repository.movie(movie.id, owner) }
+            saves.withLock {
+                repository.movie(movie.id, owner).also {
+                    val start = if (it == null) 0L else videoResumePosition(it.positionMs, it.durationMs)
+                    if (video != null && start >= (ahead[video] ?: 0L)) ahead.remove(video)
+                }
+            }
         } catch (_: VideoException) {
             null
         }
@@ -99,12 +148,70 @@ internal class VideoProgressSync(
     // Called in capture order on the application scope. Never hold this lock for HTTP.
     suspend fun save(id: String, checkpoint: VideoCheckpoint) {
         saves.withLock {
+            val video = checkpoint.account?.let { it to id }
+            // Keep the further place that arrived after opening until playback has passed it.
+            val behind = video != null && ahead[video].let { it != null && checkpoint.positionMs < it }
+            if (video != null && !behind && checkpoint.changedAtMs != null) ahead.remove(video)
             repository.save(id, checkpoint.positionMs, checkpoint.durationMs,
-                checkpoint.delayMs, checkpoint.account, checkpoint.changedAtMs) ?: return
+                checkpoint.delayMs, checkpoint.account, checkpoint.changedAtMs.takeUnless { behind },
+                unchecked = video != null && video in unchecked) ?: return
         }
         if (checkpoint.flush) {
             revision.update { it + 1 }
-            retryVideoSyncLater { push(id) }
+            var sent = false
+            retryVideoSyncLater {
+                push(id)
+                sent = true
+            }
+            if (!sent) unsent = true
+        }
+    }
+
+    /**
+     * Uses the listing the regular sync has just read, as on iOS, so an unchanged library costs no
+     * request. Sends what could not be sent before and shows where other devices are now.
+     */
+    suspend fun poll(owner: String?, listing: List<HttpSyncKvKeyMeta>) {
+        if (owner == null || !polls.tryLock()) return
+        try {
+            val ids = repository.progressIds()
+            val records = listing.filter { it.key.startsWith(VIDEO_PROGRESS_PREFIX) }
+            val current = Seen(owner, ids, records.groupBy({ progressKey.matchEntire(it.key)?.groupValues?.get(1) }) { it.key to it.etag })
+            val before = settled?.takeIf { it.owner == owner && it.ids == ids && !unsent }
+            val due = if (before == null) ids else ids.filterTo(mutableSetOf()) { current.records[it] != before.records[it] }
+            if (due.isEmpty() || now() < retryAt) return
+            retryAt = now() + 30_000L
+            unsent = false
+            try {
+                sync(expectedAccount = owner, listing = records, videos = due)
+            } catch (error: Exception) {
+                unsent = true
+                throw error
+            }
+            settled = current
+            retryAt = 0L
+        } finally {
+            polls.unlock()
+        }
+    }
+
+    private suspend fun restoreRecords() = records.withLock {
+        if (restored) return@withLock
+        for ((owner, saved) in repository.progressRecords()) {
+            for ((key, record) in saved) cached.putIfAbsent(owner to key, record.etag to record.progress)
+        }
+        restored = true
+    }
+
+    /** [listed] holds every key this library has. Records of deleted keys are dropped. */
+    private suspend fun saveRecords(owner: String, listed: Set<String>) = records.withLock {
+        if (cached.keys.removeAll { (library, key) -> library == owner && key !in listed }) unsaved = true
+        if (!unsaved) return@withLock
+        unsaved = false
+        retryVideoSyncLater {
+            repository.saveProgressRecords(cached.entries.groupBy({ it.key.first }) {
+                it.key.second to VideoProgressRecord(it.value.first, it.value.second)
+            }.mapValues { it.value.toMap() })
         }
     }
 
@@ -112,6 +219,7 @@ internal class VideoProgressSync(
     suspend fun push(id: String) = withContext(Dispatchers.IO) {
         val transport = client() ?: return@withContext
         val owner = transport.cacheIdentity ?: return@withContext
+        if (repository.isUnchecked(id, owner)) return@withContext sync(id, owner)
         uploads.withLock {
             val progress = repository.pending(id, owner) ?: return@withLock
             if (!progress.valid(now())) return@withLock
@@ -120,20 +228,28 @@ internal class VideoProgressSync(
             val reply = transport.put(key, "application/json", body)
             check(reply.key == key && reply.size == body.size.toLong() &&
                 reply.etag == "sha256:" + java.security.MessageDigest.getInstance("SHA-256").digest(body).toHexString())
+            cached[owner to key] = reply.etag to progress
+            unsaved = true
             repository.acknowledge(id, owner, progress)
         }
     }
 
-    suspend fun sync(id: String? = null, expectedAccount: String? = null) = withContext(Dispatchers.IO) {
-        val ids = if (id == null) repository.progressIds() else setOf(id)
+    /** [create] also keeps the position of a video that is not installed yet. */
+    suspend fun sync(
+        id: String? = null, expectedAccount: String? = null, create: Boolean = false,
+        listing: List<HttpSyncKvKeyMeta>? = null, videos: Set<String>? = null,
+    ): Unit = withContext(Dispatchers.IO) {
+        val ids = videos ?: if (id == null) repository.progressIds() else setOf(id)
         if (ids.isEmpty()) return@withContext
         val transport = client() ?: return@withContext
         val owner = transport.cacheIdentity ?: return@withContext
         if (expectedAccount != null && expectedAccount != owner) return@withContext
+        restoreRecords()
         // Opening B must not wait behind a full-library pass fetching A. Downloads
         // may run concurrently. Merge compares against disk after every network read.
         val prefix = if (id == null) VIDEO_PROGRESS_PREFIX else "$VIDEO_PROGRESS_PREFIX$id/"
-        val records = transport.listReaderKeys(prefix).groupBy { progressKey.matchEntire(it.key)?.groupValues?.get(1) }
+        val keys = listing ?: transport.listReaderKeys(prefix)
+        val records = keys.groupBy { progressKey.matchEntire(it.key)?.groupValues?.get(1) }
         var changed = false
         var failure: Exception? = null
         for (movie in ids) {
@@ -141,7 +257,13 @@ internal class VideoProgressSync(
                 val latest = latest(transport, owner, records[movie].orEmpty())
                 currentCoroutineContext().ensureActive()
                 check(account() == owner)
-                val result = repository.mergeProgress(movie, owner, latest, now())
+                val result = saves.withLock {
+                    repository.mergeProgress(movie, owner, latest, now(), create).also {
+                        if (unchecked.remove(owner to movie) && it.changed && !it.pending && latest != null) {
+                            ahead[owner to movie] = latest.startMs
+                        }
+                    }
+                }
                 if (result.changed) changed = true
                 if (result.pending) push(movie)
             } catch (cancel: CancellationException) {
@@ -151,6 +273,8 @@ internal class VideoProgressSync(
                 failure = error
             }
         }
+        // Polls leave the file alone. The next return to the app writes what they read.
+        if (id == null && videos == null) saveRecords(owner, keys.mapTo(mutableSetOf()) { it.key })
         if (changed) revision.update { it + 1 }
         failure?.let { throw it }
         Unit
@@ -162,14 +286,16 @@ internal class VideoProgressSync(
         val owner = entries.firstOrNull()?.account ?: return@withContext entries
         val transport = client() ?: throw VideoSyncNotConfigured()
         check(transport.cacheIdentity == owner && entries.all { it.account == owner })
-        val records = try {
+        restoreRecords()
+        val keys = try {
             transport.listReaderKeys(VIDEO_PROGRESS_PREFIX)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
             check(account() == owner)
             return@withContext entries.map { it.copy(historyKnown = false) }
-        }.groupBy { progressKey.matchEntire(it.key)?.groupValues?.get(1) }
+        }
+        val records = keys.groupBy { progressKey.matchEntire(it.key)?.groupValues?.get(1) }
         val known = repository.progressIds()
         val result = entries.chunked(6).flatMap { group ->
             group.map { entry ->
@@ -186,6 +312,7 @@ internal class VideoProgressSync(
             }.awaitAll()
         }
         check(account() == owner)
+        saveRecords(owner, keys.mapTo(mutableSetOf()) { it.key })
         result
     }
 
@@ -201,6 +328,7 @@ internal class VideoProgressSync(
                 val fetched = read(transport, meta.key) ?: continue
                 if (!fetched.valid(now())) continue
                 cached[cacheKey] = meta.etag to fetched
+                unsaved = true
                 fetched
             } catch (cancel: CancellationException) {
                 throw cancel

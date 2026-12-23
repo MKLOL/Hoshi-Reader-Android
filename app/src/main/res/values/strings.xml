@@ -226,6 +226,8 @@
     <string name="dictionary_custom_css_selector">Selector</string>
     <string name="dictionary_search_placeholder">Search</string>
     <string name="dictionary_lookup_failed">Lookup failed.</string>
+    <string name="process_text_no_match">No dictionary match in the selected text.</string>
+    <string name="process_text_no_dictionary">Add or enable a term dictionary in Seiun to look up words.</string>
     <string name="dictionary_play_audio">Play Audio</string>
     <string name="dictionary_add_to_anki">Add to Anki</string>
     <string name="reader_behavior_disable_page_turn_animation">Disable Page-Turn Animation</string>
@@ -592,6 +594,8 @@
     <string name="anki_fetch_no_ankidroid_note_types">No AnkiDroid note types were found.</string>
     <string name="anki_fetch_no_ankiconnect_note_types">No AnkiConnect note types were found.</string>
     <string name="anki_connect_invalid_url">Invalid AnkiConnect URL.</string>
+    <string name="anki_not_set_up">Anki is not set up. Choose a deck and note type in Settings → Anki.</string>
+    <string name="anki_add_failed">Could not add the note to Anki.</string>
     <string name="diagnostics_saved">Diagnostics saved.</string>
     <string name="diagnostics_save_failed">Unable to save diagnostics.</string>
     <string name="diagnostics_save">Save Diagnostics</string>
@@ -1177,6 +1181,10 @@
     <string name="web_save_read">Save and read</string>
     <string name="web_reader_prompt">Save a text copy to Books and open it in the reader? Your usual Book Sync settings apply.</string>
     <string name="web_reader_failed">Could not save this page. Try a different article.</string>
+    <string name="web_reader_no_text">No article text found on this page.</string>
+    <string name="web_reader_too_long">This page is too long to save as a book. You can save it as a web archive instead.</string>
+    <string name="web_download_unsupported">This file cannot be downloaded here.</string>
+    <string name="web_open_browser">Open in browser</string>
     <string name="web_reader_working">Preparing article…</string>
     <string name="web_invalid">Enter a search or a public HTTPS address</string>
     <string name="web_blocked">This link cannot open here. Use a public HTTPS address.</string>

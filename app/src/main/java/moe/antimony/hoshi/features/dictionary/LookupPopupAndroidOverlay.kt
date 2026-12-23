@@ -21,6 +21,7 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -77,7 +78,8 @@ internal fun LookupPopupAndroidStack(
     modifier: Modifier = Modifier,
     onRootPopupDismissed: () -> Boolean = { false },
     rootHighlightRects: List<ReaderSelectionRect> = emptyList(),
-    rootHighlightDarkMode: Boolean = false,
+    /** Null when the text's background is not the app's own and can be light or dark. */
+    rootHighlightDarkMode: Boolean? = false,
     rootHighlightEInkMode: Boolean = false,
     rootHighlightVerticalWriting: Boolean = false,
     rootHighlightEInkStyle: PopupSelectionEInkStyle = PopupSelectionEInkStyle.Underline,
@@ -89,6 +91,7 @@ internal fun LookupPopupAndroidStack(
     prewarmMangaRoot: Boolean = true,
     livePopups: StateFlow<List<LookupPopupItem>>? = null,
     outsideTouchTarget: WebView? = null,
+    closeOnBack: Boolean = true,
 ) {
     val context = LocalContext.current
     val appContainer = LocalHoshiAppContainer.current
@@ -151,6 +154,18 @@ internal fun LookupPopupAndroidStack(
             )
         },
     )
+    if (closeOnBack) PopupBackHandler(popups, livePopups, controller::closeTopCard)
+}
+
+/** Back closes one card at a time, before anything the screen itself does. */
+@Composable
+private fun PopupBackHandler(
+    popups: List<LookupPopupItem>,
+    livePopups: StateFlow<List<LookupPopupItem>>?,
+    closeTopCard: () -> Unit,
+) {
+    val shown = livePopups?.collectAsState()?.value ?: popups
+    BackHandler(enabled = shown.isNotEmpty(), onBack = closeTopCard)
 }
 
 private class LookupPopupOverlayController(
@@ -197,12 +212,15 @@ private class LookupPopupOverlayController(
         }
     }
 
-    /** The next lookup gets a fresh WebView, and with it a fresh renderer. */
-    private fun closeLostCard(id: String) {
+    fun closeTopCard() {
+        lastUpdate?.popups?.lastOrNull()?.let { closeCard(it.id) }
+    }
+
+    private fun closeCard(id: String) {
         val update = lastUpdate ?: return
         val index = update.popups.indexOfFirst { it.id == id }
         if (index < 0) return
-        // Drop the dead cards now: the others report the same loss before Compose catches up.
+        // Drop the cards now: cards that lost their renderer all report it before Compose catches up.
         val remaining = dismissPopupAt(update.popups, index)
         val next = update.copy(popups = remaining)
         lastUpdate = next
@@ -221,7 +239,7 @@ private class LookupPopupOverlayController(
     fun update(
         popups: List<LookupPopupItem>,
         rootHighlightRects: List<ReaderSelectionRect>,
-        rootHighlightDarkMode: Boolean,
+        rootHighlightDarkMode: Boolean?,
         rootHighlightEInkMode: Boolean,
         rootHighlightVerticalWriting: Boolean,
         rootHighlightEInkStyle: PopupSelectionEInkStyle,
@@ -334,7 +352,7 @@ private class LookupPopupOverlayController(
         childPopups.forEachIndexed { childIndex, popup ->
             val index = childIndex
             val host = if (index == 0 && reusable != null) reusable else childHosts.getOrPut(popup.id) {
-                LookupPopupHostView(view.context, assets, fontManager, onRendererLost = { closeLostCard(popup.id) })
+                LookupPopupHostView(view.context, assets, fontManager, onRendererLost = { closeCard(popup.id) })
                     .also { view.addView(it) }
             }
             host.update(
@@ -371,7 +389,7 @@ internal fun lookupPopupOverlayVisibility(
 private data class OverlayUpdate(
     val popups: List<LookupPopupItem>,
     val rootHighlightRects: List<ReaderSelectionRect>,
-    val rootHighlightDarkMode: Boolean,
+    val rootHighlightDarkMode: Boolean?,
     val rootHighlightEInkMode: Boolean,
     val rootHighlightVerticalWriting: Boolean,
     val rootHighlightEInkStyle: PopupSelectionEInkStyle,
@@ -1520,17 +1538,24 @@ private fun popupSelectionSplitAcrossPage(
     }
 }
 
+/** ARGB. Mid-grey darkens a light background and lightens a dark one. */
+internal fun popupSelectionFill(darkMode: Boolean?): Int = when (darkMode) {
+    true -> 0x52FFFFFF
+    false -> 0x52A0A0A0
+    null -> 0x6E808080
+}
+
 private class PopupSelectionHighlightView(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var rects = emptyList<ReaderSelectionRect>()
-    private var darkMode = false
+    private var darkMode: Boolean? = false
     private var eInkMode = false
     private var verticalWriting = false
     private var eInkStyle = PopupSelectionEInkStyle.Underline
 
     fun update(
         rects: List<ReaderSelectionRect>,
-        darkMode: Boolean,
+        darkMode: Boolean?,
         eInkMode: Boolean,
         verticalWriting: Boolean = false,
         eInkStyle: PopupSelectionEInkStyle = PopupSelectionEInkStyle.Underline,
@@ -1569,11 +1594,18 @@ private class PopupSelectionHighlightView(context: Context) : View(context) {
             paint.style = Paint.Style.FILL
             if (eInkMode) {
                 paint.isAntiAlias = false
-                paint.color = if (darkMode) AndroidColor.WHITE else AndroidColor.BLACK
+                paint.color = if (darkMode == true) AndroidColor.WHITE else AndroidColor.BLACK
                 val lineHeight = (PopupSelectionEInkLineSizeCssPx * density).roundToInt().coerceAtLeast(1).toFloat()
                 if (eInkStyle == PopupSelectionEInkStyle.Box) {
                     val edges = boxEdges.getOrElse(index) { PopupSelectionBoxEdges() }
                     drawBoxEdges(canvas, left, top, right, bottom, lineHeight, edges)
+                    if (darkMode == null) {
+                        // A white line inside the black one, for a dark page.
+                        paint.color = AndroidColor.WHITE
+                        val inset = { edge: Boolean -> if (edge) lineHeight else 0f }
+                        drawBoxEdges(canvas, left + inset(edges.left), top + inset(edges.top),
+                            right - inset(edges.right), bottom - inset(edges.bottom), lineHeight, edges)
+                    }
                 } else if (verticalWriting) {
                     val lineLeft = (right - 2f * density - lineHeight).coerceAtLeast(left).roundToInt().toFloat()
                     canvas.drawRect(lineLeft, top, lineLeft + lineHeight, bottom, paint)
@@ -1583,7 +1615,7 @@ private class PopupSelectionHighlightView(context: Context) : View(context) {
                 }
             } else {
                 paint.isAntiAlias = true
-                paint.color = if (darkMode) AndroidColor.argb(82, 255, 255, 255) else AndroidColor.argb(82, 160, 160, 160)
+                paint.color = popupSelectionFill(darkMode)
                 canvas.drawRect(RectF(left, top, right, bottom), paint)
             }
         }

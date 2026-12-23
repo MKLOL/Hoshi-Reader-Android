@@ -556,11 +556,7 @@ private fun SentenceReaderContent(
         }
     }
     BackHandler {
-        when {
-            popups.isNotEmpty() -> dismissPopups()
-            showAppearance -> showAppearance = false
-            else -> closeReader()
-        }
+        if (showAppearance) showAppearance = false else closeReader()
     }
     fun stepFontSize(delta: Int) {
         onReaderSettingsChange(readerSettings.copy(fontSize = (readerSettings.fontSize + delta).coerceIn(MIN_FONT_SIZE, MAX_FONT_SIZE)))
@@ -747,7 +743,7 @@ private fun SentenceReaderContent(
         }
         LookupPopupAndroidStack(
             popups = popups,
-            onPopupsChange = { popups = it },
+            onPopupsChange = { if (it.isEmpty()) dismissPopups() else popups = it },
             lookupChildPopup = { selection ->
                 createLookupPopupItem(selection = selection, options = lookupOptions).also { lookup ->
                     statisticsSession?.logLookup(selection, lookup?.first, UsageLookupSource.Popup)

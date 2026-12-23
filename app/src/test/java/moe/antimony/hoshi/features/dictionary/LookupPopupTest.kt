@@ -1303,4 +1303,17 @@ class LookupPopupTest {
         ),
         0,
     )
+
+    @Test
+    fun theWordTappedOnAWebPageStandsOutOnLightAndDarkPages() {
+        fun over(fill: Int, background: Int): Int {
+            val alpha = fill ushr 24
+            return ((fill and 0xff) * alpha + background * (255 - alpha)) / 255
+        }
+        for (background in listOf(255, 245, 30, 18, 0)) {
+            val shown = over(popupSelectionFill(null), background)
+            assertTrue("$background becomes $shown", kotlin.math.abs(shown - background) >= 40)
+        }
+        assertEquals("Why the app's own theme cannot choose it", 255, over(popupSelectionFill(true), 255))
+    }
 }

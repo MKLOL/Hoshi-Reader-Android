@@ -224,6 +224,8 @@
     <string name="dictionary_custom_css_selector">选择器</string>
     <string name="dictionary_search_placeholder">搜索</string>
     <string name="dictionary_lookup_failed">查词失败。</string>
+    <string name="process_text_no_match">所选文字在辞典中没有匹配的词条。</string>
+    <string name="process_text_no_dictionary">请先在 Seiun 中添加或启用词语辞典以便查词。</string>
     <string name="dictionary_play_audio">播放音频</string>
     <string name="dictionary_add_to_anki">添加到 Anki</string>
     <string name="reader_behavior_disable_page_turn_animation">禁用翻页动画</string>
@@ -590,6 +592,8 @@
     <string name="anki_fetch_no_ankidroid_note_types">未找到 AnkiDroid 笔记类型。</string>
     <string name="anki_fetch_no_ankiconnect_note_types">未找到 AnkiConnect 笔记类型。</string>
     <string name="anki_connect_invalid_url">AnkiConnect URL 无效。</string>
+    <string name="anki_not_set_up">尚未设置 Anki。请在“设置 → Anki”中选择牌组和笔记类型。</string>
+    <string name="anki_add_failed">无法将笔记添加到 Anki。</string>
     <string name="diagnostics_saved">诊断信息已保存。</string>
     <string name="diagnostics_save_failed">无法保存诊断信息。</string>
     <string name="diagnostics_save">保存诊断信息</string>
@@ -1173,8 +1177,12 @@
     <string name="web_wikipedia">日本語版ウィキペディア</string>
     <string name="web_reader">阅读模式</string>
     <string name="web_save_read">保存并阅读</string>
-    <string name="web_reader_prompt">将此网页的文字副本保存到书架并在阅读器中打开？将应用你现有的书籍同步设置。</string>
+    <string name="web_reader_prompt">将此网页的文字副本保存到书库并在阅读器中打开？将应用你现有的书籍同步设置。</string>
     <string name="web_reader_failed">无法保存此页面。请尝试其他文章。</string>
+    <string name="web_reader_no_text">此网页中没有找到文章文字。</string>
+    <string name="web_reader_too_long">此网页过长，无法保存为书籍。可以改为保存网页存档。</string>
+    <string name="web_download_unsupported">无法在此下载该文件。</string>
+    <string name="web_open_browser">在浏览器中打开</string>
     <string name="web_reader_working">正在准备文章…</string>
     <string name="web_invalid">请输入搜索内容或公共 HTTPS 网址</string>
     <string name="web_blocked">无法在此打开该链接。请使用公共 HTTPS 网址。</string>

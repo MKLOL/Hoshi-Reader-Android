@@ -34,6 +34,7 @@ class AnkiRepository(
     private val findWordAudio: (AudioSettings, term: String, reading: String) -> String? = { settings, term, reading ->
         AudioRequestHandler(localAudioRepository, settings = { settings }).findWordAudio(term, reading)
     },
+    private val showMessage: (UiText) -> Unit = {},
 ) {
     val settings: Flow<AnkiSettings> = settingsRepository.settings
 
@@ -211,6 +212,22 @@ class AnkiRepository(
             }
         }
         added
+    }
+
+    /** Tells the user why [mineEntry] added nothing. The card itself only offers its button again. */
+    suspend fun reportMiningFailure(error: Throwable?) {
+        val message = withContext(Dispatchers.IO) {
+            val settings = settings.first()
+            val available = activeBackendOrError(settings).mapCatching { it.isAvailable() }.getOrDefault(false)
+            when {
+                !available && settings.backendKind == AnkiBackendKind.AnkiConnect -> R.string.anki_fetch_connect_ankiconnect_failed
+                !available -> AnkiFetchFailure.ApiUnavailable.userMessageRes
+                error is AnkiFetchException -> error.failure.userMessageRes
+                settings.selectedDeckId == null || settings.selectedNoteTypeId == null -> R.string.anki_not_set_up
+                else -> R.string.anki_add_failed
+            }
+        }
+        showMessage(UiText.Resource(message))
     }
 
     suspend fun isDuplicate(

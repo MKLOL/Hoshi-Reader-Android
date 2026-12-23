@@ -44,6 +44,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
@@ -78,6 +79,7 @@ import moe.antimony.hoshi.features.reader.ReaderSelectionRect
 import moe.antimony.hoshi.features.reader.ReaderSettings
 import moe.antimony.hoshi.features.reader.sentence.ReaderSentence
 import moe.antimony.hoshi.features.reader.sentence.SentenceText
+import moe.antimony.hoshi.features.reader.sentence.withJapaneseGlyphs
 import moe.antimony.hoshi.features.reader.sentence.sentenceLookupQuery
 import moe.antimony.hoshi.ui.theme.LocalPlatformDensity
 import java.text.BreakIterator
@@ -273,10 +275,15 @@ internal fun VideoCaption(
     if (notes) {
         VideoStudyPanel(R.string.sentence_mode_translation, ::dismiss) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
+                val japanese = MaterialTheme.typography.withJapaneseGlyphs()
+                // A Chinese translation needs its own shapes. Any other can hold Japanese words.
+                val chinese = LocalConfiguration.current.locales[0].language == "zh"
                 snapshot.translations.forEachIndexed { i, line ->
-                    Text(remember(line) { videoCaptionSentence(line).text }, style = MaterialTheme.typography.titleMedium,
+                    Text(remember(line) { videoCaptionSentence(line).text }, style = japanese.titleMedium,
                         modifier = Modifier.padding(top = if (i == 0) 0.dp else 24.dp, bottom = 10.dp))
-                    MarkdownText(markdown = line.translation.orEmpty().replace("\n", "  \n"))
+                    MaterialTheme(typography = if (chinese) MaterialTheme.typography else japanese) {
+                        MarkdownText(markdown = line.translation.orEmpty().replace("\n", "  \n"))
+                    }
                 }
             }
         }

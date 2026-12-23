@@ -43,7 +43,9 @@ internal fun VideoLibrary(
         }
     }
     LaunchedEffect(state.openId, pending, state.operation) {
-        if (!incoming.isWaiting(pending) && state.operation == null) state.openId?.let {
+        // The effect above may just have taken the next file. Only the model already knows.
+        val latest = model.state.value
+        if (!incoming.isWaiting(pending) && latest.operation == null) latest.openId?.let {
             model.consumed()
             onPlay(it)
         }

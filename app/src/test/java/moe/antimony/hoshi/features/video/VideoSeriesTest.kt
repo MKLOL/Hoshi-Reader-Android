@@ -211,7 +211,7 @@ class VideoSeriesTest {
         assertEquals(2, server.gets)
         assertEquals(progress, sync.catalogue(listOf(entry, episode(14))))
         assertEquals(2, server.gets)
-        assertTrue(root.list()!!.isEmpty())
+        assertEquals("Only what was read is remembered", listOf(".progress-records.json"), root.list()!!.toList())
         assertTrue(runCatching { sync.catalogue(listOf(entry.copy(account = "b"))) }.isFailure)
     }
 

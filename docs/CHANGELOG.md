@@ -7,6 +7,57 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- Choose whether Seiun includes the video player. Turn off **Include the video player** in Settings → About for a smaller app, for example on an e-ink device. Books, settings and videos stay on the device, and you can switch back at any time.
+- Books larger than 900 MB sync between Android and iPhone in parts, and interrupted transfers continue where they stopped.
+- Restoring a backup asks first and names the file.
+
+### Changed
+
+- When you update from 1.2.6 or earlier, a book you deleted without a connection just before the update can come back. Delete it again. Update all your devices around the same time if you sync very large books.
+
+### Fixed
+
+**Books, backup and sync**
+
+- A book restored from a backup stays. Sync no longer deletes it again.
+- Deleting books while signed out no longer deletes them from an account you connect later.
+- Importing a book that sync had already added no longer makes a second copy, and deleting one copy no longer removes the book everywhere.
+- A backup saved over a larger file can be restored. Backups with a damaged book restore everything else, and backups made on an iPhone are accepted.
+- The shelf shows books that sync adds or removes without switching tabs.
+- Full storage or a wrong clock no longer closes the app or stops settings from syncing.
+
+**Video**
+
+- Opening a video from another app imports it once. It could import the same file again and again.
+- Replacing the Japanese subtitles keeps the translation and study notes. They return with the matching subtitles.
+- A downloaded episode opens at the place you reached on another device, also offline, and no longer overwrites that place.
+- Video downloads continue where they stopped after a lost connection, a restart or closing the app, and work on networks without internet access.
+- Furigana appears together with each subtitle, 一人 and 二人 have the right readings, and Japanese text uses Japanese letter shapes in every app language.
+- Grammar notes appear below the word table. Tapping punctuation no longer closes the card and resumes the video. Anki cards contain only the line you tapped.
+- After you finish an episode, its show offers the next one. Large libraries load with their complete watch history.
+- You can cancel an import from a cloud app, remove videos when storage is full, and remove or replace a damaged video.
+- More subtitle files work, including translations that keep the numbers of the Japanese file.
+
+**Dictionary and Anki**
+
+- The app no longer closes when Android stops the web view behind a dictionary card, search results or a web page.
+- You can keep reading and searching while a dictionary downloads, and an interrupted import no longer makes lookups crash.
+- **Add to Anki** keeps the note when you close the card right away, and says why when a note could not be added.
+- Manga cards follow your word audio settings, and notes from manga and sentence mode include the book cover.
+- Dictionaries, news and audio download through proxies, on more mobile networks and with more VPN apps.
+
+**Web**
+
+- Searches such as Re:ゼロ and 2.5次元 work. Pages that cannot open say why, and Back returns to the page you were on.
+- The tapped word is visible in dark theme and E-ink Mode, pages follow the system font size, and long novels can be saved to Books.
+- An article saved on two devices stays one book, and the open page returns after Android closes the app.
+
+**App**
+
+- Switching to dark mode no longer jumps to Dictionary, and reopening the app from Recents no longer opens an old shared link.
+
 ## [v1.2.6] - 2026-12-22
 
 ### Fixed

@@ -256,7 +256,7 @@ class AnkiViewModel(
     fun mineEntryAsync(rawPayload: String, context: AnkiMiningContext, onResult: (Boolean) -> Unit) {
         viewModelScope.launch {
             // Closing the screen must not drop a note the user already asked for.
-            val mined = withContext(NonCancellable) {
+            val attempt = withContext(NonCancellable) {
                 runCatching {
                     repository.mineEntry(
                         rawPayload = rawPayload,
@@ -264,9 +264,11 @@ class AnkiViewModel(
                         decks = _uiState.value.decks,
                         noteTypes = _uiState.value.noteTypes,
                     )
-                }.getOrDefault(false)
+                }
             }
+            val mined = attempt.getOrDefault(false)
             onResult(mined)
+            if (!mined) repository.reportMiningFailure(attempt.exceptionOrNull())
         }
     }
 

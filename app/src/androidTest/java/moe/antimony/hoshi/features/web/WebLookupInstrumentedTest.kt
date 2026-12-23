@@ -179,6 +179,17 @@ class WebLookupInstrumentedTest {
         assertTrue(cards(page).isEmpty())
     }
 
+    @Test fun linksInOtherScriptsOpenWhileLinkLookupIsOn() {
+        lookupLinks = true
+        val calls = AtomicInteger()
+        val page = render { calls.incrementAndGet(); emptyList() }
+        evaluate(page, "document.getElementById('link').textContent = 'Login'")
+        tap(page, "#link")
+        compose.waitUntil(5_000) { evaluate(page, "location.hash === '#next'") == "true" }
+        assertEquals("1", evaluate(page, "window.taps"))
+        assertEquals(0, calls.get())
+    }
+
     @Test fun stylusLinkTapWithoutAMatchDoesNotFallThroughToNavigation() {
         lookupLinks = true
         val calls = AtomicInteger()
@@ -200,6 +211,39 @@ class WebLookupInstrumentedTest {
         tap(page, "#link", stylus = true)
         compose.waitUntil(5_000) { evaluate(page, "location.hash === '#next'") == "true" }
         assertEquals("1", evaluate(page, "window.taps"))
+    }
+
+    @Test fun lineBreaksInTheSourceDoNotCutTheWordOrTheSentence() {
+        val page = render()
+        evaluate(page, """document.body.insertAdjacentHTML('afterbegin',
+            '<p>昨日、\n  <span id="wrapped">東</span></p><p id="plain">友達と一緒に\n    寿司を\n食べた。</p>')""")
+        val source = compose.activity.assets.open("hoshi-web/lookup.js").bufferedReader().use { it.readText() }
+        val point = point(page, "#plain")
+        val hit = requireNotNull(decodeWebLookupHit(evaluate(page, point.script(source, 16)), point, DictionarySettings()))
+        assertEquals("友達と一緒に寿司を食べた。", hit.selection.sentence)
+        assertEquals("友達と一緒に寿司を食べた", hit.selection.text)
+        assertEquals(hit.selection.text.length, hit.boxes.size)
+    }
+
+    @Test fun aBusyPageStillReceivesTheTapOnItsButton() {
+        lookupLinks = true
+        val calls = AtomicInteger()
+        val page = render { calls.incrementAndGet(); emptyList() }
+        evaluate(page, """
+            const button = document.getElementById('button');
+            button.style.cssText = 'position:absolute;top:40px;right:16px';
+            window.clicks = 0;
+            button.onclick = () => window.clicks++;
+        """.trimIndent())
+        val place = point(page, "#button")
+        // Scripts keep the page from answering for longer than a press may be held back.
+        evaluate(page, "setTimeout(() => { const end = performance.now() + 700; while (performance.now() < end); }, 0)")
+        tapWindowAt(page, place.x / place.width, place.y / place.height)
+        compose.waitUntil(8_000) { evaluate(page, "window.clicks") == "1" }
+        compose.waitForIdle()
+        assertEquals("1", evaluate(page, "window.clicks"))
+        assertEquals("true", evaluate(page, "window.getSelection().isCollapsed"))
+        assertEquals(0, calls.get())
     }
 
     @Test fun pressingAPageControlWhileACardIsOpenActivatesItOnce() {

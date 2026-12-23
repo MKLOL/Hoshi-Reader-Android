@@ -1,11 +1,13 @@
 package moe.antimony.hoshi.features.web
 
+import android.net.Uri
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
@@ -13,6 +15,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import moe.antimony.hoshi.storage.PickedDocument
+import moe.antimony.hoshi.storage.UserDocument
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -27,17 +31,18 @@ class WebArchiveInstrumentedTest {
 
     @Test fun exportsRenderedPageAfterBrowserClosesWithoutMakingNetworkRequests() = runBlocking {
         val staged = stagingFile()
+        val saved = stagingFile()
         try {
             document { view -> captureWebArchive(view, page, staged) { true } }
-            val bytes = ByteArrayOutputStream()
-            finishWebArchive(staged) { bytes }
+            finishWebArchive(staged, PickedDocument(context.contentResolver, Uri.fromFile(saved)))
             assertFalse(staged.exists())
-            val archive = bytes.toString("UTF-8").replace("=\r\n", "")
+            val archive = saved.readText().replace("=\r\n", "")
             assertTrue(archive.contains("multipart/related", ignoreCase = true))
             assertTrue(archive.contains("text/html", ignoreCase = true))
             assertTrue(archive.contains("RenderedStory"))
         } finally {
             staged.delete()
+            saved.delete()
         }
     }
 
@@ -64,11 +69,15 @@ class WebArchiveInstrumentedTest {
         finishWebArchive(staged, null)
         assertFalse(staged.exists())
         staged.writeText("failed")
-        assertTrue(runCatching { finishWebArchive(staged) { throw IOException("offline") } }.isFailure)
+        class Broken(var opened: Boolean = false) : UserDocument {
+            override fun openForWriting(mode: String): FileOutputStream? { opened = true; throw IOException("offline") }
+            override fun openForReading(): FileInputStream? = null
+        }
+        assertTrue(runCatching { finishWebArchive(staged, Broken()) }.isFailure)
         assertFalse(staged.exists())
-        var opened = false
-        assertTrue(runCatching { finishWebArchive(staged) { opened = true; ByteArrayOutputStream() } }.isFailure)
-        assertFalse(opened)
+        val untouched = Broken()
+        assertTrue(runCatching { finishWebArchive(staged, untouched) }.isFailure)
+        assertFalse(untouched.opened)
     }
 
     @Test fun suggestedNamesNeverIncludePathsOrQueryParametersFromUrlFallbacks() {

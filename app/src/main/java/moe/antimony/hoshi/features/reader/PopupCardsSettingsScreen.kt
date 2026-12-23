@@ -249,7 +249,7 @@ private fun DictionaryCardPreview(
                 reducedMotionSwipeThreshold = settings.popupReducedMotionSwipeThreshold,
                 audioSettings = AudioSettings(),
             ))),
-            onPopupsChange = { if (it.isEmpty()) onDismiss() }, lookupChildPopup = { null },
+            onPopupsChange = { if (it.isEmpty()) onDismiss() }, lookupChildPopup = { null }, closeOnBack = false,
             modifier = if (fullscreen) Modifier.fillMaxSize() else Modifier.size((width * uiScale + 12).dp, (height * uiScale + 12).dp),
         )
     }
