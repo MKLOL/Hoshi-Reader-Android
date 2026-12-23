@@ -315,7 +315,8 @@ class VideoHandoffTest {
             client = server
             tablet(movie.id, 900_000, NOW - 9 * HOUR)
             client = offline()
-            watch(movie, back, NOW - 8 * HOUR, seek = first)
+            watch(movie, first, NOW - 8 * HOUR, seek = first - 1_000)
+            watch(movie, back, NOW - 8 * HOUR + 10, seek = back - 1_000)
             client = server
             sync.sync()
             assertEquals(if (first > 900_000) back else 900_000, everywhere(movie.id))
