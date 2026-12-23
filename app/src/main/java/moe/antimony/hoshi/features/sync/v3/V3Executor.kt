@@ -21,9 +21,11 @@ import moe.antimony.hoshi.features.sync.http.HttpSyncCloudBookListing
 import moe.antimony.hoshi.features.sync.http.HttpSyncCloudBooks
 import moe.antimony.hoshi.features.sync.http.MAX_COVER_BYTES
 import moe.antimony.hoshi.features.sync.http.fetchRemoteMangaCover
+import moe.antimony.hoshi.features.sync.http.mangaCoverKey
 import moe.antimony.hoshi.features.sync.http.HttpSyncChatEntryBlob
 import moe.antimony.hoshi.features.sync.http.checkedTranslationBase
 import moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookStateStore
+import moe.antimony.hoshi.features.sync.http.HttpSyncException
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
 import moe.antimony.hoshi.features.sync.http.HttpSyncTooLargeException
 import moe.antimony.hoshi.features.sync.http.HttpSyncPayloadCodec
@@ -135,7 +137,12 @@ class V3Executor(
                     syncId = action.syncId,
                     action = action::class.simpleName ?: "Unknown",
                     message = message,
-                    title = (action as? V3Action.ImportRemoteBook)?.manifest?.originalName?.takeIf { it.isNotBlank() },
+                    title = when (action) {
+                        is V3Action.ImportRemoteBook -> action.manifest.originalName
+                        is V3Action.PushPayload -> action.title
+                        else -> null
+                    }?.takeIf { it.isNotBlank() },
+                    messageResource = (e as? HttpSyncException)?.messageResource,
                 )
                 if (action is V3Action.ImportRemoteBook) {
                     cloudRequests[action.syncId]?.let { requestedAt ->
@@ -210,6 +217,7 @@ class V3Executor(
             remoteOnlyBooks = plan.pendingRemoteOnlyBooks.size,
             errors = state.errors,
             newCloudBooks = newCloudBooks,
+            unavailableBooks = plan.pendingRemoteOnlyBooks,
         )
     }
 
@@ -549,12 +557,15 @@ class V3Executor(
                 val hash = book.manifest.sha256.removePrefix("sha256:")
                 val stored = if (hash.matches(Regex("[0-9a-f]{64}"))) {
                     try {
-                        transport.getBounded("books/${book.syncId}/cover/$hash", MAX_COVER_BYTES)?.body?.takeIf { it.isNotEmpty() }
+                        transport.getBounded(mangaCoverKey(book.syncId, hash), MAX_COVER_BYTES)?.body?.takeIf { it.isNotEmpty() }
                     } catch (_: HttpSyncTooLargeException) {
                         null // Unreadable like a corrupt thumbnail: the archive's own page is used.
                     }
                 } else null
                 if (stored != null && store.trySaveCover(book.syncId, book.manifest.sha256, stored)) continue
+                // Parts have no archive to read a page from, and their cover is published last: the
+                // next sync asks again instead of recording that there is none.
+                if (book.payloadKeys.split) continue
                 val image = fetchRemoteMangaCover(transport, book.payloadKeys.zip, book.manifest.sizeBytes)
                 store.saveCover(book.syncId, book.manifest.sha256, image)
             } catch (e: kotlinx.coroutines.CancellationException) {

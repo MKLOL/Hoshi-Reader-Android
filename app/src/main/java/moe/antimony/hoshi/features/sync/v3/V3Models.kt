@@ -271,6 +271,8 @@ data class V3SyncResult(
     val errors: List<V3Error>,
     /** Manga this pass added to the cloud catalogue. */
     val newCloudBooks: Int = 0,
+    /** Live books that are neither installed here nor downloadable (yet). */
+    val unavailableBooks: Set<String> = emptySet(),
 ) {
     val totalActions: Int
         get() = applied.total + pushed.total
@@ -310,6 +312,8 @@ data class V3Error(
     val message: String,
     /** The book's title, which a user-facing error names instead of its sync id. */
     val title: String? = null,
+    /** [message] in the app's language, where the app has a text for it. */
+    @param:androidx.annotation.StringRes val messageResource: Int? = null,
 )
 
 // ─── Progress ────────────────────────────────────────────────────────────────────

@@ -873,6 +873,10 @@
         <item quantity="one">%1$d new manga is on the shelf under Not downloaded. Tap it to download.</item>
         <item quantity="other">%1$d new manga are on the shelf under Not downloaded. Tap one to download it.</item>
     </plurals>
+    <plurals name="http_sync_unavailable_books">
+        <item quantity="one">%1$d book is on the server without its file. Sync the device that has it.</item>
+        <item quantity="other">%1$d books are on the server without their files. Sync the devices that have them.</item>
+    </plurals>
     <string name="http_sync_failed_format">Sync failed: %1$s</string>
     <string name="http_sync_unknown_error">Unable to complete sync.</string>
     <string name="main_tab_podcasts">Podcasts</string>
@@ -973,6 +977,10 @@
     <string name="bookshelf_pretranslated">Pre-translations available</string>
     <string name="http_sync_background_start_failed">Could not start background sync. Open Seiun and try again.</string>
     <string name="http_sync_download_failed">The server could not provide this download. Check your sync settings and try again.</string>
+    <string name="http_sync_part_missing">Part of this large book is missing on the server. Sync again from the device that has it.</string>
+    <string name="http_sync_archive_too_large">The sync server does not accept a file this large. The book stays on this device and is tried again after a day.</string>
+    <string name="http_sync_storage_format_changed">This replacement changes the book\'s storage format on the server. Import it with a different title.</string>
+    <string name="http_sync_book_changed_elsewhere">This book changed on another device. Sync again.</string>
     <string name="http_sync_no_network">No network — try again when you\'re back online.</string>
     <string name="http_sync_stop">Stop sync</string>
 

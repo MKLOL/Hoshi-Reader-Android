@@ -16,8 +16,11 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.R
 import moe.antimony.hoshi.core.shared.HoshiCore
 import moe.antimony.hoshi.epub.GENERATED_COVER_FILENAME
+import moe.antimony.hoshi.features.sync.http.HttpSyncRefusedUploads.Companion.toException
+import moe.antimony.hoshi.mokuro.MokuroBookParser
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
@@ -40,6 +43,7 @@ import java.util.zip.ZipOutputStream
  * Wire layout, per book:
  *  - Mokuro: `books/{syncId}/payload.zip` + `payload.manifest`
  *  - EPUB: `books/{syncId}/epub.zip` + `epub.manifest`
+ *  - either one too large for a single value: [HttpSyncBookParts]
  *
  * EPUB uses the separate key pair established by the iOS client. Downloaders still accept the
  * legacy Android `payload.*` EPUB shape so books uploaded by Android 0.11 remain recoverable.
@@ -160,6 +164,16 @@ private val replacementRecoveryLock = Any()
 private val payloadLocks = Array(64) { Any() }
 private fun payloadLock(root: File) = payloadLocks[root.canonicalPath.hashCode().and(63)]
 
+/**
+ * One fixed local time for every entry, so zipping the same book twice gives the same bytes: an
+ * upload stopped halfway then finds the parts it already sent.
+ */
+private val ZIP_ENTRY_TIME: Long get() = java.util.GregorianCalendar(2000, 0, 1, 12, 0, 0).timeInMillis
+
+/** Small cover of a manga, bound to the archive it was made from. */
+internal fun mangaCoverKey(syncId: String, archiveSha256: String): String =
+    "books/$syncId/cover/${archiveSha256.removePrefix("sha256:")}"
+
 internal fun payloadZipKey(syncId: String): String = "books/$syncId/payload.zip"
 internal fun payloadManifestKey(syncId: String): String = "books/$syncId/payload.manifest"
 internal fun epubZipKey(syncId: String): String = "books/$syncId/epub.zip"
@@ -169,7 +183,19 @@ data class HttpSyncPayloadKeys(
     val zip: String,
     val manifest: String,
 ) {
+    /** The archive is stored as [HttpSyncBookParts]; [zip] then names the book, not a stored value. */
+    val split: Boolean get() = manifest.endsWith(PARTS_MANIFEST_SUFFIX)
+
     companion object {
+        private const val PARTS_MANIFEST_SUFFIX = ".parts.v1"
+
+        /** Where the manifest of a book stored in parts lives. */
+        fun split(format: HttpSyncContentType, syncId: String): HttpSyncPayloadKeys {
+            val name = if (format == HttpSyncContentType.Mokuro) "payload" else "epub"
+            val key = "books/$syncId/$name$PARTS_MANIFEST_SUFFIX"
+            return HttpSyncPayloadKeys(zip = key, manifest = key)
+        }
+
         fun forFormat(format: HttpSyncContentType, syncId: String): HttpSyncPayloadKeys =
             when (format) {
                 HttpSyncContentType.Mokuro -> HttpSyncPayloadKeys(
@@ -200,6 +226,8 @@ data class HttpSyncPayloadKeys(
  */
 class HttpSyncPayloadCodec(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val parts: HttpSyncBookParts = HttpSyncBookParts(),
+    private val coverThumbnail: (ByteArray) -> ByteArray? = ::cloudCoverThumbnail,
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -408,17 +436,27 @@ class HttpSyncPayloadCodec(
         format: HttpSyncContentType,
         onByteProgress: ((bytesTransferred: Long, totalBytes: Long) -> Unit)? = null,
     ): Boolean = withContext(ioDispatcher) {
-        val keys = HttpSyncPayloadKeys.forFormat(format, syncId)
-        val remoteManifest = fetchManifest(transport, syncId, keys)
+        val standard = HttpSyncPayloadKeys.forFormat(format, syncId)
+        val split = HttpSyncPayloadKeys.split(format, syncId)
+        val standardManifest = fetchManifest(transport, syncId, standard)
+        val remoteManifest = standardManifest ?: fetchManifest(transport, syncId, split)
         val marker = bookRoot.resolve(PAYLOAD_LOCAL_DIRTY_FILENAME)
         val lock = payloadLock(bookRoot)
-        if (remoteManifest != null) synchronized(lock) {
-            if (!marker.isFile) {
-                cachedPayloadSha(bookRoot) ?: cacheCurrentContent(bookRoot)
-                return@withContext false
+        val localSha = synchronized(lock) {
+            val local = cachedPayloadSha(bookRoot) ?: cacheCurrentContent(bookRoot)
+            if (remoteManifest != null) {
+                // Only explicit local re-imports may replace an existing remote payload.
+                if (!marker.isFile) return@withContext false
+                if (remoteManifest.contentSha256 == local) {
+                    marker.delete()
+                    return@withContext false
+                }
             }
+            local
         }
         val spoolDir = bookRoot.parentFile ?: bookRoot
+        val refusals = HttpSyncRefusedUploads(spoolDir)
+        refusals.find(transport.cacheIdentity, syncId, localSha, remoteManifest?.sha256)?.let { throw it.toException() }
         val zipFile = File.createTempFile("hoshi-sync-upload-", ".zip", spoolDir)
         try {
             val generation: String?
@@ -426,27 +464,45 @@ class HttpSyncPayloadCodec(
             val contentSha: String
             synchronized(lock) {
                 generation = marker.takeIf { it.isFile }?.readText()
-                if (remoteManifest != null) {
-                    // Only explicit local re-imports may replace an existing remote payload.
-                    val local = cachedPayloadSha(bookRoot) ?: cacheCurrentContent(bookRoot)
-                    if (generation == null) return@withContext false
-                    if (remoteManifest.contentSha256 == local) {
-                        marker.delete()
-                        return@withContext false
-                    }
-                }
+                if (remoteManifest != null && generation == null) return@withContext false
                 sha = zipDirectoryToFile(bookRoot, zipFile)
                 contentSha = cacheCurrentContent(bookRoot)
             }
             val localSize = zipFile.length()
+            fun refused(reason: HttpSyncRefusedUploads.Reason): HttpSyncException {
+                refusals.record(transport.cacheIdentity, syncId, contentSha, remoteManifest?.sha256, reason)
+                return reason.toException()
+            }
+            val large = localSize > parts.thresholdBytes
+            // Never leave a manifest of one storage format beside a newer one of the other:
+            // clients that know only the ordinary format would keep the older edition.
+            if (remoteManifest != null && large != (standardManifest == null)) {
+                throw refused(HttpSyncRefusedUploads.Reason.StorageFormat)
+            }
+            val keys = if (large) split else standard
 
-            // PUT zip first so the manifest never points at a missing or stale blob.
-            transport.putFile(
-                key = keys.zip,
-                contentType = "application/zip",
-                file = zipFile,
-                onByteProgress = onByteProgress,
-            )
+            // The archive goes first so the manifest never points at a missing or stale blob.
+            try {
+                if (large) {
+                    parts.upload(transport, zipFile, syncId, sha, onByteProgress)
+                } else {
+                    transport.putFile(
+                        key = keys.zip,
+                        contentType = "application/zip",
+                        file = zipFile,
+                        onByteProgress = onByteProgress,
+                    )
+                }
+            } catch (error: HttpSyncException) {
+                throw if (error.httpCode == 413) refused(HttpSyncRefusedUploads.Reason.TooLarge) else error
+            }
+            // Parts are invisible until their manifest exists, and sending them takes minutes in
+            // which another device can publish its own edition.
+            if (large && (fetchManifest(transport, syncId, standard) != null ||
+                    fetchManifest(transport, syncId, split) != remoteManifest)
+            ) {
+                throw HttpSyncException(R.string.http_sync_book_changed_elsewhere, "This book changed on another device. Sync again.")
+            }
             val manifest = HttpSyncPayloadManifest(
                 sha256 = sha,
                 sizeBytes = localSize,
@@ -459,6 +515,7 @@ class HttpSyncPayloadCodec(
                 contentType = "application/json; charset=utf-8",
                 body = json.encodeToString(HttpSyncPayloadManifest.serializer(), manifest).toByteArray(),
             )
+            if (keys.split && format == HttpSyncContentType.Mokuro) publishCover(transport, syncId, bookRoot, sha)
             synchronized(lock) {
                 // A newer import may have landed while uploading this immutable ZIP.
                 if (cachedPayloadSha(bookRoot) == contentSha && marker.takeIf { it.isFile }?.readText() == generation) {
@@ -469,6 +526,22 @@ class HttpSyncPayloadCodec(
             true
         } finally {
             zipFile.delete()
+        }
+    }
+
+    /**
+     * Other devices read an ordinary manga's cover out of its archive on the server, which parts do
+     * not allow. Decoration only: a failure never fails the upload.
+     */
+    private suspend fun publishCover(transport: HttpSyncKvTransport, syncId: String, bookRoot: File, archiveSha: String) {
+        try {
+            val page = MokuroBookParser().parse(bookRoot).coverImagePath ?: return
+            val thumbnail = coverThumbnail(bookRoot.resolve(page).readBytes()) ?: return
+            transport.put(mangaCoverKey(syncId, archiveSha), "image/jpeg", thumbnail)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // The shelf on the other devices shows a placeholder.
         }
     }
 
@@ -580,7 +653,8 @@ class HttpSyncPayloadCodec(
             downloadDir.setLastModified(System.currentTimeMillis())
             val name = "${manifest.sha256.removePrefix("sha256:")}-${manifest.sizeBytes}.zip"
             val zipFile = downloadDir.resolve(name)
-            downloadDir.listFiles()?.filter { it.name != name && it.name != "$name.resume" }?.forEach { it.delete() }
+            // The archive, its resume note, and the part being fetched of one stored in parts.
+            downloadDir.listFiles()?.filterNot { it.name.startsWith(name) }?.forEach { it.delete() }
             var unpacked = false
             try {
                 val alreadyComplete = zipFile.isFile && zipFile.length() == manifest.sizeBytes &&
@@ -590,8 +664,12 @@ class HttpSyncPayloadCodec(
                         zipFile.delete()
                         File(zipFile.path + ".resume").delete()
                     }
-                    transport.downloadToFile(keys.zip, zipFile, onByteProgress)
-                        ?: throw HttpSyncException("Payload zip missing for $syncId (manifest existed).")
+                    if (keys.split) {
+                        parts.download(transport, zipFile, syncId, manifest, onByteProgress)
+                    } else {
+                        transport.downloadToFile(keys.zip, zipFile, onByteProgress)
+                            ?: throw HttpSyncException("Payload zip missing for $syncId (manifest existed).")
+                    }
                 } else {
                     onByteProgress?.invoke(manifest.sizeBytes, manifest.sizeBytes)
                 }
@@ -747,7 +825,7 @@ class HttpSyncPayloadCodec(
             // Path inside the zip is the file's relative path under the book root, with
             // forward-slash separators so non-Android extractors decode it correctly.
             val entryPath = child.relativeTo(rootDir).path.replace(File.separatorChar, '/')
-            zip.putNextEntry(ZipEntry(entryPath))
+            zip.putNextEntry(ZipEntry(entryPath).apply { time = ZIP_ENTRY_TIME })
             child.inputStream().use { input ->
                 val buf = ByteArray(8 * 1024)
                 while (true) {

@@ -1845,6 +1845,8 @@ data class HttpSyncResult(
     val downloadedAppSettings: Boolean = false,
     val remoteOnlyBooks: Int,
     val errors: List<String>,
+    /** The entries of [errors] that the app can say in its own language. */
+    val localizedErrors: Map<String, HttpSyncLocalizedError> = emptyMap(),
     /**
      * New cursor for [HttpSyncSettings.lastSyncedAt] — `null` means "no change, leave the
      * stored cursor alone." The caller is responsible for persisting this; see
@@ -1858,6 +1860,8 @@ data class HttpSyncResult(
     val readerSettingsErrors: List<ReaderSettingsSyncError> = emptyList(),
     val mangaPacks: MangaPackChanges = MangaPackChanges(),
     val onPacksShown: (() -> Unit)? = null,
+    /** Books that exist on the server, are not installed here and have no archive this device can use. */
+    val unavailableBooks: Set<String> = emptySet(),
     internal val reportAccount: String? = null,
 ) {
     val hasErrors: Boolean get() = errors.isNotEmpty() || readerSettingsErrors.isNotEmpty()
@@ -1890,12 +1894,17 @@ data class HttpSyncResult(
         if (uploadedStatistics > 0) parts += "$uploadedStatistics statistics up"
         if (downloadedStatistics > 0) parts += "$downloadedStatistics statistics down"
         if (downloadedAppSettings) parts += "ChatGPT settings down"
-        if (remoteOnlyBooks > 0) parts += "$remoteOnlyBooks remote-only book${plural(remoteOnlyBooks)}"
         return parts
     }
 
     private fun plural(n: Int): String = if (n == 1) "" else "s"
 }
+
+/** [messageResource] about [book], when the error is about one. */
+data class HttpSyncLocalizedError(
+    val book: String?,
+    @param:androidx.annotation.StringRes val messageResource: Int,
+)
 
 /** One result for two passes run back to back by the same manual sync. */
 internal fun HttpSyncResult.followedBy(next: HttpSyncResult): HttpSyncResult = HttpSyncResult(
@@ -1916,6 +1925,8 @@ internal fun HttpSyncResult.followedBy(next: HttpSyncResult): HttpSyncResult = H
     downloadedAppSettings = downloadedAppSettings || next.downloadedAppSettings,
     remoteOnlyBooks = next.remoteOnlyBooks,
     errors = (errors + next.errors).distinct(),
+    localizedErrors = localizedErrors + next.localizedErrors,
+    unavailableBooks = next.unavailableBooks,
     newLastSyncedAt = next.newLastSyncedAt ?: newLastSyncedAt,
     newCloudBooks = newCloudBooks + next.newCloudBooks,
     mangaPacks = mangaPacks + next.mangaPacks,

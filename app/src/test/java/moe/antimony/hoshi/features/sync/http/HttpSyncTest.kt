@@ -2253,7 +2253,6 @@ class HttpSyncTest {
         assertTrue(summary.contains("2 book payloads up"))
         assertTrue(summary.contains("2 chats down"))
         assertTrue(summary.contains("1 book payload down"))
-        assertTrue(summary.contains("1 remote-only book"))
     }
 
     @Test

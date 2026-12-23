@@ -22,6 +22,7 @@ import moe.antimony.hoshi.features.bookshelf.deleteBookFromShelf
 import moe.antimony.hoshi.features.sync.http.HttpSyncAutoPush
 import moe.antimony.hoshi.features.sync.http.HttpSyncBatchState
 import moe.antimony.hoshi.features.sync.http.HttpSyncBookLocks
+import moe.antimony.hoshi.features.sync.http.HttpSyncBookParts
 import moe.antimony.hoshi.features.sync.http.HttpSyncCloudBooks
 import moe.antimony.hoshi.features.sync.http.HttpSyncResult
 import moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookStateStore
@@ -82,6 +83,8 @@ class SyncDevice(
     val usageLog: moe.antimony.hoshi.features.usage.UsageLog? = null,
     /** Lists remote-only manga in a cloud catalogue (as the app does) instead of downloading them. */
     cloudCatalogue: Boolean = false,
+    /** The app's sizes for splitting a large archive, or small ones a test can reach. */
+    parts: HttpSyncBookParts = HttpSyncBookParts(),
 ) : AutoCloseable {
     private val bookLocks = HttpSyncBookLocks()
     val repo = BookRepository(filesDir, bookLocks = bookLocks, deviceIdentity = deviceIdentity)
@@ -92,7 +95,7 @@ class SyncDevice(
         null
     }
     val history = AiChatHistoryStore()
-    val codec = HttpSyncPayloadCodec()
+    val codec = HttpSyncPayloadCodec(parts = parts, coverThumbnail = { it })
     val settings = HttpSyncSettings(server.baseUrl, server.token, useV3Sync = engine == SyncEngine.V3)
     /** False while the user has no sync token entered: the shelf's hooks then see no account. */
     var connected = true
@@ -117,6 +120,7 @@ class SyncDevice(
         bookRepository = repo,
         bookLocks = bookLocks,
         aiHistoryStore = history,
+        payloadCodec = codec,
         transportFactory = transportFactory,
         ioDispatcher = Dispatchers.IO,
     )
