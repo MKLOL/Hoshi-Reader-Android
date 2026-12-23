@@ -1,5 +1,14 @@
 package moe.antimony.hoshi.features.anki
 
+import androidx.lifecycle.viewModelScope
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import android.content.ContextWrapper
 import java.nio.file.Files
 import moe.antimony.hoshi.features.audio.AudioSettings
@@ -420,6 +429,86 @@ class AnkiRepositoryBackendSelectionTest {
     }
 
     @Test
+    fun aNoteSentBeforeItsRecordingWasFoundStillGetsTheAudio() = runBlocking {
+        val deck = AnkiDeck(10L, "Mining")
+        val noteType = AnkiNoteType(20L, "Basic", listOf("Audio"))
+        val ankiConnect = RecordingBackend(decks = listOf(deck), noteTypes = listOf(noteType))
+        val track = audioServer.url("/taberu.mp3")
+        audioServer.enqueue(MockResponse().setBody("""{"type":"audioSourceList","audioSources":[{"name":"Test","url":"$track"}]}"""))
+        audioServer.enqueue(MockResponse().setBody(Buffer().write(byteArrayOf(7))))
+        val repository = repository(
+            settingsRepository = InMemoryAnkiSettingsRepository(
+                AnkiSettings(
+                    backendKind = AnkiBackendKind.AnkiConnect,
+                    ankiConnectUrl = "https://anki.example.com",
+                    selectedDeckId = deck.id,
+                    selectedDeckName = deck.name,
+                    selectedNoteTypeId = noteType.id,
+                    selectedNoteTypeName = noteType.name,
+                    availableDecks = listOf(deck),
+                    availableNoteTypes = listOf(noteType),
+                    fieldMappings = mapOf("Audio" to "{audio}"),
+                ),
+            ),
+            ankiConnectBackendFactory = { ankiConnect },
+        )
+
+        assertTrue(
+            repository.mineEntry(
+                rawPayload = """{"expression":"食べる","reading":"たべる","audio":""}""",
+                context = AnkiMiningContext(sentence = "パンを食べる。"),
+                decks = emptyList(),
+                noteTypes = emptyList(),
+            ),
+        )
+
+        assertEquals(listOf<Byte>(7), ankiConnect.lastMediaBytes.toList())
+        assertEquals(ankiConnect.lastMediaName, ankiConnect.lastFields["Audio"])
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun closingTheScreenDoesNotDropANoteThatIsBeingAdded() {
+        val deck = AnkiDeck(10L, "Mining")
+        val noteType = AnkiNoteType(20L, "Basic", listOf("Audio"))
+        val ankiConnect = RecordingBackend(decks = listOf(deck), noteTypes = listOf(noteType))
+        val lookingForAudio = CountDownLatch(1)
+        val closed = CompletableDeferred<Unit>()
+        val repository = repository(
+            settingsRepository = InMemoryAnkiSettingsRepository(
+                AnkiSettings(
+                    backendKind = AnkiBackendKind.AnkiConnect,
+                    ankiConnectUrl = "https://anki.example.com",
+                    selectedDeckId = deck.id,
+                    selectedNoteTypeId = noteType.id,
+                    availableDecks = listOf(deck),
+                    availableNoteTypes = listOf(noteType),
+                    fieldMappings = mapOf("Audio" to "{expression}{audio}"),
+                ),
+            ),
+            ankiConnectBackendFactory = { ankiConnect },
+            loadAudioSettings = {
+                lookingForAudio.countDown()
+                closed.await()
+                AudioSettings(audioSources = emptyList())
+            },
+        )
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        try {
+            val viewModel = AnkiViewModel(repository)
+            viewModel.mineEntryAsync("""{"expression":"食べる"}""", AnkiMiningContext(sentence = "")) {}
+            assertTrue(lookingForAudio.await(10, TimeUnit.SECONDS))
+            viewModel.viewModelScope.cancel()
+            closed.complete(Unit)
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            while (!ankiConnect.addNoteCalled && System.nanoTime() < deadline) Thread.sleep(10)
+            assertTrue(ankiConnect.addNoteCalled)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
     fun mineEntryStoresAudioMediaReferencedInsideFieldTemplates() = runBlocking {
         val deck = AnkiDeck(10L, "Mining")
         val noteType = AnkiNoteType(20L, "Basic", listOf("Media"))
@@ -548,6 +637,9 @@ class AnkiRepositoryBackendSelectionTest {
         settingsRepository: InMemoryAnkiSettingsRepository = InMemoryAnkiSettingsRepository(),
         ankiConnectBackendFactory: (String) -> AnkiBackend = { RecordingBackend() },
         loadDictionaryMedia: (DictionaryMedia) -> ByteArray? = { throw AssertionError("Unexpected dictionary media lookup") },
+        loadAudioSettings: suspend () -> AudioSettings = {
+            AudioSettings(audioSources = listOf(AudioSource("Test audio", audioServer.url("/list").toString())))
+        },
     ): AnkiRepository {
         val cacheDir = Files.createTempDirectory("hoshi-anki-cache").toFile()
         return AnkiRepository(
@@ -560,9 +652,7 @@ class AnkiRepositoryBackendSelectionTest {
             localAudioRepository = LocalAudioRepository(Files.createTempDirectory("hoshi-anki-test").toFile()),
             ankiConnectBackendFactory = ankiConnectBackendFactory,
             loadDictionaryMedia = loadDictionaryMedia,
-            loadAudioSettings = {
-                AudioSettings(audioSources = listOf(AudioSource("Test audio", audioServer.url("/list").toString())))
-            },
+            loadAudioSettings = loadAudioSettings,
         )
     }
 

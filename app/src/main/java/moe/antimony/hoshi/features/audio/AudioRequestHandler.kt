@@ -5,6 +5,11 @@ import moe.antimony.hoshi.network.HttpEndpoints
 import android.webkit.WebResourceResponse
 import java.io.ByteArrayInputStream
 import java.net.URI
+import java.net.URLEncoder
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 class AudioRequestHandler(
     private val localAudioRepository: LocalAudioRepository,
@@ -21,7 +26,22 @@ class AudioRequestHandler(
         val uri = audioRequestUri(url) ?: return null
         val target = queryParameters(uri.rawQuery.orEmpty())?.get("url")
             ?: return emptyAudioResponse()
+        return audioList(target)
+    }
 
+    /** The recording a card would play: the first one the enabled sources offer, in their order. */
+    fun findWordAudio(term: String, reading: String): String? =
+        settings().audioSources.filter { it.isEnabled }.firstNotNullOfOrNull { source ->
+            val template = if (source == AudioSettings.LocalAudioSource) AudioSettings.InternalLocalAudioUrl else source.url
+            val target = template.replace("{term}", term.urlComponent()).replace("{reading}", reading.urlComponent())
+            runCatching {
+                val list = Json.parseToJsonElement(audioList(target).decodeToString()).jsonObject
+                val first = list.getValue("audioSources").jsonArray.firstOrNull()?.jsonObject
+                first?.getValue("url")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            }.getOrNull()
+        }
+
+    private fun audioList(target: String): ByteArray {
         val current = settings()
         return when {
             target.substringBefore('?') == AudioSettings.InternalLocalAudioUrl.substringBefore('?') && current.enableLocalAudio ->
@@ -74,6 +94,8 @@ class AudioRequestHandler(
             }
     }.getOrNull()
 }
+
+private fun String.urlComponent(): String = URLEncoder.encode(this, Charsets.UTF_8.name()).replace("+", "%20")
 
 private fun fetchRemoteAudioList(targetUrl: String): ByteArray =
     HttpEndpoints.get(targetUrl, configuredService = true).use { response ->
