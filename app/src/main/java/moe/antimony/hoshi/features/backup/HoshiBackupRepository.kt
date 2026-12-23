@@ -26,7 +26,10 @@ import moe.antimony.hoshi.features.sync.http.HttpSyncUploadSpool
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import moe.antimony.hoshi.mokuro.MokuroBookParser
 import moe.antimony.hoshi.storage.ArchiveBudget
+import moe.antimony.hoshi.storage.PickedDocument
+import moe.antimony.hoshi.storage.UserDocument
 import moe.antimony.hoshi.storage.isSidecarTemporaryFile
+import moe.antimony.hoshi.storage.replaceContent
 import moe.antimony.hoshi.storage.writeSidecarAtomically
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -52,7 +55,11 @@ class HoshiBackupRepository(
     private val maxEntryBytes: Long = ArchiveBudget.ENTRY_LIMIT,
 ) {
     suspend fun exportBooks(contentResolver: ContentResolver, uri: Uri) {
-        exportFolder(contentResolver, uri, BackupTarget.Books)
+        exportBooks(PickedDocument(contentResolver, uri))
+    }
+
+    internal suspend fun exportBooks(document: UserDocument) {
+        exportFolder(document, BackupTarget.Books)
     }
 
     suspend fun exportBooks(output: OutputStream) {
@@ -65,7 +72,7 @@ class HoshiBackupRepository(
     suspend fun restoreBooks(input: InputStream): BackupRestoreReport = restoreFolder(BackupTarget.Books, input)
 
     suspend fun exportDictionaries(contentResolver: ContentResolver, uri: Uri) {
-        exportFolder(contentResolver, uri, BackupTarget.Dictionaries)
+        exportFolder(PickedDocument(contentResolver, uri), BackupTarget.Dictionaries)
     }
 
     suspend fun exportDictionaries(output: OutputStream) {
@@ -77,11 +84,12 @@ class HoshiBackupRepository(
 
     suspend fun restoreDictionaries(input: InputStream): BackupRestoreReport = restoreFolder(BackupTarget.Dictionaries, input)
 
-    private suspend fun exportFolder(contentResolver: ContentResolver, uri: Uri, target: BackupTarget) {
+    private suspend fun exportFolder(document: UserDocument, target: BackupTarget) {
         withContext(ioDispatcher) {
-            contentResolver.openOutputStream(uri)?.use { output ->
-                exportFolder(target, output)
-            } ?: error("Unable to open backup destination.")
+            // Opening the document empties it. With nothing to back up, an older backup the user
+            // chose to replace is still the better one.
+            val leftOut = unfinishedEntries(target)
+            document.replaceContent { output -> writeArchive(target, leftOut, output) }
         }
     }
 

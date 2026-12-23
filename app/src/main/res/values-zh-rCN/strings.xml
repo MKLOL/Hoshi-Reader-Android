@@ -494,6 +494,7 @@
     <string name="backup_books_restore_failed">无法恢复书籍备份。</string>
     <string name="backup_dictionaries_restored">辞典已恢复。</string>
     <string name="backup_dictionaries_restore_failed">无法恢复辞典备份。</string>
+    <string name="document_not_saved_completely">文件未能完整保存，无法使用。请使用新名称重新保存。</string>
     <string name="backup_restored_kept">备份中已损坏，已保留此设备上的副本：%1$s</string>
     <string name="backup_restored_lost">备份中已损坏，未能完整恢复：%1$s</string>
     <string name="backup_restore_overwrites">恢复会覆盖当前集合。</string>

@@ -496,6 +496,7 @@
     <string name="backup_books_restore_failed">Unable to restore Books backup.</string>
     <string name="backup_dictionaries_restored">Dictionaries restored.</string>
     <string name="backup_dictionaries_restore_failed">Unable to restore Dictionaries backup.</string>
+    <string name="document_not_saved_completely">The file was not saved completely and cannot be used. Save it again under a new name.</string>
     <string name="backup_restored_kept">Damaged in the backup, so the copies on this device were kept: %1$s</string>
     <string name="backup_restored_lost">Damaged in the backup and not fully restored: %1$s</string>
     <string name="backup_restore_overwrites">Restoring will overwrite the current collection.</string>

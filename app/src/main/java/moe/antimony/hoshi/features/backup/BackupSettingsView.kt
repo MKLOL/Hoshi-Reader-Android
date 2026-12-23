@@ -83,7 +83,7 @@ fun BackupSettingsView(
                 if (result.isSuccess) {
                     booksBackupSaved
                 } else {
-                    result.exceptionOrNull()?.message ?: booksBackupSaveFailed
+                    result.exceptionOrNull()?.localizedImportMessage(context, booksBackupSaveFailed) ?: booksBackupSaveFailed
                 },
             )
         }
@@ -100,7 +100,7 @@ fun BackupSettingsView(
                 if (result.isSuccess) {
                     dictionariesBackupSaved
                 } else {
-                    result.exceptionOrNull()?.message ?: dictionariesBackupSaveFailed
+                    result.exceptionOrNull()?.localizedImportMessage(context, dictionariesBackupSaveFailed) ?: dictionariesBackupSaveFailed
                 },
             )
         }
@@ -135,9 +135,8 @@ fun BackupSettingsView(
             result.getOrNull()?.let { snackbarHostState.showRestored(context, dictionariesRestored, it) }
                 ?: snackbarHostState.showSnackbar(
                     result.exceptionOrNull()?.localizedImportMessage(context, dictionariesRestoreFailed)
-                        ?: dictionariesRestoreFailed
-                },
-            )
+                        ?: dictionariesRestoreFailed,
+                )
         }
     }
 
@@ -193,6 +192,7 @@ fun BackupSettingsView(
         }
     }
 }
+
 /** [done], and what was damaged in the backup, which stays until the user has read it. */
 private suspend fun SnackbarHostState.showRestored(context: Context, done: String, report: BackupRestoreReport) {
     val damaged = listOfNotNull(
@@ -202,7 +202,6 @@ private suspend fun SnackbarHostState.showRestored(context: Context, done: Strin
     if (damaged.isEmpty()) showSnackbar(done)
     else showSnackbar((listOf(done) + damaged).joinToString("\n"), withDismissAction = true, duration = SnackbarDuration.Indefinite)
 }
-
 
 @Composable
 private fun BackupSection(
