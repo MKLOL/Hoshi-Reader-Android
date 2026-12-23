@@ -189,7 +189,7 @@ internal fun SentenceReaderScreen(
         sessionReloadBarrier.awaitWrites()
         autoSyncExportController.pauseExportsForImport()
         val loaded = runCatching {
-            withContext(Dispatchers.IO) { appContainer.dictionaryRepository.rebuildLookupQuery() }
+            withContext(Dispatchers.IO) { appContainer.dictionaryRepository.ensureLookupQueryReady() }
             SentenceReaderLoader(
                 readerStateHolder,
                 positionStore,
@@ -472,6 +472,9 @@ private fun SentenceReaderContent(
         .collectAsState(initial = DictionarySettings())
     val audioSettings by appContainer.audioSettingsRepository.settings
         .collectAsState(initial = AudioSettings())
+    val coverPath by produceState<String?>(null, state.readerState.entry) {
+        value = appContainer.bookRepository.coverFile(state.readerState.entry)?.absolutePath
+    }
     val darkMode = background.luminance() < 0.5f
     val statusBarTop = with(density) { WindowInsets.statusBars.getTop(this).toDp().value }
     val lookupOptions = LookupPopupOptions(
@@ -493,6 +496,7 @@ private fun SentenceReaderContent(
         eInkMode = readerSettings.eInkMode,
         audioSettings = audioSettings,
         documentTitle = state.title,
+        coverPath = coverPath,
     )
     val fontFamily = remember(readerSettings.selectedFont) {
         appContainer.readerFontManager.storedFont(readerSettings.selectedFont)?.file

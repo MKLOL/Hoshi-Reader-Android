@@ -43,8 +43,11 @@ import moe.antimony.hoshi.features.reader.ResolvedPopupCardStyle
 import moe.antimony.hoshi.features.reader.resolveTranslation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +57,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.ai.offline.OfflineLlmManager
 import moe.antimony.hoshi.features.dictionary.LookupPopupAndroidStack
@@ -496,35 +503,52 @@ private fun AiChatHistoryWebViewWithLookup(
 ) {
     var popups by remember { mutableStateOf<List<LookupPopupItem>>(emptyList()) }
     var historyWebView by remember { mutableStateOf<android.webkit.WebView?>(null) }
+    var historyRenderer by remember { mutableIntStateOf(0) }
+    val lookupScope = rememberCoroutineScope()
+    var lookupJob by remember { mutableStateOf<Job?>(null) }
     // Looks the tapped word up in the dictionary using the same engine as the manga
     // reader. Returns the popup + highlight-count pair the popup stack expects.
     fun lookupForSelection(selection: ReaderSelectionData): Pair<LookupPopupItem, Int>? =
         createLookupPopupItem(selection = selection, options = lookupOptions)
     Box(modifier = modifier) {
-        AiChatHistoryWebView(
-            entries = entries,
-            backgroundColor = MaterialTheme.colorScheme.background,
-            onSurfaceColor = MaterialTheme.colorScheme.onSurface,
-            onSurfaceVariantColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            outlineVariantColor = MaterialTheme.colorScheme.outlineVariant,
-            surfaceVariantColor = MaterialTheme.colorScheme.surfaceVariant,
-            onTextSelected = { selection, webView ->
-                historyWebView = webView
-                val lookup = lookupForSelection(selection) ?: return@AiChatHistoryWebView
-                val (popup, highlightCount) = lookup
-                popups = listOf(popup)
-                // Paint the matched character range yellow via CSS.highlights so the
-                // reader can see which span the dictionary popup is showing — same
-                // mechanism the manga reader uses, same `::highlight(hoshi-selection)`
-                // CSS rule baked into the history HTML.
-                webView.evaluateJavascript(
-                    moe.antimony.hoshi.features.reader.ReaderSelectionCommand
-                        .HighlightSelection(highlightCount).source,
-                    null,
-                )
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
+        key(historyRenderer) {
+            AiChatHistoryWebView(
+                entries = entries,
+                scanLength = lookupOptions.dictionarySettings.normalized().scanLength,
+                backgroundColor = MaterialTheme.colorScheme.background,
+                onSurfaceColor = MaterialTheme.colorScheme.onSurface,
+                onSurfaceVariantColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                outlineVariantColor = MaterialTheme.colorScheme.outlineVariant,
+                surfaceVariantColor = MaterialTheme.colorScheme.surfaceVariant,
+                onTextSelected = { selection, webView ->
+                    historyWebView = webView
+                    // The tap already dropped the old highlight, so its card goes too.
+                    popups = emptyList()
+                    lookupJob?.cancel()
+                    lookupJob = lookupScope.launch {
+                        val (popup, highlightCount) = withContext(Dispatchers.IO) { lookupForSelection(selection) }
+                            ?: return@launch
+                        popups = listOf(popup)
+                        // Paint the matched character range yellow via CSS.highlights so the
+                        // reader can see which span the dictionary popup is showing — same
+                        // mechanism the manga reader uses, same `::highlight(hoshi-selection)`
+                        // CSS rule baked into the history HTML.
+                        webView.evaluateJavascript(
+                            moe.antimony.hoshi.features.reader.ReaderSelectionCommand
+                                .HighlightSelection(highlightCount).source,
+                            null,
+                        )
+                    }
+                },
+                onRendererLost = {
+                    lookupJob?.cancel()
+                    popups = emptyList()
+                    historyWebView = null
+                    historyRenderer++
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         LookupPopupAndroidStack(
             popups = popups,
             onPopupsChange = { popups = it },

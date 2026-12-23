@@ -46,6 +46,11 @@ class ReaderSelectionUnicodeWebViewTest {
         assertEquals(1, secondHalf.getInt("sentenceOffset"))
         assertTrue(secondHalf.getBoolean("sameCharacterClearsSelection"))
 
+        // The caret and the finger are on the mark, which has a cell of its own at half width.
+        val voicingMark = result.getJSONObject("voicingMark")
+        assertEquals("ｶﾞﾗｽ", voicingMark.getString("text"))
+        assertEquals(1, voicingMark.getInt("startOffset"))
+
         val japaneseOnly = result.getJSONObject("japaneseOnly")
         assertEquals("𠮷野", japaneseOnly.getString("text"))
         assertEquals(japaneseOnly.getString("text"), japaneseOnly.getString("messageText"))
@@ -154,6 +159,7 @@ class ReaderSelectionUnicodeWebViewTest {
                           return {
                             boundary: select('食べる' + 'あ'.repeat(12) + '𠮷野', 0, 0, 16, true),
                             secondHalf: select('あ𠮷野', 2, 1, 16, true),
+                            voicingMark: select('赤ｶﾞﾗｽ', 2, 2, 16, true),
                             japaneseOnly: select('𠮷野A', 1, 0, 16, false),
                             delimiter: select('食べる。飲む', 0, 0, 16, true),
                             decimal: markup('<span id="start">2.</span><b>5</b>次元'),

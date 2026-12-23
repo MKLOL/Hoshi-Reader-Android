@@ -5,7 +5,7 @@ import de.manhhao.hoshi.LookupResult
 
 object LookupEngine {
     fun lookup(text: String, maxResults: Int = 16, scanLength: Int = 16): List<LookupResult> =
-        HoshiDicts.lookup(HoshiDicts.lookupObject, text.withUnpairedSurrogatesReplaced(), maxResults, scanLength).toList()
+        HoshiDicts.lookup(HoshiDicts.lookupObject, text.asNativeLookupText(), maxResults, scanLength).toList()
 
     // All repositories use the same native session. Its styles only change on a rebuild.
     @Volatile internal var queryRevision: Long = 0

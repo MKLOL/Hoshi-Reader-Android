@@ -72,6 +72,7 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -134,8 +135,10 @@ import moe.antimony.hoshi.features.usage.UsageLookupSource
 import moe.antimony.hoshi.features.usage.logLookup
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.navigation.ReaderSaveRecovery
+import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.ReadingStatistics
+import moe.antimony.hoshi.features.audio.AudioSettings
 import moe.antimony.hoshi.features.ai.AiChatEntry
 import moe.antimony.hoshi.features.ai.AiChatRequest
 import moe.antimony.hoshi.features.ai.followInPopup
@@ -810,7 +813,12 @@ internal fun MangaReaderScreen(
     }
 
     val dictionaryRepository = LocalHoshiAppContainer.current.dictionaryRepository
-    val lookupOptions = mangaLookupPopupOptions(readerSettings, dictionarySettings, systemDark, book.title)
+    val audioSettings by LocalHoshiAppContainer.current.audioSettingsRepository.settings
+        .collectAsStateWithLifecycle(initialValue = AudioSettings())
+    val coverPath by produceState<String?>(null, bookRoot, repository) {
+        value = repository.loadMetadata(bookRoot)?.let { repository.coverFile(BookEntry(bookRoot, it)) }?.absolutePath
+    }
+    val lookupOptions = mangaLookupPopupOptions(readerSettings, dictionarySettings, audioSettings, systemDark, book.title, coverPath)
         .copy(studySource = androidx.compose.ui.res.stringResource(moe.antimony.hoshi.R.string.dictionary_study_source))
 
     fun lookupPopupFor(selection: ReaderSelectionData): Pair<LookupPopupItem, Int>? =
@@ -1069,6 +1077,7 @@ internal fun MangaReaderScreen(
                 translateLabel, copyLabel,
                 backgroundCssColor,
                 dictionarySettings.scanNonJapaneseText,
+                dictionarySettings.scanLength,
                 readerSettings.eInkMode,
                 viewportCssWidth,
                 viewportCssHeight,
@@ -1084,6 +1093,7 @@ internal fun MangaReaderScreen(
                     translateLabel = translateLabel, copyLabel = copyLabel,
                     backgroundCssColor = backgroundCssColor,
                     scanNonJapaneseText = dictionarySettings.scanNonJapaneseText,
+                    scanLength = dictionarySettings.normalized().scanLength,
                     eInkMode = readerSettings.eInkMode,
                     viewportCssWidth = viewportCssWidth,
                     viewportCssHeight = viewportCssHeight,
@@ -2072,8 +2082,10 @@ internal fun prepareDictionaryOnPageOpen(page: Int, initialPage: Int, lastLookup
 internal fun mangaLookupPopupOptions(
     readerSettings: ReaderSettings,
     dictionarySettings: DictionarySettings,
+    audioSettings: AudioSettings,
     systemDark: Boolean,
     documentTitle: String,
+    coverPath: String?,
 ): LookupPopupOptions = LookupPopupOptions(
     isVertical = false,
     width = readerSettings.popupWidth,
@@ -2088,7 +2100,9 @@ internal fun mangaLookupPopupOptions(
     reducedMotionScrollPercent = readerSettings.popupReducedMotionScrollPercent,
     reducedMotionSwipeThreshold = readerSettings.popupReducedMotionSwipeThreshold,
     dictionarySettings = dictionarySettings,
+    audioSettings = audioSettings,
     darkMode = readerSettings.usesDarkInterface(systemDark),
     eInkMode = readerSettings.eInkMode,
     documentTitle = documentTitle,
+    coverPath = coverPath,
 )

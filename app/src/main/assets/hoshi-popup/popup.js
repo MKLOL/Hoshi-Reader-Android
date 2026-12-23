@@ -266,7 +266,7 @@ function createDefinitionImageCanvas(imageUrl, alt, onLoad) {
 
 // https://github.com/yomidevs/yomitan/blob/c0abb9e98a15aeb6b6f8f6e2d91fe5e54240b54a/ext/js/data/anki-note-data-creator.js#L177-L221
 
-async function mineEntry(expression, reading, frequencies, pitches, rules, matched, entryIndex, popupSelectionText) {
+function mineEntry(expression, reading, frequencies, pitches, rules, matched, entryIndex, popupSelectionText) {
     const idx = entryIndex || 0;
     const furiganaPlain = constructFuriganaPlain(expression, reading);
     currentDictionaryMedia = new Map();
@@ -280,14 +280,10 @@ async function mineEntry(expression, reading, frequencies, pitches, rules, match
     const pitchPositions = constructPitchPositionHtml(pitches);
     const pitchCategories = constructPitchCategories(pitches, reading, rules);
 
-    const generation = renderGeneration;
-    let audio = audioUrls.get(idx);
-    if (window.needsAudio && window.audioSources?.length) {
-        audio = await entryAudioUrl(idx, expression, reading);
-    }
-    if (generation !== renderGeneration) return;
-
-    return await webkit.messageHandlers.mineEntry.postMessage({
+    // Send the note at once, while this card still owns its sentence. Android looks up a
+    // recording that is not known here yet, so closing the card cannot lose the note.
+    const audio = audioUrls.get(idx);
+    return webkit.messageHandlers.mineEntry.postMessage({
         expression,
         reading,
         matched,
@@ -559,7 +555,8 @@ function createButtonSlot(kind, entryIndex, enabled = true) {
         return slot;
     }
     slot.type = 'button';
-    slot.setAttribute('aria-label', kind === 'audio' ? 'Play audio' : 'Add to Anki');
+    const labels = window.hoshiPopupLabels;
+    slot.setAttribute('aria-label', kind === 'audio' ? labels?.playAudio ?? 'Play audio' : labels?.addToAnki ?? 'Add to Anki');
     slot.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();

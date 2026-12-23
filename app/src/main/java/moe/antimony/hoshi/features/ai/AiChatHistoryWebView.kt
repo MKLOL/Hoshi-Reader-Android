@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.ai
 
 import moe.antimony.hoshi.features.dictionary.openPopupExternalLink
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebViewClient
 import moe.antimony.hoshi.ui.theme.currentLargeScreenUiScale
@@ -31,19 +32,23 @@ import moe.antimony.hoshi.webview.applyHoshiWebViewSecurityDefaults
 @Composable
 internal fun AiChatHistoryWebView(
     entries: List<AiChatEntry>,
+    scanLength: Int,
     backgroundColor: Color,
     onSurfaceColor: Color,
     onSurfaceVariantColor: Color,
     outlineVariantColor: Color,
     surfaceVariantColor: Color,
     onTextSelected: (ReaderSelectionData, WebView) -> Unit,
+    onRendererLost: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val currentOnTextSelected = rememberUpdatedState(onTextSelected)
+    val currentOnRendererLost = rememberUpdatedState(onRendererLost)
     val uiScale = currentLargeScreenUiScale()
     val selectionScript = remember { ReaderSelectionScripts.source() }
     val html = remember(
         entries,
+        scanLength,
         uiScale,
         backgroundColor,
         onSurfaceColor,
@@ -60,7 +65,7 @@ internal fun AiChatHistoryWebView(
             dividerCssColor = outlineVariantColor.toCssHex(),
             codeBackgroundCssColor = surfaceVariantColor.toCssHex(),
             selectionScript = selectionScript,
-            maxSelectionLength = HISTORY_MAX_SELECTION_LENGTH,
+            maxSelectionLength = scanLength,
             uiScale = uiScale,
         )
     }
@@ -75,6 +80,11 @@ internal fun AiChatHistoryWebView(
                         if (request.isForMainFrame && request.hasGesture()) {
                             view.context.openPopupExternalLink(request.url.toString())
                         }
+                        return true
+                    }
+
+                    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                        currentOnRendererLost.value()
                         return true
                     }
                 }
@@ -124,7 +134,6 @@ internal fun AiChatHistoryWebView(
 }
 
 private const val BASE_URL = "https://hoshi.local/ai-chat-history/"
-private const val HISTORY_MAX_SELECTION_LENGTH = 24
 
 internal fun Color.toCssHex(): String {
     val r = (red * 255f).toInt().coerceIn(0, 255)

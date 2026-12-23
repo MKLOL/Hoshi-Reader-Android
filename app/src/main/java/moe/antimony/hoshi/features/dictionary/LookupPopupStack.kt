@@ -147,6 +147,13 @@ internal fun closeChildPopups(
     parentIndex: Int,
 ): List<LookupPopupItem> = popups.take(parentIndex + 1)
 
+/** A word looked up inside a card replaces the cards above it, or just closes them when it has no entry. */
+internal fun popupsAfterChildLookup(
+    popups: List<LookupPopupItem>,
+    parentIndex: Int,
+    child: LookupPopupItem?,
+): List<LookupPopupItem> = closeChildPopups(popups, parentIndex) + listOfNotNull(child)
+
 internal fun dismissPopupAt(
     popups: List<LookupPopupItem>,
     index: Int,

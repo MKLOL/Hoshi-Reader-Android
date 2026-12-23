@@ -30,6 +30,33 @@ class AudioRequestHandlerTest {
     }
 
     @Test
+    fun wordAudioComesFromTheFirstEnabledSourceThatHasARecording() {
+        val asked = mutableListOf<String>()
+        fun source(host: String, enabled: Boolean = true) =
+            AudioSource(host, "https://$host.example/?term={term}&reading={reading}", isEnabled = enabled)
+        val handler = AudioRequestHandler(
+            localAudioRepository = LocalAudioRepository(Files.createTempDirectory("hoshi-audio-request").toFile()),
+            settings = {
+                AudioSettings(audioSources = listOf(source("off", enabled = false), source("down"), source("empty"), source("good"), source("unused")))
+            },
+            fetchRemoteAudioList = { target ->
+                asked += target
+                when {
+                    "//down." in target -> throw java.io.IOException("offline")
+                    "//empty." in target -> """{"type":"audioSourceList","audioSources":[]}"""
+                    else -> """{"type":"audioSourceList","audioSources":[{"name":"a","url":"https://good.example/a.mp3"}]}"""
+                }.toByteArray()
+            },
+        )
+
+        assertEquals("https://good.example/a.mp3", handler.findWordAudio("読む", "よ む"))
+        assertEquals(
+            listOf("down", "empty", "good").map { "https://$it.example/?term=%E8%AA%AD%E3%82%80&reading=%E3%82%88%20%E3%82%80" },
+            asked,
+        )
+    }
+
+    @Test
     fun builtInLocalAudioResponseCanReturnOpusUrl() {
         val filesDir = Files.createTempDirectory("hoshi-audio-request").toFile()
         val handler = AudioRequestHandler(

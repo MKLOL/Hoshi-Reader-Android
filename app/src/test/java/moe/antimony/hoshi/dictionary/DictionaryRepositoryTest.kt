@@ -9,7 +9,12 @@ import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FilterInputStream
 import java.io.InputStream
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
@@ -499,6 +504,111 @@ class DictionaryRepositoryTest {
         assertEquals(listOf(filesDir.resolve("Dictionaries/Term/Mixed").absolutePath), bridge.termPaths.toList())
         assertEquals(listOf(filesDir.resolve("Dictionaries/Frequency/Mixed").absolutePath), bridge.freqPaths.toList())
         assertEquals(listOf(filesDir.resolve("Dictionaries/Pitch/Mixed").absolutePath), bridge.pitchPaths.toList())
+    }
+
+    @Test
+    fun readersDoNotWaitForADictionaryToDownloadOrConvert() {
+        val filesDir = temporaryFolder.newFolder("busy-update")
+        val storage = DictionaryStorageDataSource(filesDir)
+        val installed = updatableTestDictionaryIndex()
+        val remoteIndex = installed.copy(revision = "next")
+        writeDictionary(storage.typeDirectory(DictionaryType.Term), installed.title, installed)
+        val stages = listOf("download", "conversion")
+        val reached = stages.associateWith { CountDownLatch(1) }
+        val release = stages.associateWith { CountDownLatch(1) }
+        fun pauseAt(stage: String) {
+            reached.getValue(stage).countDown()
+            release.getValue(stage).await(20, TimeUnit.SECONDS)
+        }
+        val bridge = object : ImportingDictionaryNativeBridge() {
+            override fun importDictionary(zipPath: String, outputDir: String, lowRam: Boolean): NativeDictionaryImportResult {
+                pauseAt("conversion")
+                return super.importDictionary(zipPath, outputDir, lowRam)
+            }
+        }
+        val remote = object : DictionaryRemoteDataSource {
+            override fun fetchIndex(url: String) = remoteIndex
+            override fun downloadArchive(url: String): InputStream =
+                object : FilterInputStream(ByteArrayInputStream(dictionaryArchive(remoteIndex))) {
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        pauseAt("download")
+                        return super.read(b, off, len)
+                    }
+                }
+        }
+        val repository = DictionaryRepository(
+            filesDir, storage, DictionaryImportDataSource(bridge), DictionaryLookupQueryService(bridge), remote,
+        )
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val update = pool.submit<DictionaryUpdateSummary> { repository.updateDictionaries() }
+            for (stage in stages) {
+                assertTrue(reached.getValue(stage).await(10, TimeUnit.SECONDS))
+                val titles = pool.submit<List<String>> {
+                    repository.rebuildLookupQuery()
+                    repository.loadDictionaries(DictionaryType.Term).map { it.index.revision }
+                }.get(5, TimeUnit.SECONDS)
+                assertEquals("The installed dictionary stays usable during $stage", listOf(installed.revision), titles)
+                release.getValue(stage).countDown()
+            }
+            assertEquals(1, update.get(10, TimeUnit.SECONDS).updatedCount)
+        } finally {
+            release.values.forEach { it.countDown() }
+            pool.shutdownNow()
+        }
+        assertEquals("next", repository.loadDictionaries(DictionaryType.Term).single().index.revision)
+        assertEquals(listOf(installed.title), storage.typeDirectory(DictionaryType.Term).list().orEmpty().toList())
+    }
+
+    @Test
+    fun halfCopiedDictionaryIsNeverLoadedAndDoesNotBlockTheSameImport() {
+        val filesDir = temporaryFolder.newFolder("ghost-files")
+        val storage = DictionaryStorageDataSource(filesDir)
+        val terms = storage.typeDirectory(DictionaryType.Term)
+        val index = DictionaryIndex("JMdict [2026-12-09]", 3, "rev")
+        val ghost = ".${index.title}-copy-${UUID.randomUUID()}"
+        writeDictionary(terms, ghost, index)
+        // The old version also saved the ghost as an enabled dictionary.
+        storage.saveConfig(
+            DictionaryConfig(listOf(DictionaryConfig.DictionaryEntry(ghost, isEnabled = true, order = 0)), emptyList(), emptyList()),
+        )
+        val bridge = ImportingDictionaryNativeBridge()
+        fun repository() = DictionaryRepository(
+            filesDir, storage, DictionaryImportDataSource(bridge), DictionaryLookupQueryService(bridge),
+        )
+
+        assertEquals(emptyList<DictionaryInfo>(), repository().loadDictionaries(DictionaryType.Term))
+        repository().ensureLookupQueryReady()
+        assertEquals("The engine must not open half a dictionary", emptyList<String>(), bridge.termPaths.toList())
+        assertFalse("Its space is freed", terms.resolve(ghost).exists())
+
+        writeDictionary(terms, ghost, index)
+        repository().importDictionary(ByteArrayInputStream(dictionaryArchive(index)))
+        assertEquals(listOf(index.title), repository().loadDictionaries(DictionaryType.Term).map { it.path.name })
+        assertEquals(listOf(terms.resolve(index.title).absolutePath), bridge.termPaths.toList())
+    }
+
+    @Test
+    fun interruptedReplacementPutsTheOldDictionaryBackOrRemovesItsBackup() {
+        val filesDir = temporaryFolder.newFolder("replacement-files")
+        val storage = DictionaryStorageDataSource(filesDir)
+        val terms = storage.typeDirectory(DictionaryType.Term)
+        writeDictionary(terms, "$REPLACED_DICTIONARY_PREFIX${UUID.randomUUID()}", DictionaryIndex("Lost", 3, "old"))
+        writeDictionary(terms, "$REPLACED_DICTIONARY_PREFIX${UUID.randomUUID()}", DictionaryIndex("Updated", 3, "old"))
+        writeDictionary(terms, "Updated", DictionaryIndex("Updated", 3, "new"))
+        val bridge = RecordingDictionaryNativeBridge()
+        val repository = DictionaryRepository(
+            filesDir, storage, DictionaryImportDataSource(bridge), DictionaryLookupQueryService(bridge),
+        )
+
+        repository.ensureLookupQueryReady()
+
+        assertEquals(
+            mapOf("Lost" to "old", "Updated" to "new"),
+            repository.loadDictionaries(DictionaryType.Term).associate { it.path.name to it.index.revision },
+        )
+        assertEquals(setOf("Lost", "Updated"), terms.list().orEmpty().toSet())
+        assertEquals(2, bridge.termPaths.size)
     }
 
     @Test

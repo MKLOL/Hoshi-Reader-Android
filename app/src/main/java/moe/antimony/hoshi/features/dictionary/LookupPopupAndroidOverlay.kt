@@ -197,6 +197,19 @@ private class LookupPopupOverlayController(
         }
     }
 
+    /** The next lookup gets a fresh WebView, and with it a fresh renderer. */
+    private fun closeLostCard(id: String) {
+        val update = lastUpdate ?: return
+        val index = update.popups.indexOfFirst { it.id == id }
+        if (index < 0) return
+        // Drop the dead cards now: the others report the same loss before Compose catches up.
+        val remaining = dismissPopupAt(update.popups, index)
+        val next = update.copy(popups = remaining)
+        lastUpdate = next
+        applyUpdate(next)
+        if (index != 0 || !update.onRootPopupDismissed()) update.onPopupsChange(remaining)
+    }
+
     fun showPopups(popups: List<LookupPopupItem>) {
         val previous = lastUpdate ?: return
         if (previous.popups == popups) return
@@ -321,7 +334,8 @@ private class LookupPopupOverlayController(
         childPopups.forEachIndexed { childIndex, popup ->
             val index = childIndex
             val host = if (index == 0 && reusable != null) reusable else childHosts.getOrPut(popup.id) {
-                LookupPopupHostView(view.context, assets, fontManager).also { view.addView(it) }
+                LookupPopupHostView(view.context, assets, fontManager, onRendererLost = { closeLostCard(popup.id) })
+                    .also { view.addView(it) }
             }
             host.update(
                 popup = popup,
@@ -519,6 +533,7 @@ private class LookupPopupHostView(
     private val assets: LookupPopupAssets,
     private val fontManager: ReaderFontManager,
     val mangaPage: MangaPopupPage? = null,
+    private val onRendererLost: () -> Unit = {},
 ) : FrameLayout(context) {
     private val density = resources.displayMetrics.density
     private val callbacks = mangaPage?.bridge?.callbacks ?: PopupWebViewCallbackHolder(PopupWebViewCallbacks())
@@ -606,6 +621,8 @@ private class LookupPopupHostView(
         page.bridge.clearTapLookup()
         warmOptions = options
         loadedAnkiSettings = anki
+        // A tap draws the card before update() runs, and its autoplay request can arrive first.
+        activeAudioSettings = options.audioSettings
         park()
         shellGeneration = callbacks.replaceDocument()
         sentStyles = null
@@ -617,6 +634,7 @@ private class LookupPopupHostView(
             reducedMotionSwipeThreshold = options.reducedMotionSwipeThreshold, darkMode = options.darkMode,
             eInkMode = options.eInkMode, audioSettings = options.audioSettings, ankiSettings = anki,
             fontFaceCss = fontManager.popupFontFaceCss(), popupScale = style.scale, fontScale = style.fontScale,
+            labels = PopupLabels.from(context),
         )
         // The packaged scripts run synchronously inside document.write. Later commands on
         // this WebView can use the frame as soon as this installation command returns in JS.
@@ -930,14 +948,9 @@ private class LookupPopupHostView(
                         val lookup = withContext(popupChildLookupDispatcher) {
                             lookupChildPopup(selection)
                         }
-                        if (lookup == null) {
-                            selectionHighlightView.update(emptyList(), state.darkMode, state.eInkMode)
-                            reply(null)
-                        } else {
-                            val (childPopup, highlightCount) = lookup
-                            onPopupsChange(closeChildPopups(allPopups, index) + childPopup.withoutRootInsets())
-                            reply(highlightCount)
-                        }
+                        if (lookup == null) selectionHighlightView.update(emptyList(), state.darkMode, state.eInkMode)
+                        onPopupsChange(popupsAfterChildLookup(allPopups, index, lookup?.first?.withoutRootInsets()))
+                        reply(lookup?.second)
                     }
                 }
             },
@@ -1182,6 +1195,7 @@ private class LookupPopupHostView(
         audioRequestHandler = AudioRequestHandler(LocalAudioRepository.fromContext(context), settings = { activeAudioSettings }),
         assets = assets,
         fontManager = fontManager,
+        onRendererLost = onRendererLost,
     )
 
     private fun layoutAt(frame: PopupFrameDp) {

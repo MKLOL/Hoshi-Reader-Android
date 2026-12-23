@@ -27,27 +27,16 @@ internal class DictionaryRepository(
     fun updatableDictionaries(): List<DictionaryUpdateCandidate> =
         synchronized(lookupQueryLock) { storage.updatableDictionaries() }
 
-    fun importDictionary(contentResolver: ContentResolver, uri: Uri, lowRamImport: Boolean = false): Unit = synchronized(lookupQueryLock) {
-        val imported = importDataSource.importDictionaryByDetectedTypes(
-            contentResolver = contentResolver,
-            uri = uri,
-            importRootDirectory = storage.importRootDirectory(),
-            typeDirectories = typeDirectories(),
-            lowRamImport = lowRamImport,
-            shouldSkip = { type, index -> storage.hasDictionaryWithIndex(type, index) },
-        ).values.sumOf { it.size }
-        if (imported > 0) {
-            storage.saveConfigFromStorage()
-            rebuildLookupQuery()
-        }
-    }
+    fun importDictionary(contentResolver: ContentResolver, uri: Uri, lowRamImport: Boolean = false) =
+        importDataSource.stageDictionary(contentResolver, uri, storage.importRootDirectory(), lowRamImport).use(::install)
 
-    fun importDictionary(input: InputStream, lowRamImport: Boolean = false): Unit = synchronized(lookupQueryLock) {
-        val imported = importDataSource.importDictionaryByDetectedTypes(
-            input = input,
-            importRootDirectory = storage.importRootDirectory(),
+    fun importDictionary(input: InputStream, lowRamImport: Boolean = false) =
+        requireNotNull(importDataSource.stageDictionary(input, storage.importRootDirectory(), lowRamImport)).use(::install)
+
+    private fun install(staged: StagedDictionaries): Unit = synchronized(lookupQueryLock) {
+        val imported = importDataSource.commitDictionariesByType(
+            staged = staged,
             typeDirectories = typeDirectories(),
-            lowRamImport = lowRamImport,
             shouldSkip = { type, index -> storage.hasDictionaryWithIndex(type, index) },
         ).values.sumOf { it.size }
         if (imported > 0) {
@@ -92,20 +81,22 @@ internal class DictionaryRepository(
             if (remoteIndex.revision == installedIndex.revision) return@forEach
 
             onProgress(DictionaryUpdateProgress(DictionaryUpdateStage.Downloading, remoteIndex.title))
+            val directory = storage.typeDirectory(candidate.type)
             val replacement = remoteDataSource.downloadArchive(remoteIndex.downloadUrl).use { input ->
                 onProgress(DictionaryUpdateProgress(DictionaryUpdateStage.Importing, remoteIndex.title))
+                requireNotNull(importDataSource.stageDictionary(input, directory, lowRamImport))
+            }.use { staged ->
+                // Only the swap needs the lock. Lookups and readers wait for it.
                 synchronized(lookupQueryLock) {
                     // A deletion, update or reorder may have happened while the network was busy.
                     val current = storage.loadDictionaries(candidate.type).firstOrNull {
                         it.path == installed.path && it.index == installedIndex
                     } ?: return@forEach
                     val original = storage.currentConfig()
-                    val directory = storage.typeDirectory(candidate.type)
                     val replacement = try {
-                        importDataSource.importDictionaryWithResult(
-                            input = input,
+                        importDataSource.commitDictionaries(
+                            staged = staged,
                             typeDirectory = directory,
-                            lowRamImport = lowRamImport,
                             beforeCommit = { incomingNames ->
                                 // Use the actual staged name, even if it differs from the remote index.
                                 // An update may replace only its own folder, never a neighbour.
@@ -182,16 +173,14 @@ internal class DictionaryRepository(
             onProgress(DictionaryUpdateProgress(DictionaryUpdateStage.Fetching, dictionary.name))
             val remoteIndex = remoteDataSource.fetchIndex(dictionary.indexUrl)
             onProgress(DictionaryUpdateProgress(DictionaryUpdateStage.Downloading, remoteIndex.title))
+            val directory = storage.typeDirectory(dictionary.type)
+            val shouldSkip = { index: DictionaryIndex -> storage.hasDictionaryWithIndex(dictionary.type, index) }
             remoteDataSource.downloadRecommended(dictionary, remoteIndex.downloadUrl).use { input ->
                 onProgress(DictionaryUpdateProgress(DictionaryUpdateStage.Importing, remoteIndex.title))
+                importDataSource.stageDictionary(input, directory, lowRamImport, shouldSkip)
+            }?.use { staged ->
                 synchronized(lookupQueryLock) {
-                    val imported = importDataSource.importDictionaryWithResult(
-                        input = input,
-                        typeDirectory = storage.typeDirectory(dictionary.type),
-                        lowRamImport = lowRamImport,
-                        shouldSkip = { index -> storage.hasDictionaryWithIndex(dictionary.type, index) },
-                    )
-                    if (imported.isNotEmpty()) {
+                    if (importDataSource.commitDictionaries(staged, directory, shouldSkip).isNotEmpty()) {
                         storage.saveConfigFromStorage()
                         rebuildLookupQueryLocked()
                     }
@@ -202,6 +191,7 @@ internal class DictionaryRepository(
 
     fun rebuildLookupQuery() {
         synchronized(lookupQueryLock) {
+            storage.recoverInterruptedChanges()
             rebuildLookupQueryLocked()
         }
     }
@@ -209,9 +199,7 @@ internal class DictionaryRepository(
     fun ensureLookupQueryReady() {
         if (lookupQueryReady) return
         synchronized(lookupQueryLock) {
-            if (!lookupQueryReady) {
-                rebuildLookupQueryLocked()
-            }
+            if (!lookupQueryReady) rebuildLookupQuery()
         }
     }
 
