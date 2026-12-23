@@ -228,6 +228,7 @@ class HttpSyncPayloadCodec(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val parts: HttpSyncBookParts = HttpSyncBookParts(),
     private val coverThumbnail: (ByteArray) -> ByteArray? = ::cloudCoverThumbnail,
+    private val usableSpace: (File) -> Long = File::getUsableSpace,
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -657,10 +658,11 @@ class HttpSyncPayloadCodec(
                 val alreadyComplete = zipFile.isFile && zipFile.length() == manifest.sizeBytes &&
                     sha256Hex(zipFile) == manifest.sha256
                 if (!alreadyComplete) {
-                    if (zipFile.length() >= manifest.sizeBytes) {
-                        zipFile.delete()
-                        File(zipFile.path + ".resume").delete()
-                    }
+                if (!alreadyComplete && zipFile.length() >= manifest.sizeBytes) {
+                    zipFile.delete()
+                    File(zipFile.path + ".resume").delete()
+                }
+                requireFreeSpace(downloadDir, manifest, downloaded = zipFile.length())
                     if (keys.split) {
                         parts.download(transport, zipFile, syncId, manifest, onByteProgress)
                     } else {
@@ -713,6 +715,21 @@ class HttpSyncPayloadCodec(
     }
 
     /**
+    /**
+     * Refuses a download this device could not unpack. Without this it would fill the storage,
+     * where page turns and reading time then fail to save, and start over with every sync. Like the
+     * iOS app: room for the archive, the unpacked book and as much again, less what is already
+     * here. A damaged manifest can hold any size, including one whose triple overflows.
+     */
+    private fun requireFreeSpace(directory: File, manifest: HttpSyncPayloadManifest, downloaded: Long) {
+        if (manifest.sizeBytes > Long.MAX_VALUE / 3) throw HttpSyncException(R.string.http_sync_download_failed, "Invalid archive size.")
+        val needed = manifest.sizeBytes * 3 - downloaded
+        val free = usableSpace(directory)
+        if (free < needed) {
+            throw HttpSyncException(R.string.http_sync_no_space, "Not enough storage: $needed bytes needed, $free available.")
+        }
+    }
+
      * Republishes [verified] only while the server still serves byte-for-byte the manifest the
      * archive was checked against ([verifiedAgainst], its raw body). Another device may have
      * published a new archive during this download; overwriting its manifest with the old sha256

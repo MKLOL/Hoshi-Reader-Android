@@ -176,4 +176,57 @@ class HttpSyncDownloadSpoolTest {
     private fun book(name: String): File = temporary.newFolder(name).apply {
         resolve("mokuro.json").writeText("""{"book":"$name"}""")
     }
+
+    /** Like the iOS app: three times the archive, less what an earlier attempt left. */
+    @Test
+    fun aBookThatWouldFillTheStorageIsNotDownloaded() = runBlocking {
+        val server = FakeKvTransport()
+        val source = HttpSyncPayloadCodec()
+        source.uploadIfChanged(server, "big", book("big-source"), "Big", HttpSyncContentType.Mokuro)
+        val size = server.kv.getValue(payloadZipKey("big")).body.size.toLong()
+        val downloads = mutableListOf<String>()
+        var broken = false
+        val transport = object : HttpSyncKvTransport by server {
+            override suspend fun downloadToFile(key: String, targetFile: File, onByteProgress: ((Long, Long) -> Unit)?): HttpSyncKvFileFetched? {
+                downloads += key
+                if (broken) {
+                    targetFile.writeBytes(server.get(key)!!.body.copyOf(100))
+                    throw HttpSyncException("Network error.")
+                }
+                return server.downloadToFile(key, targetFile, onByteProgress)
+            }
+        }
+        val spool = temporary.newFolder("space")
+        var free = size * 3 - 1
+        val codec = HttpSyncPayloadCodec(usableSpace = { free })
+        suspend fun download(name: String): Throwable? = runCatching {
+            codec.downloadAndUnpack(transport, "big", spool.resolve("${HttpSyncDownloadSpool.IMPORT_STAGING_PREFIX}$name").apply { mkdirs() })
+        }.exceptionOrNull()
+
+        assertEquals(moe.antimony.hoshi.R.string.http_sync_no_space, (download("refused") as HttpSyncException).messageResource)
+        assertEquals("nothing was requested", emptyList<String>(), downloads)
+
+        free += 1
+        broken = true
+        assertEquals("Network error.", download("stopped")!!.message)
+        // The 100 bytes that arrived take their space already.
+        free -= 100
+        broken = false
+        assertEquals(null, download("resumed"))
+        assertEquals(2, downloads.size)
+    }
+
+    @Test
+    fun anImpossibleArchiveSizeIsRefusedBeforeAnyDownload() = runBlocking {
+        for (size in listOf(Long.MAX_VALUE, Long.MAX_VALUE / 3 + 1, -1L)) {
+            val server = FakeKvTransport()
+            val manifest = HttpSyncPayloadManifest("sha256:" + "0".repeat(64), size, "Bad", HttpSyncContentType.Mokuro)
+            server.putJson(payloadManifestKey("bad"), HttpSyncPayloadManifest.serializer(), manifest, kotlinx.serialization.json.Json, "2026-12-20T00:00:00Z")
+            val spool = temporary.newFolder("size$size")
+            val failure = runCatching {
+                HttpSyncPayloadCodec(usableSpace = { Long.MAX_VALUE }).downloadAndUnpack(server, "bad", spool.resolve("staging").apply { mkdirs() })
+            }.exceptionOrNull()
+            assertEquals("$size", moe.antimony.hoshi.R.string.http_sync_download_failed, (failure as HttpSyncException).messageResource)
+        }
+    }
 }
