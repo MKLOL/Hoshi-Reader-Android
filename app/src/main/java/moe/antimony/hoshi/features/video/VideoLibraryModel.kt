@@ -6,8 +6,6 @@ import android.provider.OpenableColumns
 import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.work.WorkInfo
-import androidx.work.WorkManager
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -79,7 +77,7 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
     val state = mutable.asStateFlow()
     private var job: Job? = null
     private var listing: Job? = null
-    private val manager = WorkManager.getInstance(application)
+    private val queue = container.videoDownloads
     private val accounts = application.httpSyncSettingsRepository().settings.map {
         if (it.isConfigured) httpSyncCacheIdentity(it.baseUrl, it.bearerToken) else null
     }.distinctUntilChanged()
@@ -101,14 +99,12 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
                     refresh()
                 }
                 account = owner
+                // Ends another library's downloads and shows the ones still waiting.
+                retryVideoSyncLater { queue.reconnect() }
                 if (owner == null) return@collectLatest
-                var completed = emptySet<java.util.UUID>()
-                manager.videoTransfers(owner).catch {
-                    mutable.update { it.copy(downloads = emptyMap(), listError = R.string.video_sync_failed) }
-                }.collect { work ->
-                    val installed = work.filter { it.state == WorkInfo.State.SUCCEEDED }.map { it.id }.toSet()
-                    val downloads = work.mapNotNull { it.videoTransfer() }.toMap()
-                    if (installed.any { it !in completed }) {
+                var completed = 0
+                queue.state.collect { (downloads, installed) ->
+                    if (installed != completed) {
                         // Publish Play and the installed copy together. Never route into playback here.
                         try {
                             val movies = positions.movies()
@@ -231,11 +227,22 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
     fun download(item: CloudVideo) {
         val owner = item.account ?: return
         if (owner != account) return
-        manager.enqueueVideo(owner, item.id)
+        change { queue.add(owner, item.id) }
     }
 
-    fun cancelDownload(id: String) {
-        account?.let { manager.cancelUniqueWork(videoDownloadKey(it, id)) }
+    fun cancelDownload(id: String) = change { queue.cancel(id) }
+
+    /** Leaving the screen must not lose the request. */
+    private fun change(request: suspend () -> Unit) {
+        container.appScope.launch {
+            try {
+                request()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                mutable.update { it.copy(message = R.string.video_bad_storage) }
+            }
+        }
     }
 
     fun upload(movie: VideoMovie, series: VideoSeries?) = run(R.string.video_uploading, cloud = true) {

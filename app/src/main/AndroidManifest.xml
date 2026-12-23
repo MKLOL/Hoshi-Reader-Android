@@ -4,6 +4,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
+    <!-- A queued video download continues after a restart. WorkManager declares this too. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- NetworkReachability.isOnline reads the active network to decide whether to serve an
          offline pre-translation. Declared explicitly: it currently arrives transitively via
          WorkManager, and losing that dependency would turn every bubble tap into a
@@ -70,6 +72,9 @@
         <service android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync" tools:node="merge" />
         <service android:name=".features.sync.http.HttpSyncTransferJob"
+            android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE"
+            tools:targetApi="34" />
+        <service android:name=".features.video.VideoDownloadJob"
             android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE"
             tools:targetApi="34" />
 
