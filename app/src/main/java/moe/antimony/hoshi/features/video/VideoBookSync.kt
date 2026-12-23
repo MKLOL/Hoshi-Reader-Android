@@ -433,7 +433,11 @@ internal class VideoBookSyncStore(
     ): T = try {
         receive(item, dir, progress, install)
     } catch (error: Exception) {
-        if (error is CancellationException || error is VideoException || !space.isFull(dir, File(dir, "segment").length())) throw error
+        val part = File(dir, "segment")
+        if (error is CancellationException || error is VideoException || !space.isFull(dir, part.length())) throw error
+        // Whole parts stay. The unfinished one makes room, or the app could not even save its own small files.
+        part.delete()
+        File(dir, "segment.resume").delete()
         throw VideoException(VideoProblem.STORAGE, error)
     } finally {
         space.release(dir)

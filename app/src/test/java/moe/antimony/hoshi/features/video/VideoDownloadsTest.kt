@@ -380,10 +380,15 @@ class VideoDownloadsTest {
         space.release(other)
         // Then a book fills the storage while the last part is written.
         free = 2 * tail
-        fault = { free = 0; throw HttpSyncException("write failed") }
+        fault = {
+            File(spool, "${partials().single()}/${item.digest}/segment").writeBytes(ByteArray(1))
+            free = 0
+            throw HttpSyncException("write failed")
+        }
         downloads.add(OWNER, item.id)
         assertFalse(downloads.run())
         assertEquals(R.string.video_bad_storage, downloads.error(item.id))
+        // Only the unfinished part goes, so that the app can still save its own small files.
         assertEquals(2 * PART, kept())
         fault = {}
         free = 2 * tail
