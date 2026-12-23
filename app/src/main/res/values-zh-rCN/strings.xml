@@ -223,6 +223,8 @@
     <string name="dictionary_custom_css_selector">选择器</string>
     <string name="dictionary_search_placeholder">搜索</string>
     <string name="dictionary_lookup_failed">查词失败。</string>
+    <string name="process_text_no_match">所选文字在辞典中没有匹配的词条。</string>
+    <string name="process_text_no_dictionary">请先在 Seiun 中添加或启用词语辞典以便查词。</string>
     <string name="dictionary_play_audio">播放音频</string>
     <string name="dictionary_add_to_anki">添加到 Anki</string>
     <string name="reader_behavior_disable_page_turn_animation">禁用翻页动画</string>
