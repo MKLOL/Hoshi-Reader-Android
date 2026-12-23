@@ -74,7 +74,7 @@ class FakeElement {
     }
 }
 
-function popupHost() {
+function popupHost(globals = {}) {
     const root = new FakeElement('html');
     const body = new FakeElement('body');
     root.appendChild(body);
@@ -87,6 +87,7 @@ function popupHost() {
         querySelectorAll: (selector) => root.querySelectorAll(selector),
     };
     const window = {
+        ...globals,
         devicePixelRatio: 1,
         innerWidth: 100,
         innerHeight: 100,
@@ -128,8 +129,8 @@ function findById(element, id) {
     return null;
 }
 
-function renderControls() {
-    const { document, host } = popupHost();
+function renderControls(labels) {
+    const { document, host } = popupHost({ hoshiPopupLabels: labels });
     host.renderStack({
         popups: [{
             id: 'root',
@@ -209,6 +210,16 @@ test('navigation controls keep back and forward together at the leading edge', (
     assert.equal(actionBar.children[1].attributes.get('aria-label'), 'Forward');
     assert.equal(actionBar.children[2].className, 'hoshi-reader-popup-flex-spacer');
     assert.equal(actionBar.children[3].attributes.get('aria-label'), 'Close');
+});
+
+test('controls speak the names Android supplies', () => {
+    const { actionBar, sasayakiBar } = renderControls({
+        back: '返回', forward: '前进', close: '关闭', replayCue: '重播', playCue: '播放', pauseCue: '暂停', playFromCue: '从此播放',
+    });
+    const names = (bar) => bar.children.map((control) => control.attributes.get('aria-label')).filter(Boolean);
+
+    assert.deepEqual(names(actionBar), ['返回', '前进', '关闭']);
+    assert.deepEqual(names(sasayakiBar), ['重播', '播放', '从此播放']);
 });
 
 test('sasayaki controls receive the larger control icon treatment', () => {

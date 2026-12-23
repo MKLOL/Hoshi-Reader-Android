@@ -555,7 +555,8 @@ function createButtonSlot(kind, entryIndex, enabled = true) {
         return slot;
     }
     slot.type = 'button';
-    slot.setAttribute('aria-label', kind === 'audio' ? 'Play audio' : 'Add to Anki');
+    const labels = window.hoshiPopupLabels;
+    slot.setAttribute('aria-label', kind === 'audio' ? labels?.playAudio ?? 'Play audio' : labels?.addToAnki ?? 'Add to Anki');
     slot.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();

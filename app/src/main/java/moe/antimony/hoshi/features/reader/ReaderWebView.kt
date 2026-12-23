@@ -97,6 +97,7 @@ import moe.antimony.hoshi.features.dictionary.LookupPopupOptions
 import moe.antimony.hoshi.features.dictionary.PopupSelectionEInkStyle
 import moe.antimony.hoshi.features.dictionary.closeChildPopupsForScrolledParent
 import moe.antimony.hoshi.features.dictionary.clearPopupSelectionHighlights
+import moe.antimony.hoshi.features.dictionary.PopupLabels
 import moe.antimony.hoshi.features.dictionary.createLookupPopupItem
 import moe.antimony.hoshi.features.dictionary.popupsAfterChildLookup
 import moe.antimony.hoshi.features.dictionary.dismissPopupAt
@@ -411,6 +412,7 @@ fun ReaderWebView(
             popupScale = cardStyle.scale,
             fontScale = cardStyle.fontScale,
             uiScale = readerUiScale,
+            labels = PopupLabels.from(context),
         )
     }
     val currentReaderPopupIframeDocument = rememberUpdatedState(readerPopupIframeDocument)
@@ -424,6 +426,7 @@ fun ReaderWebView(
             fontManager = fontManager,
             audioRequestHandler = AudioRequestHandler(LocalAudioRepository.fromContext(context.applicationContext), settings = { audioSettings }),
             imageRequestHandler = DictionaryImageRequestHandler(),
+            labels = PopupLabels.from(context),
             iframeDocument = { currentReaderPopupIframeDocument.value },
         )
     }

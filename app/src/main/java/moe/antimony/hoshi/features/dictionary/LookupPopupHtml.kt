@@ -72,6 +72,7 @@ internal object LookupPopupHtml {
         fontScale: Double = 1.0,
         documentGeneration: Long = 0L,
         reusableRoot: Boolean = false,
+        labels: PopupLabels? = null,
     ): String {
         val entryCount = results.size
         // The selected word is ready when native lookup completes. Deliver it with the document
@@ -244,6 +245,7 @@ internal object LookupPopupHtml {
                     window.audioRequestEndpoint = "https://hoshi.local/audio";
                     window.dictionaryMediaRequestEndpoint = "https://hoshi.local/image";
                     window.disablePopupImageViewportMaxHeight = true;
+                    window.hoshiPopupLabels = ${labels?.toJson()?.escapeInlineScriptJson()};
                     window.audioEnableAutoplay = ${audioSettings.enableAutoplay};
                     window.audioPlaybackMode = "${audioSettings.playbackMode.rawValue}";
                     window.needsAudio = ${ankiSettings.needsAudio};
@@ -443,6 +445,7 @@ internal object LookupPopupHtml {
         popupScale: Double = 1.0,
         uiScale: Double = 1.0,
         fontScale: Double = 1.0,
+        labels: PopupLabels? = null,
     ): String {
         val normalizedSettings = settings.normalized()
         val collapsedDictionaries = dictionaryNamesJson(normalizedSettings.collapsedDictionaries).escapeInlineScriptJson()
@@ -555,6 +558,7 @@ internal object LookupPopupHtml {
                     window.audioRequestEndpoint = "https://hoshi.local/audio";
                     window.dictionaryMediaRequestEndpoint = "https://hoshi.local/image";
                     window.disablePopupImageViewportMaxHeight = true;
+                    window.hoshiPopupLabels = ${labels?.toJson()?.escapeInlineScriptJson()};
                     window.audioEnableAutoplay = ${audioSettings.enableAutoplay};
                     window.audioPlaybackMode = "${audioSettings.playbackMode.rawValue}";
                     window.needsAudio = ${ankiSettings.needsAudio};

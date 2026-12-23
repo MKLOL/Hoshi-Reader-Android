@@ -634,6 +634,7 @@ private class LookupPopupHostView(
             reducedMotionSwipeThreshold = options.reducedMotionSwipeThreshold, darkMode = options.darkMode,
             eInkMode = options.eInkMode, audioSettings = options.audioSettings, ankiSettings = anki,
             fontFaceCss = fontManager.popupFontFaceCss(), popupScale = style.scale, fontScale = style.fontScale,
+            labels = PopupLabels.from(context),
         )
         // The packaged scripts run synchronously inside document.write. Later commands on
         // this WebView can use the frame as soon as this installation command returns in JS.
