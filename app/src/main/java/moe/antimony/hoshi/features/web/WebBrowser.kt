@@ -69,24 +69,26 @@ internal fun WebBrowser(
         snackbar.currentSnackbarData?.dismiss()
         scope.launch { snackbar.showSnackbar(resources.getString(id)) }
     }
+    fun offerBrowser(@StringRes reason: Int, url: String?) {
+        snackbar.currentSnackbarData?.dismiss()
+        scope.launch {
+            val result = snackbar.showSnackbar(
+                resources.getString(reason),
+                actionLabel = url?.let { resources.getString(R.string.web_open_browser) },
+                duration = SnackbarDuration.Long,
+            )
+            // java.net.URI, which the opener uses, refuses characters that a page's address may have.
+            if (result == SnackbarResult.ActionPerformed) url?.toHttpUrl()?.toUri()?.let {
+                context.openPopupExternalLink(it.toString())
+            }
+        }
+    }
     fun notify(notice: WebNotice) {
         when (notice) {
             WebNotice.Blocked -> message(R.string.web_blocked)
             WebNotice.Failed -> message(R.string.web_failed)
-            is WebNotice.Download -> {
-                snackbar.currentSnackbarData?.dismiss()
-                scope.launch {
-                    val result = snackbar.showSnackbar(
-                        resources.getString(R.string.web_download_unsupported),
-                        actionLabel = notice.url?.let { resources.getString(R.string.web_open_browser) },
-                        duration = SnackbarDuration.Long,
-                    )
-                    // java.net.URI, which the opener uses, refuses characters that a page's address may have.
-                    if (result == SnackbarResult.ActionPerformed) notice.url?.toHttpUrl()?.toUri()?.let {
-                        context.openPopupExternalLink(it.toString())
-                    }
-                }
-            }
+            is WebNotice.Download -> offerBrowser(R.string.web_download_unsupported, notice.url)
+            is WebNotice.Upload -> offerBrowser(R.string.web_upload_unsupported, notice.url)
         }
     }
     val downloadArchive = rememberWebArchiveDownload(browser, page, { savingArchive = it }) { success ->

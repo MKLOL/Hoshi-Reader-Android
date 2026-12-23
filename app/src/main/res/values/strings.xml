@@ -1186,6 +1186,7 @@
     <string name="web_reader_no_text">No article text found on this page.</string>
     <string name="web_reader_too_long">This page is too long to save as a book. You can save it as a web archive instead.</string>
     <string name="web_download_unsupported">This file cannot be downloaded here.</string>
+    <string name="web_upload_unsupported">Files cannot be uploaded from here.</string>
     <string name="web_open_browser">Open in browser</string>
     <string name="web_reader_working">Preparing article…</string>
     <string name="web_invalid">Enter a search or a public HTTPS address</string>

@@ -20,6 +20,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -28,6 +29,7 @@ import androidx.core.view.children
 import moe.antimony.hoshi.HoshiAppContainer
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.tapWindowAt
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -99,5 +101,20 @@ class WebBrowserInstrumentedTest {
         val pixels = IntArray(picture.width * height)
         picture.getPixels(pixels, 0, picture.width, 0, bar.top.toInt(), picture.width, height)
         assertEquals(0, pixels.count { it == Color.RED })
+    }
+
+    /** Real taps on a real page: an unanswered request would leave the button dead after the first one. */
+    @Test fun anUploadButtonSaysThatItCannotWorkHereAndStaysUsable() {
+        val browser = showPage(
+            "<body style='margin:0'><input type=file id=file hidden>" +
+                "<button style='width:100%;height:600px' onclick='document.getElementById(\"file\").click()'>Upload</button></body>",
+        )
+        fun notices() = compose.onAllNodesWithText(text(R.string.web_upload_unsupported)).fetchSemanticsNodes().size
+        repeat(2) {
+            tapWindowAt(browser, 0.5, 0.3)
+            compose.waitUntil(10_000) { notices() == 1 }
+            compose.onNodeWithText(text(R.string.web_open_browser)).assertIsDisplayed()
+            compose.waitUntil(30_000) { notices() == 0 }
+        }
     }
 }
