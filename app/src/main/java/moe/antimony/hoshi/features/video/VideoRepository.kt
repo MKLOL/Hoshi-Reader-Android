@@ -282,11 +282,40 @@ internal class VideoRepository(
         return file to name.substringBeforeLast('.').filterNot(Char::isISOControl).trim().ifBlank { ext }
     }
 
+    /**
+     * The library's own copy of [pick], found by the same size and samples that name every movie, never
+     * by its title. Copying it once more only to find that out took minutes and the space of a second
+     * copy. A new file is not opened for this, because nothing here has its size. Null whenever the
+     * answer is not certain; the file is then copied and compared as before.
+     */
+    private suspend fun installed(pick: VideoPick): String? = suspendCancellableCoroutine { waiting ->
+        val signal = CancellationSignal()
+        waiting.invokeOnCancellation { signal.cancel() }
+        Dispatchers.IO.asExecutor().execute {
+            waiting.resumeWith(Result.success(runCatching {
+                val size = pick.describe(signal)?.second
+                val known = size != null && root.listFiles().orEmpty().any { dir ->
+                    idPattern.matches(dir.name) && dir.listFiles().orEmpty().any { VideoFormats.isVideo(it.name) && it.length() == size }
+                }
+                if (known) pick.movieId(signal)?.takeIf { File(directory(it), INDEX).isFile } else null
+            }.getOrNull()))
+        }
+    }
+
     suspend fun add(video: VideoPick, source: VideoPick?, translation: VideoPick?): VideoMovie = files {
         staged { stage ->
             val sub = source?.let { copy(it, stage, VideoProblem.SOURCE).first }
             val tr = translation?.let { copy(it, stage, VideoProblem.TRANSLATION).first }
             if (sub != null) VideoSubtitles.read(sub, tr, imported = true)
+            installed(video)?.let { id ->
+                lock.withLock {
+                    val dir = directory(id)
+                    // Removed or damaged in the meantime: import the file as usual.
+                    readable(dir)?.takeIf { !missingMedia(dir, it) }?.let { old ->
+                        return@staged if (sub != null || tr != null) replace(dir, old, sub, tr) else old.movie(dir)
+                    }
+                }
+            }
             val (media, title) = copy(video, stage, VideoProblem.VIDEO)
             val dir = directory(VideoFormats.movieId(media))
             val entry = Entry(title, media.name, sub?.name, tr?.name, added = System.currentTimeMillis())

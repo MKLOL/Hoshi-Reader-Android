@@ -1,9 +1,12 @@
 package moe.antimony.hoshi.features.video
 
 import android.os.CancellationSignal
+import java.io.EOFException
 import java.io.File
+import java.io.FileInputStream
 import java.io.InputStream
-import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.security.MessageDigest
 
 internal data class VideoMovie(
@@ -38,6 +41,9 @@ internal interface VideoPick {
     /** Display name and, when the provider knows it, the size in bytes. */
     fun describe(signal: CancellationSignal): Pair<String, Long?>?
     fun open(signal: CancellationSignal): InputStream?
+
+    /** [VideoFormats.movieId] read in place, or null when the provider cannot jump inside the file. */
+    fun movieId(signal: CancellationSignal): String? = null
 }
 
 internal data class VideoReading(val offset: Int, val surface: String, val reading: String)
@@ -71,19 +77,23 @@ internal object VideoFormats {
 
     // iOS ContentHash.movie v1 samples up to three distinct 1 MiB ranges. This is a
     // library identifier only. Transfers additionally verify a complete file digest.
-    fun movieId(file: File): String = RandomAccessFile(file, "r").use { reader ->
-        val size = reader.length()
+    fun movieId(file: File): String = FileInputStream(file).use { movieId(it.channel) }
+
+    fun movieId(channel: FileChannel): String {
+        val size = channel.size()
         if (size <= 0L) throw VideoException(VideoProblem.VIDEO)
         val hash = MessageDigest.getInstance("SHA-256")
         hash.update("hoshi-video-v1:$size:".toByteArray())
-        val buffer = ByteArray(minOf(size, 1_048_576L).toInt())
-        val last = size - buffer.size
+        val buffer = ByteBuffer.allocate(minOf(size, 1_048_576L).toInt())
+        val last = size - buffer.capacity()
         for (offset in listOf(0L, last / 2, last).distinct()) {
             hash.update("$offset:".toByteArray())
-            reader.seek(offset)
-            reader.readFully(buffer)
-            hash.update(buffer)
+            buffer.clear()
+            while (buffer.hasRemaining()) {
+                if (channel.read(buffer, offset + buffer.position()) < 0) throw EOFException()
+            }
+            hash.update(buffer.array())
         }
-        hash.digest().joinToString("") { "%02x".format(it) }
+        return hash.digest().joinToString("") { "%02x".format(it) }
     }
 }
