@@ -11,17 +11,22 @@ internal data class VideoSeries(val show: String, val season: Int? = null, val e
         (season == null || season in 0..9999) && (episode == null || episode in 0..9999)
 }
 
-private val numberedTitle = Regex(
-    """^(.+?)[ ._-]+(?:(?:s(\d{1,4})[ ._-]*)?e(?:p(?:isode)?)?[ ._-]*(\d{1,4})|(\d{1,3}))(?:[ ._-]+.*)?$""",
-    RegexOption.IGNORE_CASE,
-)
+// A show name can contain a number of its own ("Mob Psycho 100 - S01E01"), so an explicit episode
+// marker wins over a dashed number, and either wins over the first bare number in the title.
+private val numberedTitles = listOf(
+    """(?:s(\d{1,4})[ ._-]*)?e(?:p(?:isode)?)?[ ._-]*(\d{1,4})""" to "[ ._-]+",
+    """()(\d{1,3})""" to """ +[-–—] +""",
+    """()(\d{1,3})""" to "[ ._-]+",
+).map { (number, separator) ->
+    Regex("""^(.+?)$separator$number(?:[ ._-]+.*)?$""", RegexOption.IGNORE_CASE)
+}
 
 // Unmodified v1 uploads use the filename. An explicit empty name opts a movie out.
 internal fun videoSeries(title: String, show: String? = null, season: Int? = null, episode: Int? = null): VideoSeries? {
     if (show != null) return VideoSeries(show, season, episode).takeIf { it.isValid() }
-    val match = numberedTitle.matchEntire(title.trim()) ?: return null
-    val (name, s, e, number) = match.destructured
-    return VideoSeries(name.trim(), s.toIntOrNull(), e.ifEmpty { number }.toIntOrNull()).takeIf { it.isValid() }
+    val match = numberedTitles.firstNotNullOfOrNull { it.matchEntire(title.trim()) } ?: return null
+    val (name, s, number) = match.destructured
+    return VideoSeries(name.trim(), s.toIntOrNull(), number.toIntOrNull()).takeIf { it.isValid() }
 }
 
 internal data class VideoFolder<T>(val name: String?, val key: String, val episodes: List<T>)

@@ -31,6 +31,18 @@ class VideoSeriesTest {
         assertEquals(VideoSeries("My series", episode = 50), videoSeries("Frieren-e13", "My series", episode = 50))
     }
 
+    @Test fun numberInsideTheShowNameIsNotTheEpisode() {
+        assertEquals(VideoSeries("Mob Psycho 100", 1, 1), videoSeries("Mob Psycho 100 - S01E01"))
+        assertEquals(VideoSeries("Mob Psycho 100", 1, 12), videoSeries("Mob Psycho 100 - S01E12 - Finale 2"))
+        assertEquals(VideoSeries("Kaiju No. 8", 1, 2), videoSeries("Kaiju No. 8 - S01E02"))
+        assertEquals(VideoSeries("Steins;Gate 0", 1, 1), videoSeries("Steins;Gate 0 - S01E01"))
+        assertEquals(VideoSeries("Zom 100 - Bucket List of the Dead", 1, 3),
+            videoSeries("Zom 100 - Bucket List of the Dead - S01E03"))
+        assertEquals(VideoSeries("Mob Psycho 100", episode = 5), videoSeries("Mob Psycho 100 - 05 [1080p]"))
+        assertEquals(VideoSeries("Show", episode = 7), videoSeries("Show 07"))
+        assertEquals(VideoSeries("Show", episode = 7), videoSeries("Show_07_1080p"))
+    }
+
     @Test fun foldersMergeCaseAndOrderNumericallyAcrossSeasons() {
         val first = episode(2)
         val tenth = episode(10, name = "FRIEREN")
