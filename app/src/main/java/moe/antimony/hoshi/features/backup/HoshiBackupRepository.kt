@@ -53,6 +53,8 @@ class HoshiBackupRepository(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val dictionariesRestored: () -> Unit = {},
     private val maxEntryBytes: Long = ArchiveBudget.ENTRY_LIMIT,
+    /** Cancels a running sync, which would otherwise hold up a restore until its last transfer. */
+    private val stopSync: () -> Unit = {},
 ) {
     suspend fun exportBooks(contentResolver: ContentResolver, uri: Uri) {
         exportBooks(PickedDocument(contentResolver, uri))
@@ -388,7 +390,7 @@ class HoshiBackupRepository(
             }
         }
         when (target) {
-            BackupTarget.Books -> moe.antimony.hoshi.storage.BookCollectionAccess.restore {
+            BackupTarget.Books -> moe.antimony.hoshi.storage.BookCollectionAccess.restore(stopSync) {
                 if (moe.antimony.hoshi.features.sync.http.HttpSyncActiveBooks.hasAny()) {
                     throw moe.antimony.hoshi.importing.RestoreWhileReadingException()
                 }

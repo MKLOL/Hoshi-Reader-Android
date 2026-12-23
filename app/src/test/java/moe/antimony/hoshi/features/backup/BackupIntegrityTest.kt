@@ -7,21 +7,30 @@ import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.Bookmark
+import moe.antimony.hoshi.features.sync.http.HttpSyncFullCycleRunner
+import moe.antimony.hoshi.features.sync.integration.SyncCorpus
 import moe.antimony.hoshi.importing.ArchiveLimitException
+import moe.antimony.hoshi.storage.BookCollectionAccess
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class BackupIntegrityTest {
-import moe.antimony.hoshi.features.sync.integration.SyncCorpus
     @get:Rule val temp = TemporaryFolder()
 
     private suspend fun BookRepository.install(name: String = "Example"): File {
@@ -188,7 +197,6 @@ import moe.antimony.hoshi.features.sync.integration.SyncCorpus
         assertEquals(11, repository().openReadingPosition(current).initialBookmark?.chapterIndex)
         assertTrue(repository().readingPositions.ownHistories().isNotEmpty())
     }
-}
 
     private fun archive(vararg entries: Pair<String, ByteArray>): ByteArray = ByteArrayOutputStream().also { bytes ->
         ZipOutputStream(bytes).use { zip ->
@@ -301,5 +309,30 @@ import moe.antimony.hoshi.features.sync.integration.SyncCorpus
             })
         }.exceptionOrNull()
         assertTrue("$failure", failure is java.io.IOException)
+    }
+
+    /** A pass transferring books holds the library for as long as it runs. */
+    @Test fun aRestoreStopsARunningSyncInsteadOfWaitingForIt() = runBlocking {
+        val files = temp.newFolder()
+        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        try {
+            val runner = HttpSyncFullCycleRunner(scope)
+            val transferring = CompletableDeferred<Unit>()
+            scope.launch {
+                runner.run {
+                    BookCollectionAccess.use {
+                        transferring.complete(Unit)
+                        awaitCancellation()
+                    }
+                }
+            }
+            transferring.await()
+            withTimeout(10_000) {
+                HoshiBackupRepository(files, stopSync = { runner.cancelActive() }).restoreBooks(archive(*epub("a", "A")).inputStream())
+            }
+            assertEquals("A", BookRepository(files).loadBookEntries().single().metadata.title)
+        } finally {
+            scope.cancel()
+        }
     }
 }

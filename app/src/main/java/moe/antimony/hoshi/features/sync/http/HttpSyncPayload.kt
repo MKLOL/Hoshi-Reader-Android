@@ -458,6 +458,7 @@ class HttpSyncPayloadCodec(
         val booksDirectory = bookRoot.parentFile ?: bookRoot
         val refusals = HttpSyncRefusedUploads(booksDirectory)
         refusals.find(transport.cacheIdentity, syncId, localSha, remoteManifest?.sha256)?.let { throw it.toException() }
+        val job = currentCoroutineContext()
         HttpSyncUploadSpool.withArchive(booksDirectory) { zipFile ->
             val generation: String?
             val sha: String
@@ -465,7 +466,7 @@ class HttpSyncPayloadCodec(
             synchronized(lock) {
                 generation = marker.takeIf { it.isFile }?.readText()
                 if (remoteManifest != null && generation == null) return@withArchive false
-                sha = zipDirectoryToFile(bookRoot, zipFile)
+                sha = zipDirectoryToFile(bookRoot, zipFile) { job.ensureActive() }
                 contentSha = cacheCurrentContent(bookRoot)
             }
             val localSize = zipFile.length()
@@ -657,12 +658,12 @@ class HttpSyncPayloadCodec(
             try {
                 val alreadyComplete = zipFile.isFile && zipFile.length() == manifest.sizeBytes &&
                     sha256Hex(zipFile) == manifest.sha256
-                if (!alreadyComplete) {
                 if (!alreadyComplete && zipFile.length() >= manifest.sizeBytes) {
                     zipFile.delete()
                     File(zipFile.path + ".resume").delete()
                 }
                 requireFreeSpace(downloadDir, manifest, downloaded = zipFile.length())
+                if (!alreadyComplete) {
                     if (keys.split) {
                         parts.download(transport, zipFile, syncId, manifest, onByteProgress)
                     } else {
@@ -715,7 +716,6 @@ class HttpSyncPayloadCodec(
     }
 
     /**
-    /**
      * Refuses a download this device could not unpack. Without this it would fill the storage,
      * where page turns and reading time then fail to save, and start over with every sync. Like the
      * iOS app: room for the archive, the unpacked book and as much again, less what is already
@@ -730,6 +730,7 @@ class HttpSyncPayloadCodec(
         }
     }
 
+    /**
      * Republishes [verified] only while the server still serves byte-for-byte the manifest the
      * archive was checked against ([verifiedAgainst], its raw body). Another device may have
      * published a new archive during this download; overwriting its manifest with the old sha256
@@ -811,31 +812,32 @@ class HttpSyncPayloadCodec(
      * [targetZip], hashing the exact zip bytes as they are written. Returns the lowercase
      * hex `sha256:<hex>` digest.
      */
-    internal fun zipDirectoryToFile(root: File, targetZip: File): String {
+    internal fun zipDirectoryToFile(root: File, targetZip: File, beforeFile: () -> Unit = {}): String {
         require(root.isDirectory) { "Book root is not a directory: $root" }
         targetZip.parentFile?.mkdirs()
         val digest = MessageDigest.getInstance("SHA-256")
         targetZip.outputStream().buffered(STREAM_BUFFER_SIZE).use { fileOut ->
             DigestOutputStream(fileOut, digest).use { digestOut ->
                 ZipOutputStream(digestOut).use { zip ->
-                    zipRecursive(root, root, zip)
+                    zipRecursive(root, root, zip, beforeFile)
                 }
             }
         }
         return "sha256:" + digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun zipRecursive(rootDir: File, current: File, zip: ZipOutputStream) {
+    private fun zipRecursive(rootDir: File, current: File, zip: ZipOutputStream, beforeFile: () -> Unit = {}) {
         val children = current.listFiles()?.sortedBy { it.name } ?: return
         for (child in children) {
             if (child.isDirectory) {
                 if (child.name in PAYLOAD_EXCLUDED_DIRS) continue
-                zipRecursive(rootDir, child, zip)
+                zipRecursive(rootDir, child, zip, beforeFile)
                 continue
             }
             if (child.name in PAYLOAD_EXCLUDED_FILES) continue
             if (child.isSidecarTemporaryFile()) continue
             if (child.isInsideExcludedDir(rootDir)) continue
+            beforeFile()
             // Path inside the zip is the file's relative path under the book root, with
             // forward-slash separators so non-Android extractors decode it correctly.
             val entryPath = child.relativeTo(rootDir).path.replace(File.separatorChar, '/')
