@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.sync.http
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.features.sync.integration.SyncCorpus
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.Bookmark
@@ -268,7 +269,7 @@ class HttpEpubSyncInteropTest {
             resolve("keep-me.txt").writeText("local data")
         }
         val invalid = source.createBookDirectoryForImportedTitle("Invalid Remote EPUB").apply {
-            resolve("not-an-epub.txt").writeText("invalid")
+            SyncCorpus.writeContainer(this).writeText("invalid")
         }
         HttpSyncPayloadCodec(Dispatchers.Unconfined).uploadIfChanged(
             transport,

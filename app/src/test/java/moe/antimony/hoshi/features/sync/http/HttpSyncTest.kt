@@ -2,6 +2,7 @@ package moe.antimony.hoshi.features.sync.http
 
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.features.sync.integration.SyncCorpus
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.BookShelf
@@ -2359,6 +2360,7 @@ class HttpSyncTest {
                 lastAccess = 0.0,
             ),
         )
+        SyncCorpus.writeContainer(root)
         return root to title
     }
 

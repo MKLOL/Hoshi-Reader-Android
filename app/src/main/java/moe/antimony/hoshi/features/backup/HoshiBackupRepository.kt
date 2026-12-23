@@ -23,6 +23,7 @@ import moe.antimony.hoshi.epub.bookContentType
 import moe.antimony.hoshi.epub.recordedOpen
 import moe.antimony.hoshi.features.sync.http.HttpSyncCloudBooks
 import moe.antimony.hoshi.features.sync.http.HttpSyncUploadSpool
+import moe.antimony.hoshi.features.sync.http.holdsBook
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import moe.antimony.hoshi.mokuro.MokuroBookParser
 import moe.antimony.hoshi.storage.ArchiveBudget
@@ -206,7 +207,7 @@ class HoshiBackupRepository(
 
     /** The book's own files are there, not only its record. */
     private fun hasContent(folder: File): Boolean = when (bookContentType(folder)) {
-        ContentType.Epub -> folder.resolve("META-INF/container.xml").length() > 0
+        ContentType.Epub -> holdsBook(folder)
         ContentType.Mokuro -> folder.resolve(MOKURO_SIDECAR_FILE).length() > 0 &&
             folder.folders().any { pages -> pages.listFiles().orEmpty().any { it.isFile && it.length() > 0 } }
     }

@@ -650,8 +650,9 @@ class HttpSyncBatchState(
             )
         }
 
-        val localBookIds = localEntries.mapNotNull { syncIdForMetadata(it.metadata) }.toSet()
-        val cachedLocalHashes = readCachedLocalBookHashes(localEntries)
+        val syncedBooks = syncedBooks(localEntries, remoteBooks)
+        val localBookIds = syncedBooks.keys
+        val cachedLocalHashes = readCachedLocalBookHashes(syncedBooks)
         // A cloud manga still in the map counts as present; its archive changing is noticed
         // by the next full sync, which reads its manifest.
         // Neither can a book whose archive is not there yet be fetched by another full sync.
@@ -659,7 +660,7 @@ class HttpSyncBatchState(
         val knownBookIds = localBookIds + cloudBookHashes(localBookIds, remoteBooks, catalogueActive).keys + unavailable
         val localBookMismatch = knownBookIds != remoteBooks.keys ||
             (localBookIds - cachedLocalHashes.keys).any { !HttpSyncActiveBooks.contains(it) } ||
-            hasDirtyLocalPayload(localEntries) ||
+            hasDirtyLocalPayload(syncedBooks) ||
             cachedLocalHashes.any { (id, sha) ->
                 !HttpSyncActiveBooks.contains(id) && remoteBooks[id] != sha
             }
@@ -779,14 +780,14 @@ class HttpSyncBatchState(
             val owned = mergeBookmarkMaps(before.ownedBookmarks, localBookmarks) - ambiguous
             // A successful full reconcile has materialized a SHA sidecar for every live payload.
             // Use exactly that set so a deleted book does not remain in the server map forever.
-            val books = readCachedLocalBookHashes(localEntries).toMutableMap().apply {
+            val syncedBooks = syncedBooks(localEntries, before.books)
+            val books = readCachedLocalBookHashes(syncedBooks).toMutableMap().apply {
                 // A concurrently changed open payload was deliberately deferred. Preserve the
                 // server's new hash instead of publishing this reader's old local baseline.
                 for ((id, remoteSha) in before.books) {
                     if (HttpSyncActiveBooks.contains(id) && id in this) this[id] = remoteSha
                 }
-                val localIds = localEntries.mapNotNullTo(mutableSetOf()) { syncIdForMetadata(it.metadata) }
-                for ((id, sha) in cloudBookHashes(localIds, before.books, catalogueActive)) putIfAbsent(id, sha)
+                for ((id, sha) in cloudBookHashes(syncedBooks.keys, before.books, catalogueActive)) putIfAbsent(id, sha)
                 // Not installed only because this device could not get the archive. Dropping such a
                 // book from the map would tell the device that has it that it is gone.
                 for (id in unavailableBooks) before.books[id]?.let { putIfAbsent(id, it) }
@@ -956,12 +957,11 @@ class HttpSyncBatchState(
         return result
     }
 
-    private fun readCachedLocalBookHashes(entries: List<BookEntry>): Map<String, String> {
+    private fun readCachedLocalBookHashes(books: Map<String, File>): Map<String, String> {
         val hashes = linkedMapOf<String, String>()
-        for (entry in entries) {
-            val syncId = syncIdForMetadata(entry.metadata) ?: continue
+        for ((syncId, root) in books) {
             val raw = runCatching {
-                entry.root.resolve(PAYLOAD_SHA_CACHE_FILENAME).readText().trim()
+                root.resolve(PAYLOAD_SHA_CACHE_FILENAME).readText().trim()
             }.getOrNull()
             if (raw != null && SHA256_ETAG.matches(raw)) hashes[syncId] = raw
         }
@@ -987,10 +987,8 @@ class HttpSyncBatchState(
             .toMap()
     }
 
-    private fun hasDirtyLocalPayload(entries: List<BookEntry>): Boolean = entries.any { entry ->
-        val syncId = syncIdForMetadata(entry.metadata)
-        syncId != null && !HttpSyncActiveBooks.contains(syncId) &&
-            HttpSyncPayloadCodec().hasPayloadContentDirty(entry.root)
+    private fun hasDirtyLocalPayload(books: Map<String, File>): Boolean = books.any { (syncId, root) ->
+        !HttpSyncActiveBooks.contains(syncId) && HttpSyncPayloadCodec().hasPayloadContentDirty(root)
     }
 
     private fun mergeBookmarkMaps(

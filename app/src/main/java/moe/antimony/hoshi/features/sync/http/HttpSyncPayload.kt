@@ -235,15 +235,18 @@ class HttpSyncPayloadCodec(
         encodeDefaults = true
     }
 
-    /** The cross-platform static-content hash remembered beside an already-materialized book. */
+    /**
+     * The cross-platform static-content hash remembered beside an already-materialized book. Like
+     * the two notes below it means nothing beside a record whose files are gone ([holdsBook]).
+     */
     internal fun cachedPayloadSha(bookRoot: File): String? = runCatching {
         bookRoot.resolve(PAYLOAD_SHA_CACHE_FILENAME).readText().trim()
-    }.getOrNull()?.takeIf { isPayloadDigest(it) }
+    }.getOrNull()?.takeIf { isPayloadDigest(it) && holdsBook(bookRoot) }
 
     /** sha256 of the archive this install last uploaded or installed for the book, if known. */
     internal fun cachedZipSha(bookRoot: File): String? = runCatching {
         bookRoot.resolve(PAYLOAD_ZIP_SHA_CACHE_FILENAME).readText().trim()
-    }.getOrNull()?.takeIf { isPayloadDigest(it) }
+    }.getOrNull()?.takeIf { isPayloadDigest(it) && holdsBook(bookRoot) }
 
     /**
      * Records the archive [bookRoot]'s content is known to equal. Uploads and installs write it
@@ -325,7 +328,7 @@ class HttpSyncPayloadCodec(
     }
 
     internal fun hasPayloadContentDirty(bookRoot: File): Boolean =
-        bookRoot.resolve(PAYLOAD_LOCAL_DIRTY_FILENAME).isFile
+        bookRoot.resolve(PAYLOAD_LOCAL_DIRTY_FILENAME).isFile && holdsBook(bookRoot)
 
     /**
      * Atomically installs a downloaded static payload while retaining mutable/per-device files.
@@ -428,6 +431,7 @@ class HttpSyncPayloadCodec(
      * Upload missing payloads and explicitly re-imported content. An existing remote manifest
      * prevents an unchanged local book from being zipped or uploaded again; sidecar edits do
      * not make its immutable content dirty. Upload the ZIP before publishing its manifest.
+     * A record without its files is no book, and is never uploaded as one.
      */
     suspend fun uploadIfChanged(
         transport: HttpSyncKvTransport,
@@ -437,6 +441,7 @@ class HttpSyncPayloadCodec(
         format: HttpSyncContentType,
         onByteProgress: ((bytesTransferred: Long, totalBytes: Long) -> Unit)? = null,
     ): Boolean = withContext(ioDispatcher) {
+        if (!holdsBook(bookRoot)) return@withContext false
         val standard = HttpSyncPayloadKeys.forFormat(format, syncId)
         val split = HttpSyncPayloadKeys.split(format, syncId)
         val standardManifest = fetchManifest(transport, syncId, standard)

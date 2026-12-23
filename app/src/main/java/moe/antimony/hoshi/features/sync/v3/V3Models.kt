@@ -84,6 +84,8 @@ data class V3LocalBook(
     /** Content hashes of installed translation sidecars, matching the KV server ETag format. */
     val pretranslationsEtag: String? = null,
     val sentencesEtag: String? = null,
+    /** False for a record without its files: never uploaded, but filled from the server's archive. */
+    val hasContent: Boolean = true,
 )
 
 /**
@@ -236,6 +238,8 @@ data class V3Plan(
     val actions: List<V3Action>,
     /** Books that exist on the server but cannot be imported yet (e.g. manifest missing). */
     val pendingRemoteOnlyBooks: Set<String> = emptySet(),
+    /** Those of them that are books, and not only reading history a deleted one left behind. */
+    val unavailableBooks: Set<String> = emptySet(),
     /** Staged deletions that must not be published any more; the executor drops them. */
     val outdatedDeletions: Map<String, HttpSyncDeletedBookRecord> = emptyMap(),
     /**

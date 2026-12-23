@@ -6,9 +6,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.Bookmark
 import moe.antimony.hoshi.epub.ContentType
+import moe.antimony.hoshi.epub.DamagedSidecarException
 import moe.antimony.hoshi.epub.bookContentType
 import moe.antimony.hoshi.epub.placing
 import moe.antimony.hoshi.features.ai.AiChatEntry
@@ -149,6 +151,8 @@ class HttpSyncReconciler(
         val namesByBookId: Map<String, String>,
         val recordsBySyncId: Map<String, HttpSyncShelfPlacementRecord>,
         val shelvesUpdatedAt: String?,
+        /** False when `shelves.json` is damaged: nothing is known about the shelves here then. */
+        val readable: Boolean,
     )
 
     private enum class MetadataApplyResult { Applied, Deleted, MissingLocal, Noop }
@@ -419,8 +423,9 @@ class HttpSyncReconciler(
                 bookRepository.saveMetadata(entry.root, entry.metadata.copy(syncId = resolved))
             }
         }
+        val syncedEntries = oneCopyEach(transport, localBookEntries)
         val rootsBySyncId: MutableMap<String, File> = mutableMapOf<String, File>().apply {
-            for (entry in localBookEntries) {
+            for (entry in syncedEntries) {
                 val syncId = syncIdForMetadata(entry.metadata) ?: continue
                 put(syncId, entry.root)
             }
@@ -430,7 +435,7 @@ class HttpSyncReconciler(
         // the user re-imported the book after the tombstone was published — we keep the
         // local copy and let the outbound pass push fresh `deletedAt = null` metadata.
         val localImportedAtBySyncId = mutableMapOf<String, String?>().apply {
-            for (entry in localBookEntries) {
+            for (entry in syncedEntries) {
                 val syncId = syncIdForMetadata(entry.metadata) ?: continue
                 put(syncId, entry.metadata.importedAt)
             }
@@ -1118,18 +1123,41 @@ class HttpSyncReconciler(
         }
     }
 
+    /** One of the books that share an identity (see [syncedCopy]). Only real duplicates cost a request. */
+    private suspend fun oneCopyEach(transport: HttpSyncKvTransport, entries: List<BookEntry>): List<BookEntry> =
+        entries.groupBy { syncIdForMetadata(it.metadata) }.flatMap { (syncId, copies) ->
+            if (syncId == null || copies.size == 1) return@flatMap copies
+            copies.forEach { payloadCodec.ensurePayloadContentSha(it.root) }
+            val remoteSha = HttpSyncContentType.entries.firstNotNullOfOrNull { format ->
+                try {
+                    payloadCodec.fetchManifest(transport, syncId, HttpSyncPayloadKeys.forFormat(format, syncId))?.contentSha256
+                } catch (_: HttpSyncException) {
+                    null // The import below reports what is wrong with the server.
+                }
+            }
+            val synced = syncedCopy(copies.map { it.root }, remoteSha)
+            copies.filter { it.root == synced }
+        }
+
     private suspend fun localShelvesUpdatedAt(): String? =
         bookRepository.shelvesLastModifiedMillis()?.let { Instant.ofEpochMilli(it).toString() }
 
     private suspend fun loadShelfSnapshot(): ShelfSnapshot {
         val namesByBookId = linkedMapOf<String, String>()
-        for (shelf in bookRepository.loadShelves()) {
+        // A damaged file does not say that no book is on a shelf (see V3LocalState).
+        val shelves = try {
+            bookRepository.readShelvesStrictly()
+        } catch (_: DamagedSidecarException) {
+            null
+        }
+        for (shelf in shelves.orEmpty()) {
             for (bookId in shelf.bookIds) namesByBookId.putIfAbsent(bookId, shelf.name)
         }
         return ShelfSnapshot(
             namesByBookId = namesByBookId,
             recordsBySyncId = shelfStateStore.load(bookRepository.booksDirectory),
             shelvesUpdatedAt = localShelvesUpdatedAt(),
+            readable = shelves != null,
         )
     }
 
@@ -1138,6 +1166,7 @@ class HttpSyncReconciler(
         shelfName: String?,
         snapshot: ShelfSnapshot,
     ): String? {
+        if (!snapshot.readable) return null
         val record = snapshot.recordsBySyncId[syncId]
         if (record != null && record.shelfName == shelfName) return record.updatedAt
         if (record != null || shelfName != null) {
@@ -1242,7 +1271,7 @@ class HttpSyncReconciler(
         var maxLastModified: String? = null
         val errors = mutableListOf<String>()
 
-        val entries = bookRepository.loadBookEntries()
+        val entries = oneCopyEach(transport, bookRepository.loadBookEntries())
         val shelfSnapshot = loadShelfSnapshot()
         val updatedShelfState = shelfSnapshot.recordsBySyncId.toMutableMap()
         // Snapshot the deleted-book sidecar ONLY to drive iteration. Every
@@ -1322,6 +1351,8 @@ class HttpSyncReconciler(
             val root = book.root
             val contentType = book.contentType
             val shelfName = book.shelfName
+            // A record without its files is published only once the server's archive has filled it.
+            if (!holdsBook(root)) continue
             try {
                 onProgress(
                     HttpSyncProgress(

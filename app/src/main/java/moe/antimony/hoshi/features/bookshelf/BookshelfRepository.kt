@@ -121,7 +121,7 @@ internal class AndroidBookshelfRepository(
 
     override suspend fun importExtractedEpubDirectory(tempRoot: File, folderName: String): String = BookCollectionAccess.use(ioDispatcher) {
         try {
-            announce(BookImport(bookRepository.installWrittenEpub(tempRoot, folderName, bookParser.parse(tempRoot))))
+            announce(bookRepository.installWrittenEpub(tempRoot, folderName, bookParser.parse(tempRoot)))
         } finally {
             tempRoot.deleteRecursively()
         }

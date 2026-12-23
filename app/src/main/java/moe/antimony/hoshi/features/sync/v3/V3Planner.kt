@@ -58,6 +58,7 @@ class V3Planner {
         val plannerErrors = mutableListOf<V3Error>()
 
         val pendingRemoteOnly = mutableSetOf<String>()
+        val unavailable = mutableSetOf<String>()
         val outdatedDeletions = mutableMapOf<String, HttpSyncDeletedBookRecord>()
         val cloudRequests = local.cloudDownloadRequests
         val cloudBooks = mutableListOf<V3CloudBook>()
@@ -76,7 +77,11 @@ class V3Planner {
                     r?.metadata?.deletedAt?.let { compareRfc3339(it, deletion.deletedAt) >= 0 } == true
             } == true
             if (outdated) staged?.pendingDeletion?.let { outdatedDeletions[syncId] = it }
-            val l = if (outdated) staged?.copy(pendingDeletion = null)?.takeIf { it.bookId.isNotEmpty() } else staged
+            var l = if (outdated) staged?.copy(pendingDeletion = null)?.takeIf { it.bookId.isNotEmpty() } else staged
+            // Without its files the record does not know its type; the archive that fills it does.
+            if (l?.hasContent == false && r?.manifest != null) {
+                l = l.copy(contentType = r.manifest.format.toLocal(), payloadSha = null)
+            }
 
             // Local pending-deletion wins over everything else for this syncId.
             val pending = l?.pendingDeletion
@@ -209,6 +214,7 @@ class V3Planner {
                 } else {
                     // Manifest missing → can't import the book yet.
                     pendingRemoteOnly += syncId
+                    if (r.metadata != null) unavailable += syncId
                 }
                 continue
             }
@@ -333,7 +339,7 @@ class V3Planner {
                         action = "MalformedRemoteMetadata",
                         message = "remote metadata for syncId '$syncId' is malformed; skipping metadata push to avoid overwriting the only copy of corrupt remote data",
                     )
-                } else if (l.bookId.isNotEmpty()) {
+                } else if (l.bookId.isNotEmpty() && (l.hasContent || r?.manifest != null)) {
                     val uploadShelfName = if (r?.metadata != null && shouldApplyRemoteShelfPlacement(
                             remoteShelfUpdatedAt = r.metadata.shelfUpdatedAt,
                             localShelvesUpdatedAt = l.shelfUpdatedAt,
@@ -479,7 +485,7 @@ class V3Planner {
                         message = "remote manifest for syncId '$syncId' is malformed; skipping payload push to avoid overwriting the only copy of corrupt remote data",
                     )
                 } else if (
-                    l.bookId.isNotEmpty() &&
+                    l.bookId.isNotEmpty() && (l.hasContent || r?.manifest != null) &&
                     (
                         l.payloadDirty ||
                             r?.manifest == null ||
@@ -566,6 +572,7 @@ class V3Planner {
         return V3Plan(
             actions = actions,
             pendingRemoteOnlyBooks = pendingRemoteOnly,
+            unavailableBooks = unavailable,
             outdatedDeletions = outdatedDeletions,
             errors = plannerErrors.toList(),
             cloudBooks = cloudRequests?.let { cloudBooks.toList() },
