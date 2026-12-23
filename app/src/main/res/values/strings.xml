@@ -603,7 +603,7 @@
     <string name="about_storage_category_dictionary_import_residue">Interrupted dictionary imports</string>
     <string name="about_storage_category_local_audio_import_residue">Interrupted local audio import</string>
     <string name="about_storage_category_orphan_sasayaki_audio">Unlinked Sasayaki audio</string>
-    <string name="about_storage_category_sync_download_residue">Interrupted sync downloads</string>
+    <string name="about_storage_category_sync_download_residue">Interrupted sync transfers</string>
     <string name="about_clean_up">Clean Up</string>
     <plurals name="about_item_count">
         <item quantity="one">%1$d item</item>

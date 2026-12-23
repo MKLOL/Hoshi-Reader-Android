@@ -601,7 +601,7 @@
     <string name="about_storage_category_dictionary_import_residue">中断的辞典导入</string>
     <string name="about_storage_category_local_audio_import_residue">中断的本地音频导入</string>
     <string name="about_storage_category_orphan_sasayaki_audio">未链接的有声书音频</string>
-    <string name="about_storage_category_sync_download_residue">中断的同步下载</string>
+    <string name="about_storage_category_sync_download_residue">中断的同步传输</string>
     <string name="about_clean_up">清理</string>
     <plurals name="about_item_count">
         <item quantity="one">%1$d 项</item>

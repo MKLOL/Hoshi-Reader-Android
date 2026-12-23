@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.storage
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.features.sync.http.HttpSyncDownloadSpool
+import moe.antimony.hoshi.features.sync.http.HttpSyncUploadSpool
 import moe.antimony.hoshi.features.sync.http.lastActivityMillis
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -85,9 +86,9 @@ class StorageCleanupRepository(
             ),
             category(
                 id = StorageCleanupCategoryId.SyncDownloadResidue,
-                title = "Interrupted sync downloads",
-                description = "Partly downloaded books and unpacking folders that HTTP sync left behind.",
-                targets = syncDownloadResidues(),
+                title = "Interrupted sync transfers",
+                description = "Partly downloaded books, packed uploads and unpacking folders that HTTP sync left behind.",
+                targets = syncDownloadResidues() + syncUploadResidues(),
             ),
         )
         return StorageCleanupReport(categories)
@@ -189,6 +190,11 @@ class StorageCleanupRepository(
         val downloading = downloads.any { !idle(it) }
         return downloads.filter(::idle) + if (downloading) emptyList() else staging.filter(::idle)
     }
+
+    /** Including what builds up to 1.2.5 left inside the library. */
+    private fun syncUploadResidues(): List<File> =
+        filesDir.resolve(HttpSyncUploadSpool.DIRECTORY).listFiles().orEmpty().toList() +
+            filesDir.resolve("Books").listFiles(HttpSyncUploadSpool::isLeftover).orEmpty()
 
     private fun orphanSasayakiAudioFiles(): List<File> {
         val booksRoot = filesDir.resolve("Books")

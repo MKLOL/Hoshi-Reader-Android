@@ -454,17 +454,16 @@ class HttpSyncPayloadCodec(
             }
             local
         }
-        val spoolDir = bookRoot.parentFile ?: bookRoot
-        val refusals = HttpSyncRefusedUploads(spoolDir)
+        val booksDirectory = bookRoot.parentFile ?: bookRoot
+        val refusals = HttpSyncRefusedUploads(booksDirectory)
         refusals.find(transport.cacheIdentity, syncId, localSha, remoteManifest?.sha256)?.let { throw it.toException() }
-        val zipFile = File.createTempFile("hoshi-sync-upload-", ".zip", spoolDir)
-        try {
+        HttpSyncUploadSpool.withArchive(booksDirectory) { zipFile ->
             val generation: String?
             val sha: String
             val contentSha: String
             synchronized(lock) {
                 generation = marker.takeIf { it.isFile }?.readText()
-                if (remoteManifest != null && generation == null) return@withContext false
+                if (remoteManifest != null && generation == null) return@withArchive false
                 sha = zipDirectoryToFile(bookRoot, zipFile)
                 contentSha = cacheCurrentContent(bookRoot)
             }
@@ -524,8 +523,6 @@ class HttpSyncPayloadCodec(
                 }
             }
             true
-        } finally {
-            zipFile.delete()
         }
     }
 
