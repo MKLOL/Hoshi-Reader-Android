@@ -76,9 +76,10 @@ private enum class VideoPanel { Options, Transcript }
 @Composable
 private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: VideoLibraryModel, exit: () -> Unit) {
     val context = LocalContext.current
-    val window = LocalActivity.current?.window
+    val activity = LocalActivity.current
+    val window = activity?.window
     val options = remember { VideoPreferences(context.applicationContext, movie.id) }
-    val session = rememberVideoPlayback(movie, options, model::save)
+    val session = rememberVideoPlayback(movie, options, model.continuation, model::save)
     var panel by remember { mutableStateOf<VideoPanel?>(null) }
     var frozen by remember { mutableStateOf<VideoCaptionFrame?>(null) }
     val lookup = frozen != null
@@ -119,6 +120,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
         bars?.hide(WindowInsetsCompat.Type.systemBars())
         val start = scope.launch { session.start(context, model.resume(movie)) }
         onStopOrDispose {
+            model.continuation.leave(session, rebuilding = activity?.isChangingConfigurations == true)
             start.cancel()
             session.stop()
             if (oldBehavior != null) bars.systemBarsBehavior = oldBehavior

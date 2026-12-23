@@ -75,15 +75,33 @@ internal class VideoPreferences(context: Context, private val id: String) {
 }
 
 /**
+ * Keeps a playing video going while the screen is rebuilt for a new window size, fold or theme.
+ * Lives as long as the activity's view models, so not across a restarted process.
+ */
+internal class VideoContinuation {
+    private var movieId: String? = null
+
+    fun leave(session: VideoPlayback, rebuilding: Boolean) {
+        if (rebuilding && session.wantsToPlay) movieId = session.movie.id
+    }
+
+    fun take(id: String): Boolean = (movieId == id).also { movieId = null }
+}
+
+/**
  * A theme, font size or language change and a restarted process all rebuild the screen. They must
- * not start a paused video, so only opening one plays by itself. iOS also comes back paused.
+ * not start a paused video, so only opening one plays by itself, or [VideoContinuation].
  */
 @Composable
 internal fun rememberVideoPlayback(
-    movie: VideoMovie, options: VideoPreferences, savePosition: (String, VideoCheckpoint) -> Unit,
+    movie: VideoMovie, options: VideoPreferences, continuation: VideoContinuation,
+    savePosition: (String, VideoCheckpoint) -> Unit,
 ): VideoPlayback {
     var opened by rememberSaveable { mutableStateOf(false) }
-    val session = remember { VideoPlayback(movie, options, autoplay = !opened, savePosition) }
+    val session = remember {
+        val goesOn = continuation.take(movie.id)
+        VideoPlayback(movie, options, autoplay = goesOn || !opened, savePosition)
+    }
     LaunchedEffect(Unit) { opened = true }
     return session
 }
@@ -131,6 +149,7 @@ internal class VideoPlayback(
     /** Whether the next start plays by itself. Only the first one after opening the video does. */
     var startPlaying = autoplay
         private set
+    val wantsToPlay get() = if (player == null && software == null) startPlaying else playing
     private var resumePanel = false
     private var checkpoints = VideoCheckpoints(VideoResume(movie, null))
     private val supply = VideoSupply()

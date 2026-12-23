@@ -81,6 +81,23 @@ class VideoPlaybackSessionTest {
         assertEquals("A choice counts", listOf(10_000L), moved)
     }
 
+    @Test fun onlyAPlayingVideoGoesOnInARebuiltScreen() {
+        val continuation = VideoContinuation()
+        val playing = session().apply { play(250L..1_000L step 250) }
+        continuation.leave(playing, rebuilding = false)
+        assertFalse("Home, or a restarted process", continuation.take("a"))
+        continuation.leave(playing, rebuilding = true)
+        playing.stop()
+        continuation.leave(playing, rebuilding = true) // The screen may report leaving twice.
+        assertTrue(continuation.take("a"))
+        assertFalse("Only once", continuation.take("a"))
+        val paused = session(autoplay = false)
+        continuation.leave(paused, rebuilding = true)
+        assertFalse(continuation.take("a"))
+        continuation.leave(session(), rebuilding = true)
+        assertFalse("Another video", continuation.take("b"))
+    }
+
     @Test fun leavingBeforeThePlayerStartsDoesNotPlayOnReturn() {
         val session = session()
         assertTrue(session.startPlaying)
