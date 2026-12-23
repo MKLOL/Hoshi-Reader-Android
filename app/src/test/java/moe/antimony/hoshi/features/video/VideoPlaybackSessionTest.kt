@@ -81,6 +81,17 @@ class VideoPlaybackSessionTest {
         assertEquals("A choice counts", listOf(10_000L), moved)
     }
 
+    @Test fun aFileThatTurnsOutToBeWholeIsNotCalledIncomplete() {
+        val session = session()
+        session.play(250L..160_000L step 250)
+        session.softwareState(play = false, buffer = false, ended = true)
+        assertTrue(session.brokeOff)
+        session.contentEndsAt(161_000) // Subtitles run on for another 19 seconds.
+        assertFalse(session.brokeOff)
+        assertEquals(LENGTH, session.position)
+        assertEquals(listOf(160_000L, LENGTH), moved)
+    }
+
     @Test fun onlyAPlayingVideoGoesOnInARebuiltScreen() {
         val continuation = VideoContinuation()
         val playing = session().apply { play(250L..1_000L step 250) }

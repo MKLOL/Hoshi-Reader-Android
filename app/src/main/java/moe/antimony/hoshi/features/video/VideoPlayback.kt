@@ -151,6 +151,7 @@ internal class VideoPlayback(
         private set
     val wantsToPlay get() = if (player == null && software == null) startPlaying else playing
     private var resumePanel = false
+    private var contentEnd: Long? = null
     private var checkpoints = VideoCheckpoints(VideoResume(movie, null))
     private val supply = VideoSupply()
     // Media3 is being replaced. Its clock no longer counts.
@@ -159,6 +160,7 @@ internal class VideoPlayback(
     fun start(context: Context, resume: VideoResume) {
         if (player != null || software != null) return
         checkpoints = VideoCheckpoints(resume)
+        checkpoints.contentEnd = contentEnd
         duration = resume.movie.durationMs
         position = checkpoints.place
         delayMs = resume.movie.delayMs
@@ -242,6 +244,16 @@ internal class VideoPlayback(
             position = checkpoints.place
             brokeOff = !failed && duration > 0L && position < duration
         }
+    }
+
+    /** Tells a finished file with a longer stated length from one that broke off. May come after the end. */
+    fun contentEndsAt(end: Long?) {
+        contentEnd = end
+        checkpoints.contentEnd = end
+        if (!brokeOff || !checkpoints.sawEverything) return
+        save(true)
+        position = checkpoints.place
+        brokeOff = position < duration
     }
 
     /** Returns whether the clock could be believed. */
@@ -342,7 +354,7 @@ internal class VideoPlayback(
         position = engine.currentPosition.coerceAtLeast(0)
         val gap = supply.gap(engine.output(), position)
         if (gap <= VideoSupply.PAUSE_MS) checkpoints.observe(position)
-        else if (gap > VideoSupply.MISSING_MS && engine.isPlaying) fallback()
+        else if (gap > VideoSupply.MISSING_MS && engine.isPlaying && !checkpoints.sawEverything) fallback()
     }
 
     fun seek(ms: Long) {

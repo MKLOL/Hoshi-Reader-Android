@@ -119,6 +119,28 @@ class VideoCheckpointsTest {
         assertEquals(5_000L, unknown.capture(5_000, 0, 0, false, true, true, now)?.positionMs)
     }
 
+    @Test fun aWholeFileWithALongerStatedLengthIsFinishedAtItsLastPicture() {
+        val player = opened(at = 0)
+        player.contentEnd = 160_000
+        player.play(250L..159_000L step 250)
+        assertEquals(LENGTH, player.save(ended = true))
+        val broken = opened(at = 0)
+        broken.contentEnd = 160_000
+        broken.play(250L..81_000L step 250)
+        assertEquals("Damaged in the middle", 81_000L, broken.save(ended = true))
+    }
+
+    @Test fun aJumpThatNeverHappenedIsNotStoredOnLeaving() {
+        val player = opened(at = 0)
+        player.play(250L..11_000L step 250)
+        player.seek(50_000, now)
+        assertEquals("Paused, the target counts", 50_000L, player.save())
+        player.play(11_250L..14_500L step 250)
+        assertEquals("The file played on where it was", 11_000L, player.save())
+        player.play(14_750L..15_000L step 250)
+        assertEquals(15_000L, player.save())
+    }
+
     @Test fun aFailureAfterASeekGivesTheOldPlaceBack() {
         val player = opened(at = 0)
         player.play(250L..30_000L step 250)

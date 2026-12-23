@@ -51,11 +51,14 @@ class VideoPlayersInstrumentedTest {
         settings.edit().apply { settings.all.keys.filter { it.endsWith(".$ID") }.forEach(::remove) }.commit()
     }
 
-    private fun open(clip: String, at: Long = 0, length: Long = 0, start: Boolean = true) {
-        val file = File(context.cacheDir, clip)
+    private fun copy(clip: String) = File(context.cacheDir, clip).also { file ->
         InstrumentationRegistry.getInstrumentation().context.assets.open("video/$clip").use { input ->
             file.outputStream().use(input::copyTo)
         }
+    }
+
+    private fun open(clip: String, at: Long = 0, length: Long = 0, start: Boolean = true) {
+        val file = copy(clip)
         val movie = VideoMovie(ID, clip, file, positionMs = at, durationMs = length)
         session = VideoPlayback(movie, VideoPreferences(context, ID), start) { _, checkpoint -> saved += checkpoint }
         if (shown == null) compose.setContent {
@@ -109,6 +112,20 @@ class VideoPlayersInstrumentedTest {
         onUi { session.toggle() }
         until("Trying again from there") { session.brokeOff }
         assertTrue("$moved", moved.all { it in 1L..12_000L })
+    }
+
+    @Test fun subtitlesThatOutlastThePictureDoNotMakeAFileIncomplete() {
+        // Six seconds of picture, a subtitle until 0:12. The first clip plays in Media3, the second in libVLC.
+        for (clip in listOf("long-subtitle.mkv", "long-subtitle-ten-bit.mkv")) {
+            open(clip)
+            until("Playing $clip") { session.position > 3_100 && session.duration > 11_000 }
+            onUi { session.contentEndsAt(videoContentEnd(File(context.cacheDir, clip))) }
+            until("Ending $clip", 40) { moved.lastOrNull() == session.duration }
+            assertFalse(session.brokeOff)
+            onUi { session.stop() }
+            saved.clear()
+        }
+        assertNull(videoContentEnd(copy("damaged.mkv")))
     }
 
     @Test fun aWholeFileIsFinishedAndStartsOver() {

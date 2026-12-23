@@ -51,6 +51,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.R
@@ -148,6 +149,11 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
             }
         }
         prepared = true
+    }
+    LaunchedEffect(session) {
+        // Only the end needs this, so leave the file alone while playback starts.
+        snapshotFlow { session.duration > 0L && session.position > session.duration / 2 }.first { it }
+        session.contentEndsAt(withContext(Dispatchers.IO) { videoContentEnd(movie.file) })
     }
     // Read ahead, so the next lines and the ones the step buttons reach show furigana at once.
     LaunchedEffect(cues, options.furigana) {

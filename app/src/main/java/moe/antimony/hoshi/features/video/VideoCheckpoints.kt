@@ -36,6 +36,8 @@ internal class VideoCheckpoints(resume: VideoResume) {
     // The place before a seek that has not arrived yet, to return to if it never does.
     private var origin: Long? = null
     private var soughtAt = 0L
+    // The old picture kept moving after the seek, so nothing has jumped yet.
+    private var ranOn = false
     // Where a damaged file broke off. A choice beyond it counts once it has been seen.
     private var missingFrom: Long? = null
     // What moved the place since the last save.
@@ -46,11 +48,16 @@ internal class VideoCheckpoints(resume: VideoResume) {
     /** Real playback, as opposed to preparing a picture. */
     var active = false
 
+    /** Where the last picture or sound ends, if that is known to be before the stated length. */
+    var contentEnd: Long? = null
+    val sawEverything get() = contentEnd?.let { place >= it - END_MS } == true
+
     fun seek(target: Long, now: Long = System.currentTimeMillis()) {
         val from = origin ?: place
         origin = from.takeIf { abs(target - it) > LANDING_MS }
         place = target
         soughtAt = now
+        ranOn = false
         chosen = true
         known = true
     }
@@ -64,7 +71,10 @@ internal class VideoCheckpoints(resume: VideoResume) {
                     origin = null
                     place = position
                 }
-                now - soughtAt < SEEK_LIMIT_MS -> return
+                now - soughtAt < SEEK_LIMIT_MS -> {
+                    ranOn = position > from + 3 * LANDING_MS
+                    return
+                }
                 else -> undoSeek()
             }
         }
@@ -82,7 +92,7 @@ internal class VideoCheckpoints(resume: VideoResume) {
 
     /** Nothing is left to play. Without a known length there is no telling whether that is the end. */
     private fun finish(duration: Long) {
-        if (duration > 0L && place >= duration - END_MS) {
+        if (duration > 0L && (place >= duration - END_MS || sawEverything)) {
             origin = null
             place = duration
             chosen = true
@@ -96,13 +106,10 @@ internal class VideoCheckpoints(resume: VideoResume) {
         position: Long, duration: Long, delay: Long, failed: Boolean, ended: Boolean,
         force: Boolean, now: Long = System.currentTimeMillis(),
     ): VideoCheckpoint? {
-        when {
-            failed -> undoSeek()
-            else -> {
-                observe(position.coerceIn(0L, duration.takeIf { it > 0 } ?: Long.MAX_VALUE), now)
-                if (ended) finish(duration)
-            }
-        }
+        // Some files cannot seek at all. Leaving soon after a jump must not store its target.
+        if (failed || force && ranOn) undoSeek()
+        else observe(position.coerceIn(0L, duration.takeIf { it > 0 } ?: Long.MAX_VALUE), now)
+        if (ended && !failed) finish(duration)
         // Leaving or pausing keeps a chosen target that is still loading. A regular save waits for it.
         val settled = origin == null || force && place <= (missingFrom ?: Long.MAX_VALUE)
         val changed = settled && (chosen || played && !failed) && place != last
