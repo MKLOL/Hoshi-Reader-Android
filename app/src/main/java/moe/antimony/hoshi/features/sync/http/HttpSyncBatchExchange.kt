@@ -134,9 +134,15 @@ internal fun isReconcileKey(key: String): Boolean =
     key == AI_CHAT_SETTINGS_KEY || key.startsWith(ALL_BOOKS_PREFIX) && !isStatisticsKey(key) && !isLegacyBookmarkKey(key)
 
 // Older clients acknowledged unknown keys without applying them. Change the local
-// fingerprint once on upgrade so patches already present on the server are picked up.
-private fun HttpSyncKvKeyMeta.reconcileEtag() =
-    if (key.contains("/updates/") && isMangaUpdateKey(key)) "manga-v1/$etag" else etag
+// fingerprint once on upgrade so patches, and books stored in parts, that are already on the
+// server are picked up.
+private fun reconcileEtag(key: String, etag: String): String = when {
+    key.contains("/updates/") && isMangaUpdateKey(key) -> "manga-v1/$etag"
+    HttpSyncPayloadKeys.isSplitManifest(key) -> "parts-v1/$etag"
+    else -> etag
+}
+
+private fun HttpSyncKvKeyMeta.reconcileEtag() = reconcileEtag(key, etag)
 
 /** Tracks exact legacy-key mutations authored by one full reconcile. */
 private class HttpSyncWriteTrackingTransport(
@@ -205,7 +211,7 @@ private class HttpSyncWriteTrackingTransport(
         after.toMutableMap().apply {
             for (mutation in mutations) {
                 if (!isReconcileKey(mutation.key)) continue
-                if (mutation.etag == null) remove(mutation.key) else this[mutation.key] = mutation.etag
+                if (mutation.etag == null) remove(mutation.key) else this[mutation.key] = reconcileEtag(mutation.key, mutation.etag)
             }
         }
     }

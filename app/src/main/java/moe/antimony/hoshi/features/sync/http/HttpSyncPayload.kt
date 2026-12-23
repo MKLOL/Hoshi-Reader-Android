@@ -188,10 +188,12 @@ data class HttpSyncPayloadKeys(
     val manifest: String,
 ) {
     /** The archive is stored as [HttpSyncBookParts]; [zip] then names the book, not a stored value. */
-    val split: Boolean get() = manifest.endsWith(PARTS_MANIFEST_SUFFIX)
+    val split: Boolean get() = isSplitManifest(manifest)
 
     companion object {
         private const val PARTS_MANIFEST_SUFFIX = ".parts.v1"
+
+        internal fun isSplitManifest(key: String): Boolean = key.endsWith(PARTS_MANIFEST_SUFFIX)
 
         /** Where the manifest of a book stored in parts lives. */
         fun split(format: HttpSyncContentType, syncId: String): HttpSyncPayloadKeys {

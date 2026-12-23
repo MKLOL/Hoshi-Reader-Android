@@ -299,16 +299,17 @@ internal fun HttpSyncStatusLine(status: SyncStatus) {
                 pluralStringResource(R.plurals.http_sync_new_cloud_books, count, count)
             }
             val nothingMoved = summaryParts.isEmpty()
-            // New manga, or the errors, are the news when nothing else moved: "nothing to sync"
-            // would contradict them.
+            val unavailable = status.result.unavailableBooks.size
+            // New manga, missing books or the errors are the news when nothing else moved:
+            // "nothing to sync" would contradict them.
             val text = when {
                 nothingMoved && changes.isNotEmpty() -> cloudLine
                 cloudLine != null && nothingMoved -> cloudLine
-                nothingMoved && errors.isNotEmpty() -> null
+                nothingMoved && (errors.isNotEmpty() || unavailable > 0) -> null
                 else -> stringResource(R.string.http_sync_complete_format, summary) +
                     cloudLine?.let { "\n" + it }.orEmpty()
             }
-            val unavailableLine = status.result.unavailableBooks.size.takeIf { it > 0 }?.let { count ->
+            val unavailableLine = unavailable.takeIf { it > 0 }?.let { count ->
                 pluralStringResource(R.plurals.http_sync_unavailable_books, count, count)
             }
             val report = (listOfNotNull(text) + changes + listOfNotNull(unavailableLine)).joinToString("\n")

@@ -280,7 +280,8 @@ The Android client uses the `books/`, `sync/maps/`, and `app/` namespaces:
   folder name. Engine and book map use the same rule. The other copies stay on the device.
 - Clients that know the parts format: iOS, and Android from 1.2.7. Older Android builds ignore
   both keys, so they do not show such a book and drop it from `sync/maps/books.json`; the next
-  pass of a newer client puts it back. A replacement that would move a book between the two
+  pass of a newer client puts it back. They also remember the manifest's ETag as handled, so an
+  updated Android build runs one full pass for each parts manifest it finds. A replacement that would move a book between the two
   formats is refused, because an older client would keep following the other manifest.
 - `sync/maps/books.json` keeps a book this device has not installed while the server still has
   live metadata for it, whether or not its archive is there yet.
