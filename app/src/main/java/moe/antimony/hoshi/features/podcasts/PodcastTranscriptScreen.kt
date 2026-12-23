@@ -111,7 +111,7 @@ private fun loadTranscript(repository: PodcastRepository, dictionary: Dictionary
     if (account == null || !validPodcastId(episodeId) || !repository.files.hasTranscript(account, episodeId)) return TranscriptLoad.Missing
     val transcript = runCatching { repository.files.transcript(account, episodeId).readText() }.getOrNull()
         ?.let { parsePodcastTranscript(it, episodeId) } ?: return TranscriptLoad.Missing
-    runCatching { dictionary.rebuildLookupQuery() }
+    runCatching { dictionary.ensureLookupQueryReady() }
     val title = repository.files.loadCatalogue(account)?.episodes?.firstOrNull { it.id == episodeId }?.title.orEmpty()
     return TranscriptLoad.Ready(account, episodeId, title, transcript)
 }

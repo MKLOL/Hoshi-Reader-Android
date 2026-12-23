@@ -21,12 +21,12 @@ import moe.antimony.hoshi.ui.UiText
 
 class DictionarySearchViewModelTest {
     @Test
-    fun initializesLookupQueryLikePreviousComposableLaunchEffect() {
+    fun openingSearchPreparesTheDictionary() {
         val repository = FakeDictionarySearchRepository()
 
         viewModel(repository)
 
-        assertEquals(1, repository.rebuildCount)
+        assertEquals(1, repository.readyCount)
     }
 
     @Test
@@ -58,7 +58,7 @@ class DictionarySearchViewModelTest {
         assertFalse(state.isSearching)
         assertNull(state.errorMessage)
         assertEquals(listOf("猫:2:7"), repository.lookupCalls)
-        assertEquals(2, repository.rebuildCount)
+        assertEquals(2, repository.readyCount)
         assertEquals(1, state.results.size)
         assertEquals("猫", state.results.single().matched)
         assertTrue(state.html.contains("window.lookupEntries = ["))
@@ -229,14 +229,14 @@ private class FakeDictionarySearchRepository(
     val dictionarySettingsFlow = MutableStateFlow(dictionarySettings)
     val audioSettingsFlow = MutableStateFlow(audioSettings)
     val lookupCalls = mutableListOf<String>()
-    var rebuildCount = 0
+    var readyCount = 0
     private var lookupResults = lookupResults
 
     override val dictionarySettings: StateFlow<DictionarySettings> = dictionarySettingsFlow
     override val audioSettings: StateFlow<AudioSettings> = audioSettingsFlow
 
-    override suspend fun rebuildLookupQuery() {
-        rebuildCount += 1
+    override suspend fun ensureLookupQueryReady() {
+        readyCount += 1
     }
 
     override fun lookup(query: String, maxResults: Int, scanLength: Int): List<LookupResult> {

@@ -189,7 +189,7 @@ internal fun SentenceReaderScreen(
         sessionReloadBarrier.awaitWrites()
         autoSyncExportController.pauseExportsForImport()
         val loaded = runCatching {
-            withContext(Dispatchers.IO) { appContainer.dictionaryRepository.rebuildLookupQuery() }
+            withContext(Dispatchers.IO) { appContainer.dictionaryRepository.ensureLookupQueryReady() }
             SentenceReaderLoader(
                 readerStateHolder,
                 positionStore,

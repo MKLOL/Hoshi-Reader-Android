@@ -97,6 +97,27 @@ internal class DictionaryStorageDataSource(
         File(typeDirectory(type), fileName).deleteRecursively()
     }
 
+    /**
+     * Settles what an import or update left behind when the app died. Call only while no
+     * dictionary is being replaced.
+     */
+    fun recoverInterruptedChanges() {
+        DictionaryType.entries.forEach { type ->
+            val directory = typeDirectory(type)
+            directory.listFiles().orEmpty().forEach { folder ->
+                when {
+                    unfinishedCopy.matches(folder.name) -> folder.deleteRecursively()
+                    folder.name.startsWith(REPLACED_DICTIONARY_PREFIX) -> {
+                        // The engine names a dictionary's folder after its title.
+                        val target = storedIndex(folder)?.title?.takeIf { it.isNotBlank() }?.let(directory::resolve)
+                            ?.takeIf { it.parentFile == directory } ?: return@forEach
+                        if (target.exists()) folder.deleteRecursively() else folder.renameTo(target)
+                    }
+                }
+            }
+        }
+    }
+
     fun hasDictionaryWithIndex(type: DictionaryType, index: DictionaryIndex): Boolean =
         loadDictionaries(type).any { dictionary ->
             dictionary.index.title == index.title
@@ -116,15 +137,17 @@ internal class DictionaryStorageDataSource(
         val directory = typeDirectory(type)
         directory.mkdirs()
         return directory.listFiles()
-            ?.filter { it.isDirectory && !it.name.startsWith(".dictionary-replacement-") }
+            ?.filter { it.isDirectory && !isDictionaryWorkFolder(it.name) }
             ?.mapNotNull { dictionaryDir ->
-                val index = runCatching {
-                    json.decodeFromString<DictionaryIndex>(File(dictionaryDir, "index.json").readText())
-                }.getOrNull() ?: return@mapNotNull null
+                val index = storedIndex(dictionaryDir) ?: return@mapNotNull null
                 DictionaryInfo(index = index, path = dictionaryDir)
             }
             .orEmpty()
     }
+
+    private fun storedIndex(dictionaryDir: File): DictionaryIndex? = runCatching {
+        json.decodeFromString<DictionaryIndex>(File(dictionaryDir, "index.json").readText())
+    }.getOrNull()
 
     private fun configEntries(type: DictionaryType): List<DictionaryConfig.DictionaryEntry> =
         loadDictionaries(type).mapIndexed { index, dictionary ->
@@ -137,6 +160,15 @@ internal class DictionaryStorageDataSource(
             json.decodeFromString<DictionaryConfig>(configFile.readText())
         }.getOrDefault(EmptyDictionaryConfig)
 }
+
+internal const val REPLACED_DICTIONARY_PREFIX = ".dictionary-replacement-"
+
+/** Up to 1.2.5 an import from a file copied into this folder. Half a copy crashes the engine. */
+private val unfinishedCopy = Regex("""\..+-copy-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}""")
+
+/** Folders an import or update works in. None is an installed dictionary, even with an index inside. */
+private fun isDictionaryWorkFolder(name: String): Boolean =
+    name.startsWith(REPLACED_DICTIONARY_PREFIX) || unfinishedCopy.matches(name)
 
 private val EmptyDictionaryConfig = DictionaryConfig(
     termDictionaries = emptyList(),
