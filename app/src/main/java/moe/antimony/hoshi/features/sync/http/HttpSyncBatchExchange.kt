@@ -1220,7 +1220,6 @@ class HttpSyncFastSync(
         uploadedMetadata = 0,
         downloadedBookmarks = 0,
         downloadedChatEntries = 0,
-        remoteOnlyBooks = maps.unavailableBooks.size,
         errors = emptyList(),
         unavailableBooks = maps.unavailableBooks,
     )

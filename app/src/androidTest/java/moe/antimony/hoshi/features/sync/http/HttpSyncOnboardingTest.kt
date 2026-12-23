@@ -81,7 +81,7 @@ class HttpSyncOnboardingTest {
     fun aSyncThatRanWithSomeErrorsOffersNoTokenEdit() {
         val partlyFailed = HttpSyncResult(
             uploadedBookmarks = 0, uploadedChatEntries = 0, uploadedMetadata = 0,
-            downloadedBookmarks = 0, downloadedChatEntries = 0, remoteOnlyBooks = 0,
+            downloadedBookmarks = 0, downloadedChatEntries = 0,
             errors = listOf("Shared book: download failed (HTTP 500)."),
         )
         compose.setContent {

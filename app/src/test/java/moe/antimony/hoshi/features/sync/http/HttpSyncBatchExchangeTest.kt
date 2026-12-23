@@ -254,7 +254,6 @@ class HttpSyncBatchExchangeTest {
             uploadedMetadata = 0,
             downloadedBookmarks = 0,
             downloadedChatEntries = 0,
-            remoteOnlyBooks = 0,
             errors = emptyList(),
         )
 
@@ -351,7 +350,7 @@ class HttpSyncBatchExchangeTest {
                 finishOldPass.await()
                 HttpSyncResult(
                     uploadedBookmarks = 0, uploadedChatEntries = 0, uploadedMetadata = 0,
-                    downloadedBookmarks = 0, downloadedChatEntries = 0, remoteOnlyBooks = 0, errors = emptyList(),
+                    downloadedBookmarks = 0, downloadedChatEntries = 0, errors = emptyList(),
                 )
             }
         }
