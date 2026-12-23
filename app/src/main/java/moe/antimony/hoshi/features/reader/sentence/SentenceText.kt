@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material3.Text
+import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -49,6 +50,16 @@ import moe.antimony.hoshi.ui.theme.LocalPlatformDensity
 
 /** Without this a device in another language draws characters such as 直 and 誤 with their Chinese shapes. */
 internal val JapaneseGlyphs = LocaleList(Locale("ja-JP"))
+
+/** For notes that explain Japanese words, whose tables and headings take their styles from the theme. */
+internal fun Typography.withJapaneseGlyphs(): Typography {
+    fun TextStyle.japanese() = copy(localeList = JapaneseGlyphs)
+    return copy(
+        titleLarge = titleLarge.japanese(), titleMedium = titleMedium.japanese(), titleSmall = titleSmall.japanese(),
+        bodyLarge = bodyLarge.japanese(), bodyMedium = bodyMedium.japanese(), bodySmall = bodySmall.japanese(),
+        labelLarge = labelLarge.japanese(), labelMedium = labelMedium.japanese(),
+    )
+}
 
 /**
  * Native paragraph layout with each complete ruby base in one inline placeholder. Alternate
