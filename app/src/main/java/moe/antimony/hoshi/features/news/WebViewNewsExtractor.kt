@@ -239,7 +239,7 @@ class WebViewNewsExtractor internal constructor(
                 if (publisher?.ownsWebNavigation(url.host) == true) {
                     // Registered publisher authentication may submit forms; Chromium owns its
                     // session. Direct requests are limited to that publisher's HTTPS domain.
-                    return if (runCatching { HttpEndpoints.publicAddresses(url.host!!) }.isSuccess) null else blocked()
+                    return if (HttpEndpoints.resolvesPublicly(url.toString())) null else blocked()
                 }
                 if (request.method != "GET") return blocked()
                 return downloadResource(url.toString())
