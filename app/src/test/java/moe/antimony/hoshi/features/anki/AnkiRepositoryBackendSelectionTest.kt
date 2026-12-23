@@ -26,6 +26,7 @@ import moe.antimony.hoshi.ui.UiText
 import moe.antimony.hoshi.features.audio.LocalAudioRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -468,6 +469,49 @@ class AnkiRepositoryBackendSelectionTest {
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
+    fun aNoteThatCannotBeAddedSaysWhy() {
+        val deck = AnkiDeck(10L, "Mining")
+        val noteType = AnkiNoteType(20L, "Basic", listOf("Front"))
+        val configured = AnkiSettings(
+            selectedDeckId = deck.id, selectedNoteTypeId = noteType.id,
+            availableDecks = listOf(deck), availableNoteTypes = listOf(noteType), fieldMappings = mapOf("Front" to "{expression}"),
+        )
+        val connect = configured.copy(backendKind = AnkiBackendKind.AnkiConnect, ankiConnectUrl = "https://anki.example.com")
+        fun backend(available: Boolean = true, added: Boolean = true) =
+            RecordingBackend(available = available, decks = listOf(deck), noteTypes = listOf(noteType), addNoteResult = added)
+        val denied = object : AnkiBackend by backend() {
+            override fun fetchDecks(): List<AnkiDeck> = throw AnkiFetchException(AnkiFetchFailure.PermissionDenied)
+        }
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        try {
+            for ((case, expected) in listOf(
+                Triple("AnkiDroid is not installed", AnkiSettings(), backend(available = false)) to R.string.anki_fetch_api_unavailable,
+                Triple("Anki is not set up", AnkiSettings(), backend()) to R.string.anki_not_set_up,
+                Triple("no access", AnkiSettings(), denied) to R.string.anki_fetch_permission_denied,
+                Triple("AnkiConnect is away", connect, backend(available = false, added = false)) to R.string.anki_fetch_connect_ankiconnect_failed,
+                Triple("no address", connect.copy(ankiConnectUrl = ""), backend()) to R.string.anki_fetch_connect_ankiconnect_failed,
+                Triple("refused", configured, backend(added = false)) to R.string.anki_add_failed,
+                Triple("added", configured, backend()) to null,
+            )) {
+                val (name, settings, ankiBackend) = case
+                val messages = java.util.concurrent.LinkedBlockingQueue<UiText>()
+                val replies = java.util.concurrent.LinkedBlockingQueue<Boolean>()
+                val viewModel = AnkiViewModel(repository(
+                    backend = ankiBackend, settingsRepository = InMemoryAnkiSettingsRepository(settings),
+                    ankiConnectBackendFactory = { ankiBackend }, showMessage = messages::add,
+                ))
+                viewModel.mineEntryAsync("""{"expression":"食べる"}""", AnkiMiningContext(sentence = "")) { replies.add(it) }
+                assertEquals(name, expected == null, replies.poll(10, TimeUnit.SECONDS))
+                if (expected == null) assertNull(name, messages.poll(200, TimeUnit.MILLISECONDS))
+                else assertEquals(name, UiText.Resource(expected), messages.poll(10, TimeUnit.SECONDS))
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
     fun closingTheScreenDoesNotDropANoteThatIsBeingAdded() {
         val deck = AnkiDeck(10L, "Mining")
         val noteType = AnkiNoteType(20L, "Basic", listOf("Audio"))
@@ -640,6 +684,7 @@ class AnkiRepositoryBackendSelectionTest {
         loadAudioSettings: suspend () -> AudioSettings = {
             AudioSettings(audioSources = listOf(AudioSource("Test audio", audioServer.url("/list").toString())))
         },
+        showMessage: (UiText) -> Unit = {},
     ): AnkiRepository {
         val cacheDir = Files.createTempDirectory("hoshi-anki-cache").toFile()
         return AnkiRepository(
@@ -653,6 +698,7 @@ class AnkiRepositoryBackendSelectionTest {
             ankiConnectBackendFactory = ankiConnectBackendFactory,
             loadDictionaryMedia = loadDictionaryMedia,
             loadAudioSettings = loadAudioSettings,
+            showMessage = showMessage,
         )
     }
 

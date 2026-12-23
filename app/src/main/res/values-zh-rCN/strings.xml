@@ -581,6 +581,8 @@
     <string name="anki_fetch_no_ankidroid_note_types">未找到 AnkiDroid 笔记类型。</string>
     <string name="anki_fetch_no_ankiconnect_note_types">未找到 AnkiConnect 笔记类型。</string>
     <string name="anki_connect_invalid_url">AnkiConnect URL 无效。</string>
+    <string name="anki_not_set_up">尚未设置 Anki。请在“设置 → Anki”中选择牌组和笔记类型。</string>
+    <string name="anki_add_failed">无法将笔记添加到 Anki。</string>
     <string name="diagnostics_saved">诊断信息已保存。</string>
     <string name="diagnostics_save_failed">无法保存诊断信息。</string>
     <string name="diagnostics_save">保存诊断信息</string>

@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.runtime.staticCompositionLocalOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -102,6 +103,7 @@ import moe.antimony.hoshi.mokuro.MokuroBookParser
 import moe.antimony.hoshi.navigation.ReaderRouteStateHolder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import moe.antimony.hoshi.ui.resolve
 
 internal class HoshiAppContainer(context: Context) {
     private val appContext = context.applicationContext
@@ -389,6 +391,7 @@ internal class HoshiAppContainer(context: Context) {
         context = appContext,
         backend = AnkiDroidBackendAdapter(AndroidAnkiContentApi(appContext)),
         settingsRepository = ankiSettingsRepository,
+        showMessage = { Toast.makeText(appContext, it.resolve(appContext.resources), Toast.LENGTH_LONG).show() },
     )
     val updateDownloadManager: AndroidUpdateDownloadManager = AndroidUpdateDownloadManager(
         context = appContext,

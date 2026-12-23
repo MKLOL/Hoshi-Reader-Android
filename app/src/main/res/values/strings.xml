@@ -583,6 +583,8 @@
     <string name="anki_fetch_no_ankidroid_note_types">No AnkiDroid note types were found.</string>
     <string name="anki_fetch_no_ankiconnect_note_types">No AnkiConnect note types were found.</string>
     <string name="anki_connect_invalid_url">Invalid AnkiConnect URL.</string>
+    <string name="anki_not_set_up">Anki is not set up. Choose a deck and note type in Settings → Anki.</string>
+    <string name="anki_add_failed">Could not add the note to Anki.</string>
     <string name="diagnostics_saved">Diagnostics saved.</string>
     <string name="diagnostics_save_failed">Unable to save diagnostics.</string>
     <string name="diagnostics_save">Save Diagnostics</string>
