@@ -121,7 +121,7 @@ class SharedVideoCasesTest {
         for (case in cases<SubtitleFiles>("videos/subtitle-files.json")) {
             val names = case.files.map { it.substringAfterLast('/') }
             val matches = VideoNames.subtitleFiles(case.videos, names).map { found ->
-                listOf("japanese" to found.japanese, "translation" to found.translation)
+                listOf("japanese" to found.japanese, "translation" to found.translation, "other" to found.other)
                     .mapNotNull { (role, place) -> place?.let { role to case.files[it] } }.toMap()
             }
             assertEquals(case.name, case.matches, matches)

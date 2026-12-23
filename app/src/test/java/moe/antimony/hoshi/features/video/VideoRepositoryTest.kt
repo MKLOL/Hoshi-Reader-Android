@@ -69,11 +69,49 @@ class VideoRepositoryTest {
         repository.add(FilePick("Show-e10.mkv", "other"), null, null)
         fun named(name: String, pick: String) = name to FilePick(name, srt(pick))
         val files = listOf(named("Show-e1.en.srt", "Eat"), named("show-e1.translated.srt", "Eat"), named("Show-e1.ja.srt", "食べる"))
-        val attached = repository.attachByName(files).single()
+        val attached = repository.attachByName(files).attached.single()
         assertEquals(movie.id, attached.id)
         assertEquals(listOf("食べる" to "Eat"), VideoSubtitles.read(checkNotNull(attached.source), attached.translation).map { it.text to it.translation })
-        val failure = runCatching { repository.attachByName(listOf(named("Show-e2.srt", "食べる"))) }.exceptionOrNull()
-        assertEquals(VideoProblem.UNMATCHED, (failure as? VideoException)?.problem)
+        for ((file, problem) in listOf("Show-e2.srt" to VideoProblem.UNMATCHED, "Show-e10.en.srt" to VideoProblem.LANGUAGE)) {
+            val failure = runCatching { repository.attachByName(listOf(named(file, "食べる"))) }.exceptionOrNull()
+            assertEquals(problem, (failure as? VideoException)?.problem)
+        }
+    }
+
+    @Test fun subtitlesOpenedAloneNeverReplaceWhatAVideoShows() = runBlocking {
+        val movie = repository.add(video, japanese("食べる", "飲む", "寝る"), FilePick("a.translated.srt", srt("Eat\nMy note", "Drink")))
+        val other = repository.add(FilePick("Show-e10.mkv", "other"), null, null)
+        val folder = File(root, movie.id)
+        fun files() = folder.listFiles().orEmpty().associate { it.name to it.readText() }
+        val before = files()
+        suspend fun open(vararg picks: Pair<String, String>) = repository.attachByName(picks.map { (name, text) -> name to FilePick(name, text) })
+        val whole = srt("食べる", "飲む", "寝る")
+        val japanese = "Show-e1.ja.srt"
+        val translated = "Show-e1.translated.srt"
+        for (picks in listOf(
+            listOf(japanese to srt("別の行")),
+            listOf(japanese to srt("別の行"), translated to srt("Another line")),
+            listOf(translated to srt("Eat", "Drink")),
+            listOf(japanese to whole, translated to srt("Eat")),
+        )) {
+            val result = open(*picks.toTypedArray())
+            assertTrue(result.attached.isEmpty())
+            assertEquals(movie.id to VideoProblem.KEPT, result.failed.single().let { (video, reason) -> video.id to reason.problem })
+            assertEquals(before, files())
+        }
+        // The same content is no replacement, and neither is a file that adds nothing.
+        for (picks in listOf(listOf(japanese to "\uFEFF$whole"), listOf(translated to srt("Eat\nMy note")))) {
+            assertEquals(movie.id, open(*picks.toTypedArray()).attached.single().id)
+            assertEquals(before, files())
+        }
+        // One video that keeps its subtitles does not stop the others.
+        val mixed = open(japanese to srt("別の行"), "Show-e10.ja.srt" to srt("猫"))
+        assertEquals(listOf(other.id), mixed.attached.map { it.id })
+        assertEquals(listOf(movie.id), mixed.failed.map { it.first.id })
+        assertEquals(before, files())
+        // Lines that have no translation yet can be added.
+        val third = "3\n00:00:03,000 --> 00:00:03,900\nSleep\n"
+        assertEquals(listOf("Eat\nMy note", "Drink", "Sleep"), open(translated to third).attached.single().notes())
     }
 
     /** Two lines are on screen together and the file is out of order, so "2" can mean either of them. */

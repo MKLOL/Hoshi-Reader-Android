@@ -58,7 +58,7 @@ internal data class VideoCue(
     val readings: List<VideoReading> = emptyList(),
 )
 
-internal enum class VideoProblem { VIDEO, SOURCE, TRANSLATION, STORAGE, DUPLICATE, UNMATCHED }
+internal enum class VideoProblem { VIDEO, SOURCE, TRANSLATION, STORAGE, DUPLICATE, UNMATCHED, LANGUAGE, KEPT }
 
 internal class VideoException(val problem: VideoProblem, cause: Throwable? = null) : Exception(cause)
 

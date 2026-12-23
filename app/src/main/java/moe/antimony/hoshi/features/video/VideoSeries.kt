@@ -47,7 +47,7 @@ internal object VideoNames {
 
     /** Places in the list of files. */
     @Serializable
-    class SubtitleFiles(val japanese: Int? = null, val translation: Int? = null)
+    class SubtitleFiles(val japanese: Int? = null, val translation: Int? = null, val other: Int? = null)
 
     @Serializable
     private class Matches(val roles: List<String?> = emptyList(), val videos: List<SubtitleFiles> = emptyList())
@@ -55,7 +55,10 @@ internal object VideoNames {
     /** `Video.translated.srt` holds a translation, never Japanese subtitles. */
     fun isTranslation(file: String) = match(emptyList(), listOf(file)).roles.firstOrNull() == "translation"
 
-    /** The best Japanese file and the translation for each video, by their names alone. */
+    /**
+     * The best Japanese file and the translation for each video, by their names alone. A file marked with
+     * another language, as in `Video.en.srt`, is neither.
+     */
     fun subtitleFiles(videos: List<String>, files: List<String>): List<SubtitleFiles> = match(videos, files).videos
 
     private fun match(videos: List<String>, files: List<String>): Matches {

@@ -1247,6 +1247,8 @@
     <string name="video_no_subs">No external subtitles</string>
     <string name="video_bad_movie">Select one video, such as MP4, MKV or WebM. You can include its subtitle files.</string>
     <string name="video_bad_name">No video here has the name of these subtitles. Select the video and its subtitles together.</string>
+    <string name="video_bad_language">These subtitles are not Japanese. To add a translation with the same lines as the Japanese subtitles, name it like the video and end the name with .translated.srt.</string>
+    <string name="video_subtitles_kept">These subtitles were not added, because the video already has others and nothing should be lost. To replace them, play the video and choose Playback settings → Add or replace Japanese subtitles, or Add translated SRT.</string>
     <string name="video_bad_source">Choose one Japanese SRT, ASS, SSA or WebVTT file and an optional translated SRT. Check that the files contain timed subtitles.</string>
     <string name="video_bad_translation">Choose a translated SRT with the same cue numbers and timestamps as the Japanese subtitles.</string>
     <string name="video_bad_storage">Could not read or save the files. Check access and free space, then try again.</string>
