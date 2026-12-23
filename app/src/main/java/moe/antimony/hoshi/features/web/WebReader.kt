@@ -2,8 +2,7 @@ package moe.antimony.hoshi.features.web
 
 import android.webkit.WebView
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.time.Instant
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
@@ -16,10 +15,14 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.HoshiAppContainer
+import moe.antimony.hoshi.epub.BookEntry
+import moe.antimony.hoshi.epub.BookRepository
+import moe.antimony.hoshi.epub.recordedOpen
 import moe.antimony.hoshi.features.news.NewsArticleEpubWriter
 import moe.antimony.hoshi.features.news.NewsArticleXhtml
 import moe.antimony.hoshi.features.news.sha256Hex
 import moe.antimony.hoshi.features.storage.StorageCleanupWork
+import moe.antimony.hoshi.storage.BookCollectionAccess
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
 // Serialize the existing-book check with the import, including across rotation.
@@ -35,26 +38,50 @@ internal suspend fun openWebReader(
     val context = webView.context.applicationContext
     val article = extractWebReaderArticle(webView, url, title)
     val bookshelf = container.bookshelfRepository(context)
-    withContext(Dispatchers.IO) {
-        webReaderImports.withLock {
-            val root = File(container.bookRepository.booksDirectory, article.folder)
-            if (Files.isDirectory(root.toPath(), NOFOLLOW_LINKS) &&
-                File(root, NewsArticleEpubWriter.ARTICLE_HREF).isFile
-            ) {
-                container.bookRepository.loadMetadata(root)?.id?.let { return@withLock it }
-            }
-            val stage = File(context.filesDir, "ImportTemp/${UUID.randomUUID()}")
-            StorageCleanupWork.hold(stage).use {
-                try {
-                    NewsArticleEpubWriter.write(stage, article.input)
-                    ensureActive()
-                    // Once the book folder moves, finish its metadata even if the user leaves.
-                    withContext(NonCancellable) { bookshelf.importExtractedEpubDirectory(stage, article.folder) }
-                } finally {
-                    stage.deleteRecursively()
-                }
+    saveWebArticle(article, container.bookRepository, File(context.filesDir, "ImportTemp"), bookshelf::importExtractedEpubDirectory)
+}
+
+/** Saves [article], or finds the copy this library already has, and returns the reader's book id. */
+internal suspend fun saveWebArticle(
+    article: WebReaderArticle,
+    books: BookRepository,
+    staging: File,
+    import: suspend (directory: File, folder: String) -> String,
+): String = BookCollectionAccess.use(Dispatchers.IO) {
+    webReaderImports.withLock {
+        books.savedCopy(article)?.let { copy ->
+            // The user wants this book now, whatever another device deleted before.
+            books.saveMetadata(copy.root, copy.metadata.copy(
+                importedAt = Instant.now().toString(), lastOpenedAt = copy.metadata.recordedOpen(),
+            ))
+            return@withLock copy.metadata.id
+        }
+        val stage = File(staging, UUID.randomUUID().toString())
+        StorageCleanupWork.hold(stage).use {
+            try {
+                NewsArticleEpubWriter.write(stage, article.input)
+                ensureActive()
+                // Once the book folder moves, finish its metadata even if the user leaves.
+                withContext(NonCancellable) { import(stage, article.folder) }
+            } finally {
+                stage.deleteRecursively()
             }
         }
+    }
+}
+
+/**
+ * Sync installs a book under a folder name of its own, so the folder does not identify an article
+ * that arrived from another device. Its package does: every release since 1.2.1 records the
+ * article's hash as the source, and the package travels with the book unchanged. A second copy
+ * would share the first one's sync identity, and deleting either could delete both everywhere.
+ */
+private suspend fun BookRepository.savedCopy(article: WebReaderArticle): BookEntry? {
+    val source = "<dc:source>${article.input.sourceUrl}</dc:source>"
+    // Most recently used first, for a library that already has two.
+    return loadBookEntries().firstOrNull { entry ->
+        val document = File(entry.root, "OEBPS/content.opf")
+        File(entry.root, NewsArticleEpubWriter.ARTICLE_HREF).isFile && document.length() in 1..65_536 && source in document.readText()
     }
 }
 
