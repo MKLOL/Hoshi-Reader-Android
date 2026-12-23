@@ -114,14 +114,14 @@ internal fun isStatisticsKey(key: String): Boolean = key.startsWith("books/") &&
 private fun isLegacyBookmarkKey(key: String): Boolean = key.startsWith("books/") && key.endsWith("/bookmark")
 
 /**
- * Keys whose change calls for the full reconcile. Map keys, statistics and per-book bookmark
- * keys each have their own exchange; letting their writes start full reconciles made two
- * devices trigger each other's full passes for as long as someone was reading.
+ * Keys whose change calls for the full reconcile: the books and the AI settings, which are all it
+ * reads. Statistics and per-book bookmark keys have their own exchange; letting their writes start
+ * full reconciles made two devices trigger each other's full passes for as long as someone was
+ * reading. Maps, reader settings, videos and the parts of a large archive never concern it: every
+ * part of a long upload used to make each open app read its whole library.
  */
 internal fun isReconcileKey(key: String): Boolean =
-    !key.startsWith(SYNC_MAP_PREFIX) && !key.startsWith(READER_SETTINGS_PREFIX) &&
-        !key.startsWith(HttpSyncBookParts.PREFIX) &&
-        !isStatisticsKey(key) && !isLegacyBookmarkKey(key)
+    key == AI_CHAT_SETTINGS_KEY || key.startsWith(ALL_BOOKS_PREFIX) && !isStatisticsKey(key) && !isLegacyBookmarkKey(key)
 
 // Older clients acknowledged unknown keys without applying them. Change the local
 // fingerprint once on upgrade so patches already present on the server are picked up.

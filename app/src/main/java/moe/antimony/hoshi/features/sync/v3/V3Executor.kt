@@ -97,6 +97,10 @@ class V3Executor(
         // atomic per-key helpers (`recordDeletedBook` / `removeDeletedBook`),
         // which re-read the latest disk state under a process-wide lock.
 
+        for ((syncId, deletion) in plan.outdatedDeletions) {
+            deletedBookStateStore.removeDeletedBook(bookRepository.booksDirectory, account, syncId, judged = deletion)
+        }
+
         // Cloud manga are listed first, so the shelf shows them while any longer transfer below
         // is still running. Their covers come after the actions, so a tapped download never
         // waits for a new library's covers.

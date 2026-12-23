@@ -441,6 +441,7 @@ class HttpSyncReconciler(
         // computes an empty `tombstonesToPush`, and the user's delete is silently lost on
         // their other devices. The outbound pass owns the actual tombstone write — it's the
         // one that clears the sidecar atomically — so we only READ the map here.
+        dropOutdatedDeletions(transport, account)
         val pendingTombstoneSyncIds = deletedBookStateStore.load(bookRepository.booksDirectory, account).keys
         val remoteSyncIds = mutableSetOf<String>()
 
@@ -1096,6 +1097,24 @@ class HttpSyncReconciler(
             }
         }
         return MetadataApplyResult.Noop
+    }
+
+    /**
+     * A deletion that waited here while the book was imported again elsewhere was about the earlier
+     * copy. It goes before anything is read, so this same pass brings the newer copy in: the maps
+     * published after it would otherwise leave the book out.
+     */
+    private suspend fun dropOutdatedDeletions(transport: HttpSyncKvTransport, account: String) {
+        for ((syncId, deleted) in deletedBookStateStore.load(bookRepository.booksDirectory, account)) {
+            val importedAt = try {
+                fetchRemoteMetadata(transport, metadataKey(syncId))?.blob?.importedAt
+            } catch (_: HttpSyncException) {
+                continue // The upload below reports what is wrong with the server.
+            }
+            if (localImportedAtOverridesRemoteDeletion(importedAt, deleted.deletedAt)) {
+                deletedBookStateStore.removeDeletedBook(bookRepository.booksDirectory, account, syncId, judged = deleted)
+            }
+        }
     }
 
     private suspend fun localShelvesUpdatedAt(): String? =

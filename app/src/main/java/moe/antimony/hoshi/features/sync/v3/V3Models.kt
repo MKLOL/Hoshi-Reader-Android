@@ -236,6 +236,8 @@ data class V3Plan(
     val actions: List<V3Action>,
     /** Books that exist on the server but cannot be imported yet (e.g. manifest missing). */
     val pendingRemoteOnlyBooks: Set<String> = emptySet(),
+    /** Staged deletions that must not be published any more; the executor drops them. */
+    val outdatedDeletions: Map<String, HttpSyncDeletedBookRecord> = emptyMap(),
     /**
      * Planner-level conflicts/errors discovered while building the plan (for example, a
      * syncId collision where local and remote disagree on content type). The engine

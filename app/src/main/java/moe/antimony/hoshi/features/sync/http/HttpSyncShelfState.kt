@@ -139,11 +139,14 @@ class HttpSyncDeletedBookStateStore(
         }
     }
 
-    /** Atomically removes [account]'s tombstone for [syncId]; no-op when there is none. */
-    fun removeDeletedBook(booksRoot: File?, account: String, syncId: String) {
+    /**
+     * Atomically removes [account]'s tombstone for [syncId]; no-op when there is none, or when it
+     * is no longer [judged]: the user may have deleted the book again since that one was read.
+     */
+    fun removeDeletedBook(booksRoot: File?, account: String, syncId: String, judged: HttpSyncDeletedBookRecord? = null) {
         synchronized(lock) {
             val state = loadLocked(booksRoot)
-            val records = state[account]?.takeIf { syncId in it } ?: return
+            val records = state[account]?.takeIf { syncId in it && (judged == null || it[syncId] == judged) } ?: return
             val left = records - syncId
             saveLocked(booksRoot, if (left.isEmpty()) state - account else state + (account to left))
         }
@@ -160,7 +163,7 @@ class HttpSyncDeletedBookStateStore(
     private fun saveLocked(booksRoot: File?, state: Map<String, Map<String, HttpSyncDeletedBookRecord>>) {
         val file = stateFile(booksRoot) ?: return
         file.parentFile?.mkdirs()
-        file.writeText(json.encodeToString(serializer, state.toSortedMap().mapValues { it.value.toSortedMap() }))
+        writeSidecarAtomically(file, json.encodeToString(serializer, state.toSortedMap().mapValues { it.value.toSortedMap() }))
     }
 
     private fun stateFile(booksRoot: File?): File? =

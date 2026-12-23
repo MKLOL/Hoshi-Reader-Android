@@ -4,15 +4,20 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.Instant
 import java.util.UUID
+import java.util.zip.ZipInputStream
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.features.ai.AiChatEntry
 import moe.antimony.hoshi.features.backup.HoshiBackupRepository
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvFetched
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvFileFetched
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvWriteResponse
 import moe.antimony.hoshi.features.sync.http.HttpSyncMetadataBlob
 import moe.antimony.hoshi.features.sync.http.metadataKey
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -253,6 +258,113 @@ class LibraryProtectionIntegrationTest {
         phone.sync()
         assertEquals(1, tablet.books().size)
         assertEquals(phone.books().map { it.metadata.syncId }, tablet.books().map { it.metadata.syncId })
+    }
+
+    @Test
+    fun aStoppedUploadLeavesNothingInTheLibraryOrItsBackups() = runBlocking {
+        val packed = mutableListOf<File>()
+        val phone = device("phone") { base ->
+            object : HttpSyncKvTransport by base {
+                override suspend fun putFile(key: String, contentType: String, file: File, onByteProgress: ((Long, Long) -> Unit)?): HttpSyncKvWriteResponse {
+                    packed += file
+                    return base.putFile(key, contentType, file, onByteProgress)
+                }
+            }
+        }
+        phone.importNovel()
+        // What a build up to 1.2.5 left when it was stopped while sending.
+        val leftover = phone.repo.booksDirectory.resolve("hoshi-sync-upload-123.zip").apply { writeBytes(ByteArray(1000)) }
+        val archive = ByteArrayOutputStream().also { HoshiBackupRepository(files("phone")).exportBooks(it) }.toByteArray()
+        val names = ZipInputStream(archive.inputStream()).use { zip -> generateSequence { zip.nextEntry?.name }.toList() }
+        assertTrue("$names", names.isNotEmpty() && names.none { it.startsWith("hoshi-sync") })
+
+        assertEquals(emptyList<String>(), phone.sync().errors)
+        assertFalse("gone with the first upload", leftover.exists())
+        val upload = packed.single()
+        assertFalse("${upload.path} is outside the library", upload.startsWith(phone.repo.booksDirectory))
+        assertFalse(upload.exists())
+    }
+
+    @Test
+    fun aBookCanBeDeletedWhenItsDeletionCannotBeRecorded() = runBlocking {
+        val phone = device("phone")
+        phone.importNovel()
+        phone.sync()
+        // The file the pending deletions are kept in cannot be written, as on a full disk.
+        val record = phone.repo.booksDirectory.resolve(".http_sync_deleted_books.json").apply { resolve("in the way").mkdirs() }
+        phone.deleteBook(phone.books().single())
+        assertEquals(0, phone.books().size)
+        record.deleteRecursively()
+        assertEquals(emptyList<String>(), phone.sync().errors)
+        assertNull("no other device lost it", remoteMetadata(SyncCorpus.NOVEL_SYNC_ID).deletedAt)
+    }
+
+    @Test
+    fun aMangaDeletedWhileItsChatsDownloadDoesNotComeBackUntitled() = runBlocking {
+        val phone = device("phone")
+        phone.importManga()
+        phone.sync()
+        var onChat: suspend () -> Unit = {}
+        val tablet = device("tablet") { base ->
+            object : HttpSyncKvTransport by base {
+                override suspend fun get(key: String): HttpSyncKvFetched? = base.get(key).also { if ("/chat/" in key) onChat() }
+            }
+        }
+        tablet.sync()
+        phone.authorChat(phone.books().single(), AiChatEntry("bubble", "prompt", "model", "reply", 800_000_000.0))
+        val entry = tablet.books().single()
+        var deleted = false
+        // Its push shares the running sync's scope, so nothing here waits for it.
+        onChat = { if (!deleted) { deleted = true; tablet.deleteBook(entry, waitForPush = false) } }
+        tablet.sync()
+        assertTrue(deleted)
+        assertEquals(emptyList<String>(), tablet.books().map { it.root.name })
+    }
+
+    /** The iOS app's `testABookImportedElsewhereAfterItsDeletionHereComesBack`. */
+    @Test
+    fun anOfflineDeletionDoesNotReplaceALaterImportOnAnotherDevice() = runBlocking {
+        for (engine in SyncEngine.entries) {
+            server.reset()
+            val phone = SyncDevice("phone$engine", engine, files("phone$engine"), server).also { devices += it }
+            val tablet = device("tablet$engine")
+            val laptop = device("laptop$engine")
+            val title = "Integration Novel"
+            val id = phone.repo.loadMetadata(phone.importEpubFile(title, "First").root)!!.syncId!!
+            for (device in listOf(phone, tablet, laptop)) device.sync()
+
+            phone.repo.deleteBookOffline(phone)
+            Thread.sleep(20)
+            tablet.deleteBook(tablet.books().single())
+            laptop.sync()
+            assertEquals(0, laptop.books().size)
+            Thread.sleep(20)
+            tablet.importEpubFile(title, "Second")
+            tablet.sync()
+            laptop.sync()
+
+            repeat(2) { assertEquals("$engine", emptyList<String>(), phone.sync().errors) }
+            assertNull("$engine", remoteMetadata(id).deletedAt)
+            assertEquals(emptySet<String>(), phone.stagedDeletions())
+            laptop.sync()
+            tablet.sync()
+            for (device in listOf(phone, tablet, laptop)) assertEquals("$engine ${device.name}", 1, device.books().size)
+        }
+    }
+
+    /** Every new part of a long upload used to make each open app read its whole library. */
+    @Test
+    fun uploadedVideoAndBookPartsDoNotStartFullSyncs() = runBlocking {
+        val phone = device("phone")
+        phone.importNovel()
+        phone.sync()
+        val client = server.client()
+        for (key in listOf("videos/v1/files/movie/0.part", "book-parts/v1/manga/${"a".repeat(64)}/0.part")) {
+            client.put(key, "application/octet-stream", ByteArray(10))
+            assertFalse(key, phone.batchState.syncMaps(client).let { it.otherChanged || it.booksChanged || it.needsBootstrap })
+        }
+        client.put("books/other/metadata", "application/json", """{"title":"Other","contentType":"epub"}""".toByteArray())
+        assertTrue(phone.batchState.syncMaps(client).otherChanged)
     }
 
     /** The staged record alone, as when the immediate push finds no network. */

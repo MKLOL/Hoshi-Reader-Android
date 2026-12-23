@@ -192,9 +192,10 @@ class LargeArchiveIntegrationTest {
         var drop = true
         val laptopFetched = CopyOnWriteArrayList<String>()
         val laptop = device("laptop") { base ->
-            PartTraffic(base, fetched = laptopFetched, beforeFetch = { if (drop && it.endsWith("/3.part")) throw HttpSyncException("Network error.") })
+            PartTraffic(base, fetched = laptopFetched, beforeFetch = { if (drop && it.endsWith("/2.part")) throw HttpSyncException("Network error.") })
         }
         assertEquals(1, laptop.sync().errors.size)
+        assertEquals("two whole parts are here", 2, laptopFetched.size)
         drop = false
         assertEquals(emptyList<String>(), laptop.sync().errors)
         assertEquals("every part once", laptopFetched.toSet().size, laptopFetched.size)
