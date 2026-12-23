@@ -9,7 +9,6 @@ import java.nio.charset.CharacterCodingException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.security.MessageDigest
-import java.text.Collator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CancellationException
@@ -244,8 +243,7 @@ internal class VideoBookSyncStore(
                 }
             }.awaitAll().filterNotNull()
         }
-        val order = Collator.getInstance()
-        items.sortedWith { a, b -> order.compare(a.title, b.title) }
+        items.sortedWith(videoTitleOrder(CloudVideo::title))
     }
 
     private suspend fun <T> staged(block: suspend (File) -> T): T {

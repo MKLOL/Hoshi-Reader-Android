@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.video
 
+import java.text.Collator
 import java.text.Normalizer
 
 /** Display metadata only. Never use show names to identify, move or fetch a file. */
@@ -27,6 +28,19 @@ internal fun videoSeries(title: String, show: String? = null, season: Int? = nul
     val match = numberedTitles.firstNotNullOfOrNull { it.matchEntire(title.trim()) } ?: return null
     val (name, s, number) = match.destructured
     return VideoSeries(name.trim(), s.toIntOrNull(), number.toIntOrNull()).takeIf { it.isValid() }
+}
+
+/** Names from a Mac can store ガ as two characters. Typing it must still find them. */
+internal fun videoMatches(text: String, query: String) =
+    Normalizer.normalize(text, Normalizer.Form.NFC).contains(Normalizer.normalize(query, Normalizer.Form.NFC), true)
+
+private val digits = Regex("[0-9]+")
+
+/** Like the iOS list, "Movie 2" comes before "Movie 10". */
+internal fun <T> videoTitleOrder(title: (T) -> String): Comparator<T> {
+    val order = Collator.getInstance()
+    fun key(item: T) = digits.replace(title(item)) { it.value.trimStart('0').padStart(20, '0') }
+    return Comparator { a, b -> order.compare(key(a), key(b)) }
 }
 
 internal data class VideoFolder<T>(val name: String?, val key: String, val episodes: List<T>)

@@ -41,8 +41,11 @@ internal enum class VideoProblem { VIDEO, SOURCE, TRANSLATION, STORAGE, DUPLICAT
 internal class VideoException(val problem: VideoProblem, cause: Throwable? = null) : Exception(cause)
 
 internal object VideoFormats {
+    // The last two rows are the other types iOS accepts as a movie. A copy uploaded there must show up here.
     private val containers = setOf(
         "mkv", "webm", "flv", "wmv", "ogv", "avi", "ts", "m2ts", "mp4", "mov", "m4v", "3gp", "3g2", "mpg", "mpeg",
+        "mts", "vob", "mpe", "m15", "m75", "m2v", "mpg4", "qt", "dv", "dif", "3gpp", "3gp2", "sdv",
+        "divx", "f4v", "mxf", "ogm", "rm", "rmvb", "vfw", "wm",
     )
     private val subtitles = setOf("srt", "ass", "ssa", "vtt")
     private val translated = Regex("""(?:^|[._ -])translated$""", RegexOption.IGNORE_CASE)

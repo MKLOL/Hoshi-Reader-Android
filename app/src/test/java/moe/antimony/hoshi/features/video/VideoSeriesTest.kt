@@ -82,6 +82,34 @@ class VideoSeriesTest {
         assertEquals(second, suggestedEpisode(finished.map { if (it == special) it.at(100_000) else it }, emptyList()))
     }
 
+    @Test fun searchIgnoresHowAnAccentedKanaIsStored() {
+        assertTrue(videoMatches("カ\u3099ンタ\u3099ム 01", "ガンダム"))
+        assertTrue(videoMatches("ガンダム 01", "カ\u3099ンタ\u3099ム"))
+        assertTrue(videoMatches("Frieren", "FRI"))
+        assertFalse(videoMatches("カンタム", "ガンダム"))
+    }
+
+    @Test fun looseTitlesSortByNumber() {
+        val titles = listOf("Yuru Camp [10]", "yuru camp [2]", "Yuru Camp [01]", "Movie 1080", "Movie 720", "Zoo")
+        assertEquals(listOf("Movie 720", "Movie 1080", "Yuru Camp [01]", "yuru camp [2]", "Yuru Camp [10]", "Zoo"),
+            titles.sortedWith(videoTitleOrder { it }))
+    }
+
+    @Test fun videoTypesUploadedFromIosAreListedAndInstalled() = runBlocking {
+        val server = ContentAddressedKv("account-a")
+        val rows = listOf("mp4", "mts", "vob", "qt", "rmvb").mapIndexed { i, type -> episode(i + 1).copy(container = type) }
+        for (item in rows + episode(9).copy(container = "txt")) {
+            server.put(item.key, "application/json", Json.encodeToString(item).encodeToByteArray())
+        }
+        assertEquals(rows, VideoBookSyncStore(server, temp.newFolder()).list())
+        val dir = temp.newFolder()
+        val cue = "1\n00:00:01,000 --> 00:00:02,000\n"
+        val repository = VideoRepository(temp.newFolder())
+        val movie = repository.adopt("Clip", File(dir, "episode.vob").apply { writeText("clip") },
+            File(dir, "a.srt").apply { writeText(cue + "猫") }, File(dir, "b.srt").apply { writeText(cue + "Cat") })
+        assertEquals(movie, repository.list().single())
+    }
+
     @Test fun failedDownloadDoesNotTakeOverTheShow() {
         val episodes = (1..5).map { episode(it) }
         val entries = episodes.map { LibraryEntry(if (it.episode == 2) local(it) else null, it) }

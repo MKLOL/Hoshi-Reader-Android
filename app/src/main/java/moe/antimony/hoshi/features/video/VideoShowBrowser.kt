@@ -167,7 +167,7 @@ internal fun VideoShowBrowser(
             val entries = remember(folders, folder, query) {
                 val needle = query.trim()
                 val scope = folder?.episodes ?: folders.filter { it.name == null || needle.isNotEmpty() }.flatMap { it.episodes }
-                scope.filter { it.title.contains(needle, true) || it.series?.show?.contains(needle, true) == true }
+                scope.filter { videoMatches(it.title, needle) || it.series?.show?.let { show -> videoMatches(show, needle) } == true }
             }
             val next = folder?.let { suggestions[it.key] }
             val initial = if (next == null) 0 else entries.indexOfFirst { it.id == next.id }.coerceAtLeast(0)
