@@ -32,6 +32,7 @@ class VideoSeriesTest {
     }
 
     @Test fun numberInsideTheShowNameIsNotTheEpisode() {
+        assertEquals(VideoSeries("Series 42", episode = 4), videoSeries("Series 42 Episode 4 - Title"))
         assertEquals(VideoSeries("Mob Psycho 100", 1, 1), videoSeries("Mob Psycho 100 - S01E01"))
         assertEquals(VideoSeries("Mob Psycho 100", 1, 12), videoSeries("Mob Psycho 100 - S01E12 - Finale 2"))
         assertEquals(VideoSeries("Kaiju No. 8", 1, 2), videoSeries("Kaiju No. 8 - S01E02"))
@@ -41,6 +42,28 @@ class VideoSeriesTest {
         assertEquals(VideoSeries("Mob Psycho 100", episode = 5), videoSeries("Mob Psycho 100 - 05 [1080p]"))
         assertEquals(VideoSeries("Show", episode = 7), videoSeries("Show 07"))
         assertEquals(VideoSeries("Show", episode = 7), videoSeries("Show_07_1080p"))
+    }
+
+    @Test fun bonusClipsFollowAllSeasonsAndCannotAdvanceOrInterruptTheShow() {
+        val finale = episode(25).copy(positionMs = 10000, durationMs = 10000)
+        val next = episode(1, 2)
+        val clip = episode(99).copy(title = "Opening", season = null, episode = null)
+        val watched = clip.copy(positionMs = 7500, durationMs = 9000)
+        val rows = listOf(clip, next, finale)
+        assertEquals(listOf(finale, next, clip), videoFolders(rows) { it.series }.single().episodes)
+        assertEquals(next, suggestedEpisode(rows, emptyList()))
+        assertEquals(next, suggestedEpisode(listOf(watched.copy(historyUnavailable = true), next, finale), emptyList()))
+        val start = episode(1)
+        assertEquals(start, suggestedEpisode(listOf(watched, next, start), emptyList()))
+        assertNull(suggestedEpisode(rows, listOf(local(next))))
+    }
+
+    @Test fun showsWithoutNumbersStillSuggestTheNextFile() {
+        val opening = episode(1).copy(title = "First", episode = null, season = null)
+        val other = episode(2).copy(title = "Second", episode = null, season = null)
+        val rows = listOf(opening, other)
+        assertEquals(opening, suggestedEpisode(rows, emptyList()))
+        assertEquals(other, suggestedEpisode(rows, listOf(local(opening))))
     }
 
     @Test fun foldersMergeCaseAndOrderNumericallyAcrossSeasons() {

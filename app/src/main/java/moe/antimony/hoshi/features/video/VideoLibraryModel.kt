@@ -205,9 +205,7 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
             try {
                 val owner = accounts.first() ?: throw VideoSyncNotConfigured()
                 val entries = sync.list()
-                var catalogue = entries
-                // The catalogue is still usable if this separate progress read is offline.
-                retryVideoSyncLater { catalogue = positions.catalogue(entries) }
+                val catalogue = positions.catalogue(entries)
                 if (owner != accounts.first() || entries.any { it.account != owner }) throw VideoSyncNotConfigured()
                 val local = state.value.movies.associateBy { it.id }
                 for (item in entries) {

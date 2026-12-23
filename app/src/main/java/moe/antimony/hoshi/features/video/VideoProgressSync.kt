@@ -162,18 +162,25 @@ internal class VideoProgressSync(
         val owner = entries.firstOrNull()?.account ?: return@withContext entries
         val transport = client() ?: throw VideoSyncNotConfigured()
         check(transport.cacheIdentity == owner && entries.all { it.account == owner })
-        val records = transport.listReaderKeys(VIDEO_PROGRESS_PREFIX)
-            .groupBy { progressKey.matchEntire(it.key)?.groupValues?.get(1) }
+        val records = try {
+            transport.listReaderKeys(VIDEO_PROGRESS_PREFIX)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            check(account() == owner)
+            return@withContext entries.map { it.copy(historyUnavailable = true) }
+        }.groupBy { progressKey.matchEntire(it.key)?.groupValues?.get(1) }
         val known = repository.progressIds()
         val result = entries.chunked(6).flatMap { group ->
             group.map { entry ->
                 async {
-                    val remote = latest(transport, owner, records[entry.id].orEmpty(), tolerateMissing = true)
+                    var unavailable = false
+                    val remote = latest(transport, owner, records[entry.id].orEmpty()) { unavailable = true }
                     val local = if (entry.id in known) repository.savedProgress(entry.id, owner) else null
                     val progress = listOfNotNull(remote, local?.takeIf { it.valid(now()) }).maxOrNull()
-                    if (progress == null) entry else entry.copy(
-                        positionMs = progress.positionMs, durationMs = progress.durationMs,
-                        updatedAtMs = progress.updatedAtMs,
+                    entry.copy(
+                        positionMs = progress?.positionMs ?: 0, durationMs = progress?.durationMs ?: 0,
+                        updatedAtMs = progress?.updatedAtMs ?: 0, historyUnavailable = unavailable,
                     )
                 }
             }.awaitAll()
@@ -183,7 +190,8 @@ internal class VideoProgressSync(
     }
 
     private suspend fun latest(
-        transport: HttpSyncKvTransport, owner: String, records: List<HttpSyncKvKeyMeta>, tolerateMissing: Boolean = false,
+        transport: HttpSyncKvTransport, owner: String, records: List<HttpSyncKvKeyMeta>,
+        onReadFailure: (() -> Unit)? = null,
     ): VideoProgress? {
         var latest: VideoProgress? = null
         for (meta in records) {
@@ -198,7 +206,7 @@ internal class VideoProgressSync(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
-                if (!tolerateMissing) throw failure
+                onReadFailure?.invoke() ?: throw failure
                 // The catalogue can show the old position, but sync must retry the new ETag.
                 cached[cacheKey]?.second
             } ?: continue

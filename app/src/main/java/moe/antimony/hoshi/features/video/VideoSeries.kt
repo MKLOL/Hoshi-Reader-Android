@@ -29,20 +29,25 @@ internal fun videoSeries(title: String, show: String? = null, season: Int? = nul
     return VideoSeries(name.trim(), s.toIntOrNull(), number.toIntOrNull()).takeIf { it.isValid() }
 }
 
+// Bonus clips and movies belong below the numbered run, even for multi-season shows.
+private fun <T> episodeOrder(series: (T) -> VideoSeries?) = compareBy<T>(
+    { series(it)?.episode == null }, { series(it)?.season ?: 1 }, { series(it)?.episode },
+)
+
 internal data class VideoFolder<T>(val name: String?, val key: String, val episodes: List<T>)
 
 internal fun <T> videoFolders(items: List<T>, series: (T) -> VideoSeries?): List<VideoFolder<T>> =
     items.groupBy { series(it)?.key.orEmpty() }.map { (key, entries) ->
-        val ordered = if (key.isEmpty()) entries else entries.sortedWith(
-            compareBy({ series(it)?.season ?: 1 }, { series(it)?.episode ?: Int.MAX_VALUE }),
-        )
+        val ordered = if (key.isEmpty()) entries else entries.sortedWith(episodeOrder(series))
         VideoFolder(series(entries.first())?.show, key, ordered)
     }
 
 /** A download is not proof of watching. Use the furthest started episode as the cursor. */
 internal fun suggestedEpisode(entries: List<CloudVideo>, movies: List<VideoMovie>): CloudVideo? {
     val local = movies.associateBy { it.id }
-    val ordered = entries.sortedWith(compareBy({ it.series?.season ?: 1 }, { it.series?.episode ?: Int.MAX_VALUE }))
+    val episodes = entries.filter { it.series?.episode != null }.ifEmpty { entries }
+    if (episodes.any { it.historyUnavailable }) return null
+    val ordered = episodes.sortedWith(episodeOrder(CloudVideo::series))
     fun position(item: CloudVideo) = if (item.updatedAtMs > 0) item.positionMs else local[item.id]?.positionMs ?: item.positionMs
     val last = ordered.indexOfLast { position(it) > 0 }
     if (last >= 0) {
