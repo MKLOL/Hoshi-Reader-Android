@@ -1,10 +1,16 @@
 package moe.antimony.hoshi.features.video
 
 import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.features.sync.http.ContentAddressedKv
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvFetched
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -31,8 +37,8 @@ class VideoProgressRecordsTest {
             File(dir, "a.srt").apply { writeText(text + "食べる\n") }, File(dir, "b.srt").apply { writeText(text + "Eat\n") })
     }
 
-    private suspend fun tablet(id: String, positionMs: Long, at: Long = clock - 9) {
-        server.put("$VIDEO_PROGRESS_PREFIX$id/${"b".repeat(32)}.json", "application/json",
+    private suspend fun tablet(id: String, positionMs: Long, at: Long = clock - 9, device: String = "b") {
+        server.put("$VIDEO_PROGRESS_PREFIX$id/${device.repeat(32)}.json", "application/json",
             Json.encodeToString(VideoProgress(positionMs, LENGTH, at)).encodeToByteArray())
     }
 
@@ -74,6 +80,49 @@ class VideoProgressRecordsTest {
         // Damage only costs the requests it would have saved.
         root.listFiles()!!.single { it.name == ".progress-records.json" }.writeText("{")
         assertEquals(7_000L, restarted().catalogue(entries)[3].positionMs)
+    }
+
+    /** Sixty episodes watched on two devices, and a server that takes its time. */
+    private suspend fun largeLibrary(read: suspend () -> Unit) {
+        for (movie in List(60) { install("Show e$it") }) for (device in listOf("b", "c")) tablet(movie.id, 5_000, device = device)
+        client = object : HttpSyncKvTransport by server {
+            override suspend fun getBounded(key: String, maxBytes: Int): HttpSyncKvFetched? {
+                delay(1)
+                read()
+                return server.getBounded(key, maxBytes)
+            }
+        }
+    }
+
+    @Test fun startOfTheAppAndTheRegularSyncReadEachRecordOnce() = runBlocking {
+        for (pollFirst in listOf(false, true)) {
+            var reads = 0
+            largeLibrary { reads++ }
+            val device = VideoProgressSync(library, { clock }) { client }
+            val listing = server.listing()
+            val both = listOf<suspend () -> Unit>({ device.sync() }, { device.poll(A, listing) })
+            (if (pollFirst) both.reversed() else both).map { launch { it() } }.joinAll()
+            assertEquals(120, reads)
+            device.poll(A, listing)
+            assertEquals(120, reads)
+            assertEquals(List(60) { 5_000L }, device.movies().map { it.positionMs })
+            library.saveProgressRecords(emptyMap())
+            library.list().forEach { library.remove(it.id) }
+            root.listFiles().orEmpty().filter { it.name.startsWith(".resume-") }.forEach { it.delete() }
+        }
+    }
+
+    @Test fun startThatEndsEarlyIsContinuedByTheNextOne() = runBlocking {
+        var left = 0
+        largeLibrary { if (left-- == 0) throw CancellationException("The process ends") }
+        suspend fun start(): Boolean {
+            left = 60
+            return runCatching { coroutineScope { restarted().sync() } }.isSuccess
+        }
+        assertEquals("Fifty records are kept each time", listOf(false, false, true), List(3) { start() })
+        server.resetCounts()
+        assertTrue(start())
+        assertEquals(0, server.gets)
     }
 
     @Test fun regularSyncDeliversChangesBothWaysWithoutExtraRequests() = runBlocking {
