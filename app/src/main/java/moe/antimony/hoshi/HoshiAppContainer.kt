@@ -318,7 +318,7 @@ internal class HoshiAppContainer(context: Context) {
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            result = result.copy(errors = result.errors + appContext.getString(R.string.video_sync_failed))
+            result = result.copy(errors = result.errors + appContext.getString(R.string.video_positions_sync_failed))
         }
         val announceFrom = cloudBooksAnnouncedUntil
         cloudBooksAnnouncedUntil = java.time.Instant.now()

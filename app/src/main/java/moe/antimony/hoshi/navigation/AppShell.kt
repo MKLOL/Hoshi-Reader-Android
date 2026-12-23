@@ -103,7 +103,7 @@ fun AppShell(
     val context = LocalContext.current
     val appContainer = LocalHoshiAppContainer.current
     val dictionarySettingsRepository = appContainer.dictionarySettingsRepository
-    val launchRouteStateHolder = remember { AppLaunchRouteStateHolder() }
+    val launchRouteStateHolder = rememberSaveable(saver = AppLaunchRouteStateHolder.Saver) { AppLaunchRouteStateHolder() }
     val pendingImportRouteCoordinator = remember { PendingImportRouteCoordinator() }
     val sasayakiMatchRequestStore = remember { SasayakiMatchRequestStore() }
     val initialRoute = AppRoute.BooksRoute

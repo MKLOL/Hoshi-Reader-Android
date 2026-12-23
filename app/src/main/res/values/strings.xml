@@ -52,7 +52,7 @@
     <string name="main_tab_extra">Extra</string>
     <string name="extra_news">Read news in easy Japanese</string>
     <string name="extra_podcasts">Listen with transcripts</string>
-    <string name="extra_podcasts_setup">Set up HTTP Sync for podcast access</string>
+    <string name="extra_podcasts_setup">Podcasts need a working HTTP Sync connection</string>
     <string name="extra_dictionary">Search your dictionaries</string>
     <string name="extra_web">Tap words on a page to look them up</string>
     <string name="main_tab_dictionary">Dictionary</string>
@@ -1199,7 +1199,8 @@
     <string name="video_bad_translation">Choose a translated SRT with the same cue numbers and timestamps as the Japanese subtitles.</string>
     <string name="video_bad_storage">Could not read or save the files. Check access and free space, then try again.</string>
     <string name="video_duplicate">This video is already on this device.</string>
-    <string name="video_no_account">Connect Book Sync in Settings to transfer videos and both subtitle files.</string>
+    <string name="video_no_account">To transfer videos and both subtitle files, set up Settings → Advanced → HTTP Sync.</string>
+    <string name="video_positions_sync_failed">Video positions did not sync. Sync again to retry.</string>
     <string name="video_sync_failed">Transfer failed. Check your connection and the original files, then try again.</string>
     <string name="video_importing">Importing…</string>
     <string name="video_removing">Removing…</string>

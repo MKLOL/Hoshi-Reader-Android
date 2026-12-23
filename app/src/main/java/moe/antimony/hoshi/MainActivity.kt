@@ -40,9 +40,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
-            handleFileIntent(intent)
-            pendingNewsUrl = intent.sharedNewsUrl()
-            pendingPodcasts = intent.getBooleanExtra(PodcastKeys.OPEN_EXTRA, false)
+            // Recents delivers the original intent again after Back closed the app. It was handled then.
+            if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+                handleFileIntent(intent)
+                pendingNewsUrl = intent.sharedNewsUrl()
+                pendingPodcasts = intent.getBooleanExtra(PodcastKeys.OPEN_EXTRA, false)
+            }
         } else {
             pendingVideoUri = savedInstanceState.getString("pendingVideoUri")?.let(Uri::parse)
             pendingImportUri = savedInstanceState.getString("pendingImportUri")?.let(Uri::parse)

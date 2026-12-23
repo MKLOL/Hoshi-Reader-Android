@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.navigation
 
+import androidx.compose.runtime.saveable.SaverScope
 import androidx.navigation3.runtime.NavKey
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.BookMetadata
@@ -32,6 +33,20 @@ class AppShellCoordinatorTest {
                 backStack = backStack,
             ),
         )
+    }
+
+    @Test
+    fun recreatingTheActivityOnBooksDoesNotOpenTheDictionaryAgain() {
+        fun AppLaunchRouteStateHolder.route() = defaultRouteAfterSettingsLoad(
+            settings = DictionarySettings(dictionaryTabDefault = true),
+            hasPendingImport = false,
+            backStack = listOf(AppRoute.BooksRoute),
+        )
+        val launched = AppLaunchRouteStateHolder()
+        assertEquals(AppRoute.DictionaryRoute, launched.route())
+
+        val saved = with(AppLaunchRouteStateHolder.Saver) { SaverScope { true }.save(launched) }
+        assertNull(AppLaunchRouteStateHolder.Saver.restore(checkNotNull(saved))!!.route())
     }
 
     @Test

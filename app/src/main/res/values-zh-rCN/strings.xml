@@ -52,7 +52,7 @@
     <string name="main_tab_extra">更多</string>
     <string name="extra_news">阅读简明日语新闻</string>
     <string name="extra_podcasts">边听边看文字稿</string>
-    <string name="extra_podcasts_setup">设置 HTTP 同步以访问播客</string>
+    <string name="extra_podcasts_setup">播客需要可用的 HTTP 同步连接</string>
     <string name="extra_dictionary">在已安装的辞典中查词</string>
     <string name="extra_web">轻点网页上的单词即可查词</string>
     <string name="main_tab_dictionary">查词</string>
@@ -1197,7 +1197,8 @@
     <string name="video_bad_translation">请选择与日语字幕编号和时间戳一致的译文 SRT。</string>
     <string name="video_bad_storage">无法读取或保存文件。请检查访问权限和剩余空间后重试。</string>
     <string name="video_duplicate">设备中已有此视频。</string>
-    <string name="video_no_account">请在设置中连接图书同步，以传输视频和两份字幕。</string>
+    <string name="video_no_account">要传输视频和两份字幕，请先完成设置 → 高级 → HTTP 同步。</string>
+    <string name="video_positions_sync_failed">视频播放位置未能同步。请再次同步以重试。</string>
     <string name="video_sync_failed">传输失败。请检查网络和原始文件后重试。</string>
     <string name="video_importing">正在导入…</string>
     <string name="video_removing">正在移除…</string>

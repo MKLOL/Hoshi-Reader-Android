@@ -1,10 +1,10 @@
 package moe.antimony.hoshi.navigation
 
+import androidx.compose.runtime.saveable.Saver
 import androidx.navigation3.runtime.NavKey
 import moe.antimony.hoshi.features.dictionary.DictionarySettings
 
-internal class AppLaunchRouteStateHolder {
-    private var dictionaryDefaultRouteApplied = false
+internal class AppLaunchRouteStateHolder(private var dictionaryDefaultRouteApplied: Boolean = false) {
 
     fun defaultRouteAfterSettingsLoad(
         settings: DictionarySettings,
@@ -25,5 +25,13 @@ internal class AppLaunchRouteStateHolder {
         } else {
             null
         }
+    }
+
+    companion object {
+        /** Recreating the activity, for example for dark mode, is not another launch. */
+        val Saver = Saver<AppLaunchRouteStateHolder, Boolean>(
+            save = { it.dictionaryDefaultRouteApplied },
+            restore = ::AppLaunchRouteStateHolder,
+        )
     }
 }
