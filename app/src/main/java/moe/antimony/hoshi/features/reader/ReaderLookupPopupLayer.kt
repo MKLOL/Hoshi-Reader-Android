@@ -14,7 +14,9 @@ internal data class ReaderRootSelectionHighlight(
 internal data class ReaderPopupHistoryCounts(
     val backCount: Int = 0,
     val forwardCount: Int = 0,
-)
+) {
+    fun steppedBack() = copy(backCount = backCount - 1, forwardCount = forwardCount + 1)
+}
 
 internal fun readerLookupPopupFramePayloads(
     popups: List<LookupPopupItem>,

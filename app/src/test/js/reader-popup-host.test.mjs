@@ -38,7 +38,9 @@ class FakeElement {
         this.attributes.set(name, value);
     }
 
-    addEventListener() {}
+    addEventListener(type, listener) {
+        if (type === 'click') this.click = () => listener({ preventDefault() {}, stopPropagation() {} });
+    }
 
     getClientRects() {
         return this.clientRects;
@@ -210,6 +212,23 @@ test('navigation controls keep back and forward together at the leading edge', (
     assert.equal(actionBar.children[1].attributes.get('aria-label'), 'Forward');
     assert.equal(actionBar.children[2].className, 'hoshi-reader-popup-flex-spacer');
     assert.equal(actionBar.children[3].attributes.get('aria-label'), 'Close');
+});
+
+test('the system Back takes the same step as the back button, which alone reports it', () => {
+    const reported = [];
+    const { document, host } = popupHost({ HoshiReaderPopup: { postMessage: (message) => reported.push(JSON.parse(message)) } });
+    host.renderStack({ popups: [{ ...rootPopupPayload(), actionBarVisible: true, backCount: 2 }] });
+    const shell = document.getElementById('hoshi-reader-popup-layer').children[0];
+    const steps = [];
+    shell.querySelector('.hoshi-reader-popup-iframe').contentWindow.postMessage = (message) => steps.push(message.type);
+
+    host.navigateBack('root');
+    host.navigateBack('closed meanwhile');
+    assert.deepEqual([steps, reported], [['navigateBack'], []]);
+
+    shell.querySelector('.hoshi-reader-popup-action-bar').children[0].click();
+    assert.deepEqual(steps, ['navigateBack', 'navigateBack']);
+    assert.deepEqual(reported, [{ name: 'navigateBack', popupId: 'root' }]);
 });
 
 test('controls speak the names Android supplies', () => {
