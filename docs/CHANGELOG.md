@@ -43,6 +43,7 @@ Semantic Versioning.
 - Videos whose Japanese audio your device cannot decode no longer play the English dub instead. Some videos now resume after a phone call and keep your audio track.
 - Checking for black bars no longer cuts off the sides of some videos.
 - Video downloads continue where they stopped after a lost connection, a restart or closing the app, and work on networks without internet access.
+- A download that runs out of storage keeps what it received: free some space and tap **Retry**. A video that is damaged in Book Sync says so.
 - Furigana appears together with the subtitles, words such as 一人, 王都 and 聖騎士 have the right readings, and subtitles use Japanese letter shapes in every app language.
 - Grammar notes appear below the word table. Tapping punctuation no longer closes the card and resumes the video. Anki cards contain only the line you tapped.
 - After you finish an episode, its show offers the next one. Large libraries load with their complete watch history.
