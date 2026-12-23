@@ -67,12 +67,12 @@ internal suspend fun downloadHttpSyncFile(
                         throw IOException("Download range is no longer available")
                     }
                     if (code != 200 && code != 206) {
-                        if (code in 500..599 || code == 408 || code == 429) throw IOException("HTTP $code")
+                        if (code in 500..599 || code == 408) throw IOException("HTTP $code")
                         throw HttpSyncException(
                             moe.antimony.hoshi.R.string.http_sync_download_failed,
                             "Download failed (HTTP $code).",
                             code,
-                        )
+                        ).also { if (code == 429) it.retryAfterMillis = retryAfterMillis(connection) }
                     }
                     val etag = connection.getHeaderField("ETag").orEmpty()
                     val range = connection.getHeaderField("Content-Range")
