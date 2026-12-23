@@ -278,7 +278,7 @@ The Android client uses the `books/`, `sync/maps/`, and `app/` namespaces:
 - Where several installed books share a `syncId` (builds up to 1.2.5 could leave two), one of them
   is synced: the copy with the server's content, then one waiting for upload, then the first
   folder name. Engine and book map use the same rule. The other copies stay on the device.
-- Clients that know the parts format: iOS, and Android from 1.2.6. Older Android builds ignore
+- Clients that know the parts format: iOS, and Android from 1.2.7. Older Android builds ignore
   both keys, so they do not show such a book and drop it from `sync/maps/books.json`; the next
   pass of a newer client puts it back. A replacement that would move a book between the two
   formats is refused, because an older client would keep following the other manifest.

@@ -246,6 +246,12 @@ def verify() -> None:
         env=env, log=REPORTS / "manga-updates.log", timeout=120)
     run([sys.executable, "tools/sync-test-server/test_sync_test_server.py"],
         env=env, log=REPORTS / "kv-contract.log", timeout=120)
+    if not shutil.which("node"):
+        raise ValueError("Node.js is needed for the web script tests. Install it and start again.")
+    scripts = sorted(str(path.relative_to(REPO)) for path in (REPO / "app/src/test/js").glob("*.test.mjs"))
+    if not scripts:
+        raise ValueError("No web script tests were found in app/src/test/js")
+    run(["node", "--test", *scripts], env=env, log=REPORTS / "web-scripts.log", timeout=120)
     results = REPO / "app/build/test-results/testDebugUnitTest"
     # Do not accept stale or filtered reports from a previous developer invocation.
     if results.exists():
