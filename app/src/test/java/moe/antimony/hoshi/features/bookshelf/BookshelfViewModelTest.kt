@@ -645,6 +645,37 @@ class BookshelfViewModelTest {
         )
     }
 
+    @Test
+    fun aShelfChangeThatCannotBeSavedSaysSoAndLeavesTheShelfUsable() {
+        val entry = bookEntry("a")
+        val repository = FakeBookshelfRepository(entries = listOf(entry))
+        // An uncaught exception in this scope would end the app.
+        val crashes = mutableListOf<Throwable>()
+        val scope = CoroutineScope(Dispatchers.Unconfined + kotlinx.coroutines.CoroutineExceptionHandler { _, error -> crashes += error })
+        val viewModel = BookshelfViewModel(repository, scope)
+        viewModel.reloadBookEntries()
+        repository.fullDisk = true
+        val changes = listOf<BookshelfViewModel.() -> Unit>(
+            { deleteBook(entry) }, { startSelecting(); toggleSelectedBook(entry); deleteSelectedBooks() },
+            { moveBook(entry, "Shelf") }, { moveSelectedBooks("Shelf") }, { createShelf("Shelf") }, { deleteShelf("Shelf") },
+            { moveShelf(0, 1) }, { markRead(entry) }, { renameBook(entry, "New") }, { changeSort(BookSortOption.Title) },
+            { changeShowReading(true) },
+        )
+        for ((index, change) in changes.withIndex()) {
+            viewModel.consumeErrorMessage()
+            viewModel.change()
+            assertEquals("$index", "resource:${R.string.bookshelf_change_failed}:", viewModel.uiState.value.errorMessage.testString())
+            assertEquals("$index", listOf(entry), viewModel.uiState.value.bookEntries)
+        }
+        assertEquals("the selection waits for another try", setOf("a"), viewModel.uiState.value.selectedBookIds)
+        assertEquals(emptyList<Throwable>(), crashes)
+
+        repository.fullDisk = false
+        viewModel.deleteSelectedBooks()
+        assertNull(viewModel.uiState.value.errorMessage)
+        assertEquals(listOf(entry), repository.deletedEntries)
+    }
+
     private fun testScope(): CoroutineScope = CoroutineScope(Dispatchers.Unconfined)
 
     private fun bookEntry(id: String, root: File = File(id)): BookEntry =
@@ -680,6 +711,12 @@ class BookshelfViewModelTest {
         val showReadingUpdates = mutableListOf<Boolean>()
         val renamedBooks = mutableListOf<Pair<BookEntry, String?>>()
 
+        /** Every change fails as on a full disk. */
+        var fullDisk = false
+        private fun write() {
+            if (fullDisk) throw java.io.IOException("write failed: ENOSPC")
+        }
+
         override suspend fun loadBooks(sortOption: BookSortOption): BookshelfLoadResult {
             loadRequests += sortOption
             return BookshelfLoadResult(entries, progressById, coverSourcesById, shelves, settings)
@@ -701,42 +738,52 @@ class BookshelfViewModelTest {
         override suspend fun importMokuroFolder(treeUri: android.net.Uri): String = importBookId
 
         override suspend fun deleteBook(entry: BookEntry) {
+            write()
             deletedEntries += entry
         }
 
         override suspend fun deleteBooks(entries: Collection<BookEntry>) {
+            write()
             deletedEntries += entries
         }
 
         override suspend fun moveBooks(bookIds: Set<String>, shelfName: String?) {
+            write()
             movedBooks += bookIds to shelfName
         }
 
         override suspend fun createShelf(name: String) {
+            write()
             createdShelves += name
         }
 
         override suspend fun deleteShelf(name: String) {
+            write()
             deletedShelves += name
         }
 
         override suspend fun moveShelf(fromIndex: Int, toIndex: Int) {
+            write()
             movedShelves += fromIndex to toIndex
         }
 
         override suspend fun markRead(entry: BookEntry) {
+            write()
             markedReadEntries += entry
         }
 
         override suspend fun renameBook(entry: BookEntry, title: String?) {
+            write()
             renamedBooks += entry to title
         }
 
         override suspend fun changeSort(sortOption: BookSortOption) {
+            write()
             settings = settings.copy(sortOption = sortOption)
         }
 
         override suspend fun changeShowReading(showReading: Boolean) {
+            write()
             settings = settings.copy(showReading = showReading)
             showReadingUpdates += showReading
         }

@@ -54,12 +54,9 @@ internal class BookshelfViewModel(
         reloadBookEntries(_uiState.value.sortOption)
     }
 
-    fun changeSort(sortOption: BookSortOption) {
-        workScope.launch {
-            repository.changeSort(sortOption)
-            _uiState.update { it.copy(sortOption = sortOption) }
-            reloadBookEntriesSync(sortOption)
-        }
+    fun changeSort(sortOption: BookSortOption) = shelfAction {
+        repository.changeSort(sortOption)
+        _uiState.update { it.copy(sortOption = sortOption) }
     }
 
     fun openBook(entry: BookEntry) {
@@ -286,73 +283,61 @@ internal class BookshelfViewModel(
         }
     }
 
-    fun deleteBook(entry: BookEntry) {
-        workScope.launch {
-            repository.deleteBook(entry)
-            reloadBookEntriesSync()
-        }
-    }
+    fun deleteBook(entry: BookEntry) = shelfAction { repository.deleteBook(entry) }
 
     fun deleteSelectedBooks() {
         val selectedEntries = _uiState.value.bookEntries.filter { it.metadata.id in _uiState.value.selectedBookIds }
         if (selectedEntries.isEmpty()) return
-        workScope.launch {
+        shelfAction {
             repository.deleteBooks(selectedEntries)
             clearSelection()
-            reloadBookEntriesSync()
         }
     }
 
-    fun moveBook(entry: BookEntry, shelfName: String?) {
-        workScope.launch {
-            repository.moveBooks(setOf(entry.metadata.id), shelfName)
-            reloadBookEntriesSync()
-        }
+    fun moveBook(entry: BookEntry, shelfName: String?) = shelfAction {
+        repository.moveBooks(setOf(entry.metadata.id), shelfName)
     }
 
     fun moveSelectedBooks(shelfName: String?) {
         val selectedIds = _uiState.value.selectedBookIds
         if (selectedIds.isEmpty()) return
-        workScope.launch {
+        shelfAction {
             repository.moveBooks(selectedIds, shelfName)
             clearSelection()
-            reloadBookEntriesSync()
         }
     }
 
-    fun createShelf(name: String) {
+    fun createShelf(name: String) = shelfAction { repository.createShelf(name) }
+
+    fun deleteShelf(name: String) = shelfAction { repository.deleteShelf(name) }
+
+    fun moveShelf(fromIndex: Int, toIndex: Int) = shelfAction { repository.moveShelf(fromIndex, toIndex) }
+
+    fun markRead(entry: BookEntry) = shelfAction { repository.markRead(entry) }
+
+    fun renameBook(entry: BookEntry, title: String) = shelfAction {
+        repository.renameBook(entry, title.trim().takeIf { it.isNotEmpty() })
+    }
+
+    /**
+     * Runs one change to the library, then shows the library as it is now. These write files, which
+     * fails when the storage is full; that must be said, not close the app.
+     */
+    private fun shelfAction(reload: Boolean = true, change: suspend () -> Unit) {
         workScope.launch {
-            repository.createShelf(name)
-            reloadBookEntriesSync()
+            val changeFailed = failed(change)
+            val reloadFailed = reload && failed { reloadBookEntriesSync() }
+            if (changeFailed || reloadFailed) _uiState.update { it.copy(errorMessage = UiText.Resource(R.string.bookshelf_change_failed)) }
         }
     }
 
-    fun deleteShelf(name: String) {
-        workScope.launch {
-            repository.deleteShelf(name)
-            reloadBookEntriesSync()
-        }
-    }
-
-    fun moveShelf(fromIndex: Int, toIndex: Int) {
-        workScope.launch {
-            repository.moveShelf(fromIndex, toIndex)
-            reloadBookEntriesSync()
-        }
-    }
-
-    fun markRead(entry: BookEntry) {
-        workScope.launch {
-            repository.markRead(entry)
-            reloadBookEntriesSync()
-        }
-    }
-
-    fun renameBook(entry: BookEntry, title: String) {
-        workScope.launch {
-            repository.renameBook(entry, title.trim().takeIf { it.isNotEmpty() })
-            reloadBookEntriesSync()
-        }
+    private suspend fun failed(action: suspend () -> Unit): Boolean = try {
+        action()
+        false
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        true
     }
 
     fun setRemoteActivity(activity: Map<String, Double>) {
@@ -363,22 +348,20 @@ internal class BookshelfViewModel(
         }
     }
 
-    fun changeShowReading(showReading: Boolean) {
-        workScope.launch {
-            repository.changeShowReading(showReading)
-            _uiState.update {
-                it.copy(
+    fun changeShowReading(showReading: Boolean) = shelfAction(reload = false) {
+        repository.changeShowReading(showReading)
+        _uiState.update {
+            it.copy(
+                showReading = showReading,
+                sections = bookshelfSections(
+                    entries = it.bookEntries,
+                    shelves = it.shelves,
+                    progressById = it.bookProgressById,
                     showReading = showReading,
-                    sections = bookshelfSections(
-                        entries = it.bookEntries,
-                        shelves = it.shelves,
-                        progressById = it.bookProgressById,
-                        showReading = showReading,
-                        sortOption = it.sortOption,
-                        remoteActivity = it.remoteActivity,
-                    ),
-                )
-            }
+                    sortOption = it.sortOption,
+                    remoteActivity = it.remoteActivity,
+                ),
+            )
         }
     }
 
@@ -456,7 +439,8 @@ internal class BookshelfViewModel(
 
     private fun reloadBookEntries(sortOption: BookSortOption) {
         workScope.launch {
-            reloadBookEntriesSync(sortOption)
+            // Loading repairs old records, which writes. The shelf keeps what it showed.
+            failed { reloadBookEntriesSync(sortOption) }
         }
     }
 

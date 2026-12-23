@@ -41,6 +41,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.storage.PickedDocument
+import moe.antimony.hoshi.storage.replaceContent
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -64,10 +66,8 @@ fun DiagnosticsView(
         scope.launch {
             val saved = withContext(Dispatchers.IO) {
                 runCatching {
-                    context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use {
-                        it.write(shareText)
-                    } != null
-                }.getOrDefault(false)
+                    PickedDocument(context.contentResolver, uri).replaceContent { it.write(shareText.toByteArray()) }
+                }.isSuccess
             }
             snackbarHostState.showSnackbar(
                 if (saved) {

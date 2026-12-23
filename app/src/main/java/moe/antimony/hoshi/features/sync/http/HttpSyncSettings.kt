@@ -75,6 +75,10 @@ data class HttpSyncSettings(
     val isConfigured: Boolean
         get() = bearerToken.isNotBlank() && HttpEndpoints.configured(baseUrl.trim()) != null
 
+    /** Names this account in files on the device without storing its token. */
+    val account: String
+        get() = httpSyncCacheIdentity(baseUrl, bearerToken)
+
     companion object {
         /**
          * Default base URL the screen pre-fills with. Points at the fork owner's own server;

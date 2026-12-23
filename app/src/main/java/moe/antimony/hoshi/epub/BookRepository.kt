@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
@@ -28,13 +29,18 @@ import moe.antimony.hoshi.features.ai.PretranslationStore
 import moe.antimony.hoshi.features.sync.http.HttpSyncActiveBooks
 import moe.antimony.hoshi.features.sync.http.HttpSyncBookLocks
 import moe.antimony.hoshi.features.sync.http.HttpSyncPayloadCodec
+import moe.antimony.hoshi.features.sync.http.PAYLOAD_EXCLUDED_FILES
 import moe.antimony.hoshi.storage.BookCollectionAccess
 import moe.antimony.hoshi.features.sync.http.deriveSyncId
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import moe.antimony.hoshi.importing.ImportFileType
 import moe.antimony.hoshi.importing.importDisplayName
 import moe.antimony.hoshi.importing.validateImportFile
+import moe.antimony.hoshi.mokuro.MokuroBookParser
+import moe.antimony.hoshi.mokuro.MokuroImportResult
 import moe.antimony.hoshi.mokuro.MokuroImporter
+import moe.antimony.hoshi.mokuro.sameMokuroVolume
+import moe.antimony.hoshi.storage.isSidecarTemporaryFile
 import moe.antimony.hoshi.storage.writeSidecarAtomically
 import java.io.File
 import java.io.IOException
@@ -101,6 +107,7 @@ class BookRepository(
         ioDispatcher = ioDispatcher,
         sidecarDataSource = sidecarDataSource,
         bookLocks = bookLocks,
+        clock = clock,
     )
 
     val currentBookFile: File get() = fileDataSource.currentBookFile
@@ -228,11 +235,17 @@ class BookRepository(
             } ?: return@withContext
             retiring += retired.name
             try {
-                val kept = syncId == null || try {
+                suspend fun keep(): Boolean = syncId == null || try {
                     keepStatisticsHistory(retired, syncId, metadata.displayTitle)
                     true
                 } catch (_: Exception) {
                     false
+                }
+                // Copying the history fails on a full disk. The book's own files are of no use any
+                // more, and removing them first may be all the room that needs.
+                val kept = keep() || run {
+                    fileDataSource.deleteRetiredContent(retired)
+                    keep()
                 }
                 // A failed copy leaves the moved folder (off the shelf already) for the next start.
                 if (kept) fileDataSource.deleteRetired(retired)
@@ -242,28 +255,43 @@ class BookRepository(
         }
         invalidateHistoryNames()
         statisticsChangeCounter.update { it + 1 }
-        val cleanedShelves = loadShelves().map { shelf ->
-            shelf.copy(bookIds = shelf.bookIds.filterNot { it == removedId })
-        }
-        saveShelves(cleanedShelves)
+        updateShelves { it.placing(setOf(removedId), shelfName = null) }
     }
 
     suspend fun loadShelves(): List<BookShelf> =
         sidecarDataSource.loadShelves(fileDataSource.booksDirectory).orEmpty()
 
+    /** For a list made elsewhere. A change to the current shelves goes through [updateShelves]. */
     suspend fun saveShelves(shelves: List<BookShelf>) {
         sidecarDataSource.saveShelves(fileDataSource.booksDirectory, shelves)
+    }
+
+    /**
+     * Changes the shelves as they are at this moment, in one step: the user and a running sync edit
+     * them at the same time, and one saving a list it had read earlier undid the other's change,
+     * which sync then published as the newest choice. Returns whether [change] changed anything.
+     */
+    suspend fun updateShelves(change: (List<BookShelf>) -> List<BookShelf>): Boolean = shelfEdits.withLock {
+        val before = try {
+            sidecarDataSource.readShelvesStrictly(booksDirectory).orEmpty()
+        } catch (damaged: DamagedSidecarException) {
+            // The next save would replace every shelf in it, so its bytes are kept first.
+            if (!preserveUnreadable(damaged.file)) throw damaged
+            emptyList()
+        }
+        val after = change(before)
+        if (after == before) return@withLock false
+        saveShelves(after)
+        true
     }
 
     suspend fun shelvesLastModifiedMillis(): Long? =
         sidecarDataSource.shelvesLastModifiedMillis(fileDataSource.booksDirectory)
 
     private suspend fun replaceShelfBookIds(idReplacements: Map<String, String>) {
-        saveShelves(
-            loadShelves().map { shelf ->
-                shelf.copy(bookIds = shelf.bookIds.map { idReplacements[it] ?: it })
-            },
-        )
+        updateShelves { shelves ->
+            shelves.map { shelf -> shelf.copy(bookIds = shelf.bookIds.map { idReplacements[it] ?: it }) }
+        }
     }
 
     override suspend fun loadBookmark(bookRoot: File): Bookmark? =
@@ -910,13 +938,36 @@ class BookRepository(
 
     override fun currentAppleReferenceDateSeconds(): Double = clock.currentAppleReferenceDateSeconds()
 
-    suspend fun importBook(contentResolver: ContentResolver, uri: Uri): File =
+    suspend fun importBook(contentResolver: ContentResolver, uri: Uri): BookImport =
         importDataSource.importBook(contentResolver, uri)
 
     suspend fun importMokuroFolder(
         tree: DocumentFile,
         openInputStream: (Uri) -> java.io.InputStream?,
-    ): File = importDataSource.importMokuroFolder(tree, openInputStream)
+    ): BookImport = importDataSource.importMokuroFolder(tree, openInputStream)
+
+    /**
+     * Adds an EPUB the app itself wrote in [tempRoot] (a saved article) under [folderName], which
+     * must be unique to it. It reaches the shelf complete, or not at all.
+     */
+    suspend fun installWrittenEpub(tempRoot: File, folderName: String, book: EpubBook): File = LibraryPublication.withLock {
+        val target = fileDataSource.newBookDirectory(folderName)
+        check(target.list().isNullOrEmpty()) { "A book directory named $folderName already exists" }
+        saveBookInfo(tempRoot, book.bookInfo)
+        saveMetadata(tempRoot, BookMetadata(
+            id = UUID.randomUUID().toString(),
+            title = book.title,
+            cover = metadataCoverPath(tempRoot, book.coverHref)?.inFolder(target.name),
+            folder = target.name,
+            lastAccess = currentAppleReferenceDateSeconds(),
+            syncId = deriveSyncId(book.title, target.name),
+            importedAt = Instant.now().toString(),
+        ))
+        withContext(ioDispatcher) {
+            Files.move(tempRoot.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        }
+        target
+    }
 
     private suspend fun File.fallbackMetadata(): BookMetadata = withContext(ioDispatcher) {
         BookMetadata(
@@ -932,10 +983,20 @@ class BookRepository(
         root: File,
         storedMetadata: BookMetadata?,
     ): LegacyBookMigration {
-        val oldId = storedMetadata?.id ?: root.name
-        val baseMetadata = storedMetadata ?: root.fallbackMetadata()
+        val stored = storedMetadata ?: try {
+            // The caller found none, or none it could decode. It may have been written since, and a
+            // record made up here must never replace one.
+            sidecarDataSource.readMetadataStrictly(root)
+        } catch (damaged: DamagedSidecarException) {
+            if (!preserveUnreadable(damaged.file)) return root.fallbackMetadata().let { LegacyBookMigration(it.id, it) }
+            null
+        } catch (_: IOException) {
+            return root.fallbackMetadata().let { LegacyBookMigration(it.id, it) }
+        }
+        val oldId = stored?.id ?: root.name
+        val baseMetadata = stored ?: root.fallbackMetadata()
         val metadata = baseMetadata.withIosBackupCompatibleFields(root)
-        if (metadata != storedMetadata) {
+        if (metadata != stored) {
             saveMetadata(root, metadata)
         }
         return LegacyBookMigration(oldId = oldId, metadata = metadata)
@@ -1006,13 +1067,19 @@ class BookFileDataSource(
     }
 
     suspend fun createBookDirectory(folder: String = UUID.randomUUID().toString()): File = withContext(ioDispatcher) {
+        val root = newBookDirectory(folder)
+        check(root.isDirectory || root.mkdirs()) { "Unable to create book directory: $folder" }
+        root
+    }
+
+    /** The path of a book folder named [folder], which need not exist yet. */
+    internal suspend fun newBookDirectory(folder: String): File = withContext(ioDispatcher) {
         booksDirectory.mkdirs()
         val root = booksDirectory.resolve(folder).canonicalFile
         val booksRoot = booksDirectory.canonicalFile
         require(root.path != booksRoot.path && root.path.startsWith(booksRoot.path + File.separator)) {
             "Unsafe book folder: $folder"
         }
-        check(root.isDirectory || root.mkdirs()) { "Unable to create book directory: $folder" }
         root
     }
 
@@ -1098,6 +1165,11 @@ class BookFileDataSource(
         if (root.renameTo(retired)) retired else root
     }
 
+    /** Everything but the records of the reader: the statistics, and the metadata that names them. */
+    suspend fun deleteRetiredContent(retired: File) = withContext(ioDispatcher) {
+        retired.listFiles().orEmpty().filter { it.name !in PAYLOAD_EXCLUDED_FILES }.forEach { it.deleteRecursively() }
+    }
+
     suspend fun deleteRetired(retired: File) = withContext(ioDispatcher) {
         if (!retired.exists()) return@withContext
         // Statistics first: a folder half deleted by a crash must never keep its days without
@@ -1144,82 +1216,63 @@ class BookImportDataSource(
     private val mokuroImporter: MokuroImporter = MokuroImporter(filesDir, ioDispatcher),
     private val sidecarDataSource: BookSidecarDataSource = BookSidecarDataSource(ioDispatcher),
     private val bookLocks: HttpSyncBookLocks = HttpSyncBookLocks(),
+    private val clock: BookClock = SystemBookClock,
 ) {
+    private val mokuroParser = MokuroBookParser()
+
     /**
-     * Imports the picked file into a book directory and returns its root. The picked file's
-     * display name selects the content path: `.epub` is extracted and parsed as before,
-     * `.zip`/`.cbz` is treated as a mokuro manga bundle. Either way the returned directory
-     * is a complete book directory; its [moe.antimony.hoshi.epub.ContentType] is derived
-     * from disk structure by the caller.
+     * Imports the picked file as a book. The picked file's display name selects the content
+     * path: `.epub` is extracted and parsed, `.zip`/`.cbz` is treated as a mokuro manga bundle.
+     * Either way the book reaches the shelf complete, with its metadata.
      */
-    suspend fun importBook(contentResolver: ContentResolver, uri: Uri): File = withContext(ioDispatcher) {
+    suspend fun importBook(contentResolver: ContentResolver, uri: Uri): BookImport = withContext(ioDispatcher) {
         val displayName = contentResolver.importDisplayName(uri)
         if (ImportFileType.Mokuro.matchesDisplayName(displayName)) {
-            return@withContext importMokuroBundle(contentResolver, uri)
+            return@withContext importMokuro { assemble -> mokuroImporter.importFromBundle(contentResolver, uri, assemble) }
         }
         importEpub(contentResolver, uri)
     }
 
-    private suspend fun importMokuroBundle(contentResolver: ContentResolver, uri: Uri): File =
-        mokuroImporter.importFromBundle(
-            contentResolver = contentResolver,
-            uri = uri,
-            targetRootFactory = ::createMokuroBookDirectory,
-        ).bookRoot
-
     /**
-     * Imports a mokuro output folder picked via `ACTION_OPEN_DOCUMENT_TREE` and returns the
-     * book directory root. [tree] is the picked document tree; [openInputStream] reads a
-     * SAF document's bytes.
+     * Imports a mokuro output folder picked via `ACTION_OPEN_DOCUMENT_TREE`. [tree] is the
+     * picked document tree; [openInputStream] reads a SAF document's bytes.
      */
     suspend fun importMokuroFolder(
         tree: DocumentFile,
         openInputStream: (Uri) -> java.io.InputStream?,
-    ): File = mokuroImporter.importFromTree(
-        tree = tree,
-        openInputStream = openInputStream,
-        targetRootFactory = ::createMokuroBookDirectory,
-    ).bookRoot
+    ): BookImport = importMokuro { assemble -> mokuroImporter.importFromTree(tree, openInputStream, assemble) }
+
+    private suspend fun importMokuro(
+        import: suspend (assemble: suspend (title: String) -> File) -> MokuroImportResult,
+    ): BookImport = withImportDirectory { assembled ->
+        installAssembledManga(assembled, import { assembled }.title)
+    }
 
     /**
-     * Creates a fresh, empty book directory for a mokuro volume.
-     *
-     * The directory name is uniquified (`title`, `title-1`, `title-2`, …) rather than reused:
-     * two different volumes can share a `volume` / `title` string — or a generic
-     * `volume.mokuro` filename — and reusing-then-clearing the directory would destroy the
-     * other book's images, bookmark and statistics. Re-importing the same volume therefore
-     * adds a second copy rather than overwriting, which is acceptable; silently wiping an
-     * unrelated book is not.
+     * Adds a complete manga [assembled] out of sight. The same scans with the same text are the
+     * book already installed, by an earlier import or by sync. Anything else becomes a volume of
+     * its own: two volumes can share a title, or a generic `volume.mokuro` file name, and nothing
+     * but an explicit delete may cost a book its pages, position or statistics.
      */
-    private suspend fun createMokuroBookDirectory(title: String): File {
-        val safeTitle = title.sanitizeImportedBookTitle().ifBlank { "Manga" }
-        return reserveBookDirectory(safeTitle)
-    }
-
-    /** mkdir is the reservation: concurrent same-title imports can never claim the same empty folder. */
-    private fun reserveBookDirectory(safeTitle: String): File {
-        require(safeTitle.isNotBlank() && safeTitle !in setOf(".", ".."))
-        val books = fileDataSource.booksDirectory.canonicalFile
-        check(books.isDirectory || books.mkdirs() || books.isDirectory)
-        var suffix = 0
-        while (true) {
-            val candidate = File(books, if (suffix == 0) safeTitle else "$safeTitle-$suffix").canonicalFile
-            require(candidate.parentFile == books)
-            if (candidate.mkdir()) return candidate
-            check(candidate.exists()) { "Unable to reserve a book directory" }
-            suffix++
+    internal suspend fun installAssembledManga(assembled: File, title: String): BookImport = withContext(ioDispatcher) {
+        val book = mokuroParser.parse(assembled)
+        val installed = installedBooks()
+        val same = installed.firstOrNull { (root, metadata) ->
+            metadata?.title == title && bookContentType(root) == ContentType.Mokuro && sameMokuroVolume(assembled, root)
         }
+        if (same != null) return@withContext keepInstalled(same)
+        val cover = fileDataSource.metadataCoverPath(assembled, book.coverImagePath)
+        // Manga use page count as the denominator for bookshelf progress.
+        val bookInfo = BookInfo(characterCount = book.pages.size, chapterInfo = emptyMap())
+        BookImport(publish(assembled, title, title.sanitizeImportedBookTitle().ifBlank { "Manga" }, cover, bookInfo))
     }
 
-    private suspend fun importEpub(contentResolver: ContentResolver, uri: Uri): File {
+    private suspend fun importEpub(contentResolver: ContentResolver, uri: Uri): BookImport {
         val displayName = contentResolver.validateImportFile(uri, ImportFileType.Epub)
         val fallbackTitle = displayName
             .substringBeforeLast('.', missingDelimiterValue = displayName)
             .takeIf { it.isNotBlank() }
-        val tempRoot = File(filesDir, "ImportTemp/${UUID.randomUUID()}").canonicalFile
-        val cleanupLease = moe.antimony.hoshi.features.storage.StorageCleanupWork.hold(tempRoot)
-        try {
-            check(tempRoot.mkdirs())
+        return withImportDirectory { tempRoot ->
             val job = kotlinx.coroutines.currentCoroutineContext()
             val budget = moe.antimony.hoshi.storage.ArchiveBudget.forDirectory(tempRoot) { job.ensureActive() }
             checkNotNull(contentResolver.openInputStream(uri)).use { input ->
@@ -1242,21 +1295,34 @@ class BookImportDataSource(
                 }
             }
             val parsedBook = parser.parse(tempRoot, fallbackTitle = fallbackTitle)
-            return installImportedEpub(tempRoot, parsedBook.title)
+            installImportedEpub(tempRoot, parsedBook.title, parsedBook.coverHref, parsedBook.bookInfo)
+        }
+    }
+
+    /** A folder for one import that is never on the shelf, gone when [block] ends. */
+    private suspend fun <T> withImportDirectory(block: suspend (File) -> T): T {
+        val directory = File(filesDir, "ImportTemp/${UUID.randomUUID()}").canonicalFile
+        val cleanupLease = moe.antimony.hoshi.features.storage.StorageCleanupWork.hold(directory)
+        try {
+            check(directory.mkdirs())
+            return block(directory)
         } finally {
-            tempRoot.deleteRecursively()
+            directory.deleteRecursively()
             cleanupLease.close()
         }
     }
 
-    private suspend fun existingEpub(safeTitle: String, title: String): File? {
+    private suspend fun installedBooks(): List<Pair<File, BookMetadata?>> =
+        fileDataSource.loadAllBooks().map { it.canonicalFile to sidecarDataSource.loadMetadata(it) }
+
+    /** The book the user imported under this title before, which importing the title again replaces. */
+    private suspend fun importedEpub(safeTitle: String, title: String): File? {
         val books = fileDataSource.booksDirectory.canonicalFile
         val names = Regex("${Regex.escape(safeTitle)}(?:-[1-9][0-9]*)?")
         val candidates = books.listFiles { _, name -> names.matches(name) }.orEmpty()
             .sortedWith(compareBy<File> { it.name.length }.thenBy { it.name })
         for (root in candidates) {
-            if (root.canonicalFile != root || !root.resolve("META-INF/container.xml").isFile ||
-                root.resolve(MOKURO_SIDECAR_FILE).exists()) continue
+            if (root.canonicalFile != root || !root.isEpubDirectory()) continue
             // Old imports may have no sidecars. The package identifies them even after a
             // colliding book is removed and leaves a gap in the directory names.
             val packageTitle = try {
@@ -1269,36 +1335,119 @@ class BookImportDataSource(
         return null
     }
 
-    internal suspend fun installImportedEpub(tempRoot: File, title: String): File {
+    /**
+     * Adds the unpacked EPUB in [tempRoot] to the library, complete with its sidecars.
+     *
+     * Sync installs a book under its own folder name, so the title's folder does not find it:
+     * every EPUB of this title is compared, and the same content is the same book. Different
+     * content replaces only a book the user imported under this title. Next to a copy sync
+     * installed it becomes a book of its own, since replacing that one would replace it on every
+     * device.
+     */
+    internal suspend fun installImportedEpub(
+        tempRoot: File,
+        title: String,
+        coverHref: String? = null,
+        bookInfo: BookInfo? = null,
+    ): BookImport {
         val safeTitle = title.sanitizeImportedBookTitle()
         require(safeTitle.isNotBlank() && safeTitle !in setOf(".", ".."))
-        return bookLocks.withKeyLock("epub-import:$safeTitle") {
-            val existing = existingEpub(safeTitle, title)
-            if (existing != null) replaceImportedEpub(tempRoot, existing, title)
-            else {
-                val target = reserveBookDirectory(safeTitle)
-                try {
-                    Files.move(tempRoot.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
-                } catch (error: Exception) {
-                    target.delete() // Remove our empty reservation only.
-                    throw error
-                }
-                target
-            }
+        val codec = HttpSyncPayloadCodec(ioDispatcher)
+        val ownFiles = tempRoot.list().orEmpty().mapTo(mutableSetOf(), ::nfc)
+        val contentSha = codec.computePayloadContentSha(tempRoot)
+        val cover = fileDataSource.metadataCoverPath(tempRoot, coverHref)
+        val imported = importedEpub(safeTitle, title)
+        val same = installedBooks().firstOrNull { (root, metadata) ->
+            !metadata?.title.isNullOrBlank() && (root == imported || metadata?.title == title) && root.isEpubDirectory() &&
+                contentSha == codec.computePayloadContentSha(root, root.coverCopyBeside(ownFiles))
         }
+        if (same != null) return keepInstalled(same)
+        if (imported != null) return BookImport(replaceImportedEpub(tempRoot, imported, title, cover, bookInfo))
+        return BookImport(publish(tempRoot, title, safeTitle, cover, bookInfo))
     }
 
-    private suspend fun replaceImportedEpub(tempRoot: File, targetRoot: File, title: String): File {
+    private fun File.isEpubDirectory(): Boolean =
+        resolve("META-INF/container.xml").isFile && !resolve(MOKURO_SIDECAR_FILE).exists()
+
+    /**
+     * Importing puts a copy of the cover beside the book's own files, and it then travels with
+     * the book. The file just unpacked has none, so that one file is left out of the comparison.
+     */
+    private fun File.coverCopyBeside(ownFiles: Set<String>): Set<String> = listFiles().orEmpty()
+        .filter { it.isFile && it.name !in PAYLOAD_EXCLUDED_FILES && !it.isSidecarTemporaryFile() }
+        .map { nfc(it.name) }.filter { it !in ownFiles }
+        .singleOrNull()?.let(::setOf).orEmpty()
+
+    private fun nfc(name: String): String = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFC)
+
+    private suspend fun keepInstalled(book: Pair<File, BookMetadata?>): BookImport {
+        val (root, metadata) = book
+        // Choosing the file again also says the user wants the book, whatever another device
+        // deleted before now.
+        metadata?.let { sidecarDataSource.saveMetadata(root, it.importedAgain()) }
+        return BookImport(root, alreadyInstalled = true)
+    }
+
+    /** Completes [staged] with its sidecars and adds it to the shelf in one rename. */
+    private suspend fun publish(
+        staged: File,
+        title: String,
+        safeTitle: String,
+        cover: String?,
+        bookInfo: BookInfo?,
+    ): File = LibraryPublication.withLock {
+        val books = fileDataSource.booksDirectory.canonicalFile
+        Files.createDirectories(books.toPath())
+        val usedSyncIds = installedBooks().mapNotNullTo(mutableSetOf()) { (_, metadata) -> metadata?.let(::syncIdForMetadata) }
+        val target = freeBookDirectory(books, title, safeTitle, usedSyncIds)
+        bookInfo?.let { sidecarDataSource.saveBookInfo(staged, it) }
+        sidecarDataSource.saveMetadata(staged, BookMetadata(
+            id = UUID.randomUUID().toString(),
+            title = title,
+            cover = cover?.inFolder(target.name),
+            folder = target.name,
+            lastAccess = clock.currentAppleReferenceDateSeconds(),
+            syncId = deriveSyncId(title, target.name),
+            // A server-side deletion older than this can not wipe the fresh copy on the next sync.
+            importedAt = Instant.now().toString(),
+        ))
+        // Until it is uploaded these are the user's own bytes, not a stale copy of the server's.
+        HttpSyncPayloadCodec(ioDispatcher).markPayloadContentDirty(staged)
+        Files.move(staged.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        target
+    }
+
+    /**
+     * `title`, `title-1`, `title-2`, … A folder is also taken while its sync identity belongs to
+     * another book: two books sharing one would share a reading position, and deleting either
+     * would delete both on every device.
+     */
+    private fun freeBookDirectory(books: File, title: String, safeTitle: String, usedSyncIds: Set<String>): File =
+        generateSequence(0) { it + 1 }
+            .map { suffix -> File(books, if (suffix == 0) safeTitle else "$safeTitle-$suffix").canonicalFile }
+            .first { candidate ->
+                require(candidate.parentFile == books)
+                !candidate.exists() && candidate.name != SHELVES_FILE_NAME && deriveSyncId(title, candidate.name) !in usedSyncIds
+            }
+
+    private suspend fun replaceImportedEpub(
+        tempRoot: File,
+        targetRoot: File,
+        title: String,
+        cover: String?,
+        bookInfo: BookInfo?,
+    ): File {
         // Re-importing the same title means replacing its immutable EPUB bytes while
         // retaining bookmark/metadata/statistics sidecars. Returning the old directory
         // here used to mark stale bytes as a new local payload and could upload them over
         // the server's newer copy.
         val codec = HttpSyncPayloadCodec(ioDispatcher)
-        val contentSha = codec.computePayloadContentSha(tempRoot)
         val existingMetadata = sidecarDataSource.loadMetadata(targetRoot)
         val syncId = existingMetadata?.let(::syncIdForMetadata)
             ?: deriveSyncId(title, targetRoot.name)
             ?: error("Unable to derive a sync identity for $title")
+        bookInfo?.let { sidecarDataSource.saveBookInfo(tempRoot, it) }
+        val contentSha = codec.computePayloadContentSha(tempRoot)
         val replaced = bookLocks.withBookLock(targetRoot) {
             HttpSyncActiveBooks.runIfInactive(syncId) {
                 // Publish the dirty marker with the new bytes, even if the process dies
@@ -1308,12 +1457,22 @@ class BookImportDataSource(
             }
         }
         if (!replaced) {
-            tempRoot.deleteRecursively()
             error("Cannot replace an EPUB while it is open in the reader.")
         }
+        val metadata = existingMetadata
+            ?: BookMetadata(id = UUID.randomUUID().toString(), lastAccess = clock.currentAppleReferenceDateSeconds())
+        sidecarDataSource.saveMetadata(targetRoot, metadata.importedAgain().copy(
+            title = title,
+            cover = cover?.inFolder(targetRoot.name),
+            folder = targetRoot.name,
+            syncId = existingMetadata?.syncId ?: syncId,
+        ))
         return targetRoot
     }
 }
+
+/** A cover path resolved in a folder that is about to be renamed to [folder]. */
+internal fun String.inFolder(folder: String): String = "Books/$folder/${substringAfterLast('/')}"
 
 class BookSidecarDataSource(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -1328,6 +1487,9 @@ class BookSidecarDataSource(
 
     suspend fun loadMetadata(bookRoot: File): BookMetadata? =
         loadJson(BookMetadata.serializer(), bookRoot.resolve(METADATA_FILE_NAME))
+
+    /** Null only when there is no record. Throws [DamagedSidecarException] for one that cannot be decoded. */
+    suspend fun readMetadataStrictly(bookRoot: File): BookMetadata? = readStrictly(BookMetadata.serializer(), bookRoot.resolve(METADATA_FILE_NAME))
 
     suspend fun saveMetadata(bookRoot: File, metadata: BookMetadata) = withContext(ioDispatcher) {
         val previous = loadMetadata(bookRoot)
@@ -1433,6 +1595,10 @@ class BookSidecarDataSource(
     suspend fun loadShelves(booksRoot: File): List<BookShelf>? =
         loadJson(ListSerializer(BookShelf.serializer()), booksRoot.resolve(SHELVES_FILE_NAME))
 
+    /** Null only when there are none. Throws [DamagedSidecarException] for a file that cannot be decoded. */
+    suspend fun readShelvesStrictly(booksRoot: File): List<BookShelf>? =
+        readStrictly(ListSerializer(BookShelf.serializer()), booksRoot.resolve(SHELVES_FILE_NAME))
+
     suspend fun saveShelves(booksRoot: File, shelves: List<BookShelf>) {
         saveJson(booksRoot, SHELVES_FILE_NAME, ListSerializer(BookShelf.serializer()), shelves)
     }
@@ -1459,6 +1625,9 @@ class BookSidecarDataSource(
         writeSidecarAtomically(target, text)
     }
 }
+
+/** Process-wide: several repositories can exist over one library. */
+private val shelfEdits = Mutex()
 
 /** A sidecar file whose content cannot be decoded (as opposed to one that cannot be read now). */
 internal class DamagedSidecarException(val file: File, cause: Throwable) : IOException("Damaged ${file.path}", cause)

@@ -8,6 +8,14 @@ internal class CompositeReaderSettingsSyncStore(
     private val sasayaki: ReaderSettingsSyncStore,
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) : ReaderSettingsSyncStore {
+    @Volatile private var serverTime = 0L
+
+    override suspend fun noteServerTime(millis: Long) {
+        serverTime = millis
+        reader.noteServerTime(millis)
+        sasayaki.noteServerTime(millis)
+    }
+
     override suspend fun snapshot(): ReaderSettingsSyncSnapshot {
         val reading = reader.snapshot()
         val audio = sasayaki.snapshot()
@@ -23,7 +31,7 @@ internal class CompositeReaderSettingsSyncStore(
     ): Boolean {
         // Validate both domains before either DataStore is touched. Each store then compares
         // against its latest values inside its own transaction, preserving concurrent edits.
-        val now = nowMillis()
+        val now = maxOf(nowMillis(), serverTime)
         ReaderSettingsSyncCodec.validateIncomingRecords(remote, now)
         SasayakiSettingsSyncCodec.validateIncomingRecords(remote.filterKeys { it.startsWith("sasayaki.") }, now)
         val readerChanged = reader.merge(remote.filterKeys { !it.startsWith("sasayaki.") }, stillCurrent)

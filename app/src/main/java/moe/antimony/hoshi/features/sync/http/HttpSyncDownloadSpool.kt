@@ -43,6 +43,7 @@ internal object HttpSyncDownloadSpool {
      */
     suspend fun pruneAfterSync(booksDirectory: File) = withContext(Dispatchers.IO) {
         pruneAbandoned(booksDirectory.parentFile ?: booksDirectory)
+        HttpSyncUploadSpool.removeLeftovers(booksDirectory)
     }
 
     /** Removes abandoned archives and import staging under [spoolDir]; a held download is kept. */

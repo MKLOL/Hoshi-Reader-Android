@@ -225,7 +225,7 @@ class V3RaceTest {
         )
         moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookStateStore(
             kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
-        ).recordDeletedBook(repoA.booksDirectory, syncId, pending)
+        ).recordDeletedBook(repoA.booksDirectory, configured.account, syncId, pending)
         repoA.deleteBook(rootA)
         engineFor(repoA, transport).syncOnce(configured)
 
@@ -277,7 +277,7 @@ class V3RaceTest {
         val deletedStore = moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookStateStore(
             kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
         )
-        deletedStore.recordDeletedBook(repoA.booksDirectory, syncId, pending)
+        deletedStore.recordDeletedBook(repoA.booksDirectory, configured.account, syncId, pending)
         repoA.deleteBook(rootA)
 
         // User re-imports the same title BEFORE the next sync — the tombstone record
@@ -285,7 +285,7 @@ class V3RaceTest {
         val reimportedRoot = importMokuroBook(repoA, title)
         assertTrue(
             "test precondition: tombstone record must exist alongside the live re-import",
-            deletedStore.load(repoA.booksDirectory).containsKey(syncId),
+            deletedStore.load(repoA.booksDirectory, configured.account).containsKey(syncId),
         )
         assertTrue(
             "test precondition: live re-imported book must be on disk",
@@ -307,8 +307,8 @@ class V3RaceTest {
         assertTrue(
             "the stale tombstone record must be cleared from the sidecar so future " +
                 "syncs don't re-trigger the same wipe path; got " +
-                "${deletedStore.load(repoA.booksDirectory)}",
-            !deletedStore.load(repoA.booksDirectory).containsKey(syncId),
+                "${deletedStore.load(repoA.booksDirectory, configured.account)}",
+            !deletedStore.load(repoA.booksDirectory, configured.account).containsKey(syncId),
         )
     }
 
@@ -517,7 +517,7 @@ class V3RaceTest {
      * (`.http_sync_deleted_books.json`) into a mutable map at the start of sync,
      * mutates it during the action loop, and writes the WHOLE map back at the
      * end. If the user deletes a different book during sync,
-     * `BookshelfRepository.recordHttpSyncTombstone` calls
+     * `HttpSyncAutoPush.stageBookDeletion` calls
      * `HttpSyncDeletedBookStateStore.recordDeletedBook` which load-modify-saves
      * the same file. The executor's final full-map `save` overwrites the
      * concurrent write with its stale snapshot → the user's tombstone is lost.
@@ -554,7 +554,7 @@ class V3RaceTest {
             contentType = moe.antimony.hoshi.features.sync.http.HttpSyncContentType.Mokuro,
             deletedAt = "2030-05-01T00:00:00Z",
         )
-        deletedStore.recordDeletedBook(repo.booksDirectory, existingSyncId, existingRecord)
+        deletedStore.recordDeletedBook(repo.booksDirectory, configured.account, existingSyncId, existingRecord)
 
         // Suspend on the FIRST put. With the seeded pending tombstone above the
         // planner emits PushTombstone first (bucket order), so the first `put` is
@@ -585,7 +585,7 @@ class V3RaceTest {
         entered.await()
 
         // --- concurrent user-initiated delete: record a tombstone for a DIFFERENT
-        // syncId via the same store API BookshelfRepository.recordHttpSyncTombstone
+        // syncId via the same store API HttpSyncAutoPush.stageBookDeletion
         // uses. The executor's snapshot does not include this entry.
         val raceSyncId = "concurrent_delete"
         val raceRecord = moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookRecord(
@@ -593,11 +593,11 @@ class V3RaceTest {
             contentType = moe.antimony.hoshi.features.sync.http.HttpSyncContentType.Mokuro,
             deletedAt = "2030-06-01T00:00:00Z",
         )
-        deletedStore.recordDeletedBook(repo.booksDirectory, raceSyncId, raceRecord)
+        deletedStore.recordDeletedBook(repo.booksDirectory, configured.account, raceSyncId, raceRecord)
         assertTrue(
             "test precondition: concurrent tombstone must be written to disk " +
                 "before sync resumes",
-            deletedStore.load(repo.booksDirectory).containsKey(raceSyncId),
+            deletedStore.load(repo.booksDirectory, configured.account).containsKey(raceSyncId),
         )
 
         // Release the gate; let sync finish.
@@ -606,7 +606,7 @@ class V3RaceTest {
 
         // Under the bug, V3Executor's final `save(pendingDeletions)` clobbered the
         // concurrent write with its stale snapshot, so the new tombstone is gone.
-        val final = deletedStore.load(repo.booksDirectory)
+        val final = deletedStore.load(repo.booksDirectory, configured.account)
         assertTrue(
             "Concurrent recordDeletedBook during sync must not be clobbered by " +
                 "the executor's final full-map save. Expected $raceSyncId to " +

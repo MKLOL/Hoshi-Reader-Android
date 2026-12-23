@@ -306,7 +306,7 @@ class HttpSyncDurabilityTest {
             val entry = repo.loadBookEntries().single()
             assertEquals(stamp, entry.metadata.importedAt)
             openBookshelfBook(repo, entry) { root ->
-                repo.writeMokuroSidecars(root, MokuroBookParser(), importing = false)
+                repo.writeMokuroSidecars(root, MokuroBookParser())
             }
             assertEquals(stamp, repo.loadMetadata(entry.root)?.importedAt)
             assertEquals(1, repo.loadBookInfo(entry.root)?.characterCount)

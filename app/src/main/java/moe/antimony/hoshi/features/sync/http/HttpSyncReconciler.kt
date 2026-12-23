@@ -7,10 +7,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import moe.antimony.hoshi.epub.BookRepository
-import moe.antimony.hoshi.epub.BookShelf
 import moe.antimony.hoshi.epub.Bookmark
 import moe.antimony.hoshi.epub.ContentType
 import moe.antimony.hoshi.epub.bookContentType
+import moe.antimony.hoshi.epub.placing
 import moe.antimony.hoshi.features.ai.AiChatEntry
 import moe.antimony.hoshi.features.ai.AiChatHistoryStore
 import moe.antimony.hoshi.features.ai.AiChatSettings
@@ -20,13 +20,11 @@ import moe.antimony.hoshi.features.ai.PretranslationStore
 import moe.antimony.hoshi.features.ai.EPUB_TRANSLATIONS_FILENAME
 import moe.antimony.hoshi.features.ai.EpubTranslationStore
 import moe.antimony.hoshi.epub.EpubBookParser
-import moe.antimony.hoshi.epub.BookMetadata
 import kotlinx.coroutines.flow.first
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.Instant
-import java.util.UUID
 
 /**
  * Full bidirectional reconciliation against the v2 KV server. Called from the manual
@@ -93,8 +91,8 @@ class HttpSyncReconciler(
         val transport = transportOverride ?: transportFactory(settings)
 
         onProgress(HttpSyncProgress(message = "Preparing sync", detail = "Connecting to the HTTP sync server."))
-        val inbound = pullChangedKeys(transport, settings.lastSyncedAt, onProgress, settings.exchangeLegacyBookmarks)
-        val outbound = pushAllLocal(transport, onProgress, settings.exchangeLegacyBookmarks)
+        val inbound = pullChangedKeys(transport, settings.account, settings.lastSyncedAt, onProgress, settings.exchangeLegacyBookmarks)
+        val outbound = pushAllLocal(transport, settings.account, onProgress, settings.exchangeLegacyBookmarks)
         val appSettings = syncAppSettings(transport, onProgress)
 
         val newCursor = safeNewCursor(currentCursor = settings.lastSyncedAt, inbound = inbound)
@@ -384,6 +382,7 @@ class HttpSyncReconciler(
 
     private suspend fun pullChangedKeys(
         transport: HttpSyncKvTransport,
+        account: String,
         sinceCursor: String?,
         onProgress: suspend (HttpSyncProgress) -> Unit,
         legacyBookmarks: Boolean = true,
@@ -442,7 +441,8 @@ class HttpSyncReconciler(
         // computes an empty `tombstonesToPush`, and the user's delete is silently lost on
         // their other devices. The outbound pass owns the actual tombstone write — it's the
         // one that clears the sidecar atomically — so we only READ the map here.
-        val pendingTombstoneSyncIds = deletedBookStateStore.load(bookRepository.booksDirectory).keys
+        dropOutdatedDeletions(transport, account)
+        val pendingTombstoneSyncIds = deletedBookStateStore.load(bookRepository.booksDirectory, account).keys
         val remoteSyncIds = mutableSetOf<String>()
 
         // ── Pass 1: page through the entire listing and buffer keys by kind. We can't
@@ -1099,6 +1099,24 @@ class HttpSyncReconciler(
         return MetadataApplyResult.Noop
     }
 
+    /**
+     * A deletion that waited here while the book was imported again elsewhere was about the earlier
+     * copy. It goes before anything is read, so this same pass brings the newer copy in: the maps
+     * published after it would otherwise leave the book out.
+     */
+    private suspend fun dropOutdatedDeletions(transport: HttpSyncKvTransport, account: String) {
+        for ((syncId, deleted) in deletedBookStateStore.load(bookRepository.booksDirectory, account)) {
+            val importedAt = try {
+                fetchRemoteMetadata(transport, metadataKey(syncId))?.blob?.importedAt
+            } catch (_: HttpSyncException) {
+                continue // The upload below reports what is wrong with the server.
+            }
+            if (localImportedAtOverridesRemoteDeletion(importedAt, deleted.deletedAt)) {
+                deletedBookStateStore.removeDeletedBook(bookRepository.booksDirectory, account, syncId, judged = deleted)
+            }
+        }
+    }
+
     private suspend fun localShelvesUpdatedAt(): String? =
         bookRepository.shelvesLastModifiedMillis()?.let { Instant.ofEpochMilli(it).toString() }
 
@@ -1170,26 +1188,7 @@ class HttpSyncReconciler(
 
     private suspend fun applyShelfPlacement(bookRoot: File, shelfName: String?) {
         val bookId = bookRepository.loadMetadata(bookRoot)?.id ?: return
-        val normalizedShelf = normalizeShelfName(shelfName)
-        val shelves = bookRepository.loadShelves()
-        var foundTargetShelf = false
-        val updated = shelves.map { shelf ->
-            val withoutBook = shelf.bookIds.filterNot { it == bookId }
-            if (normalizedShelf != null && shelf.name == normalizedShelf) {
-                foundTargetShelf = true
-                shelf.copy(bookIds = (withoutBook + bookId).distinct())
-            } else {
-                shelf.copy(bookIds = withoutBook)
-            }
-        }
-        val finalShelves = if (normalizedShelf != null && !foundTargetShelf) {
-            updated + BookShelf(normalizedShelf, listOf(bookId))
-        } else {
-            updated
-        }
-        if (finalShelves != shelves) {
-            bookRepository.saveShelves(finalShelves)
-        }
+        bookRepository.updateShelves { it.placing(setOf(bookId), shelfName) }
     }
 
     private fun normalizeShelfName(shelfName: String?): String? =
@@ -1231,6 +1230,7 @@ class HttpSyncReconciler(
 
     private suspend fun pushAllLocal(
         transport: HttpSyncKvTransport,
+        account: String,
         onProgress: suspend (HttpSyncProgress) -> Unit,
         legacyBookmarks: Boolean = true,
     ): OutboundResult {
@@ -1247,9 +1247,9 @@ class HttpSyncReconciler(
         // Snapshot the deleted-book sidecar ONLY to drive iteration. Every
         // mutation of the sidecar below goes through the store's atomic per-key
         // helpers (`recordDeletedBook` / `removeDeletedBook`) so a concurrent
-        // `BookshelfRepository.recordHttpSyncTombstone` mid-sync survives —
+        // `HttpSyncAutoPush.stageBookDeletion` mid-sync survives —
         // same Bug 3 fix the v3 executor applies.
-        val pendingDeletedBooks = deletedBookStateStore.load(bookRepository.booksDirectory)
+        val pendingDeletedBooks = deletedBookStateStore.load(bookRepository.booksDirectory, account)
         val localBooks = entries.mapNotNull { entry ->
             val title = entry.metadata.title.orEmpty().ifBlank { return@mapNotNull null }
             val syncId = syncIdForMetadata(entry.metadata) ?: return@mapNotNull null
@@ -1269,7 +1269,7 @@ class HttpSyncReconciler(
         val tombstonesToPush = pendingDeletedBooks.filterKeys { it !in liveLocalSyncIds }
         for (syncId in pendingDeletedBooks.keys) {
             if (syncId in liveLocalSyncIds) {
-                deletedBookStateStore.removeDeletedBook(bookRepository.booksDirectory, syncId)
+                deletedBookStateStore.removeDeletedBook(bookRepository.booksDirectory, account, syncId)
             }
         }
         val payloadBookCount = localBooks.size
@@ -1309,7 +1309,7 @@ class HttpSyncReconciler(
                 // tombstone after the remote PUT succeeded — matching the
                 // previous behavior where `pendingDeletedBooks.remove(syncId)`
                 // sat inside the same try block.
-                deletedBookStateStore.removeDeletedBook(bookRepository.booksDirectory, syncId)
+                deletedBookStateStore.removeDeletedBook(bookRepository.booksDirectory, account, syncId)
                 updatedShelfState.remove(syncId)
             } catch (e: HttpSyncException) {
                 errors += "${deleted.title}: ${e.message}"
@@ -1678,9 +1678,9 @@ class HttpSyncReconciler(
      * it into a freshly-created book directory, and writes a [BookMetadata] sidecar so the
      * book shows up on the shelf at the next [BookRepository.loadBookEntries] read.
      *
-     * Returns the freshly-created book root, or `null` if the payload was unfetchable
-     * (manifest 404, zip 404, sha256 mismatch). Per-key errors caught here surface as
-     * entries in [HttpSyncResult.errors] via the caller.
+     * Returns the freshly-created book root, or `null` when the user imported the book meanwhile.
+     * An archive that cannot be fetched or verified throws, and the caller reports it in
+     * [HttpSyncResult.errors].
      */
     private suspend fun importRemoteOnlyBook(
         transport: HttpSyncKvTransport,
@@ -1690,57 +1690,30 @@ class HttpSyncReconciler(
         expectedFormat: HttpSyncContentType? = null,
         onProgress: suspend (HttpSyncProgress) -> Unit = {},
     ): File? = withSyncImportStagingDirectory(bookRepository.booksDirectory) { stagingRoot ->
-        var publishedRoot: File? = null
-        try {
-            val manifest = withHttpSyncTransferProgress(
-                onProgress = onProgress,
-                makeProgress = { transfer ->
-                    HttpSyncProgress(message = "Downloading $syncId", transfer = transfer)
-                },
-            ) { onByteProgress ->
-                payloadCodec.downloadAndUnpack(
-                    transport = transport,
-                    syncId = syncId,
-                    targetDir = stagingRoot,
-                    onByteProgress = onByteProgress,
-                    keys = keys,
-                    expectedFormat = expectedFormat,
-                )
-            }
-            val actualContentType = bookContentType(stagingRoot)
-            if (actualContentType != manifest.format.toLocal()) {
-                throw HttpSyncException(
-                    "Payload for $syncId declares ${manifest.format} but unpacked as $actualContentType.",
-                )
-            }
-            val parsedEpub = validateSyncImportedBook(stagingRoot)
-            val targetRoot = publishSyncImportDirectory(stagingRoot, bookRepository.booksDirectory)
-            publishedRoot = targetRoot
-            val coverPath = if (parsedEpub != null) {
-                bookRepository.syncedCoverPath(targetRoot, parsedEpub.coverHref)
-            } else {
-                resolveSyncImportedCoverPath(bookRepository, targetRoot)
-            }
-            parsedEpub?.let { bookRepository.saveBookInfo(targetRoot, it.bookInfo) }
-            bookRepository.saveMetadata(
-                targetRoot,
-                BookMetadata(
-                    id = UUID.randomUUID().toString(),
-                    title = manifest.originalName,
-                    cover = coverPath,
-                    folder = targetRoot.name,
-                    lastAccess = 0.0,
-                    syncId = syncId,
-                    importedAt = importedAt,
-                ),
+        val manifest = withHttpSyncTransferProgress(
+            onProgress = onProgress,
+            makeProgress = { transfer ->
+                HttpSyncProgress(message = "Downloading $syncId", transfer = transfer)
+            },
+        ) { onByteProgress ->
+            payloadCodec.downloadAndUnpack(
+                transport = transport,
+                syncId = syncId,
+                targetDir = stagingRoot,
+                onByteProgress = onByteProgress,
+                keys = keys,
+                expectedFormat = expectedFormat,
             )
-            targetRoot
-        } catch (e: Exception) {
-            // Download, type detection, parse/cover generation, and metadata registration form one
-            // transaction. A malformed remote EPUB must not leave a ghost shelf directory.
-            publishedRoot?.deleteRecursively()
-            throw e
         }
+        val actualContentType = bookContentType(stagingRoot)
+        if (actualContentType != manifest.format.toLocal()) {
+            throw HttpSyncException(
+                "Payload for $syncId declares ${manifest.format} but unpacked as $actualContentType.",
+            )
+        }
+        // A malformed remote EPUB fails here, in staging, and leaves no ghost shelf directory.
+        val parsedEpub = validateSyncImportedBook(stagingRoot)
+        publishDownloadedBook(bookRepository, stagingRoot, syncId, manifest.originalName, importedAt, parsedEpub)
     }
 
     /** Replace static book bytes only after a previously-verified SHA changes. */
@@ -1872,6 +1845,8 @@ data class HttpSyncResult(
     val downloadedAppSettings: Boolean = false,
     val remoteOnlyBooks: Int,
     val errors: List<String>,
+    /** The entries of [errors] that the app can say in its own language. */
+    val localizedErrors: Map<String, HttpSyncLocalizedError> = emptyMap(),
     /**
      * New cursor for [HttpSyncSettings.lastSyncedAt] — `null` means "no change, leave the
      * stored cursor alone." The caller is responsible for persisting this; see
@@ -1885,6 +1860,8 @@ data class HttpSyncResult(
     val readerSettingsErrors: List<ReaderSettingsSyncError> = emptyList(),
     val mangaPacks: MangaPackChanges = MangaPackChanges(),
     val onPacksShown: (() -> Unit)? = null,
+    /** Books that exist on the server, are not installed here and have no archive this device can use. */
+    val unavailableBooks: Set<String> = emptySet(),
     internal val reportAccount: String? = null,
 ) {
     val hasErrors: Boolean get() = errors.isNotEmpty() || readerSettingsErrors.isNotEmpty()
@@ -1917,12 +1894,17 @@ data class HttpSyncResult(
         if (uploadedStatistics > 0) parts += "$uploadedStatistics statistics up"
         if (downloadedStatistics > 0) parts += "$downloadedStatistics statistics down"
         if (downloadedAppSettings) parts += "ChatGPT settings down"
-        if (remoteOnlyBooks > 0) parts += "$remoteOnlyBooks remote-only book${plural(remoteOnlyBooks)}"
         return parts
     }
 
     private fun plural(n: Int): String = if (n == 1) "" else "s"
 }
+
+/** [messageResource] about [book], when the error is about one. */
+data class HttpSyncLocalizedError(
+    val book: String?,
+    @param:androidx.annotation.StringRes val messageResource: Int,
+)
 
 /** One result for two passes run back to back by the same manual sync. */
 internal fun HttpSyncResult.followedBy(next: HttpSyncResult): HttpSyncResult = HttpSyncResult(
@@ -1943,6 +1925,8 @@ internal fun HttpSyncResult.followedBy(next: HttpSyncResult): HttpSyncResult = H
     downloadedAppSettings = downloadedAppSettings || next.downloadedAppSettings,
     remoteOnlyBooks = next.remoteOnlyBooks,
     errors = (errors + next.errors).distinct(),
+    localizedErrors = localizedErrors + next.localizedErrors,
+    unavailableBooks = next.unavailableBooks,
     newLastSyncedAt = next.newLastSyncedAt ?: newLastSyncedAt,
     newCloudBooks = newCloudBooks + next.newCloudBooks,
     mangaPacks = mangaPacks + next.mangaPacks,

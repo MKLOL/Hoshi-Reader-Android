@@ -142,7 +142,7 @@ class V3StatisticsExecutorTest {
         val repoB = BookRepository(temp.newFolder("B"))
         val rootB = manga(repoB)
         val plan = V3Planner().compute(
-            V3LocalState(repoB, AiChatHistoryStore(), null).read(),
+            V3LocalState(repoB, AiChatHistoryStore(), null).read("account"),
             V3RemoteState().read(fake) {}.snapshot,
         )
         assertTrue(plan.actions.any { it is V3Action.SyncStatistics && it.root.canonicalFile == rootB.canonicalFile })
@@ -158,7 +158,7 @@ class V3StatisticsExecutorTest {
             payloadCodec = codec,
             pushOps = V3PushOps(repoB, null, codec, locks),
             bookLocks = locks,
-        ).run(plan, fake) {}
+        ).run(plan, fake, "account") {}
 
         assertTrue("no statistics error: ${result.errors}", result.errors.none { it.action == "SyncStatistics" })
         assertEquals(0, result.applied.statistics)

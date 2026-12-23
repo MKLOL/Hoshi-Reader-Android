@@ -70,7 +70,8 @@ class V3LocalState(
         etag
     }.getOrNull()
 
-    suspend fun read(): V3LocalSnapshot {
+    /** [account] selects the staged deletions to publish; another account's are left alone. */
+    suspend fun read(account: String): V3LocalSnapshot {
         val entries = bookRepository.loadBookEntries()
         for (entry in entries) {
             val resolved = syncIdForMetadata(entry.metadata) ?: continue
@@ -82,7 +83,7 @@ class V3LocalState(
         // Edit-depth revisions for every key this device has revisioned. Read once per
         // snapshot (the store re-reads the sidecar file on each call).
         val revisionRecords = revisionStore.load(bookRepository.booksDirectory)
-        val deletedRecords = deletedBookStateStore.load(bookRepository.booksDirectory)
+        val deletedRecords = deletedBookStateStore.load(bookRepository.booksDirectory, account)
             .let { records ->
                 // Bug 1: a live local book with the same syncId as a recorded
                 // tombstone means the user re-imported the title after deleting
@@ -100,17 +101,13 @@ class V3LocalState(
                 if (stale.isEmpty()) {
                     records
                 } else {
-                    // Bug 3 coordination: clear stale entries one at a time via
-                    // the atomic per-key store helper instead of a full-map
-                    // `save(pruned)`. The full-map save would clobber any
-                    // tombstone added concurrently by the user's delete path
-                    // (BookshelfRepository.recordHttpSyncTombstone) between this
-                    // load and the save. The per-key remove re-reads disk under
-                    // the store's lock and only touches the keys we want gone.
+                    // Bug 3 coordination: the per-key remove re-reads disk under the
+                    // store's lock, so a delete the user makes meanwhile is kept.
                     for (syncId in stale) {
                         runCatching {
                             deletedBookStateStore.removeDeletedBook(
                                 bookRepository.booksDirectory,
+                                account,
                                 syncId,
                             )
                         }

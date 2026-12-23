@@ -434,8 +434,9 @@ class ReaderSettingsRepository(
             val after = ReaderSettingsSyncCodec.values(preferences.toReaderSettings())
             val changes = after.filter { (name, value) -> value != before[name] }
             if (changes.isNotEmpty()) {
+                preferences.correctFutureRecords()
                 val records = ReaderSettingsSyncCodec.decode(preferences[KEY_SYNC_JOURNAL]).toMutableMap()
-                val editedAt = ReaderSettingsSyncCodec.nextTimestamp(nowMillis(), records)
+                val editedAt = ReaderSettingsSyncCodec.nextTimestamp(preferences.now(), records)
                 val deviceId = requireNotNull(preferences[KEY_SYNC_DEVICE_ID])
                 changes.forEach { (name, value) ->
                     val record = ReaderSettingRecord(value, editedAt, deviceId)
@@ -452,9 +453,21 @@ class ReaderSettingsRepository(
         if (syncChanged) onSyncRelevantEdit?.invoke()
     }
 
+    private fun Preferences.now(): Long = maxOf(nowMillis(), this[KEY_SYNC_SERVER_TIME] ?: 0L)
+
+    private fun MutablePreferences.correctFutureRecords() {
+        val records = ReaderSettingsSyncCodec.decode(this[KEY_SYNC_JOURNAL])
+        val corrected = ReaderSettingsSyncCodec.correctFutureRecords(records, this[KEY_SYNC_DEVICE_ID].orEmpty(), now())
+        if (corrected != records) this[KEY_SYNC_JOURNAL] = ReaderSettingsSyncCodec.encode(corrected)
+    }
+
+    override suspend fun noteServerTime(millis: Long) {
+        if ((dataStore.data.first()[KEY_SYNC_SERVER_TIME] ?: 0L) != millis) dataStore.edit { it[KEY_SYNC_SERVER_TIME] = millis }
+    }
+
     override suspend fun snapshot(): ReaderSettingsSyncSnapshot {
         migrateLegacySettingsIfNeeded()
-        val preferences = dataStore.data.first()
+        val preferences = dataStore.edit { it.correctFutureRecords() }
         return ReaderSettingsSyncSnapshot(
             deviceId = requireNotNull(preferences[KEY_SYNC_DEVICE_ID]),
             records = ReaderSettingsSyncCodec.decode(preferences[KEY_SYNC_JOURNAL]),
@@ -468,7 +481,7 @@ class ReaderSettingsRepository(
         stillCurrent: suspend () -> Boolean,
     ): Boolean {
         migrateLegacySettingsIfNeeded()
-        val accepted = ReaderSettingsSyncCodec.validateIncomingRecords(remote, nowMillis())
+        val accepted = ReaderSettingsSyncCodec.validateIncomingRecords(remote, dataStore.data.first().now())
             .filterKeys { !it.startsWith("sasayaki.") }
         var changed = false
         dataStore.edit { preferences ->
@@ -685,6 +698,7 @@ class ReaderSettingsRepository(
         private val DEFAULTS = ReaderSettings()
         private val KEY_SYNC_DEVICE_ID = stringPreferencesKey("readerSettingsSyncDeviceIdV1")
         private val KEY_SYNC_JOURNAL = stringPreferencesKey("readerSettingsSyncJournalV1")
+        private val KEY_SYNC_SERVER_TIME = longPreferencesKey("readerSettingsSyncServerTime")
 
         private val KEY_MIGRATED_FROM_SHARED_PREFERENCES =
             booleanPreferencesKey("readerSettingsMigratedFromSharedPreferences")
