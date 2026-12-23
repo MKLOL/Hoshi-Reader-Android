@@ -84,6 +84,8 @@ internal data class VideoLibraryState(
     @param:StringRes val operation: Int? = null,
     val progress: Float? = null,
     @param:StringRes val message: Int? = null,
+    /** Titles the message is about. */
+    val messageAbout: String? = null,
 )
 
 /**
@@ -133,6 +135,8 @@ internal fun videoProblemText(error: Exception): Int = when (error) {
         VideoProblem.STORAGE -> R.string.video_bad_storage
         VideoProblem.DUPLICATE -> R.string.video_duplicate
         VideoProblem.UNMATCHED -> R.string.video_bad_name
+        VideoProblem.LANGUAGE -> R.string.video_bad_language
+        VideoProblem.KEPT -> R.string.video_subtitles_kept
     }
     is VideoSyncNotConfigured -> R.string.video_no_account
     else -> R.string.video_bad_storage
@@ -209,7 +213,7 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
 
     private fun run(@StringRes operation: Int, cloud: Boolean = false, action: suspend () -> Unit) {
         if (job?.isCompleted == false) return
-        mutable.update { it.copy(operation = operation, progress = null, message = null, prompt = null, openId = null) }
+        mutable.update { it.copy(operation = operation, progress = null, message = null, messageAbout = null, prompt = null, openId = null) }
         job = viewModelScope.launch {
             try {
                 action()
@@ -238,9 +242,14 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
             }
         }
         if (docs.isNotEmpty() && docs.all { VideoFormats.isSubtitle(it.name) }) {
-            val attached = repository.attachByName(docs.map { it.name to pick(it.uri) })
+            val result = repository.attachByName(docs.map { it.name to pick(it.uri) })
             val movies = positions.movies()
-            mutable.update { it.copy(movies = movies, openId = attached.singleOrNull()?.id) }
+            val problem = result.failed.firstOrNull()?.second
+            mutable.update { state ->
+                if (problem == null) state.copy(movies = movies, openId = result.attached.singleOrNull()?.id)
+                else state.copy(movies = movies, message = videoProblemText(problem),
+                    messageAbout = result.failed.filter { it.second.problem == problem.problem }.joinToString("\n") { it.first.title })
+            }
             return@run
         }
         val selection = withContext(Dispatchers.IO) { videoSelection(docs, VideoDocument::name) }
@@ -331,17 +340,17 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
         }
     }
 
-    fun upload(movie: VideoMovie, series: VideoSeries?) = run(R.string.video_uploading, cloud = true) {
+    fun upload(movie: VideoMovie, series: VideoSeries?, decided: Boolean) = run(R.string.video_uploading, cloud = true) {
         require(series == null || series.isValid())
-        sync.upload(movie.copy(series = series), progress)
-        repository.organize(movie.id, series)
+        sync.upload(movie.copy(series = series), decided, progress)
+        if (decided) repository.organize(movie.id, series)
         retryVideoSyncLater { positions.sync(movie.id) }
         mutable.update { it.copy(message = R.string.video_uploaded) }
         browse()
     }
 
     fun cancel() { job?.cancel() }
-    fun dismiss() { mutable.update { it.copy(prompt = null, message = null) } }
+    fun dismiss() { mutable.update { it.copy(prompt = null, message = null, messageAbout = null) } }
     fun consumed() { mutable.update { it.copy(openId = null) } }
 
     suspend fun resume(movie: VideoMovie): VideoResume {

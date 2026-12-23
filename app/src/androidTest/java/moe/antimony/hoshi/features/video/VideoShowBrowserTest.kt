@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -185,6 +186,25 @@ class VideoShowBrowserTest {
         compose.onNodeWithText(text(R.string.video_history_failed)).assertIsDisplayed()
         compose.onNodeWithText("Frieren").assertIsDisplayed()
         compose.onNodeWithText(text(R.string.video_up_next), substring = true).assertDoesNotExist()
+    }
+
+    /** The other episodes were watched and removed. Book Sync still knows the show. */
+    @Test
+    fun uploadOfTheOnlyEpisodeOnThisDeviceStartsAtItsShowAndAFilmStaysOpen() {
+        var undecided = 0
+        var movie by mutableStateOf(VideoMovie("e".repeat(64), "Frieren 17", File("clip.mp4")))
+        state = state.copy(cloud = episodes, movies = listOf(movie))
+        compose.setContent {
+            MaterialTheme { key(movie) { VideoUploadDialog(movie, state, {}, {}, { undecided++ }) { uploads.add(it) } } }
+        }
+        compose.onNodeWithText(text(R.string.video_upload)).performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(VideoSeries("Frieren", null, 17)), uploads)
+            movie = VideoMovie("d".repeat(64), "Paper Moon 3", File("clip.mp4"))
+        }
+        compose.onNodeWithText(text(R.string.video_standalone)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.video_upload)).performClick()
+        compose.runOnIdle { assertEquals(1 to 1, uploads.size to undecided) }
     }
 
     private fun editUpload() {

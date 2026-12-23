@@ -86,9 +86,12 @@ internal fun VideoLibrary(
                     onPlay(id)
                 }
             }
-            else -> VideoUploadDialog(movie, state, model::browse, { uploadId = null }) { series ->
-                uploadId = null
-                model.upload(movie, series)
+            else -> {
+                fun upload(series: VideoSeries?, decided: Boolean) {
+                    uploadId = null
+                    model.upload(movie, series, decided)
+                }
+                VideoUploadDialog(movie, state, model::browse, { uploadId = null }, { upload(null, false) }) { upload(it, true) }
             }
         }
     }
@@ -135,7 +138,11 @@ internal fun VideoMessages(state: VideoLibraryState, model: VideoLibraryModel) {
             confirmButton = { TextButton(onClick = model::cancel) { Text(stringResource(R.string.action_cancel)) } })
     }
     state.message?.let { message ->
-        AlertDialog(onDismissRequest = model::dismiss, text = { Text(stringResource(message)) },
+        AlertDialog(onDismissRequest = model::dismiss,
+            title = state.messageAbout?.let { titles ->
+                { Text(titles, style = MaterialTheme.typography.titleMedium, maxLines = 4, overflow = TextOverflow.Ellipsis) }
+            },
+            text = { Text(stringResource(message)) },
             confirmButton = { TextButton(onClick = model::dismiss) { Text(stringResource(R.string.action_ok)) } })
     }
 }

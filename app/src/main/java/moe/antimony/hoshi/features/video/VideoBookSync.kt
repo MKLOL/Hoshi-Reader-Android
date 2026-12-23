@@ -160,8 +160,8 @@ internal class VideoBookSync(private val client: suspend () -> VideoBookSyncStor
         current.current(id)
     }
 
-    suspend fun upload(movie: VideoMovie, progress: (Float) -> Unit): Unit = withContext(Dispatchers.IO) {
-        client().upload(movie, transferProgress(progress))
+    suspend fun upload(movie: VideoMovie, decided: Boolean, progress: (Float) -> Unit): Unit = withContext(Dispatchers.IO) {
+        client().upload(movie, decided, transferProgress(progress))
     }
 
     /** Finished parts stay in [partial], so an interrupted download continues from them. */
@@ -313,7 +313,8 @@ internal class VideoBookSyncStore(
         verify(result.key == key && result.size == file.length() && result.etag == "sha256:$digest")
     }
 
-    suspend fun upload(movie: VideoMovie, progress: (Float) -> Unit) = staged { dir ->
+    /** Not [decided] when nobody said whether the video belongs to a show. The entry then leaves that open. */
+    suspend fun upload(movie: VideoMovie, decided: Boolean = true, progress: (Float) -> Unit) = staged { dir ->
         currentCoroutineContext().ensureActive()
         val source = movie.source ?: throw VideoException(VideoProblem.SOURCE)
         val translation = movie.translation ?: throw VideoException(VideoProblem.TRANSLATION)
@@ -352,8 +353,8 @@ internal class VideoBookSyncStore(
             // File names may hold joined emoji or invisible marks, which entries do not allow.
             movie.id, movie.title.replace(invalidTitle, "").trim().ifEmpty { video.extension }, size, video.extension.lowercase(),
             whole.digest().toHexString(), japanese.hash(), translated.hash(),
-            // Without a name, other devices would leave their copy in the show it is in now.
-            show = movie.series?.show.orEmpty(),
+            // An empty name takes other devices' copies out of the show they are in now.
+            show = movie.series?.show ?: if (decided) "" else null,
             season = movie.series?.season, episode = movie.series?.episode,
         )
         verify(entry.isValid())

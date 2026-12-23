@@ -122,7 +122,7 @@ internal class VideoRepository(
                 directory.name, title, child(media), source?.let(::child), translation?.let(::child),
                 if (otherAccount) waiting?.positionMs ?: 0L else positionMs,
                 waiting?.durationMs?.takeIf { it > 0 } ?: durationMs, delayMs,
-                videoSeries(title, show, season, episode),
+                videoSeries(title, show, season, episode), standalone = show == "",
             )
         }
     }
@@ -457,15 +457,52 @@ internal class VideoRepository(
         }
     }
 
-    /** Subtitles that came without a video go to the videos they are named after. */
-    suspend fun attachByName(picks: List<Pair<String, VideoPick>>): List<VideoMovie> = files {
+    /** What became of subtitles that came without a video. The videos in [failed] are as they were. */
+    class NamedSubtitles(val attached: List<VideoMovie>, val failed: List<Pair<VideoMovie, VideoException>>)
+
+    /**
+     * Subtitles that came without a video go to the videos they are named after. Nobody chose those videos,
+     * so this only adds what is missing. Replacing subtitles or notes takes the video's own menu.
+     */
+    suspend fun attachByName(picks: List<Pair<String, VideoPick>>): NamedSubtitles = files {
         val movies = list()
-        val matches = VideoNames.subtitleFiles(movies.map { it.title }, picks.map { it.first })
-        val found = movies.zip(matches).filter { (_, match) -> match.japanese != null || match.translation != null }
-        if (found.isEmpty()) throw VideoException(VideoProblem.UNMATCHED)
-        found.map { (movie, match) ->
-            attach(movie.id, match.japanese?.let { picks[it].second }, match.translation?.let { picks[it].second })
+        val matches = movies.zip(VideoNames.subtitleFiles(movies.map { it.title }, picks.map { it.first }))
+        val found = matches.filter { (_, match) -> match.japanese != null || match.translation != null }
+        if (found.isEmpty()) {
+            throw VideoException(if (matches.any { it.second.other != null }) VideoProblem.LANGUAGE else VideoProblem.UNMATCHED)
         }
+        val failed = mutableListOf<Pair<VideoMovie, VideoException>>()
+        val attached = found.mapNotNull { (movie, match) ->
+            val dir = directory(movie.id)
+            try {
+                staged { stage ->
+                    val (sub, tr) = subtitles(match.japanese?.let { picks[it].second }, match.translation?.let { picks[it].second }, stage)
+                    lock.withLock {
+                        val entry = read(dir)
+                        val (source, notes) = additions(entry.movie(dir), sub, tr) ?: throw VideoException(VideoProblem.KEPT)
+                        if (source == null && notes == null) entry.movie(dir) else replace(dir, entry, source, notes)
+                    }
+                }
+            } catch (problem: VideoException) {
+                failed += movie to problem
+                null
+            }
+        }
+        NamedSubtitles(attached, failed)
+    }
+
+    /** The files that add something to what the video shows now. Null when one of them would replace a line. */
+    private fun additions(movie: VideoMovie, sub: File?, tr: File?): Pair<File?, File?>? {
+        val current = movie.source?.takeIf { it.isFile } ?: return sub to tr
+        if (sub != null && !sameTrack(current, sub)) return null
+        val notes = movie.translation?.takeIf { it.isFile }
+        // The same track can bring back notes that were kept when it was replaced.
+        if (tr == null) return sub.takeIf { notes == null } to null
+        if (notes == null) return null to tr
+        val lines = VideoSubtitles.read(current, notes).zip(VideoSubtitles.read(current, tr, imported = true))
+            .map { (old, new) -> old.translation to new.translation }
+        if (lines.any { (old, new) -> old != null && new != null && old != new }) return null
+        return null to tr.takeIf { lines.any { (old, new) -> old == null && new != null } }
     }
 
     // Match decoded cues including Japanese text, timing and ruby. A UTF-8 BOM

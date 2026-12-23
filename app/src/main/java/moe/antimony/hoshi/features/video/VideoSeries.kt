@@ -8,6 +8,7 @@ import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.put
 import moe.antimony.hoshi.core.shared.HoshiCore
 
 /** Display metadata only. Never use show names to identify, move or fetch a file. */
@@ -47,7 +48,7 @@ internal object VideoNames {
 
     /** Places in the list of files. */
     @Serializable
-    class SubtitleFiles(val japanese: Int? = null, val translation: Int? = null)
+    class SubtitleFiles(val japanese: Int? = null, val translation: Int? = null, val other: Int? = null)
 
     @Serializable
     private class Matches(val roles: List<String?> = emptyList(), val videos: List<SubtitleFiles> = emptyList())
@@ -55,7 +56,10 @@ internal object VideoNames {
     /** `Video.translated.srt` holds a translation, never Japanese subtitles. */
     fun isTranslation(file: String) = match(emptyList(), listOf(file)).roles.firstOrNull() == "translation"
 
-    /** The best Japanese file and the translation for each video, by their names alone. */
+    /**
+     * The best Japanese file and the translation for each video, by their names alone. A file marked with
+     * another language, as in `Video.en.srt`, is neither.
+     */
     fun subtitleFiles(videos: List<String>, files: List<String>): List<SubtitleFiles> = match(videos, files).videos
 
     private fun match(videos: List<String>, files: List<String>): Matches {
@@ -71,11 +75,15 @@ internal object VideoNames {
         }
     }
 
-    private fun read(titles: List<String>, shows: List<String>): List<VideoSeries?> {
+    /** The likely answer for a form that a person can correct, also where the name alone does not say. */
+    fun likely(title: String): VideoSeries? = read(listOf(title), emptyList(), doubtful = true).single()
+
+    private fun read(titles: List<String>, shows: List<String>, doubtful: Boolean = false): List<VideoSeries?> {
         if (titles.isEmpty()) return emptyList()
         val request = buildJsonObject {
             put("titles", Json.encodeToJsonElement(titles.map(::composed)))
             put("shows", Json.encodeToJsonElement(shows.map(::composed)))
+            put("doubtful", doubtful)
         }
         return try {
             HoshiCore.call("videos.episodes", request, ListSerializer(Found.serializer().nullable))
@@ -87,8 +95,27 @@ internal object VideoNames {
     }
 }
 
-/** Names from a Mac can store ガ as two characters. The shared core compares names as they are given. */
-internal fun composed(name: String): String = Normalizer.normalize(name, Normalizer.Form.NFC)
+/** [decided] is false when neither a person nor the names say whether the video belongs to a show. */
+internal class UploadSuggestion(val series: VideoSeries?, val decided: Boolean)
+
+/** The show and episode to start an upload with, from Book Sync, this device and the names in both. */
+internal fun uploadSuggestion(movie: VideoMovie, entries: List<CloudVideo>, movies: List<VideoMovie>): UploadSuggestion {
+    val existing = entries.firstOrNull { it.id == movie.id }
+    val known = if (existing == null) movie.series else existing.series
+    if (known != null) return UploadSuggestion(known, decided = true)
+    if (if (existing == null) movie.standalone else existing.show != null) return UploadSuggestion(null, decided = true)
+    // This device may hold only one episode of a show whose others are in Book Sync.
+    val rows = entries.map { it.title to (it.show ?: it.series?.show) } +
+        movies.filter { it.id != movie.id }.map { it.title to if (it.standalone) "" else it.series?.show } + (movie.title to null)
+    val series = VideoNames.neighbours(rows, { it.first }, { it.second })[movie.title]
+    return UploadSuggestion(series, decided = series != null)
+}
+
+/**
+ * Names from a Mac can store ガ as two characters. The shared core compares names as they are given. A name
+ * cut in the middle of an emoji cannot be sent to it at all, so the half that is left becomes a "?".
+ */
+internal fun composed(name: String): String = Normalizer.normalize(String(name.toByteArray()), Normalizer.Form.NFC)
 
 /** Typing a name must find it however it is stored. */
 internal fun videoMatches(text: String, query: String) = composed(text).contains(composed(query), true)

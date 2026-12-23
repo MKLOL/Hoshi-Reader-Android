@@ -68,6 +68,26 @@ class VideoSeriesTest {
         assertNull(series()["Harbour 9"])
     }
 
+    @Test fun uploadOfASingleEpisodeSuggestsTheShowThatIsKnown() {
+        val catalogue = (1..11).map { episode(it, name = "Harbour").copy(title = "Harbour $it") }
+        val movie = VideoMovie("a".repeat(64), "Harbour 12", File("copy.mkv"))
+        fun suggest(movie: VideoMovie, entries: List<CloudVideo> = emptyList(), movies: List<VideoMovie> = listOf(movie)) =
+            uploadSuggestion(movie, entries, movies).let { it.series to it.decided }
+        val twelfth = VideoSeries("Harbour", episode = 12) to true
+        assertNull(movie.series)
+        assertEquals(twelfth, suggest(movie, catalogue))
+        // One neighbour is enough, in Book Sync or on this device, also one that has only a title.
+        val untitled = catalogue[10].copy(show = null, season = null, episode = null)
+        assertEquals(twelfth, suggest(movie, listOf(untitled)))
+        assertEquals(twelfth, suggest(movie, movies = listOf(movie, movie.copy(id = "b".repeat(64), title = "Harbour 11"))))
+        // Nothing known is not the same as a decision that it stands alone.
+        assertEquals(null to false, suggest(movie))
+        assertEquals(null to false, suggest(movie.copy(title = "Paper Moon 3"), catalogue))
+        assertEquals(null to true, suggest(movie.copy(standalone = true), catalogue))
+        assertEquals(null to true, suggest(movie, catalogue + untitled.copy(id = movie.id, show = "")))
+        assertEquals(VideoSeries("Harbour", episode = 12), VideoNames.likely("Harbour 12"))
+    }
+
     @Test fun catalogueEntriesWithOnlyATitleReadTheirNeighbours() = runBlocking {
         val server = ContentAddressedKv("account-a")
         fun row(number: Int, title: String) = episode(number).copy(title = title, show = null, season = null, episode = null)
@@ -163,6 +183,20 @@ class VideoSeriesTest {
         assertTrue(videoMatches("ガンダム 01", "カ\u3099ンタ\u3099ム"))
         assertTrue(videoMatches("Frieren", "FRI"))
         assertFalse(videoMatches("カンタム", "ガンダム"))
+    }
+
+    /** Some programs cut a long name in the middle of an emoji. */
+    @Test fun nameWithHalfAnEmojiCanBeReadAndImported() = runBlocking {
+        val half = "\uD83C"
+        assertEquals(VideoSeries("Harbour ?", episode = 5), videoSeries("Harbour $half - 05"))
+        assertTrue(VideoFormats.isTranslation("Harbour $half.translated.srt"))
+        assertEquals(0, VideoNames.subtitleFiles(listOf("Harbour $half"), listOf("Harbour $half.srt")).single().japanese)
+        val repository = VideoRepository(temp.newFolder())
+        val dir = temp.newFolder()
+        val cue = "1\n00:00:01,000 --> 00:00:02,000\n"
+        repository.adopt("Harbour $half", File(dir, "episode.mp4").apply { writeText("clip") },
+            File(dir, "a.srt").apply { writeText(cue + "猫") }, File(dir, "b.srt").apply { writeText(cue + "Cat") })
+        assertEquals(1, repository.list().size)
     }
 
     @Test fun looseTitlesSortByNumber() {

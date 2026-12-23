@@ -21,6 +21,8 @@ internal data class VideoMovie(
     val delayMs: Long = 0,
     val series: VideoSeries? = videoSeries(title),
     val playable: Boolean = true,
+    /** Someone said that it belongs to no show. Without that, a missing [series] only means that nothing is known. */
+    val standalone: Boolean = false,
 )
 
 /** Imports a video opened from another app once, even if the request is still shown afterwards. */
@@ -58,7 +60,7 @@ internal data class VideoCue(
     val readings: List<VideoReading> = emptyList(),
 )
 
-internal enum class VideoProblem { VIDEO, SOURCE, TRANSLATION, STORAGE, DUPLICATE, UNMATCHED }
+internal enum class VideoProblem { VIDEO, SOURCE, TRANSLATION, STORAGE, DUPLICATE, UNMATCHED, LANGUAGE, KEPT }
 
 internal class VideoException(val problem: VideoProblem, cause: Throwable? = null) : Exception(cause)
 
