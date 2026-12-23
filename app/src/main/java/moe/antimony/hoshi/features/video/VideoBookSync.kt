@@ -117,8 +117,10 @@ internal data class CloudVideo(
     @Transient val durationMs: Long = 0L,
     @Transient val updatedAtMs: Long = 0L,
     @Transient val historyKnown: Boolean = true,
+    /** What the other names in the catalogue say about an entry that has only its title. */
+    @Transient val neighbours: VideoSeries? = null,
 ) {
-    val series get() = videoSeries(title, show, season, episode)
+    val series get() = neighbours.takeIf { show == null } ?: videoSeries(title, show, season, episode)
     val key get() = "$INDEX$id/entry.json"
     private val folder get() = "videos/v1/files/$id/"
     val partPrefix get() = "$folder$digest/"
@@ -172,7 +174,7 @@ internal class VideoBookSync(private val client: suspend () -> VideoBookSyncStor
         client().download(item, transferProgress(progress), partial) { file, source, translation ->
             // Decoding and verification may take time after the last account-checked GET.
             if (client().account != item.account) throw VideoSyncNotConfigured()
-            repository.adopt(item.title, file, source, translation, item.series)
+            repository.adopt(item.title, file, source, translation, item.series, named = item.show != null)
         }
     }
 }
@@ -260,7 +262,8 @@ internal class VideoBookSyncStore(
                 }
             }.awaitAll().filterNotNull()
         }
-        items.sortedWith(videoTitleOrder(CloudVideo::title))
+        val names = VideoNames.neighbours(items, CloudVideo::title, CloudVideo::show)
+        items.map { if (it.show == null) it.copy(neighbours = names[it.title]) else it }.sortedWith(videoTitleOrder(CloudVideo::title))
     }
 
     private suspend fun <T> staged(block: suspend (File) -> T): T {

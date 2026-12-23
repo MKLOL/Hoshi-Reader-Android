@@ -1244,6 +1244,7 @@
     <string name="video_japanese">日语字幕</string>
     <string name="video_no_subs">无外挂字幕</string>
     <string name="video_bad_movie">请选择一个视频，如 MP4、MKV 或 WebM。可同时选择字幕文件。</string>
+    <string name="video_bad_name">没有与这些字幕同名的视频。请同时选择视频和字幕文件。</string>
     <string name="video_bad_source">请选择一个带时间轴的日语 SRT、ASS、SSA 或 WebVTT 字幕文件，也可同时选择一个译文 SRT。</string>
     <string name="video_bad_translation">请选择与日语字幕编号和时间戳一致的译文 SRT。</string>
     <string name="video_bad_storage">无法读取或保存文件。请检查访问权限和剩余空间后重试。</string>

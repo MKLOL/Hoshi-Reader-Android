@@ -74,6 +74,7 @@ REQUIRED_JVM_CLASSES = {
         "features.video.VideoPlaybackSessionTest",
         "features.video.VideoAudioTest",
         "features.video.VideoPictureTest",
+        "features.video.SharedVideoCasesTest",
     )
 }
 # These are optional tests of an external deployment, not the mandatory local simulator.

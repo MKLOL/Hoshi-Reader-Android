@@ -132,6 +132,7 @@ internal fun videoProblemText(error: Exception): Int = when (error) {
         VideoProblem.TRANSLATION -> R.string.video_bad_translation
         VideoProblem.STORAGE -> R.string.video_bad_storage
         VideoProblem.DUPLICATE -> R.string.video_duplicate
+        VideoProblem.UNMATCHED -> R.string.video_bad_name
     }
     is VideoSyncNotConfigured -> R.string.video_no_account
     else -> R.string.video_bad_storage
@@ -226,17 +227,23 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
     }
 
     fun select(uris: List<Uri>) = run(R.string.video_importing) {
-        val selection = withContext(Dispatchers.IO) {
+        val docs = withContext(Dispatchers.IO) {
             val resolver = getApplication<Application>().contentResolver
-            val docs = uris.distinct().map { uri ->
+            uris.distinct().map { uri ->
                 if (uri.scheme != "content") throw VideoException(VideoProblem.VIDEO)
                 val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                     if (it.moveToFirst()) it.getString(0) else null
                 } ?: uri.lastPathSegment.orEmpty()
                 VideoDocument(uri, name)
             }
-            videoSelection(docs, VideoDocument::name)
         }
+        if (docs.isNotEmpty() && docs.all { VideoFormats.isSubtitle(it.name) }) {
+            val attached = repository.attachByName(docs.map { it.name to pick(it.uri) })
+            val movies = positions.movies()
+            mutable.update { it.copy(movies = movies, openId = attached.singleOrNull()?.id) }
+            return@run
+        }
+        val selection = withContext(Dispatchers.IO) { videoSelection(docs, VideoDocument::name) }
         if (selection.ambiguous) mutable.update { it.copy(prompt = selection) }
         else add(selection)
     }
@@ -280,7 +287,9 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
                 val local = state.value.movies.associateBy { it.id }
                 for (item in entries) {
                     val movie = local[item.id] ?: continue
-                    if (item.show != null && item.series != movie.series && account == owner) {
+                    // An old entry has only its title, which says less on this device than beside its neighbours.
+                    val named = item.show != null || item.series != null
+                    if (named && item.series != movie.series && account == owner) {
                         repository.organize(item.id, item.series)
                     }
                 }

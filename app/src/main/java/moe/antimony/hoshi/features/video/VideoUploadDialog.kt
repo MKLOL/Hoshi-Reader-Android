@@ -30,7 +30,7 @@ internal fun VideoUploadDialog(
     }
     val entries = state.cloud.orEmpty()
     val shows = remember(entries) {
-        videoFolders(entries, CloudVideo::series).filter { it.name != null }
+        videoFolders(entries, CloudVideo::title, CloudVideo::series).filter { it.name != null }
     }
     val existing = entries.firstOrNull { it.id == movie.id }
     val original = if (existing == null) movie.series else existing.series

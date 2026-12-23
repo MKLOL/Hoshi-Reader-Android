@@ -210,10 +210,15 @@ internal class VideoRepository(
                 // Keep a damaged folder untouched, without hiding the remaining library. Its title
                 // is lost, but it can still be removed, downloaded or added again.
                 runCatching { read(dir).let {
-                    it.added to it.movie(dir, account).copy(playable = !missingMedia(dir, it))
-                } }.getOrElse { dir.lastModified() to VideoMovie(dir.name, "", File(dir, INDEX), playable = false) }
-            }.sortedByDescending { it.first }.map { it.second }
+                    Listed(it.added, it.movie(dir, account).copy(playable = !missingMedia(dir, it)), it.show)
+                } }.getOrElse { Listed(dir.lastModified(), VideoMovie(dir.name, "", File(dir, INDEX), playable = false), "") }
+            }.sortedByDescending { it.added }.let { found ->
+                val names = VideoNames.neighbours(found, { it.movie.title }, Listed::show)
+                found.map { if (it.show == null) it.movie.copy(series = names[it.movie.title]) else it.movie }
+            }
     }
+
+    private class Listed(val added: Long, val movie: VideoMovie, val show: String?)
 
     private fun missingMedia(dir: File, entry: Entry) = Files.notExists(entry.movie(dir).file.toPath())
 
@@ -265,7 +270,7 @@ internal class VideoRepository(
         val ext = name.substringAfterLast('.', "").lowercase()
         val supported = when (problem) {
             VideoProblem.VIDEO -> VideoFormats.isVideo(name)
-            VideoProblem.SOURCE -> VideoFormats.isSubtitle(name) && !VideoFormats.isTranslation(name)
+            VideoProblem.SOURCE -> VideoFormats.isSubtitle(name) && (ext == "srt" || !VideoFormats.isTranslation(name))
             VideoProblem.TRANSLATION -> ext == "srt"
             else -> false
         }
@@ -288,7 +293,16 @@ internal class VideoRepository(
                 out.fd.sync()
             }
         }
-        return file to name.substringBeforeLast('.').filterNot(Char::isISOControl).trim().ifBlank { ext }
+        return file to name
+    }
+
+    /** The Japanese file and the translation. A file named as a translation is one, also when it was chosen as Japanese. */
+    private suspend fun subtitles(source: VideoPick?, translation: VideoPick?, dir: File): Pair<File?, File?> {
+        val first = source?.let { copy(it, dir, VideoProblem.SOURCE) }
+        val second = translation?.let { copy(it, dir, VideoProblem.TRANSLATION) }
+        if (first == null || !VideoFormats.isTranslation(first.second)) return first?.first to second?.first
+        if (second != null && VideoFormats.isTranslation(second.second)) throw VideoException(VideoProblem.SOURCE)
+        return second?.first to first.first
     }
 
     /**
@@ -313,8 +327,7 @@ internal class VideoRepository(
 
     suspend fun add(video: VideoPick, source: VideoPick?, translation: VideoPick?): VideoMovie = files {
         staged { stage ->
-            val sub = source?.let { copy(it, stage, VideoProblem.SOURCE).first }
-            val tr = translation?.let { copy(it, stage, VideoProblem.TRANSLATION).first }
+            val (sub, tr) = subtitles(source, translation, stage)
             if (sub != null) VideoSubtitles.read(sub, tr, imported = true)
             installed(video)?.let { id ->
                 lock.withLock {
@@ -325,7 +338,8 @@ internal class VideoRepository(
                     }
                 }
             }
-            val (media, title) = copy(video, stage, VideoProblem.VIDEO)
+            val (media, name) = copy(video, stage, VideoProblem.VIDEO)
+            val title = name.substringBeforeLast('.').filterNot(Char::isISOControl).trim().ifBlank { media.extension }
             val dir = directory(VideoFormats.movieId(media))
             val entry = Entry(title, media.name, sub?.name, tr?.name, added = System.currentTimeMillis())
             lock.withLock {
@@ -397,11 +411,15 @@ internal class VideoRepository(
         if (prior != updated) write(dir, updated)
     }
 
-    /** Consumes the verified transfer's private staging files. Never replaces a local copy. */
+    /**
+     * Consumes the verified transfer's private staging files. Never replaces a local copy. An entry that is
+     * not [named] only has its title, so without a [series] nobody has said that the video stands alone.
+     */
     suspend fun adopt(
         title: String, file: File, source: File, translation: File,
-        series: VideoSeries? = videoSeries(title),
+        series: VideoSeries? = videoSeries(title), named: Boolean = true,
     ): VideoMovie = io {
+        fun Entry.labelled() = if (named || series != null) organized(series) else this
         val dir = directory(VideoFormats.movieId(file))
         if (!needsMedia(dir)) throw VideoException(VideoProblem.DUPLICATE)
         if (!VideoFormats.isVideo(file.name)) throw VideoException(VideoProblem.VIDEO)
@@ -414,7 +432,7 @@ internal class VideoRepository(
                 val old = prior.movie(dir).source
                 val useSource = old?.isFile != true || sameTrack(old, source)
                 val useTranslation = useSource && matching(dir, prior, source)?.notes(dir) == null
-                return replace(dir, prior.organized(series), source.takeIf { useSource },
+                return replace(dir, prior.labelled(), source.takeIf { useSource },
                     translation.takeIf { useTranslation }, file, imported = false)
             }
             return@io readable(dir)?.let { restore(it) }
@@ -427,16 +445,26 @@ internal class VideoRepository(
                 // so even a multi-gigabyte transfer never creates a second full copy.
                 Files.move(from.toPath(), File(stage, name).toPath(), StandardCopyOption.ATOMIC_MOVE)
             }
-            publish(stage, dir, Entry(title, media, "source.srt", "translation.srt", added = System.currentTimeMillis()).organized(series))
+            publish(stage, dir, Entry(title, media, "source.srt", "translation.srt", added = System.currentTimeMillis()).labelled())
         }
     }
 
     suspend fun attach(id: String, source: VideoPick?, translation: VideoPick?): VideoMovie = files {
         val dir = directory(id)
         staged { stage ->
-            val sub = source?.let { copy(it, stage, VideoProblem.SOURCE).first }
-            val tr = translation?.let { copy(it, stage, VideoProblem.TRANSLATION).first }
+            val (sub, tr) = subtitles(source, translation, stage)
             lock.withLock { replace(dir, read(dir), sub, tr) }
+        }
+    }
+
+    /** Subtitles that came without a video go to the videos they are named after. */
+    suspend fun attachByName(picks: List<Pair<String, VideoPick>>): List<VideoMovie> = files {
+        val movies = list()
+        val matches = VideoNames.subtitleFiles(movies.map { it.title }, picks.map { it.first })
+        val found = movies.zip(matches).filter { (_, match) -> match.japanese != null || match.translation != null }
+        if (found.isEmpty()) throw VideoException(VideoProblem.UNMATCHED)
+        found.map { (movie, match) ->
+            attach(movie.id, match.japanese?.let { picks[it].second }, match.translation?.let { picks[it].second })
         }
     }
 
