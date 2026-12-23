@@ -19,7 +19,7 @@ function page(tree) {
         }
         const [tag, style, ...children] = source;
         const element = { nodeType: 1, tag, style, parentElement, isContentEditable: false };
-        element.matches = selector => selector.split(',').includes(tag);
+        element.matches = selector => selector.split(',').some(part => part.replace(/\[.*$/, '') === tag);
         element.closest = selector => {
             for (let e = element; e; e = e.parentElement) if (e.matches(selector)) return e;
             return null;
@@ -71,10 +71,10 @@ function page(tree) {
             display: 'block', writingMode: 'horizontal-tb', whiteSpace: element.style.whiteSpace || 'normal',
         }),
     });
-    return character => {
+    return (character, lookupLinks = false) => {
         const text = texts.find(node => node.data.includes(character));
         const x = text.data.indexOf(character) * 10 + 5, y = text.line * 10 + 5;
-        const hit = lookup(x, y, 1000, 16, false);
+        const hit = lookup(x, y, 1000, 16, lookupLinks);
         // Read the boxes back through the page: they must cover exactly the characters of the word.
         const boxed = hit && hit.boxes.map(([left, top]) => texts[top / 10].data[left / 10]).join('');
         return hit && { sentence: hit.sentence, word: hit.sentence.slice(hit.offset), boxed };
@@ -115,4 +115,15 @@ test('characters outside the basic plane keep their place after a line break', (
     const hit = tap('野');
     assert.equal(hit.sentence, '昔、𠮷野に住む。');
     assert.equal(hit.boxed, '野に住む。');
+});
+
+test('linked lookup holds back only links whose tapped text is Japanese', () => {
+    const tap = page(['p', {}, ['a', {}, '第3話を読む'], ' ', ['a', {}, 'Login 42'], ' ', ['a', {}, 'ﾆｭｰｽ'], ' ', ['a', {}, '𠮷野家'], ' plain words']);
+    assert.equal(tap('話', true).boxed, '話を読む');
+    assert.equal(tap('ﾆ', true).boxed, 'ﾆｭｰｽ');
+    assert.equal(tap('野', true).sentence, '第3話を読む Login 42 ﾆｭｰｽ 𠮷野家 plain words');
+    for (const character of ['L', '4', '3']) assert.equal(tap(character, true), null, character);
+    // Outside links the user's own setting for other scripts still decides.
+    assert.equal(tap('w', true).boxed, 'words');
+    assert.equal(tap('話', false), null);
 });

@@ -43,6 +43,9 @@ function (tapX, tapY, width, maxCharacters, lookupLinks) {
             }
         }
         if (start < 0 || /\s/.test(node.data[start])) return null;
+        // Only Japanese words are held back from opening their link. The same characters as in WebLookupHit.kt.
+        if (lookupLinks && target.closest(links) && !/^[\u3000-\u30ff\uff01-\uff9f\uffe0-\uffee\p{Script=Han}]/u.test(node.data.slice(start, start + 2)))
+            return null;
 
         // Collect a bounded window on either side. Walking from the hit node
         // avoids scanning an entire long page. Ruby readings never shift offsets.

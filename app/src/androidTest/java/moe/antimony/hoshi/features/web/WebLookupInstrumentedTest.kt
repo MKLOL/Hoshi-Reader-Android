@@ -179,6 +179,17 @@ class WebLookupInstrumentedTest {
         assertTrue(cards(page).isEmpty())
     }
 
+    @Test fun linksInOtherScriptsOpenWhileLinkLookupIsOn() {
+        lookupLinks = true
+        val calls = AtomicInteger()
+        val page = render { calls.incrementAndGet(); emptyList() }
+        evaluate(page, "document.getElementById('link').textContent = 'Login'")
+        tap(page, "#link")
+        compose.waitUntil(5_000) { evaluate(page, "location.hash === '#next'") == "true" }
+        assertEquals("1", evaluate(page, "window.taps"))
+        assertEquals(0, calls.get())
+    }
+
     @Test fun stylusLinkTapWithoutAMatchDoesNotFallThroughToNavigation() {
         lookupLinks = true
         val calls = AtomicInteger()
