@@ -15,6 +15,7 @@ Semantic Versioning.
 
 ### Changed
 
+- Before a book downloads, Seiun checks for free storage of about three times its size. A full phone says so instead of failing halfway.
 - When you update from 1.2.6 or earlier, a book you deleted without a connection just before the update can come back. Delete it again. Update all your devices around the same time if you sync very large books.
 
 ### Fixed
@@ -35,7 +36,7 @@ Semantic Versioning.
 - Replacing the Japanese subtitles keeps the translation and study notes. They return with the matching subtitles.
 - A downloaded episode opens at the place you reached on another device, also offline, and no longer overwrites that place.
 - Video downloads continue where they stopped after a lost connection, a restart or closing the app, and work on networks without internet access.
-- Furigana appears together with each subtitle, 一人 and 二人 have the right readings, and Japanese text uses Japanese letter shapes in every app language.
+- Furigana appears together with the subtitles, 一人 and 二人 have the right readings, and subtitles use Japanese letter shapes in every app language.
 - Grammar notes appear below the word table. Tapping punctuation no longer closes the card and resumes the video. Anki cards contain only the line you tapped.
 - After you finish an episode, its show offers the next one. Large libraries load with their complete watch history.
 - You can cancel an import from a cloud app, remove videos when storage is full, and remove or replace a damaged video.
@@ -47,19 +48,18 @@ Semantic Versioning.
 - You can keep reading and searching while a dictionary downloads, and an interrupted import no longer makes lookups crash.
 - **Add to Anki** keeps the note when you close the card right away, and says why when a note could not be added.
 - Manga cards follow your word audio settings, and notes from manga and sentence mode include the book cover.
-- Dictionaries, news and audio download through proxies, on more mobile networks and with more VPN apps.
 
 **Web**
 
 - Searches such as Re:ゼロ and 2.5次元 work. Pages that cannot open say why, and Back returns to the page you were on.
 - The tapped word is visible in dark theme and E-ink Mode, pages follow the system font size, and long novels can be saved to Books.
+- Links in other scripts, such as English, open normally while you look up linked words.
 - An article saved on two devices stays one book, and the open page returns after Android closes the app.
 
 **App**
 
 - Back closes dictionary cards one at a time, then an open menu, before it leaves your book.
 - Looking up selected text from another app works with quotation marks, half-width kana and amounts such as 1,000円.
-- Switching to dark mode no longer jumps to Dictionary, and reopening the app from Recents no longer opens an old shared link.
 
 ## [v1.2.6] - 2026-12-22
 
@@ -68,6 +68,8 @@ Semantic Versioning.
 - Up Next follows numbered episodes across seasons, even if you watched a bonus clip. Extras stay in the show folder after the episodes.
 - Book Sync keeps videos available for download when watch history is offline and hides suggestions for affected shows until the next successful refresh.
 - Imports recognize episode numbers in titles such as Mob Psycho 100 - S01E06.
+- Dictionaries, news and audio download through proxies, on more mobile networks and with more VPN apps.
+- Switching to dark mode no longer jumps to Dictionary, and reopening the app from Recents no longer opens an old shared link.
 
 ## [v1.2.5] - 2026-12-22
 
