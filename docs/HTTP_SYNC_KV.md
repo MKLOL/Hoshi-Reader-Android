@@ -342,6 +342,9 @@ book-map mismatch, or a changed non-map metadata ETag.
 - Book delete → record a local tombstone outside the deleted book folder; the next
   manual sync overwrites `books/{syncId}/metadata` with `deletedAt` set, then clears
   the pending tombstone once the server write succeeds.
+- Imports, shelf moves and deletes also push their metadata at once. At most four of these pushes
+  run together, so a bulk edit does not hold up an opening book at the paced request rate. Pushes
+  for one book keep the order of the edits.
 
 ### Inbound (reads)
 
