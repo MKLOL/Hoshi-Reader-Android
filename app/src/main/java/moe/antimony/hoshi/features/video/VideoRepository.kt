@@ -48,13 +48,17 @@ internal class VideoRepository(
 
         // Changing accounts must neither publish the old account's unsent position
         // to the new one nor discard it when the other account has a remote save.
-        fun stampFor(owner: String?, at: Long, pending: Boolean): VideoProgressStamp {
+        fun stampFor(owner: String?, at: Long, pending: Boolean, comparedUntil: Long? = null): VideoProgressStamp {
             val waiting = stamp?.otherPending.orEmpty().toMutableMap()
             if (stamp?.account != null && stamp.account != owner && stamp.pending) {
                 waiting[stamp.account] = checkNotNull(progress())
             }
             if (owner != null) waiting.remove(owner)
-            return VideoProgressStamp(at, owner, pending, waiting)
+            val unchecked = stamp?.comparedUntil.orEmpty().toMutableMap()
+            if (owner != null) {
+                if (comparedUntil == null) unchecked.remove(owner) else unchecked[owner] = comparedUntil
+            }
+            return VideoProgressStamp(at, owner, pending, waiting, unchecked)
         }
     }
 
@@ -397,7 +401,7 @@ internal class VideoRepository(
 
     suspend fun save(
         id: String, positionMs: Long, durationMs: Long, delayMs: Long,
-        account: String? = null, changedAtMs: Long? = System.currentTimeMillis(),
+        account: String? = null, changedAtMs: Long? = System.currentTimeMillis(), unchecked: Boolean = false,
     ): VideoMovie? = io {
         val dir = directory(id)
         if (!dir.exists()) return@io null
@@ -414,7 +418,8 @@ internal class VideoRepository(
         val stamp = if (changedAtMs != null && moved) {
             val priorTime = if (prior?.account == owner) prior?.at else prior?.otherPending?.get(owner)?.updatedAtMs
             val last = priorTime?.takeIf { it in 1..(changedAtMs + 86_400_000L) } ?: 0L
-            previous.resume().stampFor(owner, maxOf(changedAtMs, last + 1), true)
+            previous.resume().stampFor(owner, maxOf(changedAtMs, last + 1), true,
+                if (unchecked) prior?.comparedUntil?.get(owner) ?: last else null)
         } else prior
         val updated = previous.copy(
             positionMs = if (moved) position else previous.positionMs,
@@ -443,13 +448,15 @@ internal class VideoRepository(
 
     // Survives local-copy removal. Subtitles, their delay and player settings never
     // leave the device as part of progress sync. Ignore damaged local records.
-    private suspend fun <T> editResume(id: String, missing: T, block: (Resume) -> Pair<Resume, T>): T = io {
+    private suspend fun <T> editResume(
+        id: String, missing: T, empty: Resume? = null, block: (Resume) -> Pair<Resume, T>,
+    ): T = io {
         val dir = directory(id)
         val file = resumeFile(dir)
         val entry = if (dir.exists()) runCatching { read(dir) }.getOrNull() ?: return@io missing else null
         val before = entry?.resume() ?: if (file.isFile && file.length() <= RESUME_LIMIT) {
             runCatching { json.decodeFromString<Resume>(file.readText()) }.getOrNull() ?: return@io missing
-        } else return@io missing
+        } else empty ?: return@io missing
         val (after, result) = block(before)
         if (before != after) {
             if (entry != null) write(dir, entry.withResume(after))
@@ -458,13 +465,14 @@ internal class VideoRepository(
         result
     }
 
-    suspend fun mergeProgress(id: String, owner: String, remote: VideoProgress?, now: Long) =
-        editResume(id, VideoMerge()) { before ->
+    /** [create] keeps a remote position for a video that is about to be installed. */
+    suspend fun mergeProgress(id: String, owner: String, remote: VideoProgress?, now: Long, create: Boolean = false) =
+        editResume(id, VideoMerge(), Resume(0, 0, 0).takeIf { create }) { before ->
             val stamp = before.stamp
             val waiting = stamp?.otherPending?.get(owner)?.takeIf { it.valid(now) }
             val local = waiting ?: before.progress()?.takeIf { (stamp?.account == null || stamp.account == owner) && it.valid(now) }
             when {
-                remote != null && (local == null || remote >= local) -> {
+                remote != null && (local == null || local.yieldsTo(remote, stamp?.comparedUntil?.get(owner))) -> {
                     val after = before.copy(
                         positionMs = remote.positionMs, durationMs = remote.durationMs,
                         stamp = before.stampFor(owner, remote.updatedAtMs, false),
@@ -480,7 +488,7 @@ internal class VideoRepository(
                 stamp == null && before.positionMs > 0L && VideoProgress(before.positionMs, before.durationMs, 1L).valid(now) ->
                     before.copy(stamp = VideoProgressStamp(1L, owner, true)) to VideoMerge(pending = true)
                 local != null && stamp?.pending == true ->
-                    before.copy(stamp = stamp.copy(account = owner)) to VideoMerge(pending = true)
+                    before.copy(stamp = stamp.copy(account = owner, comparedUntil = stamp.comparedUntil - owner)) to VideoMerge(pending = true)
                 else -> before to VideoMerge()
             }
         }
@@ -488,7 +496,12 @@ internal class VideoRepository(
     suspend fun savedProgress(id: String, owner: String): VideoProgress? = editResume(id, null) { saved ->
         val point = saved.stamp?.otherPending?.get(owner)
             ?: saved.progress()?.takeIf { saved.stamp?.account == null || saved.stamp.account == owner }
-        saved to point
+        saved to point?.takeUnless { owner in saved.stamp?.comparedUntil.orEmpty() }
+    }
+
+    /** Whether this position must be compared with the server's before it may be sent. */
+    suspend fun isUnchecked(id: String, owner: String): Boolean = editResume(id, false) { saved ->
+        saved to (owner in saved.stamp?.comparedUntil.orEmpty())
     }
 
     suspend fun pending(id: String, owner: String): VideoProgress? = editResume(id, null) { before ->

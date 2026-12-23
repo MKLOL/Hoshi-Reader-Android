@@ -43,6 +43,9 @@ internal data class VideoProgress(
     fun valid(now: Long) = updatedAtMs in 1..(now + 86_400_000L) &&
         durationMs in 0..Int.MAX_VALUE.toLong() && positionMs in 0..Int.MAX_VALUE.toLong() &&
         (durationMs == 0L || positionMs <= durationMs)
+
+    /** Where the player begins. A finished video starts over. */
+    val startMs get() = videoResumePosition(positionMs, durationMs)
 }
 
 /** Stored atomically with local timing, including on removal. Never sent over the wire. */
@@ -52,7 +55,17 @@ internal data class VideoProgressStamp(
     val account: String?,
     val pending: Boolean,
     val otherPending: Map<String, VideoProgress> = emptyMap(),
+    /** By library, for positions made while its server could not be asked: the last revision known then. */
+    val comparedUntil: Map<String, Long> = emptyMap(),
 )
+
+/**
+ * The later position wins. One exception: the video opened without reaching the server, so nobody
+ * saw that another device had moved on since [comparedUntil]. This position then gives way while it
+ * is short of that place. Playing or seeking past it is real progress and wins as usual.
+ */
+internal fun VideoProgress.yieldsTo(remote: VideoProgress, comparedUntil: Long?) = remote >= this ||
+    comparedUntil != null && remote.updatedAtMs > comparedUntil && remote.startMs > positionMs
 
 /**
  * One small key per installation and episode. An offline save can only overwrite this
@@ -67,6 +80,10 @@ internal class VideoProgressSync(
     private val saves = Mutex()
     private val uploads = Mutex()
     private val cached = ConcurrentHashMap<Pair<String, String>, Pair<String, VideoProgress>>()
+    // Videos opened before their saved place could be read, until it has been.
+    private val unchecked: MutableSet<Pair<String, String>> = ConcurrentHashMap.newKeySet()
+    // Such a place that arrived while the video was playing. The player never jumps by itself.
+    private val ahead = ConcurrentHashMap<Pair<String, String>, Long>()
     val revision = MutableStateFlow(0L)
 
     private suspend fun account() = client()?.cacheIdentity
@@ -78,7 +95,10 @@ internal class VideoProgressSync(
     suspend fun resume(movie: VideoMovie, scope: CoroutineScope): VideoResume {
         var owner: String? = null
         retryVideoSyncLater { owner = account() }
-        if (owner != null) {
+        val video = owner?.let { it to movie.id }
+        if (video != null) {
+            ahead.remove(video)
+            unchecked.add(video)
             val request = scope.async {
                 retryVideoSyncLater { sync(movie.id, owner) }
             }
@@ -89,7 +109,12 @@ internal class VideoProgressSync(
             }
         }
         val latest = try {
-            saves.withLock { repository.movie(movie.id, owner) }
+            saves.withLock {
+                repository.movie(movie.id, owner).also {
+                    val start = if (it == null) 0L else videoResumePosition(it.positionMs, it.durationMs)
+                    if (video != null && start >= (ahead[video] ?: 0L)) ahead.remove(video)
+                }
+            }
         } catch (_: VideoException) {
             null
         }
@@ -99,8 +124,13 @@ internal class VideoProgressSync(
     // Called in capture order on the application scope. Never hold this lock for HTTP.
     suspend fun save(id: String, checkpoint: VideoCheckpoint) {
         saves.withLock {
+            val video = checkpoint.account?.let { it to id }
+            // Keep the further place that arrived after opening until playback has passed it.
+            val behind = video != null && ahead[video].let { it != null && checkpoint.positionMs < it }
+            if (video != null && !behind && checkpoint.changedAtMs != null) ahead.remove(video)
             repository.save(id, checkpoint.positionMs, checkpoint.durationMs,
-                checkpoint.delayMs, checkpoint.account, checkpoint.changedAtMs) ?: return
+                checkpoint.delayMs, checkpoint.account, checkpoint.changedAtMs.takeUnless { behind },
+                unchecked = video != null && video in unchecked) ?: return
         }
         if (checkpoint.flush) {
             revision.update { it + 1 }
@@ -112,6 +142,7 @@ internal class VideoProgressSync(
     suspend fun push(id: String) = withContext(Dispatchers.IO) {
         val transport = client() ?: return@withContext
         val owner = transport.cacheIdentity ?: return@withContext
+        if (repository.isUnchecked(id, owner)) return@withContext sync(id, owner)
         uploads.withLock {
             val progress = repository.pending(id, owner) ?: return@withLock
             if (!progress.valid(now())) return@withLock
@@ -124,7 +155,10 @@ internal class VideoProgressSync(
         }
     }
 
-    suspend fun sync(id: String? = null, expectedAccount: String? = null) = withContext(Dispatchers.IO) {
+    /** [create] also keeps the position of a video that is not installed yet. */
+    suspend fun sync(
+        id: String? = null, expectedAccount: String? = null, create: Boolean = false,
+    ): Unit = withContext(Dispatchers.IO) {
         val ids = if (id == null) repository.progressIds() else setOf(id)
         if (ids.isEmpty()) return@withContext
         val transport = client() ?: return@withContext
@@ -141,7 +175,13 @@ internal class VideoProgressSync(
                 val latest = latest(transport, owner, records[movie].orEmpty())
                 currentCoroutineContext().ensureActive()
                 check(account() == owner)
-                val result = repository.mergeProgress(movie, owner, latest, now())
+                val result = saves.withLock {
+                    repository.mergeProgress(movie, owner, latest, now(), create).also {
+                        if (unchecked.remove(owner to movie) && it.changed && !it.pending && latest != null) {
+                            ahead[owner to movie] = latest.startMs
+                        }
+                    }
+                }
                 if (result.changed) changed = true
                 if (result.pending) push(movie)
             } catch (cancel: CancellationException) {

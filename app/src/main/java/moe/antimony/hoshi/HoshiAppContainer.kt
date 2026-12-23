@@ -94,6 +94,7 @@ import moe.antimony.hoshi.features.video.VideoDownloadHost
 import moe.antimony.hoshi.features.video.VideoDownloads
 import moe.antimony.hoshi.features.video.VideoProgressSync
 import moe.antimony.hoshi.features.video.VideoRepository
+import moe.antimony.hoshi.features.video.retryVideoSyncLater
 import moe.antimony.hoshi.features.update.AndroidUpdateDownloadManager
 import moe.antimony.hoshi.features.update.GitHubReleaseUpdateRepository
 import moe.antimony.hoshi.features.update.UpdateCheckService
@@ -171,7 +172,10 @@ internal class HoshiAppContainer(context: Context) {
                 val sync = VideoBookSync(appContext)
                 val item = sync.fetch(id, owner)
                 videoProgress.repository.checkDownload(id)
+                // Fetch the saved place first. The device may go offline right after the last byte.
+                retryVideoSyncLater { videoProgress.sync(id, owner, create = true) }
                 sync.download(item, videoProgress.repository, partial, progress)
+                retryVideoSyncLater { videoProgress.sync(id, owner) }
             },
             start = { VideoDownloadHost.start(appContext) },
         )
