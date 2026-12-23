@@ -21,65 +21,110 @@ internal object VideoSubtitles {
     private val ruby = Regex("(?is)<ruby\\b[^>]*>(.*?)</ruby>")
     private val pair = Regex("(?is)(.*?)<rt\\b[^>]*>(.*?)</rt>")
     private val fallback = Regex("(?is)<rp\\b[^>]*>.*?</rp>")
+    // ASS positioning that converters leave in SRT text, and WebVTT's invisible direction marks.
+    private val positioning = Regex("""\{\\[^}\n]*\}|&(?:lrm|rlm);""")
     private val drawing = Regex("""\{[^}]*\\p[1-9]""")
     private val assTags = Regex("""\{[^}]*\}""")
 
-    private class Timeline(val cues: List<VideoCue>) : AbstractList<VideoCue>(), RandomAccess {
+    /** A timed block of the Japanese file. [number] is the one written above it. */
+    private class Entry(val cue: VideoCue, val number: Int? = null, tagsOnly: Boolean = false) {
+        /** Exports number these. A line holding only positioning tags was once shown, so it still counts. */
+        val counted = cue.endMs > cue.startMs && cue.text.isNotEmpty()
+        val shown = counted && !tagsOnly
+    }
+
+    /** [numbers] are the lines' places in an exported translation. */
+    private class Timeline(val cues: List<VideoCue>, val numbers: List<Int>) : AbstractList<VideoCue>(), RandomAccess {
         override val size get() = cues.size
         override fun get(index: Int) = cues[index]
         val maxEnds = LongArray(size)
         init {
             for (i in indices) maxEnds[i] = maxOf(cues[i].endMs, if (i == 0) 0L else maxEnds[i - 1])
         }
+        // Tracks that count hidden lines differently cannot share a stored translation.
+        override fun equals(other: Any?) = super.equals(other) && (other !is Timeline || numbers == other.numbers)
+        override fun hashCode() = super.hashCode()
     }
 
-    fun read(source: File, translation: File? = null): List<VideoCue> {
-        val original = decode(source, VideoProblem.SOURCE) { lines ->
-            val cues = if (source.extension.lowercase() in setOf("ass", "ssa")) ass(lines) else srt(lines)
-            if (cues.isEmpty()) throw VideoException(VideoProblem.SOURCE)
-            cues
+    /**
+     * Stored and downloaded translations always load by the first numbering that fits, playback order first.
+     * A file the user picks is [imported]: refuse it when its numbers could mean different lines.
+     */
+    fun read(source: File, translation: File? = null, imported: Boolean = false): List<VideoCue> {
+        val entries = decode(source, VideoProblem.SOURCE) { lines ->
+            val parsed = if (source.extension.lowercase() in setOf("ass", "ssa")) ass(lines) else srt(lines)
+            if (parsed.none(Entry::shown)) throw VideoException(VideoProblem.SOURCE)
+            parsed
         }
-        val playback = original.sortedWith(compareBy(VideoCue::startMs, VideoCue::endMs))
-        if (translation == null) return Timeline(playback)
-        val lines = decode(translation, VideoProblem.TRANSLATION, ::translations)
-        // A partial translation may use either order, never a different order per block.
-        fun matches(cues: List<VideoCue>) = lines.all { (index, line) ->
-            index in cues.indices && timing(cues[index]) == line.timing
-        }
-        val order = when {
-            matches(playback) -> playback
-            matches(original) -> original
-            else -> throw VideoException(VideoProblem.TRANSLATION)
-        }
+        val original = entries.filter(Entry::counted)
+        val playback = original.sortedWith(compareBy({ it.cue.startMs }, { it.cue.endMs }))
         // Identical time/text pairs can have different translations. Key by identity.
-        val text = java.util.IdentityHashMap<VideoCue, String>()
-        lines.forEach { (index, line) -> text[order[index]] = line.body }
-        return Timeline(playback.map { it.copy(translation = text[it]) })
+        val text = if (translation == null) emptyMap() else {
+            translated(decode(translation, VideoProblem.TRANSLATION, ::translations), entries, original, playback, imported)
+        }
+        val shown = playback.withIndex().filter { it.value.shown }
+        return Timeline(shown.map { it.value.cue.copy(translation = text[it.value]) }, shown.map { it.index + 1 })
+    }
+
+    /** One numbering must fit the whole file, never a different one per block. */
+    private fun translated(
+        lines: Map<Int, Line>, entries: List<Entry>, original: List<Entry>, playback: List<Entry>, imported: Boolean,
+    ): Map<Entry, String> {
+        // A file that starts at 0, or holds blank or zero-length cues, counts differently from the lines
+        // shown here. Numbers that repeat or run backwards cannot identify a line.
+        val own by lazy {
+            val numbers = entries.mapNotNull { it.number }
+            val usable = numbers.size == entries.size && numbers.zipWithNext().all { (a, b) -> a < b }
+            if (usable) entries.associateBy { it.number } else emptyMap()
+        }
+        val numberings = sequenceOf<(Int) -> Entry?>(
+            { playback.getOrNull(it - 1) }, { original.getOrNull(it - 1) }, { own[it] },
+        )
+        val fitting = numberings.mapNotNull { numbering ->
+            lines.map { (number, line) ->
+                val entry = numbering(number)?.takeIf { timing(it.cue) == line.timing } ?: return@mapNotNull null
+                // Only a line that is never shown may be left blank. One without text has nothing to translate.
+                if (if (line.body.isEmpty()) entry.shown else entry.cue.text.isEmpty()) return@mapNotNull null
+                entry to line.body
+            }
+        }
+        val match = fitting.firstOrNull() ?: throw VideoException(VideoProblem.TRANSLATION)
+        // Lines shown together share their timestamps, so a few of them can fit two numberings.
+        if (imported && (match.none { it.first.shown } || fitting.any { other -> other.map { it.first } != match.map { it.first } })) {
+            throw VideoException(VideoProblem.TRANSLATION)
+        }
+        return match.toMap()
     }
 
     /** Resolve file numbering against each original, then merge equivalent timelines. */
     fun mergeTranslation(source: File, existing: File, selected: File, existingSource: File = source): ByteArray {
-        val old = read(existingSource, existing)
-        val incoming = read(source, selected)
+        val old = read(existingSource, existing) as Timeline
+        val incoming = read(source, selected, imported = true)
         if (old.size != incoming.size || old.indices.any { i ->
                 old[i].copy(translation = null) != incoming[i].copy(translation = null)
             }) throw VideoException(VideoProblem.TRANSLATION)
         val combined = incoming.mapIndexed { i, cue ->
             if (cue.translation == null) old[i] else cue
         }
-        val result = export(combined, translated = true)
+        val result = export(Timeline(combined, old.numbers), translated = true)
         if (result.size > MAX_BYTES) throw VideoException(VideoProblem.TRANSLATION)
         return result
+    }
+
+    /**
+     * The cues as Book Sync's Japanese SRT can hold them. A copied SRT keeps its own lines and numbers.
+     * Any other format is written out again, where a blank line would end the cue.
+     */
+    fun forUpload(source: File, translation: File): List<VideoCue> {
+        val cues = read(source, translation)
+        return if (source.extension.equals("srt", true)) cues else cues.map(VideoCue::withoutBlankLines)
     }
 
     private fun <T> decode(file: File, problem: VideoProblem, parse: (Sequence<String>) -> T): T {
         if (file.length() !in 1..MAX_BYTES) throw VideoException(problem)
         fun readWith(encoding: Charset) =
             InputStreamReader(file.inputStream(), encoding.newDecoder()).buffered().useLines { lines ->
-                parse(lines.mapIndexed { index, line ->
-                    if (line.length > MAX_BODY) throw VideoException(problem)
-                    if (index == 0) line.removePrefix("\uFEFF") else line
-                })
+                parse(lines.mapIndexed { index, line -> if (index == 0) line.removePrefix("\uFEFF") else line })
             }
         try {
             if (problem == VideoProblem.TRANSLATION) return readWith(Charsets.UTF_8)
@@ -135,19 +180,22 @@ internal object VideoSubtitles {
         return VideoCue(start, end, trimmed, readings = adjusted)
     }
 
-    private fun srt(lines: Sequence<String>): List<VideoCue> = buildList {
+    private fun srt(lines: Sequence<String>): List<Entry> = buildList {
         var start: Long? = null
         var end: Long? = null
+        var number: Int? = null
+        var previous = ""
         val body = mutableListOf<String>()
         var length = 0
         fun finish(nextTiming: Boolean) {
             val from = start
             val to = end
-            if (from != null && to != null && to > from && body.isNotEmpty()) {
-                if (nextTiming && body.last().toIntOrNull() != null) body.removeAt(body.lastIndex)
-                val cue = cue(from, to, body.joinToString("\n"))
+            if (from != null && to != null) {
+                if (nextTiming && body.lastOrNull()?.toIntOrNull() != null) body.removeAt(body.lastIndex)
                 if (size >= MAX_CUES) throw VideoException(VideoProblem.SOURCE)
-                if (cue.text.isNotEmpty()) add(cue)
+                val tagged = body.joinToString("\n")
+                val cue = cue(from, to, tagged.replace(positioning, ""))
+                add(if (cue.text.isNotEmpty()) Entry(cue, number) else Entry(cue(from, to, tagged), number, tagsOnly = true))
             }
             start = null
             end = null
@@ -155,12 +203,15 @@ internal object VideoSubtitles {
             length = 0
         }
         for (line in lines) {
+            if (line.length > MAX_BODY) throw VideoException(VideoProblem.SOURCE)
             when {
                 "-->" in line -> {
                     finish(true)
-                    val match = timingLine.matchEntire(line) ?: continue
-                    start = millis(match.groupValues[1])
-                    end = millis(match.groupValues[2])
+                    number = previous.trim().toIntOrNull()
+                    timingLine.matchEntire(line)?.let {
+                        start = millis(it.groupValues[1])
+                        end = millis(it.groupValues[2])
+                    }
                 }
                 line.isBlank() -> finish(false)
                 start != null -> {
@@ -169,14 +220,16 @@ internal object VideoSubtitles {
                     body.add(line)
                 }
             }
+            previous = line
         }
         finish(false)
     }
 
-    private fun ass(lines: Sequence<String>): List<VideoCue> = buildList {
+    private fun ass(lines: Sequence<String>): List<Entry> = buildList {
         var fields = "layer,start,end,style,name,marginl,marginr,marginv,effect,text".split(',')
         var events = false
         for (raw in lines) {
+            if (raw.length > MAX_BODY) continue // A typeset drawing, not dialogue.
             val line = raw.trim()
             if (line.startsWith("[")) events = line.equals("[events]", ignoreCase = true)
             if (!events) continue
@@ -193,7 +246,7 @@ internal object VideoSubtitles {
             val text = body.replace(assTags, "").replace("\\N", "\n").replace("\\n", "\n")
                 .replace("\\h", " ").trim()
             if (size >= MAX_CUES) throw VideoException(VideoProblem.SOURCE)
-            if (text.isNotEmpty()) add(VideoCue(start, end, text))
+            if (text.isNotEmpty()) add(Entry(VideoCue(start, end, text)))
         }
     }
 
@@ -207,10 +260,10 @@ internal object VideoSubtitles {
             if (block.isEmpty()) return
             val id = if (isEmpty()) block.first().trimStart() else block.first()
             val number = id.toIntOrNull() ?: invalid()
-            if (block.size < 3 || number !in 1..MAX_CUES || number - 1 in this) invalid()
+            if (block.size < 2 || size >= MAX_CUES || number in this) invalid()
             val body = block.drop(2).joinToString("\n").trim()
-            if (body.isBlank() || "-->" in body || "```" in body) invalid()
-            put(number - 1, Line(block[1], body))
+            if ("-->" in body || "```" in body) invalid()
+            put(number, Line(block[1], body))
             length = 0
             block.clear()
         }
@@ -222,7 +275,7 @@ internal object VideoSubtitles {
             }
         }
         finish()
-        if (isEmpty()) invalid()
+        if (values.all { it.body.isEmpty() }) invalid()
     }
 
     private fun timestamp(ms: Long) = String.format(
@@ -251,9 +304,16 @@ internal object VideoSubtitles {
                 body
             } else japanese(cue)
             if (isNotEmpty()) append('\n')
-            append(index + 1).append('\n').append(timing(cue)).append('\n').append(text).append('\n')
+            val number = if (translated && cues is Timeline) cues.numbers[index] else index + 1
+            append(number).append('\n').append(timing(cue)).append('\n').append(text).append('\n')
         }
     }.toByteArray()
+
+    /** Lines to prepare before they are needed: any on screen, then those around the clock. */
+    fun nearby(cues: List<VideoCue>, timeMs: Long): List<Int> {
+        val latest = latest(cues, timeMs)
+        return (activeIndices(cues, timeMs, keepLast = true) + (latest - 2..latest + 8)).filter { it in cues.indices }.distinct()
+    }
 
     private fun latest(cues: List<VideoCue>, timeMs: Long): Int {
         var low = 0
@@ -296,4 +356,21 @@ internal object VideoSubtitles {
         active.reverse()
         return active
     }
+}
+
+/** The cue as an SRT file can hold it: there, a blank line would end it. */
+private fun VideoCue.withoutBlankLines(): VideoCue {
+    val kept = StringBuilder()
+    val moved = mutableListOf<VideoReading>()
+    var start = 0
+    for (line in text.split('\n')) {
+        if (line.isNotBlank()) {
+            if (kept.isNotEmpty()) kept.append('\n')
+            val shift = kept.length - start
+            readings.filter { it.offset in start until start + line.length }.mapTo(moved) { it.copy(offset = it.offset + shift) }
+            kept.append(line)
+        }
+        start += line.length + 1
+    }
+    return copy(text = kept.toString(), readings = moved.filter { kept.startsWith(it.surface, it.offset) })
 }

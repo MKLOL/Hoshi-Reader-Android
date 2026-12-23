@@ -116,6 +116,8 @@ class VideoDownloadsTest {
 
         fault = {}
         asked.clear()
+        // The library clears interrupted imports whenever it is listed. This data is not one of them.
+        assertTrue(library.list().isEmpty())
         val restarted = downloads()
         restarted.reconnect()
         assertEquals(setOf(item.id), restarted.state.value.items.keys)
@@ -123,6 +125,37 @@ class VideoDownloadsTest {
         assertFalse(restarted.run())
         assertEquals(listOf(2), asked)
         assertEquals(item.id, library.list().single().id)
+    }
+
+    @Test fun continuingOnlyNeedsRoomForWhatIsMissing() = runBlocking {
+        val item = publish()
+        val partial = File(spool, "video-${item.id}")
+        val segment = File(partial, "${item.digest}/segment")
+        val tail = item.bytes - 2 * PART
+        // The last part is needed twice for a moment: as it is received, and in the finished file.
+        var free = 2 * PART + 2 * tail
+        val space = VideoTransferSpace { free - segment.length() }
+        val dropping = object : HttpSyncKvTransport by flaky {
+            override suspend fun downloadToFile(
+                key: String, targetFile: File, onByteProgress: ((bytesTransferred: Long, totalBytes: Long) -> Unit)?,
+            ): HttpSyncKvFileFetched? {
+                if (!key.endsWith("/2.part")) return flaky.downloadToFile(key, targetFile, onByteProgress)
+                targetFile.writeBytes(ByteArray(4))
+                throw HttpSyncException("connection lost")
+            }
+        }
+        suspend fun download(transport: HttpSyncKvTransport) = runCatching {
+            VideoBookSyncStore(transport, cache, space = space).download(item, {}, partial) { file, _, _ -> file.length() }
+        }
+        assertEquals("Three whole parts do not fit", VideoProblem.STORAGE, (download(flaky).exceptionOrNull() as VideoException).problem)
+        free = 4 * PART
+        assertTrue("A lost connection is not a full disk", download(dropping).exceptionOrNull() is HttpSyncException)
+        free = 2 * tail - 1
+        assertEquals(VideoProblem.STORAGE, (download(flaky).exceptionOrNull() as VideoException).problem)
+        free = 2 * tail
+        assertTrue(download(dropping).exceptionOrNull() is HttpSyncException)
+        assertEquals("The four bytes of the last part count as well", 4L, segment.length())
+        assertEquals(item.bytes, download(flaky).getOrThrow())
     }
 
     @Test fun damagedPartIsTheOnlyOneFetchedAgain() = runBlocking {

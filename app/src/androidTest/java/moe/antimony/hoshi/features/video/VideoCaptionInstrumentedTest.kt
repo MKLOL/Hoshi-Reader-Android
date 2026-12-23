@@ -44,6 +44,7 @@ import de.manhhao.hoshi.TermResult
 import moe.antimony.hoshi.HoshiApplication
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.features.mangareader.MangaFurigana
 import moe.antimony.hoshi.features.reader.ReaderSelectionRect
 import moe.antimony.hoshi.features.reader.sentence.SentenceRubyBaseBounds
 import org.junit.Assert.assertEquals
@@ -182,6 +183,39 @@ class VideoCaptionInstrumentedTest {
         compose.runOnIdle { assertEquals(listOf(true), transitions) }
         compose.onNodeWithText(compose.activity.getString(R.string.action_done)).performClick()
         compose.runOnIdle { assertEquals(listOf(true, false), transitions) }
+    }
+
+    @Test
+    fun preparedLineHasItsReadingsInTheFirstFrame() {
+        val next = VideoCue(1000, 2000, "学校に行く")
+        captionSentence(listOf(next), MangaFurigana::annotations)
+        showCaption(furigana = true)
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        compose.runOnIdle { cue.value = next }
+        compose.mainClock.advanceTimeByFrame()
+        val base = compose.onNodeWithTag("sentence-ruby-0", useUnmergedTree = true).fetchSemanticsNode()
+            .config[SentenceRubyBaseBounds]
+        assertTrue("The reading needs its room above 学校 at once", base.top > 0f)
+    }
+
+    @Test
+    fun tappingPunctuationKeepsTheCardOpenAndTheVideoPaused() {
+        cue.value = VideoCue(0, 1000, "本(ほん)、猫(ねこ)", "A book, a cat.")
+        showCaption(furigana = true)
+        tapRuby(0)
+        awaitCardAboveRow("本")
+        val node = compose.onNodeWithTag("sentence-text", useUnmergedTree = true)
+        val layouts = mutableListOf<TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        node.performTouchInput { click(layouts.single().getBoundingBox(1).center) }
+        compose.runOnIdle {
+            assertEquals(listOf(true), transitions)
+            assertEquals("The card stays open", 1, popupBounds.get().size)
+        }
+        tapRuby(1)
+        awaitCardAboveRow("猫")
+        compose.runOnIdle { assertEquals(listOf(true), transitions) }
     }
 
     @Test

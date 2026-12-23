@@ -1163,7 +1163,8 @@
     <string name="video_actions">Video actions</string>
     <string name="video_upload">Upload to Book Sync</string>
     <string name="video_remove">Remove from device</string>
-    <string name="video_remove_message">Remove the local video and subtitles? Your position, original files and Book Sync copy will be kept.</string>
+    <string name="video_remove_message">Remove the video and its subtitles from this device? Your position is kept. The files you added it from and any Book Sync copy are left alone.</string>
+    <string name="video_damaged">Damaged video</string>
     <string name="video_sync_message">Upload the video, Japanese subtitles and translated SRT? If already uploaded, this replaces the copy for everyone sharing your Book Sync library.</string>
     <string name="video_missing_files">Add Japanese subtitles and a translated SRT in playback settings before uploading. Book Sync keeps all three files together.</string>
     <string name="video_open">Open video</string>
@@ -1204,6 +1205,7 @@
     <string name="video_sync_failed">Transfer failed. Check your connection and the original files, then try again.</string>
     <string name="video_importing">Importing…</string>
     <string name="video_removing">Removing…</string>
+    <string name="video_history_failed">Could not load your watch history. Some shows have no suggested episode until it loads.</string>
     <string name="video_listing">Checking Book Sync…</string>
     <string name="video_downloading">Downloading all three files…</string>
     <string name="video_uploading">Uploading all three files…</string>

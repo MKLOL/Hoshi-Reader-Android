@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.mangareader
 
+import com.atilika.kuromoji.ipadic.Token
 import com.atilika.kuromoji.ipadic.Tokenizer
 import java.text.Normalizer
 import java.util.Collections
@@ -13,6 +14,7 @@ internal object MangaFurigana {
     private const val CACHE_ENTRIES = 512
     private const val MAX_TEXT_LENGTH = 8_192
     private const val MAX_ALIGNMENT_LENGTH = 128
+    private const val NUMERALS = "〇零一二三四五六七八九十百千万億兆0123456789０１２３４５６７８９"
 
     // The dictionary is loaded once, on the first background call, never at app startup.
     // An unavailable dictionary leaves the ordinary OCR text usable for this process.
@@ -31,11 +33,20 @@ internal object MangaFurigana {
             size > CACHE_ENTRIES
     }
 
+    /** Readings that need no tokenizing, for the first frame of prepared text. Null when there are none yet. */
+    fun known(text: String): List<MangaFuriganaSpan>? =
+        if (text.isEmpty() || text.length > MAX_TEXT_LENGTH || !containsKanji(text)) emptyList()
+        else synchronized(cache) { cache[text] }
+
     fun annotations(text: String): List<MangaFuriganaSpan> {
-        if (text.isEmpty() || text.length > MAX_TEXT_LENGTH || !containsKanji(text)) return emptyList()
-        synchronized(cache) { cache[text]?.let { return it } }
+        known(text)?.let { return it }
         val result = try {
-            tokenizer?.tokenize(text)?.flatMap { token ->
+            val tokens = tokenizer?.tokenize(text).orEmpty()
+            tokens.flatMapIndexed { index, token ->
+                if (countsPeople(tokens, index - 1)) return@flatMapIndexed emptyList()
+                if (countsPeople(tokens, index)) {
+                    return@flatMapIndexed listOf(MangaFuriganaSpan(token.position, 2, if (token.surface == "一") "ひとり" else "ふたり"))
+                }
                 val surface = token.surface
                 val start = token.position
                 val reading = toHiragana(token.reading)
@@ -47,7 +58,7 @@ internal object MangaFurigana {
                 } else {
                     alignReading(surface, reading, start)
                 }
-            }.orEmpty()
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -58,6 +69,12 @@ internal object MangaFurigana {
         synchronized(cache) { cache[text] = immutableResult }
         return immutableResult
     }
+
+    // The dictionary splits 一人 and 二人 into a number and a counter. In 十一人 that is how they are read.
+    private fun countsPeople(tokens: List<Token>, index: Int): Boolean =
+        (tokens.getOrNull(index)?.surface == "一" || tokens.getOrNull(index)?.surface == "二") &&
+            tokens.getOrNull(index + 1)?.surface == "人" &&
+            tokens.getOrNull(index - 1)?.surface.orEmpty().lastOrNull().let { it == null || it !in NUMERALS }
 
     private data class Part(val start: Int, val text: String, val kana: Boolean)
 

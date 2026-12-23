@@ -10,7 +10,6 @@ import java.nio.charset.CharacterCodingException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.security.MessageDigest
-import java.text.Collator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CancellationException
@@ -71,6 +70,23 @@ internal object VideoTransferCache {
     }
 }
 
+/** Parallel transfers share one disk. Each must leave room for what the others have yet to write. */
+internal class VideoTransferSpace(private val free: (File) -> Long = File::getUsableSpace) {
+    private val pending = mutableMapOf<File, Long>()
+
+    @Synchronized fun reserve(dir: File, bytes: Long) {
+        if (free(dir) - pending.values.sum() < bytes) throw VideoException(VideoProblem.STORAGE)
+        pending[dir] = bytes
+    }
+
+    @Synchronized fun written(dir: File, remaining: Long) { pending[dir] = remaining }
+    @Synchronized fun release(dir: File) { pending.remove(dir) }
+    /** [received] was written since the last count, by a part that is not finished. */
+    @Synchronized fun isFull(dir: File, received: Long) = pending[dir]?.let { free(dir) < it - received } == true
+
+    companion object { val shared = VideoTransferSpace() }
+}
+
 // The transport reports every 64 KiB. A large movie should not queue tens of thousands of UI updates.
 private fun transferProgress(report: (Float) -> Unit): (Float) -> Unit {
     var last = -1f
@@ -99,6 +115,7 @@ internal data class CloudVideo(
     @Transient val positionMs: Long = 0L,
     @Transient val durationMs: Long = 0L,
     @Transient val updatedAtMs: Long = 0L,
+    @Transient val historyKnown: Boolean = true,
 ) {
     val series get() = videoSeries(title, show, season, episode)
     val key get() = "$INDEX$id/entry.json"
@@ -178,6 +195,7 @@ internal class VideoCatalogueCache {
 internal class VideoBookSyncStore(
     private val transport: HttpSyncKvTransport, private val cache: File,
     private val metadata: VideoCatalogueCache = VideoCatalogueCache(),
+    private val space: VideoTransferSpace = VideoTransferSpace.shared,
 ) {
     val account get() = transport.cacheIdentity
 
@@ -242,8 +260,7 @@ internal class VideoBookSyncStore(
                 }
             }.awaitAll().filterNotNull()
         }
-        val order = Collator.getInstance()
-        items.sortedWith { a, b -> order.compare(a.title, b.title) }
+        items.sortedWith(videoTitleOrder(CloudVideo::title))
     }
 
     private suspend fun <T> staged(block: suspend (File) -> T): T {
@@ -301,7 +318,7 @@ internal class VideoBookSyncStore(
         if (translation.length() !in 1L..SRT_LIMIT) throw VideoException(VideoProblem.TRANSLATION)
         val japanese = File(dir, "source.ja.srt")
         val translated = File(dir, "translation.translated.srt")
-        val cues = VideoSubtitles.read(source, translation)
+        val cues = VideoSubtitles.forUpload(source, translation)
         if (cues.none { !it.translation.isNullOrBlank() }) throw VideoException(VideoProblem.TRANSLATION)
         // Preserve source encoding and annotations for SRT. Normalize other formats to the iOS wire format.
         if (source.extension.equals("srt", true)) source.copyTo(japanese)
@@ -400,12 +417,23 @@ internal class VideoBookSyncStore(
         install: suspend (File, File, File) -> T,
     ): T {
         verify(item.isValid() && item.account == account)
-        if (partial == null) return staged { receive(item, it, progress, install) }
+        if (partial == null) return staged { reserved(item, it, progress, install) }
         // The digest names the folder, so a new upload of the same video never continues an old one.
         val dir = File(partial, item.digest)
         partial.listFiles()?.forEach { if (it != dir) it.deleteRecursively() }
         if (!dir.isDirectory && !dir.mkdirs()) throw VideoException(VideoProblem.STORAGE)
-        return receive(item, dir, progress, install)
+        return reserved(item, dir, progress, install)
+    }
+
+    private suspend fun <T> reserved(
+        item: CloudVideo, dir: File, progress: (Float) -> Unit, install: suspend (File, File, File) -> T,
+    ): T = try {
+        receive(item, dir, progress, install)
+    } catch (error: Exception) {
+        if (error is CancellationException || error is VideoException || !space.isFull(dir, File(dir, "segment").length())) throw error
+        throw VideoException(VideoProblem.STORAGE, error)
+    } finally {
+        space.release(dir)
     }
 
     private suspend fun <T> receive(
@@ -421,8 +449,9 @@ internal class VideoBookSyncStore(
         // Only whole parts count. The last append may have been cut short.
         var received = if (video.length() == item.bytes) item.bytes
             else minOf(video.length(), item.bytes).let { it - it % PART_SIZE }
-        val remaining = item.bytes - received
-        if (dir.usableSpace - minOf(remaining, PART_SIZE) < remaining) throw VideoException(VideoProblem.STORAGE)
+        // Room for what is still missing and for the part being received. What is already here takes no more.
+        fun needed() = (item.bytes - received).let { it + minOf(it, PART_SIZE) } - part.length()
+        space.reserve(dir, needed())
         val whole = sha256()
         FileOutputStream(video, true).use { output ->
             output.channel.truncate(received)
@@ -443,6 +472,7 @@ internal class VideoBookSyncStore(
                 }
                 output.fd.sync()
                 received += n
+                space.written(dir, needed())
             }
         }
         if (whole.digest().toHexString() != item.digest || VideoFormats.movieId(video) != item.id) {

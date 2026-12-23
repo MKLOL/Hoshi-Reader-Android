@@ -45,8 +45,9 @@ import moe.antimony.hoshi.R
 
 /**
  * Has Android run [VideoDownloads]. From Android 14 that is a user-initiated transfer job. The tap
- * grants it, so it may also start in the background once there is a network, survives a restart
- * and has no job quota or six-hour limit. Earlier versions use a foreground worker.
+ * grants it, so it may also start in the background once there is a network. It survives a restart
+ * and is exempt from job quotas and from the six hours a day a foreground service gets. Earlier
+ * versions use a foreground worker.
  */
 internal object VideoDownloadHost {
     private const val JOB_ID = 0x5644

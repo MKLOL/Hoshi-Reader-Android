@@ -23,25 +23,13 @@ internal fun videoTime(ms: Long): String {
     else String.format(Locale.ROOT, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
 }
 
-// Live Japanese can be laid out together. Keep notes paired with their own cue.
-internal data class VideoCaptionFrame(val source: VideoCue, val translations: List<VideoCue>)
-
-internal fun captionFor(cues: List<VideoCue>, index: List<Int>): VideoCaptionFrame? {
-    if (index.isEmpty()) return null
-    val lines = index.map(cues::get)
-    val translated = lines.filterNot { it.translation.isNullOrBlank() }
-    if (lines.size == 1) return VideoCaptionFrame(lines.first(), translated)
-    val readings = mutableListOf<VideoReading>()
-    val text = buildString {
-        lines.forEach { line ->
-            if (isNotEmpty()) append('\n')
-            val start = length
-            readings += line.readings.map { it.copy(offset = it.offset + start) }
-            append(line.text)
-        }
-    }
-    return VideoCaptionFrame(VideoCue(lines.minOf { it.startMs }, lines.maxOf { it.endMs }, text, readings = readings), translated)
+// Live Japanese can be laid out together. Keep notes and lookups paired with their own cue.
+internal data class VideoCaptionFrame(val lines: List<VideoCue>) {
+    val translations = lines.filterNot { it.translation.isNullOrBlank() }
 }
+
+internal fun captionFor(cues: List<VideoCue>, index: List<Int>): VideoCaptionFrame? =
+    if (index.isEmpty()) null else VideoCaptionFrame(index.map(cues::get))
 
 internal fun videoResumePosition(position: Long, duration: Long): Long =
     if (duration > 0 && position >= duration - 1000L) 0L else position.coerceAtLeast(0L)

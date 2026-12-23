@@ -64,11 +64,14 @@ internal fun SentenceText(
     onWordTap: (ReaderSelectionData) -> Unit,
     modifier: Modifier = Modifier.fillMaxWidth(),
     textAlign: TextAlign = TextAlign.Start,
+    /** A tap on punctuation or a space, where no word can start. */
+    onTapSeparator: () -> Unit = onTapOutside,
 ) {
     val density = LocalDensity.current
     val selectionDensity by rememberUpdatedState(LocalPlatformDensity.current ?: density)
     val currentScreenOrigin by rememberUpdatedState(screenOrigin)
     val currentOnTapOutside by rememberUpdatedState(onTapOutside)
+    val currentOnTapSeparator by rememberUpdatedState(onTapSeparator)
     val currentOnWordTap by rememberUpdatedState(onWordTap)
     val textMeasurer = rememberTextMeasurer()
     val groups = remember(sentence.text, sentence.ruby) { sentenceRubyGroups(sentence.text, sentence.ruby) }
@@ -259,7 +262,7 @@ internal fun SentenceText(
                         }
                         val query = sentenceLookupQuery(sentence.text, hit.first)
                         if (query == null || query.text.isBlank()) {
-                            currentOnTapOutside()
+                            currentOnTapSeparator()
                             return@detectTapGestures
                         }
                         val box = hit.second
