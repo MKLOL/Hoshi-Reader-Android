@@ -1161,7 +1161,8 @@
     <string name="video_actions">视频操作</string>
     <string name="video_upload">上传至图书同步</string>
     <string name="video_remove">从设备移除</string>
-    <string name="video_remove_message">移除此视频及字幕的本地副本吗？播放进度、原始文件和已同步的副本将保留。</string>
+    <string name="video_remove_message">从此设备移除视频及其字幕吗？播放进度将保留。添加时使用的原始文件以及图书同步中的副本（如有）不受影响。</string>
+    <string name="video_damaged">已损坏的视频</string>
     <string name="video_sync_message">上传视频、日语字幕和翻译 SRT 吗？如果已上传，将替换所有共享此图书同步书库的用户使用的副本。</string>
     <string name="video_missing_files">上传前请先在播放设置中添加日语字幕和译文 SRT。图书同步会同时保存这三个文件。</string>
     <string name="video_open">打开视频</string>
@@ -1202,6 +1203,7 @@
     <string name="video_sync_failed">传输失败。请检查网络和原始文件后重试。</string>
     <string name="video_importing">正在导入…</string>
     <string name="video_removing">正在移除…</string>
+    <string name="video_history_failed">无法加载观看记录。加载完成前，部分剧集不会推荐下一集。</string>
     <string name="video_listing">正在检查图书同步…</string>
     <string name="video_downloading">正在下载三个文件…</string>
     <string name="video_uploading">正在上传三个文件…</string>

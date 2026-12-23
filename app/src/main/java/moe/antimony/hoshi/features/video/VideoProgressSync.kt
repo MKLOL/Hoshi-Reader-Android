@@ -168,12 +168,13 @@ internal class VideoProgressSync(
         val result = entries.chunked(6).flatMap { group ->
             group.map { entry ->
                 async {
-                    val remote = latest(transport, owner, records[entry.id].orEmpty(), tolerateMissing = true)
+                    var complete = true
+                    val remote = latest(transport, owner, records[entry.id].orEmpty()) { complete = false }
                     val local = if (entry.id in known) repository.savedProgress(entry.id, owner) else null
                     val progress = listOfNotNull(remote, local?.takeIf { it.valid(now()) }).maxOrNull()
-                    if (progress == null) entry else entry.copy(
+                    if (progress == null) entry.copy(historyKnown = complete) else entry.copy(
                         positionMs = progress.positionMs, durationMs = progress.durationMs,
-                        updatedAtMs = progress.updatedAtMs,
+                        updatedAtMs = progress.updatedAtMs, historyKnown = complete,
                     )
                 }
             }.awaitAll()
@@ -183,7 +184,7 @@ internal class VideoProgressSync(
     }
 
     private suspend fun latest(
-        transport: HttpSyncKvTransport, owner: String, records: List<HttpSyncKvKeyMeta>, tolerateMissing: Boolean = false,
+        transport: HttpSyncKvTransport, owner: String, records: List<HttpSyncKvKeyMeta>, onUnread: (() -> Unit)? = null,
     ): VideoProgress? {
         var latest: VideoProgress? = null
         for (meta in records) {
@@ -198,9 +199,9 @@ internal class VideoProgressSync(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
-                if (!tolerateMissing) throw failure
+                if (onUnread == null) throw failure
                 // The catalogue can show the old position, but sync must retry the new ETag.
-                cached[cacheKey]?.second
+                cached[cacheKey]?.second.also { if (it == null) onUnread() }
             } ?: continue
             if (!value.valid(now())) continue
             latest = maxOf(latest ?: value, value)

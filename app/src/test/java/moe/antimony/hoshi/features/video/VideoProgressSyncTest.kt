@@ -87,6 +87,49 @@ class VideoProgressSyncTest {
         assertEquals(2, server.gets)
     }
 
+    @Test fun oneUnreadablePositionOnlyWithholdsItsOwnShow() = runBlocking {
+        val movie = install()
+        val other = install(name = "another")
+        fun entry(item: VideoMovie, title: String) =
+            CloudVideo(item.id, title, 10, "mp4", item.id, item.id, item.id, account = "account-a")
+        val a = listOf(entry(movie, "A-e5"), entry(movie, "A-e6").copy(id = "1".repeat(64)))
+        val b = listOf(entry(other, "B-e1"), entry(other, "B-e2").copy(id = "2".repeat(64)))
+        put(movie, VideoProgress(12000, 12000, NOW))
+        put(other, VideoProgress(12000, 12000, NOW))
+        client = object : HttpSyncKvTransport by server {
+            override suspend fun getBounded(key: String, maxBytes: Int): HttpSyncKvFetched? =
+                if (key == key(movie)) throw java.io.IOException("Offline") else server.getBounded(key, maxBytes)
+        }
+        val rows = sync.catalogue(a + b)
+        assertNull(suggestedEpisode(rows.take(2), emptyList()))
+        assertEquals(b[1], suggestedEpisode(rows.drop(2), emptyList()))
+        client = server
+        assertEquals(a[1], suggestedEpisode(sync.catalogue(a), emptyList()))
+    }
+
+    @Test fun unsavablePositionIsReportedOncePerPlaybackAndOtherSavesStillReport() = runBlocking {
+        val movie = install()
+        val reports = mutableListOf<Exception>()
+        val saver = VideoSaveReporter(sync::save, reports::add)
+        fun point(position: Long) = VideoCheckpoint(position, 9000, 0, "account-a", NOW + position, false)
+        saver.begin()
+        saver.save(movie.id, point(1000))
+        assertTrue(reports.isEmpty())
+        val folder = checkNotNull(movie.file.parentFile)
+        assertTrue(folder.setWritable(false)) // Like full storage, no new file can be written.
+        try {
+            for (position in 2000L..6000L step 1000) saver.save(movie.id, point(position))
+            assertEquals(VideoProblem.STORAGE, (reports.single() as VideoException).problem)
+            saver.begin()
+            saver.save(movie.id, point(7000))
+            assertEquals(2, reports.size)
+        } finally {
+            folder.setWritable(true)
+        }
+        saver.save(movie.id, point(8000))
+        assertEquals(8000L, library.list().single().positionMs)
+    }
+
     @Test fun newestSeekWinsEvenWhenAnOlderDeviceReconnectsLast() = runBlocking {
         val a = install()
         val bRepo = VideoRepository(temp.newFolder())

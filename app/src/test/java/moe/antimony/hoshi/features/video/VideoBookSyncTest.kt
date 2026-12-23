@@ -11,6 +11,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.features.sync.http.ContentAddressedKv
 import moe.antimony.hoshi.features.sync.http.HttpSyncException
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvFileFetched
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -111,6 +113,49 @@ class VideoBookSyncTest {
         VideoRepository(root).organize(ID, null)
         assertEquals(null, VideoRepository(root).list().single().series)
         assertEquals("movie", installed.file.readText())
+    }
+
+    @Test fun parallelDownloadsLeaveRoomForEachOther() = runBlocking {
+        store.upload(movie) {}
+        val item = store.list().single()
+        // Each needs room for its five bytes twice: the part being received and the whole file.
+        val space = VideoTransferSpace { 15 }
+        val second = VideoBookSyncStore(server, cache, space = space)
+        var problem: VideoProblem? = null
+        val busy = object : HttpSyncKvTransport by server {
+            override suspend fun downloadToFile(
+                key: String, targetFile: File, onByteProgress: ((Long, Long) -> Unit)?,
+            ): HttpSyncKvFileFetched? {
+                if (key.endsWith(".part")) problem = (runCatching { second.download(item, {}) { _, _, _ -> } }
+                    .exceptionOrNull() as? VideoException)?.problem
+                return server.downloadToFile(key, targetFile, onByteProgress)
+            }
+        }
+        VideoBookSyncStore(busy, cache, space = space).download(item, {}) { video, _, _ ->
+            assertEquals("movie", video.readText())
+        }
+        assertEquals(VideoProblem.STORAGE, problem)
+        // The finished transfer no longer holds a reservation.
+        assertEquals(5L, second.download(item, {}) { video, _, _ -> video.length() })
+        assertTrue(cache.listFiles()!!.isEmpty())
+    }
+
+    @Test fun diskThatFillsUpDuringADownloadIsNotReportedAsAConnectionProblem() = runBlocking {
+        store.upload(movie) {}
+        val item = store.list().single()
+        var free = 100L
+        val space = VideoTransferSpace { free }
+        val offline = object : HttpSyncKvTransport by server {
+            override suspend fun downloadToFile(
+                key: String, targetFile: File, onByteProgress: ((Long, Long) -> Unit)?,
+            ) = if (key.endsWith(".part")) throw HttpSyncException("write failed") else server.downloadToFile(key, targetFile, onByteProgress)
+        }
+        val transfer = VideoBookSyncStore(offline, cache, space = space)
+        assertTrue(runCatching { transfer.download(item, {}) { _, _, _ -> } }.exceptionOrNull() is HttpSyncException)
+        free = 100L
+        val filling = VideoBookSyncStore(offline, cache, space = VideoTransferSpace { free.also { free = 0 } })
+        val failure = runCatching { filling.download(item, {}) { _, _, _ -> } }.exceptionOrNull()
+        assertEquals(VideoProblem.STORAGE, (failure as VideoException).problem)
     }
 
     @Test fun invalidIndexRecordsAreSkippedWithoutDereferencingTheirPaths() = runBlocking {

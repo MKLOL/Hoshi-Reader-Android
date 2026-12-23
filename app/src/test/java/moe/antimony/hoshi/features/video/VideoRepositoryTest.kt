@@ -1,11 +1,21 @@
 package moe.antimony.hoshi.features.video
 
+import android.os.CancellationSignal
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.attribute.BasicFileAttributes
+import java.util.concurrent.CountDownLatch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import moe.antimony.hoshi.storage.writeSidecarAtomically
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -28,6 +38,163 @@ class VideoRepositoryTest {
                 writeText(if (shift) translated.replace("02,000", "02,001") else translated)
             },
         )
+    }
+
+    private class FilePick(private val name: String, private val text: String) : VideoPick {
+        override fun describe(signal: CancellationSignal) = name to text.encodeToByteArray().size.toLong()
+        override fun open(signal: CancellationSignal): InputStream = text.byteInputStream()
+    }
+
+    private val video = FilePick("Show-e1.mkv", "sample")
+    private fun srt(vararg lines: String, end: String = "900") = lines.mapIndexed { i, text ->
+        "${i + 1}\n00:00:0${i + 1},000 --> 00:00:0${i + 1},$end\n$text\n"
+    }.joinToString("\n")
+    private fun japanese(vararg lines: String, end: String = "900") = FilePick("lesson.ja.srt", srt(*lines, end = end))
+    private fun translated(vararg lines: String, end: String = "900") =
+        FilePick("lesson.translated.srt", srt(*lines, end = end))
+    private fun VideoMovie.notes() = VideoSubtitles.read(checkNotNull(source), translation).map { it.translation }
+
+    @Test fun replacedTrackKeepsItsTranslationAndNotesUntilTheVideoIsRemoved() = runBlocking {
+        val movie = repository.add(video, japanese("食べる", "飲む"), translated("Eat\nMy note", "Drink"))
+        val revised = repository.attach(movie.id, japanese("食べる。", "飲む"), null)
+        assertNull(revised.translation)
+        assertEquals("食べる。", VideoSubtitles.read(revised.source!!).first().text)
+        // Study the revised track too, then go back and forth across a restart.
+        repository.attach(movie.id, null, translated("Eat.", "Drink."))
+        val again = VideoRepository(root)
+        assertEquals(listOf("Eat\nMy note", "Drink"), again.attach(movie.id, japanese("食べる", "飲む"), null).notes())
+        assertEquals(listOf("Eat.", "Drink."), again.attach(movie.id, japanese("食べる。", "飲む"), null).notes())
+        // Opening the same video with a different track is a replacement as well.
+        assertNull(again.add(video, japanese("別の字幕"), null).translation)
+        assertEquals(listOf("Eat\nMy note", "Drink"), again.add(video, japanese("食べる", "飲む"), null).notes())
+        assertEquals(again.list().single().notes(), listOf("Eat\nMy note", "Drink"))
+        again.remove(movie.id)
+        assertTrue(root.listFiles()!!.isEmpty())
+    }
+
+    @Test fun returningToAnEarlierTrackMergesASelectedTranslationIntoItsNotes() = runBlocking {
+        val movie = repository.add(video, japanese("食べる", "飲む"), translated("Eat\nMy note", "Drink"))
+        repository.attach(movie.id, japanese("食べる", "飲む", end = "800"), null)
+        val partial = FilePick("fix.srt", "2\n00:00:02,000 --> 00:00:02,900\nTo drink\n")
+        val merged = repository.add(video, japanese("食べる", "飲む"), partial)
+        assertEquals(listOf("Eat\nMy note", "To drink"), merged.notes())
+        repository.attach(movie.id, japanese("食べる", "飲む", end = "800"), null)
+        assertEquals(merged.notes(), repository.attach(movie.id, japanese("食べる", "飲む"), null).notes())
+    }
+
+    @Test fun rejectedReplacementChangesNothing() = runBlocking {
+        val movie = repository.add(video, japanese("食べる"), translated("Eat"))
+        val failure = runCatching { repository.attach(movie.id, japanese("飲む"), translated("Drink", end = "800")) }
+        assertEquals(VideoProblem.TRANSLATION, (failure.exceptionOrNull() as VideoException).problem)
+        assertEquals(movie, repository.list().single())
+        assertEquals(listOf("Eat"), repository.list().single().notes())
+    }
+
+    @Test fun indexesFromEarlierReleasesLoadAndTheirFormatIsUnchanged() = runBlocking {
+        val movie = repository.add(video, japanese("食べる"), translated("Eat"))
+        val index = File(movie.file.parentFile, "movie.json")
+        val files = """"media":"${movie.file.name}","source":"${movie.source!!.name}","translation":"${movie.translation!!.name}""""
+        for (text in listOf(
+            """{"title":"Show-e1",$files,"positionMs":900,"durationMs":3000,"delayMs":-50,"added":5}""", // 1.2.0
+            """{"title":"Show-e1",$files,"positionMs":900,"durationMs":3000,"delayMs":-50,"added":5,"show":"Show","season":1,""" +
+                """"episode":1,"stamp":{"at":7,"account":"a","pending":true}}""", // 1.2.5
+        )) {
+            index.writeText(text)
+            val loaded = repository.list().single()
+            assertEquals(listOf(900L, 3000L, -50L), listOf(loaded.positionMs, loaded.durationMs, loaded.delayMs))
+            assertEquals(listOf("Eat"), loaded.notes())
+        }
+        // Earlier releases drop index fields they do not know, so kept notes are listed elsewhere.
+        repository.attach(movie.id, japanese("別の字幕"), null)
+        val known = setOf("title", "media", "source", "translation", "positionMs", "durationMs", "delayMs", "added",
+            "show", "season", "episode", "stamp")
+        val keys = (kotlinx.serialization.json.Json.parseToJsonElement(index.readText()) as Map<*, *>).keys
+        assertTrue(known.containsAll(keys))
+    }
+
+    @Test fun stalledProviderNeitherLocksTheLibraryNorOutlivesCancel() = runBlocking {
+        val opened = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val stalled = object : VideoPick by video {
+            override fun open(signal: CancellationSignal): InputStream {
+                opened.countDown()
+                release.await() // Ignores the signal, like some providers.
+                return video.open(signal)
+            }
+        }
+        try {
+            val importing = launch(Dispatchers.Default) { repository.add(stalled, japanese("食べる"), null) }
+            opened.await()
+            val stage = root.listFiles()!!.single()
+            withTimeout(5_000) {
+                assertTrue(repository.list().isEmpty())
+                assertEquals(1, stage.listFiles()!!.size) // Listing leaves the running import alone.
+                importing.cancel()
+                importing.join()
+            }
+            assertTrue(root.listFiles()!!.isEmpty())
+        } finally {
+            release.countDown()
+        }
+        assertTrue(repository.list().isEmpty())
+        assertEquals("sample", repository.add(video, null, null).file.readText())
+    }
+
+    @Test fun twoImportsOfOneVideoPublishItOnce() = runBlocking {
+        val first = async(Dispatchers.Default) { repository.add(video, japanese("食べる"), translated("Eat")) }
+        val second = async(Dispatchers.Default) { repository.add(video, japanese("食べる"), translated("Eat")) }
+        assertEquals(first.await().id, second.await().id)
+        assertEquals(listOf("Eat"), repository.list().single().notes())
+        assertEquals(1, root.listFiles()!!.size)
+    }
+
+    @Test fun damagedVideoCanBeAddedAgainWithItsNotes() = runBlocking {
+        val movie = repository.add(video, japanese("食べる"), translated("Eat\nMy note"))
+        val index = File(movie.file.parentFile, "movie.json").apply { writeText("{") }
+        val damaged = repository.list().single()
+        assertEquals(movie.id, damaged.id)
+        assertFalse(damaged.playable)
+        repository.organize(movie.id, VideoSeries("Show")) // A catalogue refresh must not trip over it.
+        repository.checkDownload(movie.id)
+
+        val failure = runCatching { repository.add(video, null, translated("Drink")) }.exceptionOrNull()
+        assertEquals(VideoProblem.SOURCE, (failure as VideoException).problem)
+        assertEquals("sample", movie.file.readText())
+        assertTrue(movie.translation!!.readText().contains("My note"))
+        assertEquals("{", index.readText())
+
+        val restored = repository.add(video, japanese("食べる"), null)
+        assertEquals("Show-e1", restored.title)
+        assertEquals("sample", restored.file.readText())
+        assertEquals(listOf("Eat\nMy note"), restored.notes())
+        assertEquals(restored, repository.list().single())
+        assertFalse(movie.file.exists())
+    }
+
+    @Test fun damagedVideoCanBeDownloadedAgainOrRemoved() = runBlocking {
+        val movie = install()
+        movie.translation!!.writeText(movie.translation.readText().replace("Japanese", "My note"))
+        File(movie.file.parentFile, "movie.json").delete()
+        val restored = install()
+        assertEquals("Lesson", restored.title)
+        assertEquals(listOf("My note"), restored.notes())
+        assertEquals(restored, repository.list().single())
+        File(restored.file.parentFile, "movie.json").writeText("null")
+        repository.remove(movie.id)
+        assertTrue(root.listFiles()!!.isEmpty())
+    }
+
+    @Test fun watchedVideoCanBeRemovedFromFullStorageWithoutLosingItsPlace() = runBlocking {
+        val movie = install()
+        repository.save(movie.id, 1690, 3500, -80)
+        val full = VideoRepository(root) { file, text ->
+            if (movie.file.exists()) throw IOException("No space left on device")
+            writeSidecarAtomically(file, text)
+        }
+        full.remove(movie.id)
+        assertTrue(repository.list().isEmpty())
+        assertFalse(movie.file.exists())
+        assertEquals(movie.copy(positionMs = 1690, durationMs = 3500, delayMs = -80), install())
     }
 
     @Test fun restoresWholeBundleAndProgressAcrossReopensAndRemovesAllThreeFiles() = runBlocking {
@@ -139,7 +306,9 @@ class VideoRepositoryTest {
         val other = install("movie two")
         val invalid = File(root, first.id).resolve("movie.json").apply { writeText("{") }
         val staging = File(root, ".staging-interrupted").apply { mkdir() }
-        assertEquals(listOf(other), repository.list())
+        val listed = repository.list()
+        assertEquals(setOf(first.id, other.id), listed.map { it.id }.toSet())
+        assertEquals(listOf(other), listed.filter { it.playable })
         assertFalse(staging.exists())
         assertTrue(invalid.exists())
         assertTrue(first.file.exists())

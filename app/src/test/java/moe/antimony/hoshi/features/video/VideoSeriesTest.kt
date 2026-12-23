@@ -69,6 +69,83 @@ class VideoSeriesTest {
         assertNull(suggestedEpisode(rows, rows.map(::local)))
     }
 
+    @Test fun specialsFollowTheSeasonsButAStartedOneIsResumed() {
+        val special = episode(1, season = 0)
+        val second = episode(2, season = 0)
+        val show = listOf(episode(2), special, episode(1), second)
+        fun CloudVideo.at(position: Long) = copy(positionMs = position, durationMs = 100_000, updatedAtMs = 5)
+        assertEquals(episode(1), suggestedEpisode(show, emptyList()))
+        assertEquals(episode(1), suggestedEpisode(show.map { if (it == special) it.at(100_000) else it }, emptyList()))
+        assertEquals(special.at(30_000), suggestedEpisode(show.map { if (it == special) it.at(30_000) else it }, emptyList()))
+        val finished = show.map { if (it.season == 1) it.at(100_000) else it }
+        assertEquals(special, suggestedEpisode(finished, emptyList()))
+        assertEquals(second, suggestedEpisode(finished.map { if (it == special) it.at(100_000) else it }, emptyList()))
+    }
+
+    @Test fun searchIgnoresHowAnAccentedKanaIsStored() {
+        assertTrue(videoMatches("カ\u3099ンタ\u3099ム 01", "ガンダム"))
+        assertTrue(videoMatches("ガンダム 01", "カ\u3099ンタ\u3099ム"))
+        assertTrue(videoMatches("Frieren", "FRI"))
+        assertFalse(videoMatches("カンタム", "ガンダム"))
+    }
+
+    @Test fun looseTitlesSortByNumber() {
+        val titles = listOf("Yuru Camp [10]", "yuru camp [2]", "Yuru Camp [01]", "Movie 1080", "Movie 720", "Zoo")
+        assertEquals(listOf("Movie 720", "Movie 1080", "Yuru Camp [01]", "yuru camp [2]", "Yuru Camp [10]", "Zoo"),
+            titles.sortedWith(videoTitleOrder { it }))
+    }
+
+    @Test fun videoTypesUploadedFromIosAreListedAndInstalled() = runBlocking {
+        val server = ContentAddressedKv("account-a")
+        val rows = listOf("mp4", "mts", "vob", "qt", "rmvb").mapIndexed { i, type -> episode(i + 1).copy(container = type) }
+        for (item in rows + episode(9).copy(container = "txt")) {
+            server.put(item.key, "application/json", Json.encodeToString(item).encodeToByteArray())
+        }
+        assertEquals(rows, VideoBookSyncStore(server, temp.newFolder()).list())
+        val dir = temp.newFolder()
+        val cue = "1\n00:00:01,000 --> 00:00:02,000\n"
+        val repository = VideoRepository(temp.newFolder())
+        val movie = repository.adopt("Clip", File(dir, "episode.vob").apply { writeText("clip") },
+            File(dir, "a.srt").apply { writeText(cue + "猫") }, File(dir, "b.srt").apply { writeText(cue + "Cat") })
+        assertEquals(movie, repository.list().single())
+    }
+
+    @Test fun failedDownloadDoesNotTakeOverTheShow() {
+        val episodes = (1..5).map { episode(it) }
+        val entries = episodes.map { LibraryEntry(if (it.episode == 2) local(it) else null, it) }
+        fun shortcut(pinned: String?, vararg downloads: Pair<CloudVideo, VideoDownload>) =
+            showShortcut(entries, pinned, downloads.associate { it.first.id to it.second }, episodes[4])?.remote
+        assertEquals(episodes[4], shortcut(null))
+        assertEquals(episodes[4], shortcut(null, episodes[1] to VideoDownload(error = 1)))
+        assertEquals(episodes[3], shortcut(null, episodes[1] to VideoDownload(error = 1), episodes[3] to VideoDownload(0.5f)))
+        assertEquals(episodes[2], shortcut(null, episodes[2] to VideoDownload()))
+        // The user pressed this one, so its Retry button stays where the finger is.
+        assertEquals(episodes[0], shortcut(episodes[0].id, episodes[0] to VideoDownload(error = 1)))
+    }
+
+    @Test fun rowsAppearBeforeHistoryAndUnreadHistorySuggestsNothing() = runBlocking {
+        val episodes = (1..3).map { episode(it) }
+        val shown = mutableListOf<Pair<List<CloudVideo>, Boolean>>()
+        val watched = episodes.map { if (it.episode == 1) it.copy(positionMs = 100, durationMs = 100, updatedAtMs = 5) else it }
+        loadVideoCatalogue(episodes, null, {
+            assertEquals(episodes.map { row -> row.id }, shown.single().first.map { row -> row.id })
+            watched
+        }) { rows, failed -> shown += rows to failed }
+        assertNull(suggestedEpisode(shown.first().first, emptyList()))
+        assertEquals(watched to false, shown.last())
+        assertEquals(episodes[1], suggestedEpisode(shown.last().first, emptyList()))
+
+        // A refresh keeps what is already known. A first load without history only shows the rows.
+        shown.clear()
+        loadVideoCatalogue(episodes, watched, { throw java.io.IOException("Offline") }) { rows, failed -> shown += rows to failed }
+        assertEquals(listOf(watched to false, watched to true), shown)
+        shown.clear()
+        loadVideoCatalogue(episodes, null, { throw java.io.IOException("Offline") }) { rows, failed -> shown += rows to failed }
+        assertTrue(shown.last().second)
+        assertEquals(3, shown.last().first.size)
+        assertNull(suggestedEpisode(shown.last().first, emptyList()))
+    }
+
     @Test fun catalogueKeepsCurrentPositionOfUninstalledMovieWithoutCreatingMedia() = runBlocking {
         val root = temp.newFolder()
         val server = ContentAddressedKv("account-a")
