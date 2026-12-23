@@ -40,10 +40,19 @@ internal enum class WebPanel(@param:StringRes val label: Int) {
     Bookmarks(R.string.web_bookmarks), History(R.string.web_history),
 }
 
+/** An address the user has not changed follows the page, so it never names a site they have left. */
+internal fun addressToShow(typed: String, shown: String, current: String): String = if (typed == shown) current else typed
+
 @Composable
 private fun AddressBar(value: String, submit: (String) -> Unit, modifier: Modifier = Modifier) {
     val focus = remember { FocusRequester() }
     var input by remember { mutableStateOf(TextFieldValue(value, selection = TextRange(0, value.length))) }
+    var shown by remember { mutableStateOf(value) }
+    LaunchedEffect(value) {
+        val address = addressToShow(input.text, shown, value)
+        if (address != input.text) input = TextFieldValue(address, selection = TextRange(0, address.length))
+        shown = value
+    }
     if (value.isNotEmpty()) LaunchedEffect(Unit) { focus.requestFocus() }
     val hint = stringResource(R.string.web_address)
     OutlinedTextField(

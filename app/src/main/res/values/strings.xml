@@ -1144,6 +1144,8 @@
     <string name="web_save_read">Save and read</string>
     <string name="web_reader_prompt">Save a text copy to Books and open it in the reader? Your usual Book Sync settings apply.</string>
     <string name="web_reader_failed">Could not save this page. Try a different article.</string>
+    <string name="web_download_unsupported">This file cannot be downloaded here.</string>
+    <string name="web_open_browser">Open in browser</string>
     <string name="web_reader_working">Preparing article…</string>
     <string name="web_invalid">Enter a search or a public HTTPS address</string>
     <string name="web_blocked">This link cannot open here. Use a public HTTPS address.</string>

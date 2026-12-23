@@ -6,6 +6,8 @@ import android.os.Build
 import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -15,6 +17,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalFocusManager
@@ -28,6 +32,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.features.dictionary.openPopupExternalLink
+import okhttp3.HttpUrl.Companion.toHttpUrl
 
 @Composable
 internal fun WebBrowser(
@@ -61,6 +67,26 @@ internal fun WebBrowser(
     fun message(@StringRes id: Int) {
         snackbar.currentSnackbarData?.dismiss()
         scope.launch { snackbar.showSnackbar(resources.getString(id)) }
+    }
+    fun notify(notice: WebNotice) {
+        when (notice) {
+            WebNotice.Blocked -> message(R.string.web_blocked)
+            WebNotice.Failed -> message(R.string.web_failed)
+            is WebNotice.Download -> {
+                snackbar.currentSnackbarData?.dismiss()
+                scope.launch {
+                    val result = snackbar.showSnackbar(
+                        resources.getString(R.string.web_download_unsupported),
+                        actionLabel = notice.url?.let { resources.getString(R.string.web_open_browser) },
+                        duration = SnackbarDuration.Long,
+                    )
+                    // java.net.URI, which the opener uses, refuses characters that a page's address may have.
+                    if (result == SnackbarResult.ActionPerformed) notice.url?.toHttpUrl()?.toUri()?.let {
+                        context.openPopupExternalLink(it.toString())
+                    }
+                }
+            }
+        }
     }
     val downloadArchive = rememberWebArchiveDownload(browser, page, { savingArchive = it }) { success ->
         message(if (success) R.string.web_archive_saved else R.string.web_archive_failed)
@@ -114,6 +140,7 @@ internal fun WebBrowser(
             panel != null -> panel = null
             editing -> editing = false
             fullScreen -> onFullScreenChange(false)
+            session.uncover() -> browser?.stopLoading()
             browser?.canGoBack() == true -> browser?.goBack()
             else -> session.home()
         }
@@ -170,7 +197,15 @@ internal fun WebBrowser(
                         if (Build.VERSION.SDK_INT < 33) message(R.string.web_copied)
                     },
                 )
-                Box(Modifier.fillMaxWidth().weight(1f)) {
+                // Touching the page ends editing. A link would otherwise open under the old address,
+                // and lookup would stay off.
+                Box(Modifier.fillMaxWidth().weight(1f).pointerInput(editing) {
+                    if (editing) awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        editing = false
+                        focus.clearFocus()
+                    }
+                }) {
                     if (!lostRenderer) {
                         val token = remember { WebSession.Owner() }
                         val textZoom = webTextZoom(stored.textZoom, resources.configuration.fontScale)
@@ -178,7 +213,7 @@ internal fun WebBrowser(
                             factory = { ctx ->
                                 WebView(ctx).apply {
                                     browser = this
-                                    session.attach(this, token, library::visit, { message(R.string.web_blocked) }) {
+                                    session.attach(this, token, library::visit, ::notify) {
                                         lostRenderer = true
                                         browser = null
                                     }

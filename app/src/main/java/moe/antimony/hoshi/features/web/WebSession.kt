@@ -1,9 +1,12 @@
 package moe.antimony.hoshi.features.web
 
 import android.graphics.Bitmap
+import android.net.http.SslError
 import android.os.Bundle
+import android.os.Message
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -11,9 +14,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
@@ -34,11 +36,31 @@ internal data class BrowserPage(
     fun entry() = WebPage(url = url, title = title)
 }
 
-/** One tab. Navigation history stays in memory when switching tabs or opening the EPUB reader.
- * A WebView and its Activity must never be retained by the model. */
-internal class WebSession : ViewModel() {
-    var page by mutableStateOf<BrowserPage?>(null)
-        private set
+/** What a page could not do, for the user to hear about. */
+internal sealed interface WebNotice {
+    data object Blocked : WebNotice
+    data object Failed : WebNotice
+    /** [url] is null when only the page itself could have opened the file. */
+    data class Download(val url: String?) : WebNotice
+}
+
+/** The parts of a WebView that decide which page is showing. */
+internal interface WebSurface {
+    val url: String?
+    val title: String?
+    val canGoForward: Boolean
+}
+
+/** One tab. Navigation history stays in memory when switching tabs or opening the EPUB reader, and
+ * the address outlives the process. A WebView and its Activity must never be retained by the model. */
+internal class WebSession(private val saved: SavedStateHandle = SavedStateHandle()) : ViewModel() {
+    private val shown = mutableStateOf(saved.get<String>(ADDRESS)?.let(::safeWebUrl)?.let { BrowserPage(it) })
+    var page: BrowserPage?
+        get() = shown.value
+        private set(value) {
+            if (value?.url != shown.value?.url) saved[ADDRESS] = value?.url
+            shown.value = value
+        }
 
     private var history: Bundle? = null
     // A new composition can attach before the previous AndroidView releases its view.
@@ -46,9 +68,34 @@ internal class WebSession : ViewModel() {
     private var owner: Owner? = null
     private var visit: Job? = null
 
+    /** The main-frame load WebView is working on. It reports a load that was given up (a bad
+     * certificate, a download, a refused redirect) only as "finished", without ever showing it. */
+    private var loading: String? = null
+    private var requested = false // by the app, which hides the page on screen until the new one shows
+    private var started = false
+    private var committed = false
+    /** What WebView has yet to report as finished. Asking for the same address again cancels it, and
+     * its own report must not pass for the new load's. */
+    private var unfinished: String? = null
+    private var superseded = false
+    /** The page a load hides. WebView keeps it until the load commits. */
+    private var covered: BrowserPage? = null
+
+    private fun begin(url: String?, byApp: Boolean) {
+        loading = url
+        requested = byApp
+        started = false
+        committed = false
+        superseded = false
+        if (url != null) unfinished = url
+    }
+
     fun home() {
         owner = null
         visit?.cancel()
+        begin(null, byApp = false)
+        unfinished = null
+        covered = null
         page = null
         history = null
     }
@@ -57,53 +104,198 @@ internal class WebSession : ViewModel() {
         val safe = safeWebUrl(url) ?: return
         val current = page
         history = null
+        if (view == null) covered = null else if (current?.ready == true) covered = current
+        val repeated = view != null && unfinished == safe
+        begin(safe, byApp = true)
+        superseded = repeated
         page = BrowserPage(safe, document = (current?.document ?: 0L) + 1)
-        if (current != null) view?.loadUrl(safe)
+        if (current == null || view == null) return
+        // Loading the address on screen again would only scroll to its #fragment.
+        if (current.ready && view.url?.let(::safeWebUrl) == safe) view.reload() else view.loadUrl(safe)
     }
 
-    fun attach(view: WebView, token: Owner, onVisit: (WebPage) -> Unit, onBlocked: () -> Unit, onGone: () -> Unit) {
-        val initial = page ?: return
-        owner = token
-        visit?.cancel()
-        var pendingHistory = true
-        fun current(): BrowserPage? = page.takeIf { owner === token }
+    /** Returns to the page that a load which has not shown anything hides. The caller stops that load. */
+    fun uncover(): Boolean {
+        val state = page ?: return false
+        val previous = covered?.takeUnless { state.ready } ?: return false
+        begin(null, byApp = false)
+        covered = null
+        page = previous.copy(document = state.document + 1)
+        return true
+    }
+
+    /** The page events of one WebView. They stop counting once another one has taken over. */
+    inner class Events(
+        private val token: Owner,
+        private val surface: WebSurface,
+        private val onVisit: (WebPage) -> Unit,
+        private val onNotice: (WebNotice) -> Unit,
+    ) {
+        private var unvisited = true
+
+        val isCurrent: Boolean get() = current() != null
+        private fun current(): BrowserPage? = page.takeIf { owner === token }
+
         fun fail() {
             val state = current() ?: return
             page = state.copy(ready = false, error = true, progress = 100, document = state.document + 1)
         }
-        fun finish(view: WebView, address: String?, visibleOnly: Boolean = false, sameDocument: Boolean = false) {
+
+        /** Whether the main frame must not go to [address]. */
+        fun refuses(address: String, gesture: Boolean, redirect: Boolean): Boolean {
+            val url = safeWebUrl(address)
+            val state = current() ?: return url == null
+            if (url != null) {
+                begin(url, byApp = redirect && requested)
+                return false
+            }
+            if (redirect && !state.ready) giveUp()
+            if (redirect || gesture) onNotice(WebNotice.Blocked)
+            return true
+        }
+
+        /** Returns whether the load may go on. */
+        fun started(address: String?): Boolean {
+            val state = current() ?: return true
+            val url = address?.let(::safeWebUrl)
+            if (url == null) {
+                fail()
+                return false
+            }
+            visit?.cancel()
+            unvisited = true
+            // Older WebViews announce a tapped link before they know whether it leads to a page.
+            if (state.ready) covered = state
+            begin(url, byApp = requested && !state.ready)
+            started = true
+            page = BrowserPage(url, canForward = surface.canGoForward, document = state.document + 1)
+            return true
+        }
+
+        fun progressed(percent: Int) {
             val state = current() ?: return
-            val url = address?.let(::safeWebUrl) ?: return
-            if (state.error || view.url?.let(::safeWebUrl) != url) return
-            val title = view.title.webTitle()
-            val next = state.copy(
-                url = url, title = title, ready = true, progress = 100,
-                canForward = view.canGoForward(),
-                document = if (url == state.url) state.document else state.document + 1,
-            )
-            page = next
-            if (!visibleOnly && (pendingHistory || !state.ready || url != state.url)) {
-                pendingHistory = false
-                visit?.cancel()
-                if (sameDocument) {
-                    // Scroll-driven replaceState calls can happen every frame.
-                    visit = viewModelScope.launch {
-                        delay(400)
-                        if (current()?.url == url) onVisit(next.entry())
-                    }
-                } else {
-                    onVisit(next.entry())
-                }
+            if (!state.ready && !state.error) page = state.copy(progress = percent.coerceIn(0, 100))
+        }
+
+        fun titled(title: String?) {
+            val state = current() ?: return
+            if (state.ready && surface.url?.let(::safeWebUrl) == state.url) page = state.copy(title = title.webTitle())
+        }
+
+        /** The document or its address changed. history.pushState and #fragments need not finish afterwards. */
+        fun committed(address: String?, reload: Boolean) {
+            val state = current() ?: return
+            val url = address?.let(::safeWebUrl)
+            if (url != null && (url == loading || !state.ready && url == state.url)) {
+                committed = true
+                covered = null
+            }
+            if (state.ready && !reload) show(address, sameDocument = true)
+        }
+
+        fun visible(address: String?) = show(address, visibleOnly = true)
+
+        fun finished(address: String?) {
+            val state = current() ?: return
+            val url = address?.let(::safeWebUrl)
+            val current = surface.url?.let(::safeWebUrl)
+            if (url == unfinished) unfinished = null
+            when {
+                url != null && url == loading && !committed && !(started && url == current) ->
+                    if (superseded) { superseded = false; unfinished = url } else giveUp()
+                // A page can change its own address before it has finished loading.
+                committed && !state.ready -> show(current)
+                else -> show(address)
             }
         }
 
+        fun failed(address: String) {
+            if (current()?.url == safeWebUrl(address)) fail()
+        }
+
+        /** The certificate cannot be trusted. Only the page itself matters, not something in it. */
+        fun distrusted(address: String) {
+            if (current() == null || loading == null || committed || safeWebUrl(address) != loading) return
+            giveUp()
+            if (current()?.error == false) onNotice(WebNotice.Failed)
+        }
+
+        fun downloading(address: String) {
+            val state = current() ?: return
+            begin(null, byApp = false)
+            if (!state.ready && !uncover()) fail()
+            onNotice(WebNotice.Download(safeWebUrl(address)))
+        }
+
+        fun lost() {
+            fail()
+            begin(null, byApp = false)
+            covered = null
+            owner = null
+            visit?.cancel()
+            history = null
+        }
+
+        /** The load ended without a page. A link leaves the user where they were; an address says so. */
+        private fun giveUp() {
+            val state = current() ?: return
+            val asked = requested
+            begin(null, byApp = false)
+            if (state.ready || state.error) return
+            if (asked || !uncover()) fail()
+        }
+
+        private fun show(address: String?, visibleOnly: Boolean = false, sameDocument: Boolean = false) {
+            val state = current() ?: return
+            val url = address?.let(::safeWebUrl) ?: return
+            if (state.error || surface.url?.let(::safeWebUrl) != url) return
+            val next = state.copy(
+                url = url, title = surface.title.webTitle(), ready = true, progress = 100,
+                canForward = surface.canGoForward,
+                document = if (url == state.url) state.document else state.document + 1,
+            )
+            page = next
+            covered = null
+            if (!visibleOnly && !sameDocument) unfinished = null
+            if (visibleOnly || !(unvisited || !state.ready || url != state.url)) return
+            unvisited = false
+            visit?.cancel()
+            if (sameDocument) {
+                // Scroll-driven replaceState calls can happen every frame.
+                visit = viewModelScope.launch {
+                    delay(400)
+                    if (current()?.url == url) onVisit(next.entry())
+                }
+            } else {
+                onVisit(next.entry())
+            }
+        }
+    }
+
+    /** Takes over the tab. A new WebView starts by loading the current address. */
+    internal fun events(
+        token: Owner, surface: WebSurface, onVisit: (WebPage) -> Unit, onNotice: (WebNotice) -> Unit,
+    ): Events {
+        owner = token
+        visit?.cancel()
+        covered = null
+        unfinished = null
+        begin(page?.url, byApp = true)
+        return Events(token, surface, onVisit, onNotice)
+    }
+
+    fun attach(view: WebView, token: Owner, onVisit: (WebPage) -> Unit, onNotice: (WebNotice) -> Unit, onGone: () -> Unit) {
+        val initial = page ?: return
+        val events = events(token, object : WebSurface {
+            override val url: String? get() = view.url
+            override val title: String? get() = view.title
+            override val canGoForward: Boolean get() = view.canGoForward()
+        }, onVisit, onNotice)
+
         view.applyBrowserSettings()
         view.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                if (!request.isForMainFrame || safeWebUrl(request.url.toString()) != null) return false
-                if (current() != null && request.hasGesture()) onBlocked()
-                return true
-            }
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                request.isForMainFrame && events.refuses(request.url.toString(), request.hasGesture(), request.isRedirect)
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 // No app assets, storage, or cleartext exceptions from the app's LAN sync policy.
@@ -115,55 +307,43 @@ internal class WebSession : ViewModel() {
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-                val state = current() ?: return
-                val target = url?.let(::safeWebUrl)
-                if (target == null) {
-                    view.stopLoading()
-                    fail()
-                    return
-                }
-                visit?.cancel()
-                pendingHistory = true
-                page = BrowserPage(target, canForward = view.canGoForward(),
-                    document = state.document + 1)
+                if (!events.started(url)) view.stopLoading()
             }
 
-            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
-                // Same-document history.pushState / hash changes need not trigger onPageFinished.
-                val state = current() ?: return
-                if (state.ready && !isReload) finish(view, url, sameDocument = true)
-            }
+            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) =
+                events.committed(url, isReload)
 
-            override fun onPageCommitVisible(view: WebView, url: String?) = finish(view, url, visibleOnly = true)
-            override fun onPageFinished(view: WebView, url: String?) = finish(view, url)
+            override fun onPageCommitVisible(view: WebView, url: String?) = events.visible(url)
+            override fun onPageFinished(view: WebView, url: String?) = events.finished(url)
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (request.isForMainFrame && current()?.url == safeWebUrl(request.url.toString())) fail()
+                if (request.isForMainFrame) events.failed(request.url.toString())
+            }
+
+            override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                handler.cancel()
+                events.distrusted(error.url)
+            }
+
+            override fun onFormResubmission(view: WebView, dontResend: Message, resend: Message) {
+                // Reloading asks for the page again. It never repeats what a form sent.
+                dontResend.sendToTarget()
+                page?.takeIf { events.isCurrent && !it.ready && !it.error }?.let { view.loadUrl(it.url) }
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                if (current() != null) {
-                    fail()
-                    owner = null
-                    visit?.cancel()
-                    history = null
+                if (events.isCurrent) {
+                    events.lost()
                     onGone()
                 }
                 return true
             }
         }
         view.webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(view: WebView, newProgress: Int) {
-                val state = current() ?: return
-                if (!state.ready && !state.error) page = state.copy(progress = newProgress.coerceIn(0, 100))
-            }
-            override fun onReceivedTitle(view: WebView, title: String?) {
-                val state = current() ?: return
-                if (state.ready && view.url?.let(::safeWebUrl) == state.url) {
-                    page = state.copy(title = title.webTitle())
-                }
-            }
+            override fun onProgressChanged(view: WebView, newProgress: Int) = events.progressed(newProgress)
+            override fun onReceivedTitle(view: WebView, title: String?) = events.titled(title)
         }
+        view.setDownloadListener { url, _, _, _, _ -> events.downloading(url) }
         val restore = history
         history = null
         val restored = restore?.let { view.restoreState(it) }
@@ -183,8 +363,13 @@ internal class WebSession : ViewModel() {
         }
         view.webChromeClient = null
         view.webViewClient = WebViewClient()
+        view.setDownloadListener(null)
         view.stopLoading()
         view.destroy()
+    }
+
+    private companion object {
+        const val ADDRESS = "web_address"
     }
 }
 

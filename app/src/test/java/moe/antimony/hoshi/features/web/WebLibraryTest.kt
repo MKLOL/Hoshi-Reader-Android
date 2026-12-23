@@ -103,6 +103,13 @@ class WebLibraryTest {
         assertEquals(85, webTextZoom(100, 0.85f))
     }
 
+    @Test fun anAddressBeingEditedFollowsThePageUntilTheUserChangesIt() {
+        val old = "https://example.org/"
+        val new = "https://other.example/"
+        assertEquals(new, addressToShow(typed = old, shown = old, current = new))
+        assertEquals("ねこ", addressToShow(typed = "ねこ", shown = old, current = new))
+    }
+
     @Test fun ignoresUnsafeRecordsAndCapsVisitsNewestFirst() {
         val file = File(temp.root, "web.json")
         reopen(file) {
