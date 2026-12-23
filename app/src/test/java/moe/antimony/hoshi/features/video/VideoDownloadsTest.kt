@@ -13,6 +13,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -73,9 +74,20 @@ class VideoDownloadsTest {
         transfer: suspend (String, String, File, (Float) -> Unit) -> Unit = ::receive,
     ) = VideoDownloads(files, File(files, "video-downloads.json"), { account }, transfer, { starts++ }, { clock }, {})
 
-    private suspend fun receive(owner: String, id: String, partial: File, progress: (Float) -> Unit) {
+    private suspend fun receive(owner: String, id: String, partial: File, progress: (Float) -> Unit) =
+        receive(flaky, VideoTransferSpace.shared, owner, id, partial, progress)
+
+    private fun through(
+        transport: HttpSyncKvTransport, space: VideoTransferSpace = VideoTransferSpace.shared,
+    ): suspend (String, String, File, (Float) -> Unit) -> Unit = { owner, id, partial, progress ->
+        receive(transport, space, owner, id, partial, progress)
+    }
+
+    private suspend fun receive(
+        transport: HttpSyncKvTransport, space: VideoTransferSpace, owner: String, id: String, partial: File, progress: (Float) -> Unit,
+    ) {
         if (account != owner) throw VideoSyncNotConfigured()
-        val store = VideoBookSyncStore(flaky, cache)
+        val store = VideoBookSyncStore(transport, cache, space = space)
         val item = store.current(id)
         library.checkDownload(id)
         store.download(item, progress, partial) { file, source, translation ->
@@ -84,6 +96,11 @@ class VideoDownloadsTest {
     }
 
     private fun partials() = spool.list().orEmpty().toList()
+
+    private fun VideoDownloads.error(id: String) = state.value.items.getValue(id).error
+
+    /** Bytes that can be used by the next attempt. */
+    private fun kept() = spool.walk().filter { it.name == "segment" || it.name == "episode.mkv" }.sumOf { it.length() }
 
     @Test fun droppedConnectionContinuesWithTheMissingPartByItself() = runBlocking {
         val item = publish()
@@ -183,6 +200,126 @@ class VideoDownloadsTest {
         assertEquals(item.id, library.list().single().id)
     }
 
+    @Test fun partThatIsDamagedOnTheServerEndsTheDownloadAfterTwoAttempts() = runBlocking {
+        val item = publish()
+        // Too short is as wrong as different bytes.
+        for (damage in listOf<(File) -> Unit>(
+            { file -> RandomAccessFile(file, "rw").use { it.write(1) } }, { file -> RandomAccessFile(file, "rw").use { it.setLength(5) } },
+        )) {
+            var damaged = true
+            val damaging = object : HttpSyncKvTransport by flaky {
+                override suspend fun downloadToFile(
+                    key: String, targetFile: File, onByteProgress: ((bytesTransferred: Long, totalBytes: Long) -> Unit)?,
+                ): HttpSyncKvFileFetched? {
+                    val fetched = flaky.downloadToFile(key, targetFile, onByteProgress)
+                    if (key.endsWith("/1.part") && damaged) damage(targetFile)
+                    onByteProgress?.invoke(targetFile.length(), targetFile.length())
+                    return fetched
+                }
+            }
+            asked.clear()
+            // The connection also breaks between the two, and the next run is a new process.
+            var drop = true
+            fault = { if (it == 1 && asked.count { part -> part == 1 } == 2 && drop) { drop = false; throw HttpSyncException("Invalid token", 401) } }
+            val first = downloads(through(damaging))
+            first.add(OWNER, item.id)
+            assertFalse(first.run())
+            assertEquals(R.string.video_sync_failed, first.error(item.id))
+            // Still the same request: only its failure is taken back.
+            File(files, "video-downloads.json").run { writeText(readText().replace(""","failure":"SYNC"""", "")) }
+            var downloads = downloads(through(damaging))
+            assertFalse("It does not go on by itself", downloads.run())
+            assertEquals(R.string.video_copy_damaged, downloads.error(item.id))
+            assertEquals(listOf(0, 1, 1, 1), asked)
+            assertEquals("Healthy parts stay", PART, kept())
+
+            // Every new request gets its own two attempts.
+            asked.clear()
+            downloads.add(OWNER, item.id)
+            assertNull(downloads.error(item.id))
+            assertFalse(downloads.run())
+            assertEquals(R.string.video_copy_damaged, downloads.error(item.id))
+            assertEquals(listOf(1, 1), asked)
+
+            damaged = false
+            asked.clear()
+            downloads = downloads(through(damaging))
+            downloads.add(OWNER, item.id)
+            assertFalse(downloads.run())
+            assertEquals(listOf(1, 2), asked)
+            assertEquals(item.id, library.list().single().id)
+            library.remove(item.id)
+        }
+    }
+
+    @Test fun serverThatOnlyEverSendsHeadersEndsTheDownload() = runBlocking {
+        val item = publish()
+        val silent = object : HttpSyncKvTransport by flaky {
+            override suspend fun downloadToFile(
+                key: String, targetFile: File, onByteProgress: ((bytesTransferred: Long, totalBytes: Long) -> Unit)?,
+            ): HttpSyncKvFileFetched? {
+                if (!key.endsWith("/1.part")) return flaky.downloadToFile(key, targetFile, onByteProgress)
+                // Like the real one, which continues a part and reports what is there with the headers.
+                if (targetFile.length() == 0L) targetFile.writeBytes(ByteArray(5_000_000))
+                onByteProgress?.invoke(targetFile.length(), PART)
+                throw HttpSyncException("Incomplete download")
+            }
+        }
+        downloads(through(silent)).add(OWNER, item.id)
+        val runs = generateSequence { runBlocking { downloads(through(silent)).run() } }.take(20).takeWhile { it }.count()
+        assertEquals("The first one brought something", 8, runs)
+        val downloads = downloads()
+        downloads.reconnect()
+        assertEquals(R.string.video_sync_failed, downloads.error(item.id))
+        downloads.add(OWNER, item.id)
+        assertFalse(downloads.run())
+        assertEquals(item.id, library.list().single().id)
+    }
+
+    @Test fun slowOrOftenInterruptedDownloadIsNeverGivenUp() = runBlocking {
+        val item = publish()
+        var connected = false
+        val brought = Channel<Unit>()
+        val trickle = object : HttpSyncKvTransport by flaky {
+            override suspend fun downloadToFile(
+                key: String, targetFile: File, onByteProgress: ((bytesTransferred: Long, totalBytes: Long) -> Unit)?,
+            ): HttpSyncKvFileFetched? {
+                if (!key.endsWith("/0.part")) return flaky.downloadToFile(key, targetFile, onByteProgress)
+                if (!connected) throw HttpSyncException("connection lost")
+                targetFile.appendBytes(ByteArray(1_000))
+                onByteProgress?.invoke(targetFile.length(), PART)
+                brought.send(Unit)
+                awaitCancellation()
+            }
+        }
+        downloads(through(trickle)).add(OWNER, item.id)
+        repeat(5) { round ->
+            connected = false
+            repeat(7) { assertTrue("round $round, run $it", downloads(through(trickle)).run()) }
+            // The network is there for a moment. Android stops the job when it goes away again.
+            connected = true
+            val run = launch(Dispatchers.Default) { downloads(through(trickle)).run() }
+            brought.receive()
+            run.cancelAndJoin()
+        }
+        assertEquals(5_000L, kept())
+        // The same without being stopped: every run brings a little.
+        val dribble = object : HttpSyncKvTransport by trickle {
+            override suspend fun downloadToFile(
+                key: String, targetFile: File, onByteProgress: ((bytesTransferred: Long, totalBytes: Long) -> Unit)?,
+            ): HttpSyncKvFileFetched? {
+                if (!key.endsWith("/0.part")) return flaky.downloadToFile(key, targetFile, onByteProgress)
+                if (targetFile.length() < 60_000) {
+                    targetFile.appendBytes(ByteArray(1_000))
+                    throw HttpSyncException("connection lost")
+                }
+                return flaky.downloadToFile(key, targetFile, onByteProgress)
+            }
+        }
+        assertFalse(downloads(through(dribble)).run())
+        assertEquals(item.id, library.list().single().id)
+    }
+
     @Test fun cancelledDownloadStaysCancelledAndLeavesNoData() = runBlocking {
         val item = publish()
         val reached = CompletableDeferred<Unit>()
@@ -276,7 +413,7 @@ class VideoDownloadsTest {
         fault = { throw HttpSyncException("Server error", 503) }
         val downloads = downloads()
         downloads.add(OWNER, item.id)
-        repeat(8) { downloads.run() }
+        while (downloads.run()) Unit
         assertEquals(1, partials().size)
         clock += 7 * DAY
         downloads.reconnect()

@@ -137,6 +137,9 @@ internal class VideoSyncNotConfigured : Exception()
 /** The server's copy is missing or does not match its catalogue entry. Trying again cannot help. */
 internal class VideoTransferRejected : IOException()
 
+/** A part does not match the hash its server gives for it. [part] identifies the part and that hash. */
+internal class VideoPartDamaged(val part: String) : IOException()
+
 /** Transfers are initiated only by the user. The existing client checks the account on every request. */
 internal class VideoBookSync(context: Context) {
     private val app = context.applicationContext
@@ -391,11 +394,11 @@ internal class VideoBookSyncStore(
         progress(1f)
     }
 
-    private suspend fun receive(key: String, target: File, limit: Long, onProgress: (Long) -> Unit = {}): String {
+    private suspend fun receive(key: String, target: File, limit: Long, onProgress: (Long, Long) -> Unit = { _, _ -> }): String {
         currentCoroutineContext().ensureActive()
         val response = transport.downloadToFile(key, target) { bytes, total ->
             verify(bytes <= limit && total <= limit)
-            onProgress(bytes)
+            onProgress(bytes, total)
         } ?: throw VideoTransferRejected()
         verify(target.length() in 1L..limit)
         return response.etag
@@ -459,16 +462,21 @@ internal class VideoBookSyncStore(
             progress(0.98f * received / item.bytes)
             while (received < item.bytes) {
                 val n = minOf(PART_SIZE, item.bytes - received)
-                val etag = receive(item.partKey((received / PART_SIZE).toInt()), part, n) { done ->
+                val key = item.partKey((received / PART_SIZE).toInt())
+                var announced = -1L
+                val etag = receive(key, part, n) { done, total ->
+                    announced = total
                     progress(0.98f * (received + done) / item.bytes)
                 }
-                verify(part.length() == n)
                 // Check each part where the server sends its hash. One bad part must not cost the rest.
-                val digest = part.inputStream().use { it.hashPiece(n, whole, copy = output) }
+                val length = part.length()
+                val digest = if (length == n) part.inputStream().use { it.hashPiece(n, whole, copy = output) } else null
                 part.delete()
-                if (etag.startsWith("sha256:") && etag != "sha256:$digest") {
+                if (digest == null || etag.startsWith("sha256:") && etag != "sha256:$digest") {
                     output.channel.truncate(received)
-                    throw IOException()
+                    // Too short counts only when nothing was lost on the way.
+                    throw if (etag.startsWith("sha256:") && (digest != null || length == announced)) VideoPartDamaged("$key $etag")
+                        else IOException()
                 }
                 output.fd.sync()
                 received += n
