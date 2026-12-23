@@ -110,10 +110,12 @@ internal class WebLibraryStore(scope: CoroutineScope, file: () -> File) {
         }
     }
 
-    fun visit(page: WebPage) {
+    /** [replacing] is the address under which the page on screen was recorded before it changed that itself. */
+    fun visit(page: WebPage, replacing: String? = null) {
         val valid = page.normalized() ?: return
         changes.trySend { state ->
-            val older = state.history.filterNot { it.url == valid.url }
+            val previous = state.history.firstOrNull()?.url?.takeIf { it == replacing }
+            val older = state.history.filterNot { it.url == valid.url || it.url == previous }
             state.copy(history = listOf(valid) + older.take(HISTORY_LIMIT - 1))
         }
     }
@@ -152,7 +154,7 @@ internal class WebLibraryViewModel(application: Application) : AndroidViewModel(
     private val library = sharedLibrary(application)
     val state: StateFlow<WebLibraryState> = library.state
 
-    fun visit(page: WebPage) = library.visit(page)
+    fun visit(page: WebPage, replacing: String?) = library.visit(page, replacing)
     fun toggleBookmark(page: WebPage) = library.toggleBookmark(page)
     fun removeVisit(url: String) = library.removeVisit(url)
     fun clearHistory() = library.clearHistory()

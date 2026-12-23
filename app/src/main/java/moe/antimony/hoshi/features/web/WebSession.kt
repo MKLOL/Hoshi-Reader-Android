@@ -49,6 +49,8 @@ internal interface WebSurface {
     val url: String?
     val title: String?
     val canGoForward: Boolean
+    /** Equal for as long as the page stays on one entry of the WebView's own Back list. */
+    val place: Any?
 }
 
 /** One tab. Navigation history stays in memory when switching tabs or opening the EPUB reader, and
@@ -128,10 +130,13 @@ internal class WebSession(private val saved: SavedStateHandle = SavedStateHandle
     inner class Events(
         private val token: Owner,
         private val surface: WebSurface,
-        private val onVisit: (WebPage) -> Unit,
+        private val onVisit: (page: WebPage, replacing: String?) -> Unit,
         private val onNotice: (WebNotice) -> Unit,
+        private val now: () -> Long,
     ) {
         private var unvisited = true
+        private var shownPlace: Any? = null
+        private var recorded: Visit? = null
 
         val isCurrent: Boolean get() = current() != null
         private fun current(): BrowserPage? = page.takeIf { owner === token }
@@ -249,10 +254,14 @@ internal class WebSession(private val saved: SavedStateHandle = SavedStateHandle
             val state = current() ?: return
             val url = address?.let(::safeWebUrl) ?: return
             if (state.error || surface.url?.let(::safeWebUrl) != url) return
+            val place = surface.place
+            // history.replaceState renames the page on screen. Its card and menu can stay.
+            val renamed = sameDocument && place == shownPlace
+            shownPlace = place
             val next = state.copy(
                 url = url, title = surface.title.webTitle(), ready = true, progress = 100,
                 canForward = surface.canGoForward,
-                document = if (url == state.url) state.document else state.document + 1,
+                document = if (url == state.url || renamed) state.document else state.document + 1,
             )
             page = next
             covered = null
@@ -264,32 +273,51 @@ internal class WebSession(private val saved: SavedStateHandle = SavedStateHandle
                 // Scroll-driven replaceState calls can happen every frame.
                 visit = viewModelScope.launch {
                     delay(400)
-                    if (current()?.url == url) onVisit(next.entry())
+                    if (current()?.url == url) record(next.entry(), place, sameDocument = true)
                 }
             } else {
-                onVisit(next.entry())
+                record(next.entry(), place, sameDocument = false)
             }
+        }
+
+        /** One page is one visit, however often it changes its address or moves on within moments. */
+        private fun record(entry: WebPage, place: Any?, sameDocument: Boolean) {
+            val time = now()
+            val replaced = recorded?.takeIf {
+                sameDocument && it.url != entry.url && (it.place == place || time - it.time < PASSING_MILLIS)
+            }
+            recorded = Visit(entry.url, place, time)
+            onVisit(entry, replaced?.url)
         }
     }
 
     /** Takes over the tab. A new WebView starts by loading the current address. */
     internal fun events(
-        token: Owner, surface: WebSurface, onVisit: (WebPage) -> Unit, onNotice: (WebNotice) -> Unit,
+        token: Owner, surface: WebSurface, onVisit: (page: WebPage, replacing: String?) -> Unit, onNotice: (WebNotice) -> Unit,
+        now: () -> Long = { System.nanoTime() / 1_000_000 },
     ): Events {
         owner = token
         visit?.cancel()
         covered = null
         unfinished = null
         begin(page?.url, byApp = true)
-        return Events(token, surface, onVisit, onNotice)
+        return Events(token, surface, onVisit, onNotice, now)
     }
 
-    fun attach(view: WebView, token: Owner, onVisit: (WebPage) -> Unit, onNotice: (WebNotice) -> Unit, onGone: () -> Unit) {
+    fun attach(
+        view: WebView, token: Owner, onVisit: (page: WebPage, replacing: String?) -> Unit,
+        onNotice: (WebNotice) -> Unit, onGone: () -> Unit,
+    ) {
         val initial = page ?: return
         val events = events(token, object : WebSurface {
             override val url: String? get() = view.url
             override val title: String? get() = view.title
             override val canGoForward: Boolean get() = view.canGoForward()
+            // The list is capped, so the index alone stops growing at some point.
+            override val place: Any? get() = view.copyBackForwardList().let { list ->
+                val index = list.currentIndex
+                index to if (index > 0) list.getItemAtIndex(index - 1)?.url else null
+            }
         }, onVisit, onNotice)
 
         view.applyBrowserSettings()
@@ -368,8 +396,11 @@ internal class WebSession(private val saved: SavedStateHandle = SavedStateHandle
         view.destroy()
     }
 
+    private class Visit(val url: String, val place: Any?, val time: Long)
+
     private companion object {
         const val ADDRESS = "web_address"
+        const val PASSING_MILLIS = 3_000L
     }
 }
 

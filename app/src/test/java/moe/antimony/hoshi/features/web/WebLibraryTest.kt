@@ -82,6 +82,22 @@ class WebLibraryTest {
         }
     }
 
+    @Test fun aVisitReplacesOnlyTheNewestEntryAndNeverAnOlderOne() {
+        val file = File(temp.root, "web.json")
+        reopen(file) {
+            visit(page)
+            visit(another)
+            visit(another.copy(url = "https://example.org/music?at=1"), replacing = another.url)
+            // Meanwhile something else became the newest entry.
+            visit(another.copy(url = "https://example.org/music?at=2"), replacing = page.url)
+            setLookupEnabled(false)
+            assertEquals(
+                listOf("https://example.org/music?at=2", "https://example.org/music?at=1", page.url),
+                state.first { !it.lookupEnabled }.history.map { it.url },
+            )
+        }
+    }
+
     @Test fun thePageTextSizeIsKeptWithinItsRange() {
         val file = temp.newFile().apply { writeText("""{"textZoom":9000}""") }
         reopen(file) {

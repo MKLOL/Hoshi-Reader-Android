@@ -5,7 +5,8 @@ import android.webkit.WebView
 import androidx.lifecycle.SavedStateHandle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -29,24 +30,31 @@ class WebSessionTest {
             override val url: String? get() = address
             override val title = "読書"
             override val canGoForward = false
+            override val place: Any get() = steps
         }
+        var steps = 0
         override fun getUrl(): String? = address
         override fun loadUrl(url: String) { requests += url }
         override fun reload() { requests += "reload" }
     }
 
+    private val scheduler = TestCoroutineScheduler()
     private val saved = SavedStateHandle()
     private val session = WebSession(saved)
     private val browser = Browser()
     private val visits = mutableListOf<String>()
+    private var time = 0L
     private val notices = mutableListOf<WebNotice>()
     private lateinit var events: WebSession.Events
     private val page get() = requireNotNull(session.page)
 
     @Before fun openFirstPage() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        Dispatchers.setMain(StandardTestDispatcher(scheduler))
         session.open(first, null)
-        events = session.events(WebSession.Owner(), browser.surface, { visits += it.url }, notices::add)
+        events = session.events(WebSession.Owner(), browser.surface, { page, replacing ->
+            if (replacing != null) assertEquals("Only the newest visit is replaced", visits.removeLast(), replacing)
+            visits += page.url
+        }, notices::add, now = { time })
         load(first)
         assertTrue(page.ready)
     }
@@ -54,6 +62,7 @@ class WebSessionTest {
     @After fun reset() = Dispatchers.resetMain()
 
     private fun load(address: String, reload: Boolean = false) {
+        if (!reload) browser.steps++
         assertTrue(events.started(address))
         browser.address = address
         events.committed(address, reload)
@@ -211,6 +220,38 @@ class WebSessionTest {
         assertTrue(page.ready)
         assertEquals("$next/final", page.url)
         assertEquals(listOf(first, "$next/final"), visits)
+    }
+
+    /** What a page does to its own address, once the pause that merges bursts has passed. */
+    private fun move(address: String, afterMillis: Long, push: Boolean) {
+        time += afterMillis
+        if (push) browser.steps++
+        browser.address = address
+        events.committed(address, reload = false)
+        scheduler.advanceUntilIdle()
+    }
+
+    @Test fun aPageThatKeepsRenamingItselfIsOneVisitAndKeepsItsCard() {
+        val document = page.document
+        repeat(20) { move("$first?scroll=$it", afterMillis = 1_500, push = false) }
+        repeat(5) { move("$first?slow=$it", afterMillis = 60_000, push = false) }
+        assertEquals(listOf("$first?slow=4"), visits)
+        assertEquals("The lookup layer belongs to the document", document, page.document)
+    }
+
+    @Test fun pagesOfASiteThatNeverReloadsAreVisitsOfTheirOwn() {
+        val document = page.document
+        move("$first/chapter-1", afterMillis = 30_000, push = true)
+        move("$first/chapter-2", afterMillis = 30_000, push = true)
+        assertEquals(listOf(first, "$first/chapter-1", "$first/chapter-2"), visits)
+        assertEquals(document + 2, page.document)
+        // Leafing past a page within moments is not reading it.
+        move("$first/chapter-3", afterMillis = 1_000, push = true)
+        move("$first/chapter-4", afterMillis = 1_000, push = true)
+        assertEquals(listOf(first, "$first/chapter-1", "$first/chapter-4"), visits)
+        load(next)
+        assertEquals("A real navigation never replaces a visit", next, visits.last())
+        assertEquals(4, visits.size)
     }
 
     @Test fun theAddressSurvivesTheProcessAndClearingForgetsIt() {
