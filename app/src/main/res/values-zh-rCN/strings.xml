@@ -46,7 +46,7 @@
     <string name="import_archive_limit">压缩包超过可用空间或导入限制。</string>
     <string name="backup_close_reader_first">请先关闭阅读器，再恢复书库。</string>
     <string name="import_select_dictionary_archive">请选择 .zip 辞典压缩包文件。</string>
-    <string name="import_select_hoshi_backup">请选择 .hoshi 备份文件。</string>
+    <string name="import_select_hoshi_backup">请选择 .hoshi 或 .suimanga 备份文件。</string>
     <string name="import_select_font">请选择 .ttf、.otf、.woff 或 .woff2 字体文件。</string>
     <string name="main_tab_books" comment="Main navigation tab label, intentionally matching the backup Books section.">书库</string>
     <string name="main_tab_extra">更多</string>
@@ -494,6 +494,8 @@
     <string name="backup_books_restore_failed">无法恢复书籍备份。</string>
     <string name="backup_dictionaries_restored">辞典已恢复。</string>
     <string name="backup_dictionaries_restore_failed">无法恢复辞典备份。</string>
+    <string name="backup_restored_kept">备份中已损坏，已保留此设备上的副本：%1$s</string>
+    <string name="backup_restored_lost">备份中已损坏，未能完整恢复：%1$s</string>
     <string name="backup_restore_overwrites">恢复会覆盖当前集合。</string>
     <string name="backup_action_backup" comment="Verb for creating a backup, intentionally matching the Backup settings noun.">备份</string>
     <string name="backup_action_restore">恢复</string>

@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.backup
 
+import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -22,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -115,13 +117,10 @@ fun BackupSettingsView(
             if (result.isSuccess) {
                 onBooksRestored()
             }
-            snackbarHostState.showSnackbar(
-                if (result.isSuccess) {
-                    booksRestored
-                } else {
-                    result.exceptionOrNull()?.localizedImportMessage(context, booksRestoreFailed) ?: booksRestoreFailed
-                },
-            )
+            result.getOrNull()?.let { snackbarHostState.showRestored(context, booksRestored, it) }
+                ?: snackbarHostState.showSnackbar(
+                    result.exceptionOrNull()?.localizedImportMessage(context, booksRestoreFailed) ?: booksRestoreFailed,
+                )
         }
     }
     val dictionariesImporter = rememberLauncherForActivityResult(FileImportContent()) { uri ->
@@ -133,10 +132,8 @@ fun BackupSettingsView(
                 repository.restoreDictionaries(context.contentResolver, uri)
             }
             operation = null
-            snackbarHostState.showSnackbar(
-                if (result.isSuccess) {
-                    dictionariesRestored
-                } else {
+            result.getOrNull()?.let { snackbarHostState.showRestored(context, dictionariesRestored, it) }
+                ?: snackbarHostState.showSnackbar(
                     result.exceptionOrNull()?.localizedImportMessage(context, dictionariesRestoreFailed)
                         ?: dictionariesRestoreFailed
                 },
@@ -196,6 +193,16 @@ fun BackupSettingsView(
         }
     }
 }
+/** [done], and what was damaged in the backup, which stays until the user has read it. */
+private suspend fun SnackbarHostState.showRestored(context: Context, done: String, report: BackupRestoreReport) {
+    val damaged = listOfNotNull(
+        report.kept.takeIf { it.isNotEmpty() }?.let { context.getString(R.string.backup_restored_kept, it.joinToString()) },
+        report.lost.takeIf { it.isNotEmpty() }?.let { context.getString(R.string.backup_restored_lost, it.joinToString()) },
+    )
+    if (damaged.isEmpty()) showSnackbar(done)
+    else showSnackbar((listOf(done) + damaged).joinToString("\n"), withDismissAction = true, duration = SnackbarDuration.Indefinite)
+}
+
 
 @Composable
 private fun BackupSection(
