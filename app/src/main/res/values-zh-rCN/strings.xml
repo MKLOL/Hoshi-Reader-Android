@@ -1251,7 +1251,7 @@
     <string name="video_no_account">要传输视频和两份字幕，请先完成设置 → 高级 → 书籍同步。</string>
     <string name="video_positions_sync_failed">视频播放位置未能同步。请再次同步以重试。</string>
     <string name="video_sync_failed">传输失败。请检查网络和原始文件后重试。</string>
-    <string name="video_copy_damaged">图书同步中的此视频已损坏，无法下载。请检查服务器上的副本。</string>
+    <string name="video_copy_damaged">书籍同步中的此视频已损坏，无法下载。请检查服务器上的副本。</string>
     <string name="video_importing">正在导入…</string>
     <string name="video_removing">正在移除…</string>
     <string name="video_history_failed">无法加载观看记录。加载完成前，部分剧集不会推荐下一集。</string>
