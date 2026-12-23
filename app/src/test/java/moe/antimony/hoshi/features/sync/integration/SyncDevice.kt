@@ -22,6 +22,7 @@ import moe.antimony.hoshi.features.bookshelf.deleteBookFromShelf
 import moe.antimony.hoshi.features.sync.http.HttpSyncAutoPush
 import moe.antimony.hoshi.features.sync.http.HttpSyncBatchState
 import moe.antimony.hoshi.features.sync.http.HttpSyncBookLocks
+import moe.antimony.hoshi.features.sync.http.HttpSyncBookmarkScheduler
 import moe.antimony.hoshi.features.sync.http.HttpSyncBookParts
 import moe.antimony.hoshi.features.sync.http.HttpSyncCloudBooks
 import moe.antimony.hoshi.features.sync.http.HttpSyncResult
@@ -160,6 +161,16 @@ class SyncDevice(
     private val fastSync = HttpSyncFastSync(
         state = batchState,
         fullCycleRunner = HttpSyncFullCycleRunner(pushScope),
+        transportFactory = transportFactory,
+    )
+
+    /** The five-second poll with the full passes it starts by itself, wired as in the app. */
+    fun automaticSync(scope: CoroutineScope): HttpSyncBookmarkScheduler = HttpSyncBookmarkScheduler(
+        state = batchState,
+        currentSettings = { settings },
+        syncBooksNow = { settings, transport, report -> HttpSyncEngineDispatcher.syncOnce(reconciler, v3, settings, transport, report) },
+        fullCycleRunner = HttpSyncFullCycleRunner(scope),
+        scope = scope,
         transportFactory = transportFactory,
     )
 

@@ -8,13 +8,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.BookSortOption
+import moe.antimony.hoshi.epub.BookUnavailableException
 import moe.antimony.hoshi.epub.bookContentType
 import moe.antimony.hoshi.features.sync.StatisticsSyncMode
 import moe.antimony.hoshi.features.sync.SyncDirection
@@ -38,6 +43,7 @@ internal class BookshelfViewModel(
     coroutineScope: CoroutineScope? = null,
     private val importGate: PendingImportGate<String> = PendingImportGate(),
     private val ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
+    private val librarySettleMillis: Long = 1_000,
 ) : ViewModel() {
     private val ownedScope = if (coroutineScope == null) {
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -49,6 +55,27 @@ internal class BookshelfViewModel(
     val uiState: StateFlow<BookshelfUiState> = _uiState
     private var openBookInFlight = false
     private var badgeRefresh: Job? = null
+    /** One change or load at a time, so [followLibrary] never repeats what a shelf action loads itself. */
+    private val loads = Mutex()
+    private var shownVersion: Long? = null
+
+    /**
+     * Keeps the shelf equal to the library while it is on screen: automatic sync adds and removes
+     * books without anyone touching it. Runs until cancelled. A pass often changes several books
+     * within moments, hence the pause. When the library reads the same as shown, the state is left
+     * alone, and an E-ink screen has nothing to redraw.
+     */
+    suspend fun followLibrary() {
+        repository.libraryVersion.collect {
+            delay(librarySettleMillis)
+            _uiState.first { !it.isLoading }
+            failed {
+                loads.withLock {
+                    if (repository.libraryVersion.value != shownVersion) loadShelf(_uiState.value.sortOption, onlyIfChanged = true)
+                }
+            }
+        }
+    }
 
     fun reloadBookEntries() {
         reloadBookEntries(_uiState.value.sortOption)
@@ -80,12 +107,9 @@ internal class BookshelfViewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                _uiState.update {
-                    it.copy(
-                        errorMessage = error.localizedMessage?.let(UiText::Literal)
-                            ?: UiText.Resource(R.string.bookshelf_open_failed),
-                    )
-                }
+                _uiState.update { it.copy(errorMessage = error.importErrorMessage(UiText.Resource(R.string.bookshelf_open_failed))) }
+                // Its cover must not stay behind the message.
+                if (error is BookUnavailableException) failed { reloadBookEntriesSync() }
             } finally {
                 openBookInFlight = false
             }
@@ -325,19 +349,26 @@ internal class BookshelfViewModel(
      */
     private fun shelfAction(reload: Boolean = true, change: suspend () -> Unit) {
         workScope.launch {
-            val changeFailed = failed(change)
-            val reloadFailed = reload && failed { reloadBookEntriesSync() }
-            if (changeFailed || reloadFailed) _uiState.update { it.copy(errorMessage = UiText.Resource(R.string.bookshelf_change_failed)) }
+            _uiState.update { it.copy(errorMessage = null) }
+            val problem = loads.withLock {
+                val changeProblem = failure(change)
+                val reloadProblem = if (reload) failure { loadShelf(_uiState.value.sortOption) } else null
+                changeProblem ?: reloadProblem
+            } ?: return@launch
+            val message = (problem as? BookUnavailableException)?.importMessageResource ?: R.string.bookshelf_change_failed
+            _uiState.update { it.copy(errorMessage = UiText.Resource(message)) }
         }
     }
 
-    private suspend fun failed(action: suspend () -> Unit): Boolean = try {
+    private suspend fun failed(action: suspend () -> Unit): Boolean = failure(action) != null
+
+    private suspend fun failure(action: suspend () -> Unit): Exception? = try {
         action()
-        false
+        null
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (_: Exception) {
-        true
+    } catch (error: Exception) {
+        error
     }
 
     fun setRemoteActivity(activity: Map<String, Double>) {
@@ -444,13 +475,20 @@ internal class BookshelfViewModel(
         }
     }
 
-    private suspend fun reloadBookEntriesSync(sortOption: BookSortOption = _uiState.value.sortOption) {
+    private suspend fun reloadBookEntriesSync(sortOption: BookSortOption = _uiState.value.sortOption) =
+        loads.withLock { loadShelf(sortOption) }
+
+    /** Call with [loads] held. Dialogs and messages on screen are not this function's to close. */
+    private suspend fun loadShelf(sortOption: BookSortOption, onlyIfChanged: Boolean = false) {
+        val version = repository.libraryVersion.value
         val firstResult = loadBookEntries(sortOption)
         val result = if (firstResult.settings.sortOption != sortOption) {
             loadBookEntries(firstResult.settings.sortOption)
         } else {
             firstResult
         }
+        shownVersion = version
+        if (onlyIfChanged && result.isShownBy(_uiState.value)) return
         _uiState.update {
             val bookIds = result.entries.mapTo(mutableSetOf()) { entry -> entry.metadata.id }
             val validSelectedIds = it.selectedBookIds.intersect(bookIds)
@@ -473,7 +511,6 @@ internal class BookshelfViewModel(
                 showReading = result.settings.showReading,
                 selectedBookIds = validSelectedIds,
                 hasLoadedBooks = true,
-                errorMessage = null,
             )
         }
         refreshTranslationBadges(result.entries)
@@ -533,6 +570,11 @@ internal class BookshelfViewModel(
         ownedScope?.cancel()
     }
 }
+
+private fun BookshelfLoadResult.isShownBy(state: BookshelfUiState): Boolean =
+    state.hasLoadedBooks && entries == state.bookEntries && progressById == state.bookProgressById &&
+        coverSourcesById == state.coverSourcesById && shelves == state.shelves &&
+        settings.sortOption == state.sortOption && settings.showReading == state.showReading
 
 private fun Throwable.importErrorMessage(fallback: UiText): UiText =
     importMessageResource?.let { UiText.Resource(it) } ?: localizedMessage?.let(UiText::Literal) ?: fallback

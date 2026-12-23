@@ -234,6 +234,13 @@ class HttpSyncBatchState(
 ) {
     internal val booksDirectory: java.io.File get() = bookRepository.booksDirectory
 
+    /** Ends a full pass, also a failed or stopped one: the shelf shows what it did change. */
+    internal suspend fun <T> showingLibraryChanges(pass: suspend () -> T): T = try {
+        pass()
+    } finally {
+        bookRepository.announceLibraryChanges()
+    }
+
     private val revisionStore = HttpSyncRevisionStore(json)
     private val syncMutex = Mutex()
     private val metadataIndex = HttpSyncMetadataIndex(bookRepository.booksDirectory)
@@ -1138,22 +1145,24 @@ class HttpSyncFastSync(
             // An existing flight may have snapshotted the server before this tap. Wait for it,
             // then validate fresh state ourselves; joining an old result is not proof of sync.
             fullCycleRunner.run(onProgress, requireOwnPass = true) { report ->
-                val work = state.syncMaps(client, report)
-                uploadedKeys = uploadedKeys + work.uploadedBookmarkKeys
-                bookmarkErrors = bookmarkErrors + work.positionErrors
-                if (!forceFullSync && !work.needsBootstrap && !work.booksChanged && !work.otherChanged) {
-                    return@run emptyResult(work)
-                }
-                val reconciled = fullSync(work.reconcileSettings(settings), client, report)
-                if (reconciled.errors.isEmpty()) {
-                    report(HttpSyncProgress(messageResource = R.string.http_sync_finishing_maps))
-                    val after = state.observeLegacyEtags(client)
-                    val expected = client.expectedLegacyEtags(work.observedLegacyEtags)
-                    if (after == expected) {
-                        state.publishMaps(client, expected, work.localGeneration, reconciled.unavailableBooks)
+                state.showingLibraryChanges {
+                    val work = state.syncMaps(client, report)
+                    uploadedKeys = uploadedKeys + work.uploadedBookmarkKeys
+                    bookmarkErrors = bookmarkErrors + work.positionErrors
+                    if (!forceFullSync && !work.needsBootstrap && !work.booksChanged && !work.otherChanged) {
+                        return@showingLibraryChanges emptyResult(work)
                     }
+                    val reconciled = fullSync(work.reconcileSettings(settings), client, report)
+                    if (reconciled.errors.isEmpty()) {
+                        report(HttpSyncProgress(messageResource = R.string.http_sync_finishing_maps))
+                        val after = state.observeLegacyEtags(client)
+                        val expected = client.expectedLegacyEtags(work.observedLegacyEtags)
+                        if (after == expected) {
+                            state.publishMaps(client, expected, work.localGeneration, reconciled.unavailableBooks)
+                        }
+                    }
+                    reconciled
                 }
-                reconciled
             }
         }
         val positionsAfter = state.bookmarkPositions()
@@ -1488,16 +1497,18 @@ class HttpSyncBookmarkScheduler(
         backgroundFullJob = scope.launch {
             val outcome = runCatching {
                 fullCycleRunner.run { report ->
-                    val result = syncBooksNow(settings, client, report)
-                    if (!result.hasErrors) {
-                        report(HttpSyncProgress(messageResource = R.string.http_sync_finishing_maps))
-                        val after = state.observeLegacyEtags(client)
-                        val expected = client.expectedLegacyEtags(changes.observedLegacyEtags)
-                        if (after == expected) {
-                            state.publishMaps(client, expected, changes.localGeneration, result.unavailableBooks)
+                    state.showingLibraryChanges {
+                        val result = syncBooksNow(settings, client, report)
+                        if (!result.hasErrors) {
+                            report(HttpSyncProgress(messageResource = R.string.http_sync_finishing_maps))
+                            val after = state.observeLegacyEtags(client)
+                            val expected = client.expectedLegacyEtags(changes.observedLegacyEtags)
+                            if (after == expected) {
+                                state.publishMaps(client, expected, changes.localGeneration, result.unavailableBooks)
+                            }
                         }
+                        result
                     }
-                    result
                 }
             }.getOrNull()
             val succeeded = outcome?.errors?.isEmpty() == true

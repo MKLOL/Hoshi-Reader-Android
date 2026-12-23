@@ -118,8 +118,8 @@ class BookRepository(
     suspend fun loadBookEntries(sortOption: BookSortOption = BookSortOption.Recent): List<BookEntry> {
         val idReplacements = linkedMapOf<String, String>()
         val entries = loadAllBooks()
-            .map { root ->
-                val migration = migrateLegacyBookForIosBackupCompatibility(root, loadMetadata(root))
+            .mapNotNull { root ->
+                val migration = readBookRecord(root) ?: return@mapNotNull null
                 if (migration.oldId != migration.metadata.id) {
                     idReplacements[migration.oldId] = migration.metadata.id
                 }
@@ -169,7 +169,7 @@ class BookRepository(
 
     override suspend fun loadBookEntry(bookId: String): BookEntry? {
         for (root in loadAllBooks()) {
-            val migration = migrateLegacyBookForIosBackupCompatibility(root, loadMetadata(root))
+            val migration = readBookRecord(root) ?: continue
             if (migration.oldId != migration.metadata.id) {
                 replaceShelfBookIds(mapOf(migration.oldId to migration.metadata.id))
             }
@@ -255,7 +255,13 @@ class BookRepository(
         }
         invalidateHistoryNames()
         statisticsChangeCounter.update { it + 1 }
-        updateShelves { it.placing(setOf(removedId), shelfName = null) }
+        // The files are gone, so the shelf must know even when its own list cannot be saved.
+        noteLibraryChange()
+        try {
+            updateShelves { it.placing(setOf(removedId), shelfName = null) }
+        } finally {
+            announceLibraryChanges()
+        }
     }
 
     suspend fun loadShelves(): List<BookShelf> =
@@ -282,7 +288,25 @@ class BookRepository(
         val after = change(before)
         if (after == before) return@withLock false
         saveShelves(after)
+        noteLibraryChange()
         true
+    }
+
+    private val unannouncedChange = java.util.concurrent.atomic.AtomicBoolean()
+    private val libraryVersionCounter = MutableStateFlow(0L)
+
+    /** Moves when a shelf on screen has something else to show than when it was last read. */
+    val libraryVersion: StateFlow<Long> = libraryVersionCounter
+
+    /**
+     * Sync added, replaced or moved a book. A shelf hears of it from [announceLibraryChanges], once
+     * the pass has also given the book its position: opened before that, the first page would be
+     * published as the newest one.
+     */
+    internal fun noteLibraryChange() = unannouncedChange.set(true)
+
+    internal fun announceLibraryChanges() {
+        if (unannouncedChange.getAndSet(false)) libraryVersionCounter.update { it + 1 }
     }
 
     suspend fun shelvesLastModifiedMillis(): Long? =
@@ -979,6 +1003,14 @@ class BookRepository(
         )
     }
 
+    /** Null for a book deleted since the folders were listed; the others are still to be shown. */
+    private suspend fun readBookRecord(root: File): LegacyBookMigration? = try {
+        migrateLegacyBookForIosBackupCompatibility(root, loadMetadata(root))
+    } catch (error: IOException) {
+        if (root.isDirectory) throw error
+        null
+    }
+
     private suspend fun migrateLegacyBookForIosBackupCompatibility(
         root: File,
         storedMetadata: BookMetadata?,
@@ -1509,7 +1541,7 @@ class BookSidecarDataSource(
      * must fail (FileNotFoundException), not bring back a folder holding only a bookmark.
      */
     suspend fun saveBookmark(bookRoot: File, bookmark: Bookmark) {
-        saveJson(bookRoot, BOOKMARK_FILE_NAME, Bookmark.serializer(), bookmark, createDirectory = false)
+        saveJson(bookRoot, BOOKMARK_FILE_NAME, Bookmark.serializer(), bookmark)
     }
 
     suspend fun loadStatistics(bookRoot: File): List<ReadingStatistics>? =
@@ -1523,7 +1555,6 @@ class BookSidecarDataSource(
             STATISTICS_FILE_NAME,
             ListSerializer(ReadingStatistics.serializer()),
             statistics.deduplicateReadingStatistics(),
-            createDirectory = false,
         )
     }
 
@@ -1560,7 +1591,6 @@ class BookSidecarDataSource(
             MANGA_STATISTICS_FILE_NAME,
             ListSerializer(MangaTextStatistic.serializer()),
             statistics.deduplicateMangaTextStatistics(),
-            createDirectory = false,
         )
     }
 
@@ -1568,7 +1598,7 @@ class BookSidecarDataSource(
         loadJson(ListSerializer(ReaderHighlight.serializer()), bookRoot.resolve(HIGHLIGHTS_FILE_NAME))
 
     suspend fun saveHighlights(bookRoot: File, highlights: List<ReaderHighlight>) {
-        saveJson(bookRoot, HIGHLIGHTS_FILE_NAME, ListSerializer(ReaderHighlight.serializer()), highlights)
+        saveWhileInstalled(bookRoot, HIGHLIGHTS_FILE_NAME, ListSerializer(ReaderHighlight.serializer()), highlights)
     }
 
     suspend fun loadBookInfo(bookRoot: File): BookInfo? =
@@ -1582,14 +1612,14 @@ class BookSidecarDataSource(
         loadJson(SasayakiMatchData.serializer(), bookRoot.resolve(SASAYAKI_MATCH_FILE_NAME))
 
     suspend fun saveSasayakiMatch(bookRoot: File, match: SasayakiMatchData) {
-        saveJson(bookRoot, SASAYAKI_MATCH_FILE_NAME, SasayakiMatchData.serializer(), match)
+        saveWhileInstalled(bookRoot, SASAYAKI_MATCH_FILE_NAME, SasayakiMatchData.serializer(), match)
     }
 
     suspend fun loadSasayakiPlayback(bookRoot: File): SasayakiPlaybackData? =
         loadJson(SasayakiPlaybackData.serializer(), bookRoot.resolve(SASAYAKI_PLAYBACK_FILE_NAME))
 
     suspend fun saveSasayakiPlayback(bookRoot: File, playback: SasayakiPlaybackData) {
-        saveJson(bookRoot, SASAYAKI_PLAYBACK_FILE_NAME, SasayakiPlaybackData.serializer(), playback)
+        saveWhileInstalled(bookRoot, SASAYAKI_PLAYBACK_FILE_NAME, SasayakiPlaybackData.serializer(), playback)
     }
 
     suspend fun loadShelves(booksRoot: File): List<BookShelf>? =
@@ -1600,7 +1630,7 @@ class BookSidecarDataSource(
         readStrictly(ListSerializer(BookShelf.serializer()), booksRoot.resolve(SHELVES_FILE_NAME))
 
     suspend fun saveShelves(booksRoot: File, shelves: List<BookShelf>) {
-        saveJson(booksRoot, SHELVES_FILE_NAME, ListSerializer(BookShelf.serializer()), shelves)
+        saveJson(booksRoot, SHELVES_FILE_NAME, ListSerializer(BookShelf.serializer()), shelves, createDirectory = true)
     }
 
     suspend fun shelvesLastModifiedMillis(booksRoot: File): Long? = withContext(ioDispatcher) {
@@ -1612,12 +1642,25 @@ class BookSidecarDataSource(
         runCatching { json.decodeFromString(serializer, file.readText()) }.getOrNull()
     }
 
+    /** For what a reader or player saves on its own: with the book gone nobody is left to tell. */
+    private suspend fun <T> saveWhileInstalled(bookRoot: File, fileName: String, serializer: KSerializer<T>, value: T) {
+        try {
+            saveJson(bookRoot, fileName, serializer, value)
+        } catch (error: IOException) {
+            if (bookRoot.isDirectory) throw error
+        }
+    }
+
     private suspend fun <T> saveJson(
         bookRoot: File,
         fileName: String,
         serializer: KSerializer<T>,
         value: T,
-        createDirectory: Boolean = true,
+        /**
+         * Only for the library itself. A book deleted meanwhile must not come back as an untitled
+         * folder: without this the write fails, or [saveWhileInstalled] drops it.
+         */
+        createDirectory: Boolean = false,
     ) = withContext(ioDispatcher) {
         if (createDirectory) bookRoot.mkdirs() else if (!bookRoot.isDirectory) throw java.io.FileNotFoundException(bookRoot.path)
         val target = bookRoot.resolve(fileName)

@@ -3,6 +3,10 @@ package moe.antimony.hoshi.features.bookshelf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertNotSame
@@ -676,6 +680,76 @@ class BookshelfViewModelTest {
         assertEquals(listOf(entry), repository.deletedEntries)
     }
 
+    /** Automatic sync adds and removes books while the shelf is only being looked at. */
+    @Test
+    fun theShelfOnScreenFollowsTheLibraryAndDisturbsNothingElse() = runBlocking {
+        val repository = FakeBookshelfRepository(entries = listOf(bookEntry("a"), bookEntry("b"), bookEntry("c")))
+        val viewModel = BookshelfViewModel(repository, testScope(), librarySettleMillis = 0)
+        viewModel.reloadBookEntries()
+        val following = launch(Dispatchers.Default) { viewModel.followLibrary() }
+        viewModel.startSelecting()
+        viewModel.toggleSelectedBook(bookEntry("a"))
+        viewModel.toggleSelectedBook(bookEntry("b"))
+        viewModel.setShelfExpanded("shelf", false)
+        repository.fullDisk = true
+        viewModel.createShelf("x") // leaves a message open
+
+        repository.entries = listOf(bookEntry("new"), bookEntry("b"), bookEntry("c"))
+        repository.libraryVersion.value += 1
+
+        val shown = withTimeout(5_000) { viewModel.uiState.first { state -> state.bookEntries.any { it.metadata.id == "new" } } }
+        following.cancel()
+        assertEquals(listOf("new", "b", "c"), shown.bookEntries.map { it.metadata.id })
+        assertTrue(shown.isSelecting)
+        assertEquals("only the book that left is deselected", setOf("b"), shown.selectedBookIds)
+        assertEquals(mapOf("shelf" to false), shown.shelfExpansionState)
+        assertEquals("an open message stays", "resource:${R.string.bookshelf_change_failed}:", shown.errorMessage.testString())
+        assertFalse(shown.isLoading)
+    }
+
+    /** An E-ink screen redraws for every new state, so a sync that changed nothing shown makes none. */
+    @Test
+    fun aLibrarySignalThatChangesNothingShownIsNotDrawn() = runBlocking {
+        val repository = FakeBookshelfRepository(entries = listOf(bookEntry("a")), pretranslatedBookIds = setOf("a"))
+        val viewModel = BookshelfViewModel(repository, testScope(), librarySettleMillis = 0)
+        viewModel.reloadBookEntries()
+        val states = java.util.concurrent.CopyOnWriteArrayList<BookshelfUiState>()
+        val watching = launch(Dispatchers.Unconfined) { viewModel.uiState.collect(states::add) }
+        val following = launch(Dispatchers.Default) { viewModel.followLibrary() }
+        delay(100)
+        assertEquals("the load the shelf starts with is not repeated", 1, repository.loadRequests.size)
+
+        repository.entries = listOf(bookEntry("a")) // Read again, equal.
+        repository.libraryVersion.value += 1
+        withTimeout(5_000) { while (repository.loadRequests.size < 2) delay(10) }
+        delay(100)
+        assertEquals(1, states.size)
+
+        // A change made on the shelf loads once itself; the signal it causes adds nothing.
+        repository.onDelete = { repository.libraryVersion.value += 1 }
+        viewModel.deleteBook(bookEntry("a"))
+        delay(200)
+        assertEquals(3, repository.loadRequests.size)
+        following.cancel()
+        watching.cancel()
+    }
+
+    @Test
+    fun tappingABookThatHasGoneSaysSoAndTakesItOffTheShelf() {
+        val repository = FakeBookshelfRepository(entries = listOf(bookEntry("gone"), bookEntry("here")))
+        val viewModel = BookshelfViewModel(repository, testScope())
+        viewModel.reloadBookEntries()
+        repository.entries = listOf(bookEntry("here"))
+        repository.openError = moe.antimony.hoshi.epub.BookUnavailableException()
+
+        viewModel.openBook(bookEntry("gone"))
+
+        val state = viewModel.uiState.value
+        assertNull("no reader opens", state.openReaderRequest)
+        assertEquals("resource:${R.string.bookshelf_book_unavailable}:", state.errorMessage.testString())
+        assertEquals(listOf("here"), state.bookEntries.map { it.metadata.id })
+    }
+
     private fun testScope(): CoroutineScope = CoroutineScope(Dispatchers.Unconfined)
 
     private fun bookEntry(id: String, root: File = File(id)): BookEntry =
@@ -690,7 +764,7 @@ class BookshelfViewModelTest {
             ),
         )
 
-    private class FakeBookshelfRepository(
+    internal class FakeBookshelfRepository(
         var entries: List<BookEntry> = emptyList(),
         var progressById: Map<String, Double> = emptyMap(),
         var openBookId: String = "book-a",
@@ -701,6 +775,7 @@ class BookshelfViewModelTest {
         var pretranslatedBookIds: Set<String> = emptySet(),
         var pretranslationGate: CompletableDeferred<Unit>? = null,
     ) : BookshelfRepository {
+        override val libraryVersion = MutableStateFlow(0L)
         val loadRequests = mutableListOf<BookSortOption>()
         val deletedEntries = mutableListOf<BookEntry>()
         val movedBooks = mutableListOf<Pair<Set<String>, String?>>()
@@ -729,7 +804,10 @@ class BookshelfViewModelTest {
             return ids
         }
 
-        override suspend fun openBook(entry: BookEntry): String = openBookId
+        var openError: Exception? = null
+        var onDelete: () -> Unit = {}
+
+        override suspend fun openBook(entry: BookEntry): String = openError?.let { throw it } ?: openBookId
 
         override suspend fun importBook(uri: android.net.Uri): String = importBookId
 
@@ -740,6 +818,7 @@ class BookshelfViewModelTest {
         override suspend fun deleteBook(entry: BookEntry) {
             write()
             deletedEntries += entry
+            onDelete()
         }
 
         override suspend fun deleteBooks(entries: Collection<BookEntry>) {

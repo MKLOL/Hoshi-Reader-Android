@@ -71,6 +71,9 @@ internal fun List<BookShelf>.placing(bookIds: Set<String>, shelfName: String?): 
     return if (name == null || any { it.name == name }) placed else placed + BookShelf(name, bookIds.toList())
 }
 
+/** The book's folder is gone: deleted here or, through sync, on another device. */
+internal class BookUnavailableException : java.io.IOException("The book is no longer on this device.")
+
 data class BookEntry(
     val root: File,
     val metadata: BookMetadata,

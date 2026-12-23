@@ -46,7 +46,7 @@ internal sealed interface SentenceReaderLoadState {
         val recordsInitialPosition: Boolean = false,
     ) : SentenceReaderLoadState
 
-    data class Error(val message: String) : SentenceReaderLoadState
+    data class Error(val message: moe.antimony.hoshi.ui.UiText) : SentenceReaderLoadState
 }
 
 /** Opens a book the way the reader does, then segments every readable chapter. */

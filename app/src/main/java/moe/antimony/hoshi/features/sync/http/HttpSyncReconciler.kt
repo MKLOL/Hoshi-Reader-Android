@@ -664,6 +664,7 @@ class HttpSyncReconciler(
                         )
                     ) {
                         downloadedPayloads += 1
+                        bookRepository.noteLibraryChange()
                     }
                     markHandled(meta)
                 }.onFailure { e ->

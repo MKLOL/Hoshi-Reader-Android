@@ -18,6 +18,7 @@ import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.BookShelf
 import moe.antimony.hoshi.epub.BookSortOption
+import moe.antimony.hoshi.epub.BookUnavailableException
 import moe.antimony.hoshi.epub.Bookmark
 import moe.antimony.hoshi.epub.ContentType
 import moe.antimony.hoshi.epub.EpubBookParser
@@ -37,9 +38,12 @@ import moe.antimony.hoshi.mokuro.MokuroBookParser
 import moe.antimony.hoshi.mokuro.MokuroImportException
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.flow.StateFlow
 import java.util.UUID
 
 internal interface BookshelfRepository {
+    /** Moves when [loadBooks] has something new to show (see [BookRepository.libraryVersion]). */
+    val libraryVersion: StateFlow<Long>
     suspend fun loadBooks(sortOption: BookSortOption): BookshelfLoadResult
 
     /** Local ids of [entries] whose translation sidecars the readers can use. */
@@ -91,6 +95,8 @@ internal class AndroidBookshelfRepository(
     private val httpSyncAutoPush: HttpSyncAutoPush? = null,
 ) : BookshelfRepository {
     private val contentResolver = context.contentResolver
+
+    override val libraryVersion: StateFlow<Long> get() = bookRepository.libraryVersion
 
     override suspend fun loadBooks(sortOption: BookSortOption): BookshelfLoadResult = withContext(ioDispatcher) {
         loadBookshelfResult(
@@ -213,8 +219,10 @@ internal class AndroidBookshelfRepository(
     }
 
     override suspend fun renameBook(entry: BookEntry, title: String?) = withContext(ioDispatcher) {
-        val metadata = bookRepository.loadMetadata(entry.root) ?: entry.metadata
-        bookRepository.saveMetadata(entry.root, metadata.copy(renamedTitle = title))
+        withInstalledBook(entry.root) { root ->
+            val metadata = bookRepository.loadMetadata(root) ?: entry.metadata
+            bookRepository.saveMetadata(root, metadata.copy(renamedTitle = title))
+        }
     }
 
     override suspend fun changeSort(sortOption: BookSortOption) {
@@ -353,12 +361,25 @@ internal suspend fun BookRepository.writeMokuroSidecars(root: File, parser: Moku
 }
 
 /** Prepare navigation without reading EPUB chapter text before the reader loads it itself. */
+/**
+ * Sync can remove a book between the shelf's last refresh and the tap, or while [block] works on
+ * it. Whatever file is then missing first, the user is told that the book is gone.
+ */
+private suspend fun <T> withInstalledBook(root: File, block: suspend (File) -> T): T {
+    if (!root.isDirectory) throw BookUnavailableException()
+    return try {
+        block(root)
+    } catch (error: IOException) {
+        if (root.isDirectory) throw error
+        throw BookUnavailableException()
+    }
+}
+
 internal suspend fun openBookshelfBook(
     bookRepository: BookRepository,
     entry: BookEntry,
     repairMokuroSidecars: suspend (File) -> Unit,
-): String {
-    val root = entry.root
+): String = withInstalledBook(entry.root) { root ->
     if (bookContentType(root) == ContentType.Mokuro && mokuroSidecarsNeedRewrite(
             root,
             bookRepository.loadMetadata(root),
@@ -375,7 +396,7 @@ internal suspend fun openBookshelfBook(
         root,
         metadata.copy(lastAccess = opened, lastOpenedAt = maxOf(opened, metadata.lastOpenedAt ?: opened)),
     )
-    return metadata.id
+    metadata.id
 }
 
 internal suspend fun loadBookshelfResult(

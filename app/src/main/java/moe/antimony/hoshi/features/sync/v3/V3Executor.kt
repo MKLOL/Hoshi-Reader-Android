@@ -325,6 +325,7 @@ class V3Executor(
             is V3Action.ReplaceRemotePayload -> {
                 if (replaceRemotePayload(transport, action, onProgress)) {
                     state.appliedPayloads += 1
+                    bookRepository.noteLibraryChange()
                 }
             }
             is V3Action.ApplyRemoteBookmark -> {

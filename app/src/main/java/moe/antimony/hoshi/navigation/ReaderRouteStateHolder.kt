@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import moe.antimony.hoshi.epub.BookUnavailableException
 import moe.antimony.hoshi.epub.Bookmark
 import moe.antimony.hoshi.epub.BookInfo
 import moe.antimony.hoshi.epub.EpubBook
@@ -12,6 +13,7 @@ import moe.antimony.hoshi.epub.ReadingStatistics
 import moe.antimony.hoshi.epub.ReaderRouteBookRepository
 import moe.antimony.hoshi.features.news.NewsArticleEpubWriter
 import moe.antimony.hoshi.features.news.NewsFeedStore
+import moe.antimony.hoshi.ui.UiText
 import java.io.File
 
 internal class ReaderRouteStateHolder(
@@ -36,9 +38,10 @@ internal class ReaderRouteStateHolder(
         beforeBookmarkLoad: suspend (moe.antimony.hoshi.epub.BookEntry) -> Unit = {},
         beforeBookmarkRead: () -> Unit = {},
     ): ReaderRouteLoadState = withContext(ioDispatcher) {
+        var bookRoot: File? = null
         runCatching {
-            val entry = repository.loadBookEntry(bookId)
-                ?: error("Book not found.")
+            val entry = repository.loadBookEntry(bookId) ?: throw BookUnavailableException()
+            bookRoot = entry.root
             // HTTP sync may atomically replace static EPUB bytes. Finish that refresh before
             // parsing so the in-memory spine and the files underneath it are one version.
             beforeBookmarkLoad(entry)
@@ -73,7 +76,7 @@ internal class ReaderRouteStateHolder(
             )
         }.getOrElse { error ->
             if (error is CancellationException) throw error
-            ReaderRouteLoadState.Error(error.localizedMessage ?: "Failed to open book.")
+            ReaderRouteLoadState.Error(readerOpenFailure(error, bookRoot))
         }
     }
 
@@ -143,6 +146,6 @@ internal sealed interface ReaderRouteLoadState {
     ) : ReaderRouteLoadState
 
     data class Error(
-        val message: String,
+        val message: UiText,
     ) : ReaderRouteLoadState
 }
