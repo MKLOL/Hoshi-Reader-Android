@@ -34,6 +34,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -150,6 +152,7 @@ fun DictionarySearchView(
     val uiState by searchViewModel.uiState.collectAsState()
     val ankiUiState by ankiViewModel.uiState.collectAsState()
     var rootHighlightRects by remember { mutableStateOf<List<ReaderSelectionRect>>(emptyList()) }
+    var resultRenderer by remember { mutableIntStateOf(0) }
     val localAudioRepository = appContainer.localAudioRepository
     val fontManager = appContainer.readerFontManager
     val fontFaceCss = fontManager.popupFontFaceCss()
@@ -240,59 +243,66 @@ fun DictionarySearchView(
             .background(MaterialTheme.colorScheme.background),
     ) {
         when {
-            uiState.html.isNotBlank() -> DictionaryResultWebView(
-                document = resultDocument,
-                assets = assets,
-                fontManager = fontManager,
-                audioSettings = uiState.audioSettings,
-                popupScale = cardStyle.scale,
-                uiScale = contentScale,
-                actionButtonTintColor = actionButtonTintColor,
-                localAudioRepository = localAudioRepository,
-                clearSelectionSignal = uiState.resultClearSelectionSignal,
-                backSignal = uiState.backSignal,
-                forwardSignal = uiState.forwardSignal,
-                callbacks = PopupWebViewCallbacks(
-                    onTapOutside = {
+            uiState.html.isNotBlank() -> key(resultRenderer) {
+                DictionaryResultWebView(
+                    document = resultDocument,
+                    assets = assets,
+                    fontManager = fontManager,
+                    audioSettings = uiState.audioSettings,
+                    popupScale = cardStyle.scale,
+                    uiScale = contentScale,
+                    actionButtonTintColor = actionButtonTintColor,
+                    localAudioRepository = localAudioRepository,
+                    onRendererLost = {
                         rootHighlightRects = emptyList()
-                        searchViewModel.closePopups()
+                        searchViewModel.resultViewReplaced()
+                        resultRenderer++
                     },
-                    onSwipeDismiss = {
-                        rootHighlightRects = emptyList()
-                        searchViewModel.closePopups()
-                    },
-                    onOpenLink = context::openPopupExternalLink,
-                    onTextSelected = { selection, reply ->
-                        reply(searchViewModel.openRootPopup(selection, popupOptions))
-                    },
-                    onSelectionRectsLoaded = { rects ->
-                        rootHighlightRects = rects
-                    },
-                    onLookupRedirect = searchViewModel::lookupRedirect,
-                    onLookupRedirected = searchViewModel::recordLookupRedirected,
-                    onPlayWordAudio = { url, mode ->
-                        WordAudioPlayer.get(context).play(url, mode)
-                    },
-                    onMineEntry = { payload, reply ->
-                        ankiViewModel.mineEntryAsync(
-                            payload,
-                            AnkiMiningContext(
-                                sentence = uiState.lastQuery.ifBlank { uiState.query },
-                            ),
-                            reply,
-                        )
-                    },
-                    onDuplicateCheck = ankiViewModel::duplicateCheckAsync,
-                ),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .observeDictionaryHistorySwipe(
-                        backCount = uiState.backCount,
-                        forwardCount = uiState.forwardCount,
-                        onBack = searchViewModel::navigateBack,
-                        onForward = searchViewModel::navigateForward,
+                    clearSelectionSignal = uiState.resultClearSelectionSignal,
+                    backSignal = uiState.backSignal,
+                    forwardSignal = uiState.forwardSignal,
+                    callbacks = PopupWebViewCallbacks(
+                        onTapOutside = {
+                            rootHighlightRects = emptyList()
+                            searchViewModel.closePopups()
+                        },
+                        onSwipeDismiss = {
+                            rootHighlightRects = emptyList()
+                            searchViewModel.closePopups()
+                        },
+                        onOpenLink = context::openPopupExternalLink,
+                        onTextSelected = { selection, reply ->
+                            searchViewModel.openRootPopup(selection, popupOptions, reply)
+                        },
+                        onSelectionRectsLoaded = { rects ->
+                            rootHighlightRects = rects
+                        },
+                        onLookupRedirect = searchViewModel::lookupRedirect,
+                        onLookupRedirected = searchViewModel::recordLookupRedirected,
+                        onPlayWordAudio = { url, mode ->
+                            WordAudioPlayer.get(context).play(url, mode)
+                        },
+                        onMineEntry = { payload, reply ->
+                            ankiViewModel.mineEntryAsync(
+                                payload,
+                                AnkiMiningContext(
+                                    sentence = uiState.lastQuery.ifBlank { uiState.query },
+                                ),
+                                reply,
+                            )
+                        },
+                        onDuplicateCheck = ankiViewModel::duplicateCheckAsync,
                     ),
-            )
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .observeDictionaryHistorySwipe(
+                            backCount = uiState.backCount,
+                            forwardCount = uiState.forwardCount,
+                            onBack = searchViewModel::navigateBack,
+                            onForward = searchViewModel::navigateForward,
+                        ),
+                )
+            }
             uiState.errorMessage != null -> DictionarySearchMessage(
                 text = requireNotNull(uiState.errorMessage).asString(),
                 modifier = Modifier.fillMaxSize(),
@@ -494,6 +504,7 @@ private fun DictionaryResultWebView(
     uiScale: Double,
     actionButtonTintColor: Color,
     localAudioRepository: LocalAudioRepository,
+    onRendererLost: () -> Unit,
     clearSelectionSignal: Int,
     backSignal: Int,
     forwardSignal: Int,
@@ -528,6 +539,7 @@ private fun DictionaryResultWebView(
                     audioRequestHandler = audioRequestHandler,
                     assets = assets,
                     fontManager = fontManager,
+                    onRendererLost = onRendererLost,
                 )
             }
         },
@@ -541,6 +553,7 @@ private fun DictionaryResultWebView(
                 ),
                 assets,
                 fontManager,
+                onRendererLost = onRendererLost,
             )
             if (callbackHolder.documentGeneration != document.generation) {
                 callbackHolder.replaceDocument(document.results, document.generation)

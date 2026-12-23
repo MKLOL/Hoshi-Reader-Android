@@ -5,13 +5,16 @@ import de.manhhao.hoshi.GlossaryEntry
 import de.manhhao.hoshi.LookupResult
 import de.manhhao.hoshi.PitchEntry
 import de.manhhao.hoshi.TermResult
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import moe.antimony.hoshi.features.audio.AudioSettings
 import moe.antimony.hoshi.features.reader.ReaderSelectionData
 import moe.antimony.hoshi.features.reader.ReaderSelectionRect
+import kotlin.coroutines.CoroutineContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -131,13 +134,14 @@ class DictionarySearchViewModelTest {
             dictionarySettings = DictionarySettings(maxResults = 4, scanLength = 12),
         )
         val viewModel = viewModel(repository)
-        val highlightCount = viewModel.openRootPopup(
+        var highlightCount: Int? = null
+        viewModel.openRootPopup(
             selection = selection("食べる"),
             options = LookupPopupOptions(
                 isVertical = false,
                 dictionarySettings = viewModel.uiState.value.dictionarySettings,
             ),
-        )
+        ) { highlightCount = it }
 
         assertEquals(3, highlightCount)
         assertEquals(1, viewModel.uiState.value.popups.size)
@@ -165,13 +169,45 @@ class DictionarySearchViewModelTest {
         val viewModel = viewModel(repository)
         viewModel.setPopups(listOf(popup("old")))
 
-        val highlightCount = viewModel.openRootPopup(
+        var highlightCount: Int? = -1
+        viewModel.openRootPopup(
             selection = selection("missing"),
             options = LookupPopupOptions(isVertical = false),
-        )
+        ) { highlightCount = it }
 
         assertNull(highlightCount)
         assertEquals(emptyList<LookupPopupItem>(), viewModel.uiState.value.popups)
+    }
+
+    @Test
+    fun tappedWordsAreLookedUpOffTheCallingThreadAndADismissedOneNeverOpens() {
+        val repository = FakeDictionarySearchRepository(lookupResults = listOf(lookupResult("猫")))
+        val queued = ArrayDeque<Runnable>()
+        val io = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) { queued += block }
+        }
+        val viewModel = DictionarySearchViewModel(repository, CoroutineScope(Dispatchers.Unconfined), io)
+        val options = LookupPopupOptions(isVertical = false)
+        val replies = mutableListOf<Int?>()
+        fun runQueued() { while (queued.isNotEmpty()) queued.removeFirst().run() }
+        runQueued()
+
+        viewModel.openRootPopup(selection("猫"), options, replies::add)
+        assertEquals("The tap itself must not wait for the dictionary", emptyList<String>(), repository.lookupCalls)
+        viewModel.dismissRootPopup()
+        runQueued()
+        assertEquals(emptyList<LookupPopupItem>(), viewModel.uiState.value.popups)
+        assertEquals(emptyList<Int?>(), replies)
+
+        viewModel.openRootPopup(selection("猫"), options, replies::add)
+        runQueued()
+        assertEquals(1, viewModel.uiState.value.popups.size)
+        assertEquals(listOf<Int?>(1), replies)
+
+        viewModel.recordLookupRedirected(1)
+        viewModel.resultViewReplaced()
+        assertEquals(emptyList<LookupPopupItem>(), viewModel.uiState.value.popups)
+        assertEquals(0, viewModel.uiState.value.backCount)
     }
 
     private fun viewModel(repository: FakeDictionarySearchRepository): DictionarySearchViewModel =

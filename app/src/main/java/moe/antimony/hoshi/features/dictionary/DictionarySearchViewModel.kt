@@ -5,6 +5,7 @@ import de.manhhao.hoshi.LookupResult
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
@@ -61,6 +62,7 @@ internal class DictionarySearchViewModel(
     }
     private val scope = coroutineScope ?: ownedScope!!
     private val _uiState = MutableStateFlow(DictionarySearchUiState())
+    private var popupLookup: Job? = null
 
     val uiState: StateFlow<DictionarySearchUiState> = _uiState.asStateFlow()
 
@@ -97,6 +99,7 @@ internal class DictionarySearchViewModel(
         val query = _uiState.value.query
         val dictionarySettings = _uiState.value.dictionarySettings.normalized()
         val audioSettings = _uiState.value.audioSettings
+        popupLookup?.cancel()
         scope.launch {
             _uiState.update { it.copy(isSearching = true, errorMessage = null) }
             runCatching {
@@ -220,13 +223,14 @@ internal class DictionarySearchViewModel(
     fun openRootPopup(
         selection: ReaderSelectionData,
         options: LookupPopupOptions,
-    ): Int? {
-        val (popup, highlightCount) = createPopup(selection, options) ?: run {
-            closePopups()
-            return null
+        onHighlight: (Int?) -> Unit,
+    ) {
+        popupLookup?.cancel()
+        popupLookup = scope.launch {
+            val lookup = withContext(ioDispatcher) { createPopup(selection, options) }
+            _uiState.update { it.copy(popups = listOfNotNull(lookup?.first)) }
+            onHighlight(lookup?.second)
         }
-        _uiState.update { it.copy(popups = listOf(popup)) }
-        return highlightCount
     }
 
     fun createPopup(
@@ -245,16 +249,24 @@ internal class DictionarySearchViewModel(
     }
 
     fun closePopups() {
+        popupLookup?.cancel()
         _uiState.update { it.copy(popups = emptyList()) }
     }
 
     fun dismissRootPopup() {
+        popupLookup?.cancel()
         _uiState.update {
             it.copy(
                 popups = emptyList(),
                 resultClearSelectionSignal = it.resultClearSelectionSignal + 1,
             )
         }
+    }
+
+    /** A new result WebView starts at the searched word, without the old one's history or cards. */
+    fun resultViewReplaced() {
+        popupLookup?.cancel()
+        _uiState.update { it.copy(popups = emptyList(), backCount = 0, forwardCount = 0) }
     }
 
     override fun onCleared() {

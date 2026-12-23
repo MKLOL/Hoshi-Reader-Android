@@ -197,6 +197,19 @@ private class LookupPopupOverlayController(
         }
     }
 
+    /** The next lookup gets a fresh WebView, and with it a fresh renderer. */
+    private fun closeLostCard(id: String) {
+        val update = lastUpdate ?: return
+        val index = update.popups.indexOfFirst { it.id == id }
+        if (index < 0) return
+        // Drop the dead cards now: the others report the same loss before Compose catches up.
+        val remaining = dismissPopupAt(update.popups, index)
+        val next = update.copy(popups = remaining)
+        lastUpdate = next
+        applyUpdate(next)
+        if (index != 0 || !update.onRootPopupDismissed()) update.onPopupsChange(remaining)
+    }
+
     fun showPopups(popups: List<LookupPopupItem>) {
         val previous = lastUpdate ?: return
         if (previous.popups == popups) return
@@ -321,7 +334,8 @@ private class LookupPopupOverlayController(
         childPopups.forEachIndexed { childIndex, popup ->
             val index = childIndex
             val host = if (index == 0 && reusable != null) reusable else childHosts.getOrPut(popup.id) {
-                LookupPopupHostView(view.context, assets, fontManager).also { view.addView(it) }
+                LookupPopupHostView(view.context, assets, fontManager, onRendererLost = { closeLostCard(popup.id) })
+                    .also { view.addView(it) }
             }
             host.update(
                 popup = popup,
@@ -519,6 +533,7 @@ private class LookupPopupHostView(
     private val assets: LookupPopupAssets,
     private val fontManager: ReaderFontManager,
     val mangaPage: MangaPopupPage? = null,
+    private val onRendererLost: () -> Unit = {},
 ) : FrameLayout(context) {
     private val density = resources.displayMetrics.density
     private val callbacks = mangaPage?.bridge?.callbacks ?: PopupWebViewCallbackHolder(PopupWebViewCallbacks())
@@ -1182,6 +1197,7 @@ private class LookupPopupHostView(
         audioRequestHandler = AudioRequestHandler(LocalAudioRepository.fromContext(context), settings = { activeAudioSettings }),
         assets = assets,
         fontManager = fontManager,
+        onRendererLost = onRendererLost,
     )
 
     private fun layoutAt(frame: PopupFrameDp) {
