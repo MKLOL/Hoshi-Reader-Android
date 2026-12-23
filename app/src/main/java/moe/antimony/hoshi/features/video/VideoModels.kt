@@ -1,6 +1,8 @@
 package moe.antimony.hoshi.features.video
 
+import android.os.CancellationSignal
 import java.io.File
+import java.io.InputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 
@@ -16,6 +18,13 @@ internal data class VideoMovie(
     val series: VideoSeries? = videoSeries(title),
     val playable: Boolean = true,
 )
+
+/** A picked file. Either call can block while a cloud provider fetches it. */
+internal interface VideoPick {
+    /** Display name and, when the provider knows it, the size in bytes. */
+    fun describe(signal: CancellationSignal): Pair<String, Long?>?
+    fun open(signal: CancellationSignal): InputStream?
+}
 
 internal data class VideoReading(val offset: Int, val surface: String, val reading: String)
 

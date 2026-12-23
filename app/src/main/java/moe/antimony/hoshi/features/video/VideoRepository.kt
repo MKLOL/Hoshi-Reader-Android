@@ -1,18 +1,19 @@
 package moe.antimony.hoshi.features.video
 
-import android.content.ContentResolver
 import android.content.Context
-import android.net.Uri
-import android.provider.OpenableColumns
+import android.os.CancellationSignal
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -24,14 +25,15 @@ import moe.antimony.hoshi.storage.writeSidecarAtomically
 /** Each private movie folder has a single atomic pointer to its current sidecars and progress. */
 internal class VideoRepository(
     private val root: File,
-    private val resolver: ContentResolver? = null,
 ) {
-    constructor(context: Context) : this(File(context.noBackupFilesDir, "videos"), context.contentResolver)
+    constructor(context: Context) : this(File(context.noBackupFilesDir, "videos"))
 
     private companion object {
         val lock = Mutex()
         val idPattern = Regex("[0-9a-f]{64}")
         val json = Json { ignoreUnknownKeys = true }
+        // Staging folders of running imports. After a restart it is empty, so leftovers are swept.
+        val staging: MutableSet<File> = ConcurrentHashMap.newKeySet()
         const val INDEX = "movie.json"
         const val RESUME_LIMIT = 32 * 1024L
     }
@@ -105,12 +107,12 @@ internal class VideoRepository(
         }
     }
 
-    private suspend fun <T> io(block: suspend () -> T) = withContext(Dispatchers.IO) {
+    private suspend fun <T> io(block: suspend () -> T) = files { lock.withLock { block() } }
+
+    private suspend fun <T> files(block: suspend () -> T) = withContext(Dispatchers.IO) {
         try {
-            lock.withLock {
-                if (!root.isDirectory && !root.mkdirs()) throw VideoException(VideoProblem.STORAGE)
-                block()
-            }
+            if (!root.isDirectory && !root.mkdirs()) throw VideoException(VideoProblem.STORAGE)
+            block()
         } catch (e: CancellationException) {
             throw e
         } catch (e: VideoException) {
@@ -146,9 +148,9 @@ internal class VideoRepository(
 
     suspend fun list(account: String? = null): List<VideoMovie> = io {
         val folders = root.listFiles() ?: throw VideoException(VideoProblem.STORAGE)
-        // The shared mutex excludes active imports. Only leftovers from an interrupted
-        // import or removal use these names, never a published movie.
-        folders.filter { it.name.startsWith(".staging-") }.forEach { it.deleteRecursively() }
+        // Imports copy outside the lock and list their folder while they run. Anything else with
+        // this name was left by an interrupted import or removal, never by a published movie.
+        folders.filter { it.name.startsWith(".staging-") && it !in staging }.forEach { it.deleteRecursively() }
         folders.filter { it.isDirectory && idPattern.matches(it.name) }
             .mapNotNull { dir ->
                 // Keep a damaged folder untouched, without hiding the remaining library.
@@ -180,25 +182,33 @@ internal class VideoRepository(
     }
 
     private suspend fun <T> staged(block: suspend (File) -> T): T {
-        val stage = Files.createTempDirectory(root.toPath(), ".staging-").toFile()
+        val stage = File(root, ".staging-${UUID.randomUUID()}")
+        staging.add(stage)
         return try {
+            Files.createDirectory(stage.toPath())
             block(stage)
         } finally {
             stage.deleteRecursively()
+            staging.remove(stage)
         }
     }
 
-    private suspend fun copy(uri: Uri, dir: File, problem: VideoProblem): Pair<File, String> {
-        if (uri.scheme != ContentResolver.SCHEME_CONTENT || resolver == null) throw VideoException(problem)
-        val projection = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
-        var expected: Long? = null
-        val name = resolver.query(uri, projection, null, null, null)?.use { cursor ->
-            if (!cursor.moveToFirst()) return@use null
-            val size = cursor.getColumnIndex(OpenableColumns.SIZE)
-            if (size >= 0 && !cursor.isNull(size)) expected = cursor.getLong(size).takeIf { it > 0 }
-            val label = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (label >= 0) cursor.getString(label) else null
-        } ?: uri.lastPathSegment.orEmpty()
+    // A cloud provider can block until it has fetched the whole file, and may ignore the signal.
+    // Cancel therefore abandons the thread. It stops at the next chunk, writing only to a file
+    // that is already unlinked.
+    private suspend fun copy(pick: VideoPick, dir: File, problem: VideoProblem): Pair<File, String> =
+        suspendCancellableCoroutine { waiting ->
+            val signal = CancellationSignal()
+            waiting.invokeOnCancellation { signal.cancel() }
+            Dispatchers.IO.asExecutor().execute {
+                waiting.resumeWith(runCatching { copy(pick, dir, problem, signal) { waiting.isActive } })
+            }
+        }
+
+    private fun copy(
+        pick: VideoPick, dir: File, problem: VideoProblem, signal: CancellationSignal, active: () -> Boolean,
+    ): Pair<File, String> {
+        val (name, expected) = pick.describe(signal) ?: throw VideoException(problem)
         val ext = name.substringAfterLast('.', "").lowercase()
         val supported = when (problem) {
             VideoProblem.VIDEO -> VideoFormats.isVideo(name)
@@ -208,13 +218,13 @@ internal class VideoRepository(
         }
         if (!supported) throw VideoException(problem)
         val file = File(dir, "${UUID.randomUUID()}.$ext")
-        val input = resolver.openInputStream(uri) ?: throw VideoException(problem)
+        val input = pick.open(signal) ?: throw VideoException(problem)
         input.use {
             file.outputStream().use { out ->
                 val buffer = ByteArray(256 * 1024)
                 var size = 0L
                 while (true) {
-                    currentCoroutineContext().ensureActive()
+                    if (!active()) throw CancellationException()
                     val count = input.read(buffer)
                     if (count < 0) break
                     size += count
@@ -228,23 +238,25 @@ internal class VideoRepository(
         return file to name.substringBeforeLast('.').filterNot(Char::isISOControl).trim().ifBlank { ext }
     }
 
-    suspend fun add(video: Uri, source: Uri?, translation: Uri?): VideoMovie = io {
+    suspend fun add(video: VideoPick, source: VideoPick?, translation: VideoPick?): VideoMovie = files {
         staged { stage ->
             val sub = source?.let { copy(it, stage, VideoProblem.SOURCE).first }
             val tr = translation?.let { copy(it, stage, VideoProblem.TRANSLATION).first }
             if (sub != null) VideoSubtitles.read(sub, tr)
             val (media, title) = copy(video, stage, VideoProblem.VIDEO)
             val dir = directory(VideoFormats.movieId(media))
-            if (dir.exists()) {
-                val old = read(dir)
+            val entry = Entry(title, media.name, sub?.name, tr?.name, added = System.currentTimeMillis())
+            lock.withLock {
+                val old = if (dir.exists()) read(dir) else null
                 when {
+                    old == null -> {
+                        if (sub == null && tr != null) throw VideoException(VideoProblem.SOURCE)
+                        publish(stage, dir, entry)
+                    }
                     missingMedia(dir, old) -> replace(dir, old, sub, tr, media)
                     sub != null || tr != null -> replace(dir, old, sub, tr)
                     else -> old.movie(dir)
                 }
-            } else {
-                if (sub == null && tr != null) throw VideoException(VideoProblem.SOURCE)
-                publish(stage, dir, Entry(title, media.name, sub?.name, tr?.name, added = System.currentTimeMillis()))
             }
         }
     }
@@ -308,13 +320,12 @@ internal class VideoRepository(
         }
     }
 
-    suspend fun attach(id: String, source: Uri?, translation: Uri?): VideoMovie = io {
+    suspend fun attach(id: String, source: VideoPick?, translation: VideoPick?): VideoMovie = files {
         val dir = directory(id)
-        val entry = read(dir)
         staged { stage ->
             val sub = source?.let { copy(it, stage, VideoProblem.SOURCE).first }
             val tr = translation?.let { copy(it, stage, VideoProblem.TRANSLATION).first }
-            replace(dir, entry, sub, tr)
+            lock.withLock { replace(dir, read(dir), sub, tr) }
         }
     }
 

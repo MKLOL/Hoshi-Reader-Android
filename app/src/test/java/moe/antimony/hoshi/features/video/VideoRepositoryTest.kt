@@ -1,9 +1,16 @@
 package moe.antimony.hoshi.features.video
 
+import android.os.CancellationSignal
 import java.io.File
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.attribute.BasicFileAttributes
+import java.util.concurrent.CountDownLatch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -28,6 +35,56 @@ class VideoRepositoryTest {
                 writeText(if (shift) translated.replace("02,000", "02,001") else translated)
             },
         )
+    }
+
+    private class FilePick(private val name: String, private val text: String) : VideoPick {
+        override fun describe(signal: CancellationSignal) = name to text.encodeToByteArray().size.toLong()
+        override fun open(signal: CancellationSignal): InputStream = text.byteInputStream()
+    }
+
+    private val video = FilePick("Show-e1.mkv", "sample")
+    private fun srt(vararg lines: String, end: String = "900") = lines.mapIndexed { i, text ->
+        "${i + 1}\n00:00:0${i + 1},000 --> 00:00:0${i + 1},$end\n$text\n"
+    }.joinToString("\n")
+    private fun japanese(vararg lines: String, end: String = "900") = FilePick("lesson.ja.srt", srt(*lines, end = end))
+    private fun translated(vararg lines: String, end: String = "900") =
+        FilePick("lesson.translated.srt", srt(*lines, end = end))
+    private fun VideoMovie.notes() = VideoSubtitles.read(checkNotNull(source), translation).map { it.translation }
+
+    @Test fun stalledProviderNeitherLocksTheLibraryNorOutlivesCancel() = runBlocking {
+        val opened = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val stalled = object : VideoPick by video {
+            override fun open(signal: CancellationSignal): InputStream {
+                opened.countDown()
+                release.await() // Ignores the signal, like some providers.
+                return video.open(signal)
+            }
+        }
+        try {
+            val importing = launch(Dispatchers.Default) { repository.add(stalled, japanese("食べる"), null) }
+            opened.await()
+            val stage = root.listFiles()!!.single()
+            withTimeout(5_000) {
+                assertTrue(repository.list().isEmpty())
+                assertEquals(1, stage.listFiles()!!.size) // Listing leaves the running import alone.
+                importing.cancel()
+                importing.join()
+            }
+            assertTrue(root.listFiles()!!.isEmpty())
+        } finally {
+            release.countDown()
+        }
+        assertTrue(repository.list().isEmpty())
+        assertEquals("sample", repository.add(video, null, null).file.readText())
+    }
+
+    @Test fun twoImportsOfOneVideoPublishItOnce() = runBlocking {
+        val first = async(Dispatchers.Default) { repository.add(video, japanese("食べる"), translated("Eat")) }
+        val second = async(Dispatchers.Default) { repository.add(video, japanese("食べる"), translated("Eat")) }
+        assertEquals(first.await().id, second.await().id)
+        assertEquals(listOf("Eat"), repository.list().single().notes())
+        assertEquals(1, root.listFiles()!!.size)
     }
 
     @Test fun restoresWholeBundleAndProgressAcrossReopensAndRemovesAllThreeFiles() = runBlocking {
