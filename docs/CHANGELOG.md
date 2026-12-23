@@ -40,7 +40,7 @@ Semantic Versioning.
 - A downloaded episode opens at the place you reached on another device, also offline, and no longer overwrites that place.
 - Some videos jumped to the beginning when you skipped or reopened them. They no longer do, and Seiun keeps your place.
 - A damaged video that stops early is no longer marked as watched. Seiun tells you and keeps your place.
-- A paused video stays paused when you change the theme or language, or return after Android closed the app.
+- A paused video stays paused when you change the theme or language, or return after Android closed the app. A playing video goes on when you fold the phone, use split screen or change the theme.
 - Videos whose Japanese audio your device cannot decode no longer play the English dub instead. Some videos now resume after a phone call and keep your audio track.
 - Checking for black bars no longer cuts off the sides of some videos.
 - Video downloads continue where they stopped after a lost connection, a restart or closing the app, and work on networks without internet access.
