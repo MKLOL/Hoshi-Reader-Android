@@ -376,6 +376,8 @@ internal object LookupPopupHtml {
                     binding = null;
                 },
                 swap(generation,count,first,styles,zoom,fontScale,width,left,top,height,selectionSequence,highlightCount,awaitBinding) {
+                    // Android sends the styles once per page, so a superseded card must still leave them here.
+                    if (styles) card.contentWindow.dictionaryStyles = styles;
                     if (generation <= latestGeneration) return;
                     if (count && selectionSequence != null && window.hoshiSelection?.selection?.mangaSelectionSequence !== selectionSequence) return;
                     latestGeneration = generation;

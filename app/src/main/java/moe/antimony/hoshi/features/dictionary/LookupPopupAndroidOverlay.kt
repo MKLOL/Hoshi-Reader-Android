@@ -621,6 +621,8 @@ private class LookupPopupHostView(
         page.bridge.clearTapLookup()
         warmOptions = options
         loadedAnkiSettings = anki
+        // A tap draws the card before update() runs, and its autoplay request can arrive first.
+        activeAudioSettings = options.audioSettings
         park()
         shellGeneration = callbacks.replaceDocument()
         sentStyles = null
