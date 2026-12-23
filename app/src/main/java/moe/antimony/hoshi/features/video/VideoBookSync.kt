@@ -67,6 +67,22 @@ private object VideoTransferCache {
     }
 }
 
+/** Parallel transfers share one disk. Each must leave room for what the others have yet to write. */
+internal class VideoTransferSpace(private val free: (File) -> Long = File::getUsableSpace) {
+    private val pending = mutableMapOf<File, Long>()
+
+    @Synchronized fun reserve(dir: File, bytes: Long) {
+        if (free(dir) - pending.values.sum() < bytes) throw VideoException(VideoProblem.STORAGE)
+        pending[dir] = bytes
+    }
+
+    @Synchronized fun written(dir: File, remaining: Long) { pending[dir] = remaining }
+    @Synchronized fun release(dir: File) { pending.remove(dir) }
+    @Synchronized fun isFull(dir: File) = pending[dir]?.let { free(dir) < it } == true
+
+    companion object { val shared = VideoTransferSpace() }
+}
+
 // The transport reports every 64 KiB. A large movie should not queue tens of thousands of UI updates.
 private fun transferProgress(report: (Float) -> Unit): (Float) -> Unit {
     var last = -1f
@@ -170,6 +186,7 @@ internal class VideoCatalogueCache {
 internal class VideoBookSyncStore(
     private val transport: HttpSyncKvTransport, private val cache: File,
     private val metadata: VideoCatalogueCache = VideoCatalogueCache(),
+    private val space: VideoTransferSpace = VideoTransferSpace.shared,
 ) {
     val account get() = transport.cacheIdentity
 
@@ -372,6 +389,23 @@ internal class VideoBookSyncStore(
         install: suspend (File, File, File) -> T,
     ): T = staged { dir ->
         verify(item.isValid() && item.account == account)
+        // Room for the rest of the file and for the part being received.
+        fun needed(bytes: Long) = bytes + minOf(bytes, PART_SIZE)
+        space.reserve(dir, needed(item.bytes))
+        try {
+            transfer(item, dir, progress, install) { received -> space.written(dir, needed(item.bytes - received)) }
+        } catch (error: Exception) {
+            if (error is CancellationException || error is VideoException || !space.isFull(dir)) throw error
+            throw VideoException(VideoProblem.STORAGE, error)
+        } finally {
+            space.release(dir)
+        }
+    }
+
+    private suspend fun <T> transfer(
+        item: CloudVideo, dir: File, progress: (Float) -> Unit,
+        install: suspend (File, File, File) -> T, written: (Long) -> Unit,
+    ): T {
         val source = File(dir, "source.ja.srt")
         val translated = File(dir, "translation.translated.srt")
         receive(item.sourceKey, source, SRT_LIMIT)
@@ -379,7 +413,6 @@ internal class VideoBookSyncStore(
         receive(item.translationKey, translated, SRT_LIMIT)
         verify(translated.hash() == item.translated)
         VideoSubtitles.read(source, translated)
-        if (dir.usableSpace - minOf(item.bytes, PART_SIZE) < item.bytes) throw VideoException(VideoProblem.STORAGE)
         val video = File(dir, "episode.${item.container}")
         val whole = sha256()
         val part = File(dir, "segment")
@@ -395,12 +428,13 @@ internal class VideoBookSyncStore(
                 part.inputStream().use { it.streamPiece(n, whole, copy = output) }
                 part.delete()
                 received += n
+                written(received)
             }
             output.fd.sync()
         }
         verify(whole.digest().toHexString() == item.digest && VideoFormats.movieId(video) == item.id)
         currentCoroutineContext().ensureActive()
-        install(video, source, translated).also { progress(1f) }
+        return install(video, source, translated).also { progress(1f) }
     }
 
     private fun sha256() = MessageDigest.getInstance("SHA-256")
