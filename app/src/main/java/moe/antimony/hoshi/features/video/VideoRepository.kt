@@ -122,7 +122,7 @@ internal class VideoRepository(
                 directory.name, title, child(media), source?.let(::child), translation?.let(::child),
                 if (otherAccount) waiting?.positionMs ?: 0L else positionMs,
                 waiting?.durationMs?.takeIf { it > 0 } ?: durationMs, delayMs,
-                videoSeries(title, show, season, episode),
+                videoSeries(title, show, season, episode), standalone = show == "",
             )
         }
     }

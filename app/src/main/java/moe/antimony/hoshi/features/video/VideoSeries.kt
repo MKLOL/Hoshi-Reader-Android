@@ -8,6 +8,7 @@ import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.put
 import moe.antimony.hoshi.core.shared.HoshiCore
 
 /** Display metadata only. Never use show names to identify, move or fetch a file. */
@@ -74,11 +75,15 @@ internal object VideoNames {
         }
     }
 
-    private fun read(titles: List<String>, shows: List<String>): List<VideoSeries?> {
+    /** The likely answer for a form that a person can correct, also where the name alone does not say. */
+    fun likely(title: String): VideoSeries? = read(listOf(title), emptyList(), doubtful = true).single()
+
+    private fun read(titles: List<String>, shows: List<String>, doubtful: Boolean = false): List<VideoSeries?> {
         if (titles.isEmpty()) return emptyList()
         val request = buildJsonObject {
             put("titles", Json.encodeToJsonElement(titles.map(::composed)))
             put("shows", Json.encodeToJsonElement(shows.map(::composed)))
+            put("doubtful", doubtful)
         }
         return try {
             HoshiCore.call("videos.episodes", request, ListSerializer(Found.serializer().nullable))
@@ -88,6 +93,22 @@ internal object VideoNames {
             titles.map { null } // Never expected. Videos without a show stay in the list by their title.
         }
     }
+}
+
+/** [decided] is false when neither a person nor the names say whether the video belongs to a show. */
+internal class UploadSuggestion(val series: VideoSeries?, val decided: Boolean)
+
+/** The show and episode to start an upload with, from Book Sync, this device and the names in both. */
+internal fun uploadSuggestion(movie: VideoMovie, entries: List<CloudVideo>, movies: List<VideoMovie>): UploadSuggestion {
+    val existing = entries.firstOrNull { it.id == movie.id }
+    val known = if (existing == null) movie.series else existing.series
+    if (known != null) return UploadSuggestion(known, decided = true)
+    if (if (existing == null) movie.standalone else existing.show != null) return UploadSuggestion(null, decided = true)
+    // This device may hold only one episode of a show whose others are in Book Sync.
+    val rows = entries.map { it.title to (it.show ?: it.series?.show) } +
+        movies.filter { it.id != movie.id }.map { it.title to if (it.standalone) "" else it.series?.show } + (movie.title to null)
+    val series = VideoNames.neighbours(rows, { it.first }, { it.second })[movie.title]
+    return UploadSuggestion(series, decided = series != null)
 }
 
 /** Names from a Mac can store ガ as two characters. The shared core compares names as they are given. */

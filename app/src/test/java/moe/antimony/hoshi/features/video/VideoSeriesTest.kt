@@ -68,6 +68,26 @@ class VideoSeriesTest {
         assertNull(series()["Harbour 9"])
     }
 
+    @Test fun uploadOfASingleEpisodeSuggestsTheShowThatIsKnown() {
+        val catalogue = (1..11).map { episode(it, name = "Harbour").copy(title = "Harbour $it") }
+        val movie = VideoMovie("a".repeat(64), "Harbour 12", File("copy.mkv"))
+        fun suggest(movie: VideoMovie, entries: List<CloudVideo> = emptyList(), movies: List<VideoMovie> = listOf(movie)) =
+            uploadSuggestion(movie, entries, movies).let { it.series to it.decided }
+        val twelfth = VideoSeries("Harbour", episode = 12) to true
+        assertNull(movie.series)
+        assertEquals(twelfth, suggest(movie, catalogue))
+        // One neighbour is enough, in Book Sync or on this device, also one that has only a title.
+        val untitled = catalogue[10].copy(show = null, season = null, episode = null)
+        assertEquals(twelfth, suggest(movie, listOf(untitled)))
+        assertEquals(twelfth, suggest(movie, movies = listOf(movie, movie.copy(id = "b".repeat(64), title = "Harbour 11"))))
+        // Nothing known is not the same as a decision that it stands alone.
+        assertEquals(null to false, suggest(movie))
+        assertEquals(null to false, suggest(movie.copy(title = "Paper Moon 3"), catalogue))
+        assertEquals(null to true, suggest(movie.copy(standalone = true), catalogue))
+        assertEquals(null to true, suggest(movie, catalogue + untitled.copy(id = movie.id, show = "")))
+        assertEquals(VideoSeries("Harbour", episode = 12), VideoNames.likely("Harbour 12"))
+    }
+
     @Test fun catalogueEntriesWithOnlyATitleReadTheirNeighbours() = runBlocking {
         val server = ContentAddressedKv("account-a")
         fun row(number: Int, title: String) = episode(number).copy(title = title, show = null, season = null, episode = null)

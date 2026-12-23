@@ -95,7 +95,10 @@ class SharedVideoCasesTest {
     }
 
     @Serializable
-    private class Episodes(val name: String, val titles: List<String>, val shows: List<String> = emptyList(), val episodes: List<JsonElement>)
+    private class Episodes(
+        val name: String, val titles: List<String>, val shows: List<String> = emptyList(),
+        val doubtful: Boolean = false, val episodes: List<JsonElement>,
+    )
 
     @Test fun episodeNames() {
         for (case in cases<Episodes>("videos/episodes.json")) {
@@ -103,6 +106,10 @@ class SharedVideoCasesTest {
                 if (row is JsonNull) null else row.jsonArray.let { (show, season, episode) ->
                     VideoSeries(show.jsonPrimitive.content, season.jsonPrimitive.intOrNull, episode.jsonPrimitive.int)
                 }
+            }
+            if (case.doubtful) {
+                assertEquals(case.name, expected, case.titles.map(VideoNames::likely))
+                continue
             }
             // Names that belong to a known show carry it with them, as rows of the library do.
             val rows = case.titles.map { it to null } + case.shows.map { "Any" to it }

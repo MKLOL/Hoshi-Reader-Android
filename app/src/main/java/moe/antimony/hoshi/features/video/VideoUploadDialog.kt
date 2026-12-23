@@ -23,7 +23,8 @@ private enum class UploadTarget { Standalone, New, Existing }
 
 @Composable
 internal fun VideoUploadDialog(
-    movie: VideoMovie, state: VideoLibraryState, retry: () -> Unit, dismiss: () -> Unit, upload: (VideoSeries?) -> Unit,
+    movie: VideoMovie, state: VideoLibraryState, retry: () -> Unit, dismiss: () -> Unit,
+    undecided: (() -> Unit)? = null, upload: (VideoSeries?) -> Unit,
 ) {
     LaunchedEffect(state.cloud == null) {
         if (state.cloud == null && !state.listing && state.listError == null) retry()
@@ -32,8 +33,8 @@ internal fun VideoUploadDialog(
     val shows = remember(entries) {
         videoFolders(entries, CloudVideo::title, CloudVideo::series).filter { it.name != null }
     }
-    val existing = entries.firstOrNull { it.id == movie.id }
-    val original = if (existing == null) movie.series else existing.series
+    val suggestion = remember(movie, entries, state.movies) { uploadSuggestion(movie, entries, state.movies) }
+    val original = suggestion.series
     val initial = when {
         original == null -> UploadTarget.Standalone
         shows.any { it.key == original.key } -> UploadTarget.Existing
@@ -42,17 +43,20 @@ internal fun VideoUploadDialog(
     val ready = !state.listing && state.cloud != null && state.listError == null
     var menu by remember { mutableStateOf(false) }
     var target by rememberSaveable(ready) { mutableStateOf(initial) }
+    var decided by rememberSaveable(ready) { mutableStateOf(suggestion.decided) }
     var name by rememberSaveable(ready) { mutableStateOf(original?.show.orEmpty()) }
     var season by rememberSaveable(ready) { mutableStateOf(original?.season?.toString().orEmpty()) }
     var episode by rememberSaveable(ready) { mutableStateOf(original?.episode?.toString().orEmpty()) }
     fun choose(option: UploadTarget, group: VideoFolder<CloudVideo>? = null) {
         menu = false
         target = option
+        decided = true
+        val likely = original ?: VideoNames.likely(movie.title).takeIf { group == null }
         val same = group != null && group.key == original?.key
         val last = group?.episodes?.lastOrNull { it.series?.episode != null }?.series
-        name = group?.name ?: if (initial == UploadTarget.New) original?.show.orEmpty() else ""
-        val suggestedSeason = if (same || group == null) original?.season else last?.season
-        val next = if (same || group == null) original?.episode else last?.episode?.plus(1)
+        name = group?.name ?: if (initial == UploadTarget.Existing) "" else likely?.show.orEmpty()
+        val suggestedSeason = if (same || group == null) likely?.season else last?.season
+        val next = if (same || group == null) likely?.episode else last?.episode?.plus(1)
         season = suggestedSeason?.toString().orEmpty()
         episode = next?.takeIf { it <= 9999 }?.toString().orEmpty()
     }
@@ -117,7 +121,7 @@ internal fun VideoUploadDialog(
         },
         dismissButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.action_cancel)) } },
         confirmButton = {
-            TextButton(enabled = ready && valid, onClick = { upload(series) }) { Text(stringResource(R.string.video_upload)) }
+            TextButton(enabled = ready && valid, onClick = { if (decided || undecided == null) upload(series) else undecided() }) { Text(stringResource(R.string.video_upload)) }
         },
     )
 }

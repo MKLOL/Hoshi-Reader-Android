@@ -21,6 +21,8 @@ internal data class VideoMovie(
     val delayMs: Long = 0,
     val series: VideoSeries? = videoSeries(title),
     val playable: Boolean = true,
+    /** Someone said that it belongs to no show. Without that, a missing [series] only means that nothing is known. */
+    val standalone: Boolean = false,
 )
 
 /** Imports a video opened from another app once, even if the request is still shown afterwards. */

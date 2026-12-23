@@ -340,10 +340,10 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
         }
     }
 
-    fun upload(movie: VideoMovie, series: VideoSeries?) = run(R.string.video_uploading, cloud = true) {
+    fun upload(movie: VideoMovie, series: VideoSeries?, decided: Boolean) = run(R.string.video_uploading, cloud = true) {
         require(series == null || series.isValid())
-        sync.upload(movie.copy(series = series), progress)
-        repository.organize(movie.id, series)
+        sync.upload(movie.copy(series = series), decided, progress)
+        if (decided) repository.organize(movie.id, series)
         retryVideoSyncLater { positions.sync(movie.id) }
         mutable.update { it.copy(message = R.string.video_uploaded) }
         browse()

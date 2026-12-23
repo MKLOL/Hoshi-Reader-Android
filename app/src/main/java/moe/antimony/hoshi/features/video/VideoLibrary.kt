@@ -86,9 +86,12 @@ internal fun VideoLibrary(
                     onPlay(id)
                 }
             }
-            else -> VideoUploadDialog(movie, state, model::browse, { uploadId = null }) { series ->
-                uploadId = null
-                model.upload(movie, series)
+            else -> {
+                fun upload(series: VideoSeries?, decided: Boolean) {
+                    uploadId = null
+                    model.upload(movie, series, decided)
+                }
+                VideoUploadDialog(movie, state, model::browse, { uploadId = null }, { upload(null, false) }) { upload(it, true) }
             }
         }
     }

@@ -39,6 +39,15 @@ class VideoEntryTest {
         assertNull(other.list().single().series)
     }
 
+    @Test fun anUploadThatNobodyDecidedOnIsReadBesideTheNextOne() = runBlocking {
+        store.upload(movie("Harbour 5"), decided = false) {}
+        val first = store.list().single()
+        assertNull(first.show)
+        assertNull(first.series)
+        store.upload(movie("Harbour 6"), decided = false) {}
+        assertEquals(listOf(5, 6), store.list().map { it.series?.takeIf { series -> series.show == "Harbour" }?.episode })
+    }
+
     @Test fun fileNamesWithInvisibleCharactersCanBeUploaded() = runBlocking {
         for ((name, title) in mapOf(
             "家族👨‍👩‍👧 1話" to "家族👨👩👧 1話",
