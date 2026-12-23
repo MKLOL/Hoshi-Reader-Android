@@ -111,8 +111,11 @@ internal fun uploadSuggestion(movie: VideoMovie, entries: List<CloudVideo>, movi
     return UploadSuggestion(series, decided = series != null)
 }
 
-/** Names from a Mac can store ガ as two characters. The shared core compares names as they are given. */
-internal fun composed(name: String): String = Normalizer.normalize(name, Normalizer.Form.NFC)
+/**
+ * Names from a Mac can store ガ as two characters. The shared core compares names as they are given. A name
+ * cut in the middle of an emoji cannot be sent to it at all, so the half that is left becomes a "?".
+ */
+internal fun composed(name: String): String = Normalizer.normalize(String(name.toByteArray()), Normalizer.Form.NFC)
 
 /** Typing a name must find it however it is stored. */
 internal fun videoMatches(text: String, query: String) = composed(text).contains(composed(query), true)

@@ -185,6 +185,20 @@ class VideoSeriesTest {
         assertFalse(videoMatches("カンタム", "ガンダム"))
     }
 
+    /** Some programs cut a long name in the middle of an emoji. */
+    @Test fun nameWithHalfAnEmojiCanBeReadAndImported() = runBlocking {
+        val half = "\uD83C"
+        assertEquals(VideoSeries("Harbour ?", episode = 5), videoSeries("Harbour $half - 05"))
+        assertTrue(VideoFormats.isTranslation("Harbour $half.translated.srt"))
+        assertEquals(0, VideoNames.subtitleFiles(listOf("Harbour $half"), listOf("Harbour $half.srt")).single().japanese)
+        val repository = VideoRepository(temp.newFolder())
+        val dir = temp.newFolder()
+        val cue = "1\n00:00:01,000 --> 00:00:02,000\n"
+        repository.adopt("Harbour $half", File(dir, "episode.mp4").apply { writeText("clip") },
+            File(dir, "a.srt").apply { writeText(cue + "猫") }, File(dir, "b.srt").apply { writeText(cue + "Cat") })
+        assertEquals(1, repository.list().size)
+    }
+
     @Test fun looseTitlesSortByNumber() {
         val titles = listOf("Yuru Camp [10]", "yuru camp [2]", "Yuru Camp [01]", "Movie 1080", "Movie 720", "Zoo")
         assertEquals(listOf("Movie 720", "Movie 1080", "Yuru Camp [01]", "yuru camp [2]", "Yuru Camp [10]", "Zoo"),
