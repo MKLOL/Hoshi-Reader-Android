@@ -113,6 +113,20 @@ class HttpSyncDownloadSpoolTest {
     }
 
     @Test
+    fun videoDownloadsAreLeftToTheirOwnListUnlessThisEditionHasNone() {
+        val spool = temporary.newFolder("files")
+        val now = System.currentTimeMillis()
+        // It may be continued right now, or wait for its turn behind two others.
+        val video = partialArchive(spool, "video-" + "a".repeat(64), ageMillis = 30 * day, now = now)
+        val book = partialArchive(spool, "book", ageMillis = 8 * day, now = now)
+        HttpSyncDownloadSpool.pruneAbandoned(spool, now, videos = true)
+        assertTrue(video.exists())
+        assertFalse(book.exists())
+        HttpSyncDownloadSpool.pruneAbandoned(spool, now, videos = false)
+        assertFalse(video.exists())
+    }
+
+    @Test
     fun strandedImportStagingIsRemovedAfterADayWhileFreshStagingStays() {
         val spool = temporary.newFolder("files")
         val now = System.currentTimeMillis()

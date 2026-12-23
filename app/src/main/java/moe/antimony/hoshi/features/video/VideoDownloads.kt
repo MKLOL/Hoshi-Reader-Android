@@ -307,7 +307,7 @@ internal class VideoDownloads(
     }
 
     companion object {
-        private const val PREFIX = "video-"
+        private const val PREFIX = HttpSyncDownloadSpool.VIDEO_PREFIX
         private const val PARALLEL = 2
         /** With Android's growing pauses between runs, one to two hours without any data. */
         private const val MAX_STALLS = 8
