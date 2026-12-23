@@ -57,11 +57,19 @@ internal object VideoDownloadHost {
     const val NOTIFICATION_ID = 0x5645
     @Volatile private var prepared = false
 
+    /**
+     * Any network that offers internet access. The ready-made network types also demand that Android
+     * has verified it, which never happens on a home network without internet or where the check is
+     * blocked. A server on it can still be reached. If not, the download fails and tries again.
+     */
+    private fun network() = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
+
     fun start(context: Context) {
         if (startJob(context)) return
         WorkManager.getInstance(context).enqueueUniqueWork(WORK, ExistingWorkPolicy.REPLACE,
             OneTimeWorkRequestBuilder<VideoDownloadWorker>()
-                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .setConstraints(Constraints.Builder().setRequiredNetworkRequest(network(), NetworkType.CONNECTED).build())
                 .build())
     }
 
@@ -69,7 +77,7 @@ internal object VideoDownloadHost {
     fun startJob(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < 34) return false
         val job = JobInfo.Builder(JOB_ID, ComponentName(context, VideoDownloadJob::class.java))
-            .setUserInitiated(true).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true).build()
+            .setUserInitiated(true).setRequiredNetwork(network()).setPersisted(true).build()
         return try {
             context.getSystemService(JobScheduler::class.java).schedule(job) == JobScheduler.RESULT_SUCCESS
         } catch (_: RuntimeException) {
