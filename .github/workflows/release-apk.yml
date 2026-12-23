@@ -177,7 +177,8 @@ jobs:
             | base64 --decode > "${keystore}"
           echo "ANDROID_KEYSTORE_FILE=${keystore}" >> "${GITHUB_ENV}"
 
-      - name: Warn if Gradle defaults differ from tag
+      - name: Read the version code recorded in the tag
+        id: version
         shell: bash
         run: |
           set -euo pipefail
@@ -191,16 +192,18 @@ jobs:
             echo "::warning::app/build.gradle.kts versionName=${actual_name}, expected ${version_name}"
           fi
 
-          if [[ "${actual_code}" != "${version_code}" ]]; then
-            echo "::warning::app/build.gradle.kts versionCode=${actual_code}, expected ${version_code}"
+          # release.py keeps codes increasing, so a tag can carry a higher code than its name implies.
+          if [[ "${actual_name}" == "${version_name}" && -n "${actual_code}" ]]; then
+            version_code="${actual_code}"
           fi
+          echo "version_code=${version_code}" >> "${GITHUB_OUTPUT}"
 
       - name: Build and check release APK
         shell: bash
         run: |
           ./gradlew --no-daemon lintVitalRelease assembleRelease \
             -PreleaseVersionName=${{ needs.resolve-release.outputs.version_name }} \
-            -PreleaseVersionCode=${{ needs.resolve-release.outputs.version_code }}
+            -PreleaseVersionCode=${{ steps.version.outputs.version_code }}
 
       - name: Verify APK metadata matches tag
         shell: bash
@@ -211,7 +214,7 @@ jobs:
           from pathlib import Path
 
           expected_name = "${{ needs.resolve-release.outputs.version_name }}"
-          expected_code = int("${{ needs.resolve-release.outputs.version_code }}")
+          expected_code = int("${{ steps.version.outputs.version_code }}")
           metadata_path = Path("app/build/outputs/apk/release/output-metadata.json")
           metadata = json.loads(metadata_path.read_text())
           element = metadata["elements"][0]

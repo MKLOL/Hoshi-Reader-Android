@@ -151,7 +151,7 @@ def run_android(env: dict[str, str]) -> int:
             run([adb, "-s", serial, "install", str(REPO / apk)], env=env,
                 log=REPORTS / f"install-{label}.log", timeout=120)
         result = run(
-            [adb, "-s", serial, "shell", "am", "instrument", "-w", "-r", "-e", "class",
+            [adb, "-s", serial, "shell", "am", "instrument", "-w", "-r", "-e", "disposableVideoGate", "true", "-e", "class",
              ",".join(ANDROID_CLASSES), "moe.antimony.hoshi.debug.test/androidx.test.runner.AndroidJUnitRunner"],
             env=env, log=REPORTS / "android-tests.log", timeout=1200,
         )
