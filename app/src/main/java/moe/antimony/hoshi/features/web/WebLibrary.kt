@@ -10,6 +10,7 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -43,10 +44,17 @@ internal data class WebLibraryState(
     val history: List<WebPage> = emptyList(),
     val lookupEnabled: Boolean = true,
     val lookupLinks: Boolean = false,
+    /** The page text size the user chose, on top of the system font size. */
+    val textZoom: Int = 100,
     @Transient val storageError: Boolean = false,
 ) {
     val linkLookupActive: Boolean get() = lookupEnabled && lookupLinks
 }
+
+private val textZooms = 75..250
+
+/** WebView's text zoom replaces the system font size unless it is counted in. */
+internal fun webTextZoom(chosen: Int, fontScale: Float): Int = (chosen.coerceIn(textZooms) * fontScale).roundToInt()
 
 private object WebLibrarySerializer : Serializer<WebLibraryState> {
     override val defaultValue = WebLibraryState()
@@ -61,6 +69,7 @@ private object WebLibrarySerializer : Serializer<WebLibraryState> {
         return stored.copy(
             bookmarks = stored.bookmarks.mapNotNull(WebPage::normalized).distinctBy(WebPage::url),
             history = stored.history.mapNotNull(WebPage::normalized).distinctBy(WebPage::url).take(HISTORY_LIMIT),
+            textZoom = stored.textZoom.coerceIn(textZooms),
         )
     }
 
@@ -130,6 +139,10 @@ internal class WebLibraryStore(scope: CoroutineScope, file: () -> File) {
         changes.trySend { it.copy(lookupEnabled = enabled) }
     }
 
+    fun setTextZoom(percent: Int) {
+        changes.trySend { it.copy(textZoom = percent.coerceIn(textZooms)) }
+    }
+
     fun setLookupLinks(enabled: Boolean) {
         changes.trySend { it.copy(lookupLinks = enabled, lookupEnabled = enabled || it.lookupEnabled) }
     }
@@ -144,6 +157,7 @@ internal class WebLibraryViewModel(application: Application) : AndroidViewModel(
     fun removeVisit(url: String) = library.removeVisit(url)
     fun clearHistory() = library.clearHistory()
     fun setLookupEnabled(enabled: Boolean) = library.setLookupEnabled(enabled)
+    fun setTextZoom(percent: Int) = library.setTextZoom(percent)
     fun setLookupLinks(enabled: Boolean) = library.setLookupLinks(enabled)
 
     private companion object {

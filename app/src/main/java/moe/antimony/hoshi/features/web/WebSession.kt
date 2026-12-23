@@ -12,7 +12,6 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
@@ -40,11 +39,6 @@ internal data class BrowserPage(
 internal class WebSession : ViewModel() {
     var page by mutableStateOf<BrowserPage?>(null)
         private set
-    var textZoom by mutableIntStateOf(100)
-        private set
-    fun zoom(percent: Int) {
-        textZoom = percent.coerceIn(75, 250)
-    }
 
     private var history: Bundle? = null
     // A new composition can attach before the previous AndroidView releases its view.

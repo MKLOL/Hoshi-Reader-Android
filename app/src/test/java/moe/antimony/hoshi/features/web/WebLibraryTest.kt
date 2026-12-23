@@ -82,6 +82,27 @@ class WebLibraryTest {
         }
     }
 
+    @Test fun thePageTextSizeIsKeptWithinItsRange() {
+        val file = temp.newFile().apply { writeText("""{"textZoom":9000}""") }
+        reopen(file) {
+            assertEquals(250, state.first { it.textZoom != 100 }.textZoom)
+            setTextZoom(150)
+            state.first { it.textZoom == 150 }
+        }
+        reopen(file) {
+            assertEquals(150, state.first { it.textZoom != 100 }.textZoom)
+            setTextZoom(50)
+            assertEquals(75, state.first { it.textZoom < 100 }.textZoom)
+        }
+    }
+
+    @Test fun pagesFollowTheSystemFontSizeUnderTheChosenOne() {
+        assertEquals(100, webTextZoom(100, 1f))
+        assertEquals(150, webTextZoom(100, 1.5f))
+        assertEquals(195, webTextZoom(150, 1.3f))
+        assertEquals(85, webTextZoom(100, 0.85f))
+    }
+
     @Test fun ignoresUnsafeRecordsAndCapsVisitsNewestFirst() {
         val file = File(temp.root, "web.json")
         reopen(file) {

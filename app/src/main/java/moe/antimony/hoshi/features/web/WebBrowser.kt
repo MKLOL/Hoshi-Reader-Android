@@ -155,7 +155,7 @@ internal fun WebBrowser(
             Column(Modifier.fillMaxSize()) {
                 if (!fullScreen) WebToolbar(
                     page = page, editing = editing, lookup = stored.lookupEnabled,
-                    zoom = session.textZoom, onZoom = session::zoom,
+                    zoom = stored.textZoom, onZoom = library::setTextZoom,
                     bookmarked = stored.bookmarks.any { it.url == page.url },
                     onBack = ::back, onEdit = { editing = true }, onSubmit = ::navigate,
                     onLookup = ::toggleLookup, onReader = { reader = page },
@@ -173,6 +173,7 @@ internal fun WebBrowser(
                 Box(Modifier.fillMaxWidth().weight(1f)) {
                     if (!lostRenderer) {
                         val token = remember { WebSession.Owner() }
+                        val textZoom = webTextZoom(stored.textZoom, resources.configuration.fontScale)
                         AndroidView(
                             factory = { ctx ->
                                 WebView(ctx).apply {
@@ -191,7 +192,7 @@ internal fun WebBrowser(
                                 } else view.destroy()
                             },
                             update = { view ->
-                                if (view.settings.textZoom != session.textZoom) view.settings.textZoom = session.textZoom
+                                if (view.settings.textZoom != textZoom) view.settings.textZoom = textZoom
                             },
                         )
                         val attached = browser
