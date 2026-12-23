@@ -9,12 +9,17 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import moe.antimony.hoshi.dictionary.DictionaryIndex
 import moe.antimony.hoshi.dictionary.DictionaryType
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.RESTORED_POSITION_STORE
+import moe.antimony.hoshi.epub.recordedOpen
 import moe.antimony.hoshi.features.sync.http.HttpSyncCloudBooks
 import moe.antimony.hoshi.storage.ArchiveBudget
+import moe.antimony.hoshi.storage.writeSidecarAtomically
 import java.io.IOException
 import java.io.File
 import java.io.InputStream
@@ -201,6 +206,7 @@ class HoshiBackupRepository(
                         if (!it.deleteRecursively()) throw CorruptBackupException()
                     }
                     tempRoot.resolve(RESTORED_POSITION_STORE).writeText(UUID.randomUUID().toString())
+                    markBooksImportedNow(tempRoot)
                 }
                 replaceDestinationWithRestoredFolder(target, tempRoot, destination)
             } finally {
@@ -208,6 +214,25 @@ class HoshiBackupRepository(
                 archiveFile.delete()
                 cleanupLease.close()
             }
+        }
+    }
+
+    /**
+     * Restoring a book is importing it again. With its old date, sync would apply a deletion made
+     * since the backup and remove the book that was just brought back. The record is edited as
+     * JSON, so fields only the iOS app writes stay in it.
+     */
+    private fun markBooksImportedNow(books: File) {
+        val now = Instant.now().toString()
+        for (file in books.listFiles().orEmpty().filter { it.isDirectory }.map { it.resolve("metadata.json") }) {
+            if (!file.isFile) continue
+            val text = file.readText()
+            val book = records.decodeFromString<BookMetadata>(text)
+            val stamped = records.parseToJsonElement(text).jsonObject.toMutableMap()
+            stamped["importedAt"] = JsonPrimitive(now)
+            // Older records tell an opened book from an unopened one by the two dates together.
+            book.recordedOpen()?.let { stamped["lastOpenedAt"] = JsonPrimitive(it) }
+            writeSidecarAtomically(file, records.encodeToString(JsonObject.serializer(), JsonObject(stamped)))
         }
     }
 
