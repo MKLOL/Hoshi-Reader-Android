@@ -277,7 +277,7 @@ internal class VideoRepository(
         staged { stage ->
             val sub = source?.let { copy(it, stage, VideoProblem.SOURCE).first }
             val tr = translation?.let { copy(it, stage, VideoProblem.TRANSLATION).first }
-            if (sub != null) VideoSubtitles.read(sub, tr)
+            if (sub != null) VideoSubtitles.read(sub, tr, imported = true)
             val (media, title) = copy(video, stage, VideoProblem.VIDEO)
             val dir = directory(VideoFormats.movieId(media))
             val entry = Entry(title, media.name, sub?.name, tr?.name, added = System.currentTimeMillis())
@@ -368,7 +368,7 @@ internal class VideoRepository(
                 val useSource = old?.isFile != true || sameTrack(old, source)
                 val useTranslation = useSource && matching(dir, prior, source)?.notes(dir) == null
                 return replace(dir, prior.organized(series), source.takeIf { useSource },
-                    translation.takeIf { useTranslation }, file)
+                    translation.takeIf { useTranslation }, file, imported = false)
             }
             return@io readable(dir)?.let { restore(it) }
                 ?: repair(dir, Entry(title, file.name, added = System.currentTimeMillis()), ::restore)
@@ -405,7 +405,10 @@ internal class VideoRepository(
         return original == VideoSubtitles.read(selected)
     }
 
-    private suspend fun replace(dir: File, entry: Entry, sub: File?, tr: File?, media: File? = null): VideoMovie {
+    // A downloaded translation uses the app's own numbering. One the user picked may not.
+    private suspend fun replace(
+        dir: File, entry: Entry, sub: File?, tr: File?, media: File? = null, imported: Boolean = true,
+    ): VideoMovie {
         val old = entry.movie(dir)
         val track = if (sub == null) Track(entry.source, entry.translation) else matching(dir, entry, sub)
         val current = track?.source?.let { File(dir, it) }
@@ -416,11 +419,11 @@ internal class VideoRepository(
                 tr.writeBytes(VideoSubtitles.mergeTranslation(source, notes, tr, checkNotNull(current)))
             } else if (tr != null && sub != null && current != null) {
                 // Equivalent tracks can list overlapping cues in a different order.
-                val selected = VideoSubtitles.read(sub, tr)
+                val selected = VideoSubtitles.read(sub, tr, imported)
                 tr.writeBytes(VideoSubtitles.export(selected, translated = true))
                 VideoSubtitles.read(current, tr)
             } else {
-                VideoSubtitles.read(source, tr)
+                VideoSubtitles.read(source, tr, imported)
             }
         }
         // Downloads use fixed names in their private staging directory. Generate

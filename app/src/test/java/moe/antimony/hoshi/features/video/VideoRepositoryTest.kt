@@ -54,6 +54,21 @@ class VideoRepositoryTest {
         FilePick("lesson.translated.srt", srt(*lines, end = end))
     private fun VideoMovie.notes() = VideoSubtitles.read(checkNotNull(source), translation).map { it.translation }
 
+    /** Two lines are on screen together and the file is out of order, so "2" can mean either of them. */
+    @Test fun firstImportRefusesATranslationThatFitsTwoLines() = runBlocking {
+        fun cue(number: Int, start: Int, end: Int, text: String) = "$number\n00:00:0$start,000 --> 00:00:0$end,000\n$text\n"
+        val source = FilePick("lesson.ja.srt", listOf(cue(1, 5, 6, "後"), cue(2, 1, 4, "甲"), cue(3, 1, 4, "乙")).joinToString("\n"))
+        val failure = runCatching {
+            repository.add(video, source, FilePick("lesson.translated.srt", cue(2, 1, 4, "First")))
+        }.exceptionOrNull() as? VideoException
+        assertEquals(VideoProblem.TRANSLATION, failure?.problem)
+        assertTrue(repository.list().isEmpty())
+
+        val whole = listOf(cue(1, 5, 6, "Later"), cue(2, 1, 4, "First"), cue(3, 1, 4, "Second")).joinToString("\n")
+        val movie = repository.add(video, source, FilePick("lesson.translated.srt", whole))
+        assertEquals(listOf("First", "Second", "Later"), movie.notes())
+    }
+
     @Test fun replacedTrackKeepsItsTranslationAndNotesUntilTheVideoIsRemoved() = runBlocking {
         val movie = repository.add(video, japanese("食べる", "飲む"), translated("Eat\nMy note", "Drink"))
         val revised = repository.attach(movie.id, japanese("食べる。", "飲む"), null)
