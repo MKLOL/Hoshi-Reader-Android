@@ -58,13 +58,11 @@ class HoshiBackupRepository(
     /** Cancels a running sync, which would otherwise hold up a restore until its last transfer. */
     private val stopSync: () -> Unit = {},
 ) {
-    suspend fun exportBooks(contentResolver: ContentResolver, uri: Uri) {
+    /** Returns whether the saved file could be checked (see [replaceContent]). */
+    suspend fun exportBooks(contentResolver: ContentResolver, uri: Uri): Boolean =
         exportBooks(PickedDocument(contentResolver, uri))
-    }
 
-    internal suspend fun exportBooks(document: UserDocument) {
-        exportFolder(document, BackupTarget.Books)
-    }
+    internal suspend fun exportBooks(document: UserDocument): Boolean = exportFolder(document, BackupTarget.Books)
 
     suspend fun exportBooks(output: OutputStream) {
         exportFolder(BackupTarget.Books, output)
@@ -75,9 +73,9 @@ class HoshiBackupRepository(
 
     suspend fun restoreBooks(input: InputStream): BackupRestoreReport = restoreFolder(BackupTarget.Books, input)
 
-    suspend fun exportDictionaries(contentResolver: ContentResolver, uri: Uri) {
+    /** Like [exportBooks]. */
+    suspend fun exportDictionaries(contentResolver: ContentResolver, uri: Uri): Boolean =
         exportFolder(PickedDocument(contentResolver, uri), BackupTarget.Dictionaries)
-    }
 
     suspend fun exportDictionaries(output: OutputStream) {
         exportFolder(BackupTarget.Dictionaries, output)
@@ -88,14 +86,13 @@ class HoshiBackupRepository(
 
     suspend fun restoreDictionaries(input: InputStream): BackupRestoreReport = restoreFolder(BackupTarget.Dictionaries, input)
 
-    private suspend fun exportFolder(document: UserDocument, target: BackupTarget) {
+    private suspend fun exportFolder(document: UserDocument, target: BackupTarget): Boolean =
         withContext(ioDispatcher) {
             // Opening the document empties it. With nothing to back up, an older backup the user
             // chose to replace is still the better one.
             val leftOut = unfinishedEntries(target)
             document.replaceContent { output -> writeArchive(target, leftOut, output) }
         }
-    }
 
     private suspend fun exportFolder(target: BackupTarget, output: OutputStream) {
         withContext(ioDispatcher) { writeArchive(target, unfinishedEntries(target), output) }

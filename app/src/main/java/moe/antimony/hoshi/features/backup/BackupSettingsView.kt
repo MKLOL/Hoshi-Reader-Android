@@ -76,6 +76,7 @@ fun BackupSettingsView(
     val booksBackupSaveFailed = stringResource(R.string.backup_books_save_failed)
     val dictionariesBackupSaved = stringResource(R.string.backup_dictionaries_saved)
     val dictionariesBackupSaveFailed = stringResource(R.string.backup_dictionaries_save_failed)
+    val backupSavedUnchecked = stringResource(R.string.backup_saved_unchecked)
     val booksExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri == null || operation != null) return@rememberLauncherForActivityResult
         operation = BackupOperation.Exporting
@@ -85,10 +86,10 @@ fun BackupSettingsView(
             }
             operation = null
             snackbarHostState.showSnackbar(
-                if (result.isSuccess) {
-                    booksBackupSaved
-                } else {
-                    result.exceptionOrNull().saveFailure(context, booksBackupSaveFailed)
+                when (result.getOrNull()) {
+                    true -> booksBackupSaved
+                    false -> backupSavedUnchecked
+                    null -> result.exceptionOrNull().saveFailure(context, booksBackupSaveFailed)
                 },
             )
         }
@@ -102,10 +103,10 @@ fun BackupSettingsView(
             }
             operation = null
             snackbarHostState.showSnackbar(
-                if (result.isSuccess) {
-                    dictionariesBackupSaved
-                } else {
-                    result.exceptionOrNull().saveFailure(context, dictionariesBackupSaveFailed)
+                when (result.getOrNull()) {
+                    true -> dictionariesBackupSaved
+                    false -> backupSavedUnchecked
+                    null -> result.exceptionOrNull().saveFailure(context, dictionariesBackupSaveFailed)
                 },
             )
         }

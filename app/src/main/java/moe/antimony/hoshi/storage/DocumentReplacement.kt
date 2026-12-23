@@ -10,7 +10,7 @@ import java.io.IOException
 import java.io.OutputStream
 import kotlinx.coroutines.delay
 
-/** The provider did not store what was written, or kept part of the file that was there before. */
+/** The provider kept the end of the longer file that was there before. */
 internal class IncompleteDocumentException : IOException("The saved file does not hold what was written to it.")
 
 /** What the app uses of a document the user picked. Storage providers differ here, so tests play them. */
@@ -29,25 +29,35 @@ internal class PickedDocument(private val resolver: ContentResolver, private val
 }
 
 /**
- * Makes [write]'s output the whole content of the document, and returns only once that is so.
+ * Makes [write]'s output the whole content of the document. Returns whether that could be seen.
  *
  * Since Android 10 plain writing may leave the end of a longer old file in place. A ZIP keeps its
  * index at the end, so a smaller backup saved over a larger one listed the old books. The document
  * is emptied when it is opened, so check everything that can be checked beforehand.
+ *
+ * Only that old end is an error. Cloud storage may upload after the stream is closed, show the
+ * version before for minutes, or not know the length. None of that says the file is not good.
  */
-internal suspend fun UserDocument.replaceContent(write: suspend (OutputStream) -> Unit) {
+internal suspend fun UserDocument.replaceContent(write: suspend (OutputStream) -> Unit): Boolean {
     val file = openEmpty() ?: throw FileNotFoundException("The document cannot be opened for writing.")
     val output = WrittenTail(file)
     output.use { write(it) }
     // Some providers finish storing the bytes just after the stream is closed.
-    repeat(CHECKS) { check ->
-        when (holds(output)) {
-            true, null -> return
-            false -> if (check < CHECKS - 1) delay(CHECK_PAUSE_MILLIS)
+    repeat(CHECKS - 1) {
+        when (stored(output)) {
+            Stored.Whole -> return true
+            Stored.Unseen -> return false
+            Stored.Other, Stored.WithOldEnd -> delay(CHECK_PAUSE_MILLIS)
         }
     }
-    throw IncompleteDocumentException()
+    return when (stored(output)) {
+        Stored.Whole -> true
+        Stored.Unseen, Stored.Other -> false
+        Stored.WithOldEnd -> throw IncompleteDocumentException()
+    }
 }
+
+private enum class Stored { Whole, WithOldEnd, Other, Unseen }
 
 private fun UserDocument.openEmpty(): FileOutputStream? {
     try {
@@ -69,8 +79,8 @@ private fun UserDocument.openEmpty(): FileOutputStream? {
     }
 }
 
-/** Whether the document is exactly as long as [written] and ends like it; null when that cannot be seen. */
-private fun UserDocument.holds(written: WrittenTail): Boolean? {
+/** Compares the document's length, and the bytes where [written] ended. */
+private fun UserDocument.stored(written: WrittenTail): Stored {
     val input = try {
         openForReading()
     } catch (_: SecurityException) {
@@ -81,20 +91,25 @@ private fun UserDocument.holds(written: WrittenTail): Boolean? {
         null
     } catch (_: UnsupportedOperationException) {
         null
-    } ?: return null
+    } ?: return Stored.Unseen
     return input.use {
-        if (!it.channel.isFile()) return null
-        if (it.channel.size() != written.count) return false
+        if (!it.channel.isFile()) return Stored.Unseen
+        val length = it.channel.size()
+        if (length < written.count) return Stored.Other
         val tail = written.tail()
         it.channel.position(written.count - tail.size)
         val stored = ByteArray(tail.size)
         var read = 0
         while (read < stored.size) {
             val count = it.read(stored, read, stored.size - read)
-            if (count < 0) return false
+            if (count < 0) return Stored.Other
             read += count
         }
-        stored.contentEquals(tail)
+        when {
+            !stored.contentEquals(tail) -> Stored.Other
+            length == written.count -> Stored.Whole
+            else -> Stored.WithOldEnd
+        }
     }
 }
 

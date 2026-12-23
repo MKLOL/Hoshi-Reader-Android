@@ -78,6 +78,21 @@ class BackupDocumentTest {
         assertTrue(runCatching { ZipFile(document.file).use { zip -> zip.getEntry("Small/metadata.json") } }.getOrNull() == null)
     }
 
+    /** Cloud storage uploads after the file is closed, and goes on showing the version before. */
+    @Test
+    fun aGoodBackupIsNeverReportedAsFailedWhenTheProviderStillShowsAnotherVersion() = runBlocking {
+        val large = temp.newFile().also { file -> file.outputStream().use { HoshiBackupRepository(library("Large", 500_000)).exportBooks(it) } }
+        val small = temp.newFile().also { file -> file.outputStream().use { HoshiBackupRepository(library("Tiny", 10)).exportBooks(it) } }
+        for (shown in listOf(large, small, temp.newFile())) {
+            val cloud = object : Provider(temp.newFile(), truncates = { true }) {
+                override fun openForReading(): FileInputStream? = FileInputStream(shown)
+            }
+            assertFalse("saved, but not checked", HoshiBackupRepository(library("Good", 1_000)).exportBooks(cloud))
+            assertEquals(listOf("Good"), titlesAfterRestoring(cloud.file))
+        }
+        assertTrue(HoshiBackupRepository(library("Good", 1_000)).exportBooks(Provider(temp.newFile(), truncates = { true })))
+    }
+
     @Test
     fun aBackupThatCannotStartLeavesTheOldOneAlone() = runBlocking {
         val document = Provider(temp.newFile(), truncates = { "t" in it })
@@ -94,7 +109,7 @@ class BackupDocumentTest {
         val writeOnly = object : Provider(temp.newFile(), truncates = { true }) {
             override fun openForReading(): FileInputStream? = throw SecurityException("write only")
         }
-        writeOnly.replaceContent { it.write("report".toByteArray()) }
+        assertFalse("it could not be checked", writeOnly.replaceContent { it.write("report".toByteArray()) })
         assertEquals("report", writeOnly.file.readText())
 
         val shown = temp.newFile()
@@ -102,7 +117,7 @@ class BackupDocumentTest {
         val late = object : Provider(temp.newFile(), truncates = { true }) {
             override fun openForReading(): FileInputStream? = FileInputStream(if (reads++ == 0) shown else file)
         }
-        late.replaceContent { it.write("report".toByteArray()) }
+        assertTrue(late.replaceContent { it.write("report".toByteArray()) })
         assertEquals(2, reads)
 
         // Nothing written, one byte at a time, and more than the compared end.

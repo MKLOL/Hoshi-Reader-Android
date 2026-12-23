@@ -495,6 +495,7 @@
     <string name="backup_dictionaries_saved">Dictionaries backup saved.</string>
     <string name="backup_dictionaries_save_failed">Unable to save Dictionaries backup.</string>
     <string name="backup_books_restored">Books restored.</string>
+    <string name="backup_saved_unchecked">Backup saved. Seiun could not check the file at this location.</string>
     <string name="backup_books_restore_failed">Unable to restore Books backup.</string>
     <string name="backup_dictionaries_restored">Dictionaries restored.</string>
     <string name="backup_dictionaries_restore_failed">Unable to restore Dictionaries backup.</string>

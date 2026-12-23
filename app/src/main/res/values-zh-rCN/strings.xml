@@ -493,6 +493,7 @@
     <string name="backup_dictionaries_saved">辞典备份已保存。</string>
     <string name="backup_dictionaries_save_failed">无法保存辞典备份。</string>
     <string name="backup_books_restored">书籍已恢复。</string>
+    <string name="backup_saved_unchecked">备份已保存。Seiun 无法在此位置检查该文件。</string>
     <string name="backup_books_restore_failed">无法恢复书籍备份。</string>
     <string name="backup_dictionaries_restored">辞典已恢复。</string>
     <string name="backup_dictionaries_restore_failed">无法恢复辞典备份。</string>
