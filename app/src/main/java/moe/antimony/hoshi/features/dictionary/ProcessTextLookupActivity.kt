@@ -7,8 +7,10 @@ import moe.antimony.hoshi.ui.theme.currentPopupReadability
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.core.view.WindowCompat
 import de.manhhao.hoshi.LookupResult
@@ -35,6 +38,8 @@ import moe.antimony.hoshi.HoshiApplication
 import moe.antimony.hoshi.HoshiAppContainer
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.ProcessTextLookupRequest
+import moe.antimony.hoshi.R
+import moe.antimony.hoshi.dictionary.DictionaryType
 import moe.antimony.hoshi.dictionary.LookupEngine
 import moe.antimony.hoshi.features.audio.AudioSettings
 import moe.antimony.hoshi.features.reader.ReaderSelectionData
@@ -43,12 +48,14 @@ import moe.antimony.hoshi.features.reader.ReaderSettings
 import moe.antimony.hoshi.features.reader.usesDarkInterface
 import moe.antimony.hoshi.features.reader.usesDarkSystemBarIcons
 import moe.antimony.hoshi.ui.theme.HoshiReaderTheme
+import moe.sui.dictionary.JapaneseTap
 import kotlin.math.min
 
 class ProcessTextLookupActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val request = ProcessTextLookupRequest.fromIntent(intent) ?: run {
+            Toast.makeText(this, R.string.process_text_no_match, Toast.LENGTH_SHORT).show()
             finish()
             return
         }
@@ -99,6 +106,30 @@ private fun ProcessTextLookupOverlay(
     val topInset = with(density) {
         WindowInsets.statusBars.getTop(this).toDp().value
     }
+    val context = LocalContext.current
+    fun closeWith(@StringRes message: Int) {
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        onClose()
+    }
+    fun options(dictionarySettings: DictionarySettings, audioSettings: AudioSettings) = LookupPopupOptions(
+        isVertical = false,
+        isFullWidth = false,
+        width = readerSettings.popupWidth,
+        height = readerSettings.popupHeight,
+        swipeToDismiss = true,
+        swipeThreshold = readerSettings.popupSwipeThreshold,
+        reducedMotionScrolling = readerSettings.popupReducedMotionScrolling,
+        reducedMotionScrollPercent = readerSettings.popupReducedMotionScrollPercent,
+        reducedMotionSwipeThreshold = readerSettings.popupReducedMotionSwipeThreshold,
+        popupScale = readerSettings.popupScale,
+        cardStyle = readerSettings.dictionaryCard,
+        dictionarySettings = dictionarySettings,
+        topInset = topInset.toDouble(),
+        darkMode = darkMode,
+        eInkMode = readerSettings.eInkMode,
+        audioSettings = audioSettings,
+        popupActionBar = false,
+    )
 
     LaunchedEffect(query) {
         runCatching {
@@ -106,39 +137,19 @@ private fun ProcessTextLookupOverlay(
                 appContainer.dictionaryRepository.ensureLookupQueryReady()
                 val dictionarySettings = appContainer.dictionarySettingsRepository.settings.first().normalized()
                 val audioSettings = appContainer.audioSettingsRepository.settings.first()
-                val styles = currentDictionaryStyles()
-                val selection = ReaderSelectionData(
-                    text = query,
-                    sentence = query,
-                    rect = ReaderSelectionRect(x = 0.0, y = 0.0, width = 1.0, height = 1.0),
-                    normalizedOffset = 0,
-                    sentenceOffset = 0,
-                )
-                val results = LookupEngine.lookup(
-                    query,
-                    dictionarySettings.maxResults,
-                    dictionarySettings.scanLength,
-                )
-                lookupPopupItem(
-                    selection = selection,
-                    results = results,
-                    dictionaryStyles = styles,
-                    dictionarySettings = dictionarySettings,
-                    audioSettings = audioSettings,
-                    readerSettings = readerSettings,
-                    darkMode = darkMode,
-                )
+                val popup = processTextPopup(query, options(dictionarySettings, audioSettings))
+                popup to (popup != null || appContainer.dictionaryRepository.loadDictionaries(DictionaryType.Term).any { it.isEnabled })
             }
-        }.onSuccess { popup ->
+        }.onSuccess { (popup, hasDictionary) ->
             if (popup == null) {
-                onClose()
+                closeWith(if (hasDictionary) R.string.process_text_no_match else R.string.process_text_no_dictionary)
             } else {
                 popups = listOf(popup)
             }
         }.onFailure {
             if (it is kotlinx.coroutines.CancellationException) throw it
             error = it
-            onClose()
+            closeWith(R.string.dictionary_lookup_failed)
         }
     }
 
@@ -185,27 +196,9 @@ private fun ProcessTextLookupOverlay(
                 lookupChildPopup = { selection ->
                     createLookupPopupItem(
                         selection = selection,
-                        options = LookupPopupOptions(
-                            isVertical = false,
-                            isFullWidth = false,
-                            width = readerSettings.popupWidth,
-                            height = readerSettings.popupHeight,
-                            swipeToDismiss = true,
-                            swipeThreshold = readerSettings.popupSwipeThreshold,
-                            reducedMotionScrolling = readerSettings.popupReducedMotionScrolling,
-                            reducedMotionScrollPercent = readerSettings.popupReducedMotionScrollPercent,
-                            reducedMotionSwipeThreshold = readerSettings.popupReducedMotionSwipeThreshold,
-                            popupScale = readerSettings.popupScale,
-                            cardStyle = readerSettings.dictionaryCard,
-                            dictionarySettings = displayedPopups.firstOrNull()?.state?.dictionarySettings
-                                ?: DictionarySettings(),
-                            topInset = topInset.toDouble(),
-                            darkMode = darkMode,
-                            eInkMode = readerSettings.eInkMode,
-                            audioSettings = displayedPopups.firstOrNull()?.state?.audioSettings
-                                ?: AudioSettings(),
-                            popupActionBar = false,
-                        ),
+                        options = displayedPopups.firstOrNull()?.state.let { root ->
+                            options(root?.dictionarySettings ?: DictionarySettings(), root?.audioSettings ?: AudioSettings())
+                        },
                     )
                 },
                 onRootPopupDismissed = {
@@ -218,41 +211,44 @@ private fun ProcessTextLookupOverlay(
     }
 }
 
-private fun lookupPopupItem(
-    selection: ReaderSelectionData,
-    results: List<LookupResult>,
-    dictionaryStyles: Map<String, String>,
-    dictionarySettings: DictionarySettings,
-    audioSettings: AudioSettings,
-    readerSettings: ReaderSettings,
-    darkMode: Boolean,
+/** Looks up the first word of text selected in another app. The card's note keeps the whole selection. */
+internal fun processTextPopup(
+    text: String,
+    options: LookupPopupOptions,
+    lookup: (String, Int, Int) -> List<LookupResult> = LookupEngine::lookup,
 ): LookupPopupItem? {
-    if (results.isEmpty()) return null
-    return LookupPopupItem(
-        state = LookupPopupState(
-            selection = selection,
-            results = results,
-            dictionaryStyles = dictionaryStyles,
-            dictionarySettings = dictionarySettings,
-            isVertical = false,
-            isFullWidth = false,
-            width = readerSettings.popupWidth,
-            height = readerSettings.popupHeight,
-            swipeToDismiss = true,
-            swipeThreshold = readerSettings.popupSwipeThreshold,
-            reducedMotionScrolling = readerSettings.popupReducedMotionScrolling,
-            reducedMotionScrollPercent = readerSettings.popupReducedMotionScrollPercent,
-            reducedMotionSwipeThreshold = readerSettings.popupReducedMotionSwipeThreshold,
-            popupScale = readerSettings.popupScale,
-            cardStyle = readerSettings.dictionaryCard,
-            topInset = 0.0,
-            darkMode = darkMode,
-            eInkMode = readerSettings.eInkMode,
-            audioSettings = audioSettings,
-            popupActionBar = false,
-        ),
+    fun selection(start: Int) = ReaderSelectionData(
+        text = text.substring(start),
+        sentence = text,
+        rect = ReaderSelectionRect(x = 0.0, y = 0.0, width = 1.0, height = 1.0),
+        normalizedOffset = 0,
+        sentenceOffset = start,
     )
+    val settings = options.dictionarySettings
+    if (JapaneseTap.scan(text, settings.scanLength) != text) {
+        // An entry can contain a space or comma, where the lookup of a tapped word would stop.
+        val whole = runCatching { lookup(text, settings.maxResults, settings.scanLength) }.getOrDefault(emptyList())
+        if (whole.firstOrNull()?.matched == text) return popupFromResults(selection(0), options, null, whole)?.first
+    }
+    return processTextWordStarts(text).firstNotNullOfOrNull { start ->
+        createLookupPopupItem(selection(start), options, lookup = lookup)?.first
+    }
 }
+
+/** The start of the text, then past its punctuation, then past a number or Latin word without an entry. */
+private fun processTextWordStarts(text: String): List<Int> {
+    fun first(accepts: (Int) -> Boolean) = generateSequence(0) { it + Character.charCount(text.codePointAt(it)) }
+        .takeWhile { it < text.length }.firstOrNull { accepts(text.codePointAt(it)) }
+    return listOfNotNull(
+        0,
+        first(Character::isLetterOrDigit),
+        first { Character.UnicodeScript.of(it) in japaneseScripts },
+    ).distinct()
+}
+
+private val japaneseScripts = setOf(
+    Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA,
+)
 
 internal object ProcessTextLookupOverlayLayout {
     fun rootSelectionRect(

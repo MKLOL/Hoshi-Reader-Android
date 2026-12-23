@@ -224,6 +224,8 @@
     <string name="dictionary_custom_css_selector">Selector</string>
     <string name="dictionary_search_placeholder">Search</string>
     <string name="dictionary_lookup_failed">Lookup failed.</string>
+    <string name="process_text_no_match">No dictionary match in the selected text.</string>
+    <string name="process_text_no_dictionary">Add or enable a term dictionary in Seiun to look up words.</string>
     <string name="dictionary_play_audio">Play Audio</string>
     <string name="dictionary_add_to_anki">Add to Anki</string>
     <string name="reader_behavior_disable_page_turn_animation">Disable Page-Turn Animation</string>
