@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.video
 
 import moe.antimony.hoshi.features.mangareader.MangaFurigana
+import moe.antimony.hoshi.features.mangareader.MangaFuriganaSpan
 import moe.antimony.hoshi.features.reader.ReaderSelectionData
 import moe.antimony.hoshi.features.reader.sentence.ReaderSentence
 import moe.antimony.hoshi.features.reader.sentence.RubyAnnotation
@@ -53,13 +54,27 @@ internal fun videoCaptionSentence(cue: VideoCue): ReaderSentence {
 }
 
 /** Use the same offline tokenizer as manga. Embedded readings always win, including proper names. */
-internal fun ReaderSentence.withVideoReadings(): ReaderSentence {
-    if (text.isEmpty()) return this
-    val generated = MangaFurigana.annotations(text).mapNotNull { span ->
-        if (ruby.any { it.start < span.start + span.length && it.start + it.length > span.start }) null
-        else RubyAnnotation(span.start, span.length, span.reading)
+internal fun ReaderSentence.withVideoReadings(
+    words: List<MangaFuriganaSpan> = MangaFurigana.annotations(text),
+): ReaderSentence {
+    val generated = words.mapNotNull { word ->
+        val supplied = ruby.filter { it.start < word.start + word.length && it.start + it.length > word.start }
+        if (supplied.isEmpty()) RubyAnnotation(word.start, word.length, word.reading) else word.beside(supplied.singleOrNull())
     }
     return if (generated.isEmpty()) this else copy(ruby = (ruby + generated).sortedBy { it.start })
+}
+
+/** In 迂(う)回 the word is read うかい, so 回 keeps かい. Never guess when the readings do not line up. */
+private fun MangaFuriganaSpan.beside(supplied: RubyAnnotation?): RubyAnnotation? {
+    val rest = length - (supplied ?: return null).length
+    if (rest <= 0) return null
+    val kana = when {
+        supplied.start == start -> reading.removePrefix(supplied.reading)
+        supplied.start == start + rest -> reading.removeSuffix(supplied.reading)
+        else -> return null
+    }
+    if (kana.isEmpty() || kana == reading) return null
+    return RubyAnnotation(if (supplied.start == start) start + supplied.length else start, rest, kana)
 }
 
 internal fun ReaderSelectionData.videoHighlight(count: Int): IntRange? {

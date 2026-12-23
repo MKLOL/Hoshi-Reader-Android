@@ -39,6 +39,16 @@ class VideoCaptionTextTest {
     }
 
     @Test
+    fun aPartlyAnnotatedWordKeepsTheRestOfItsOwnReading() {
+        fun ruby(text: String) = videoCaptionSentence(VideoCue(0, 1000, text)).withVideoReadings().ruby
+        assertEquals(listOf(RubyAnnotation(0, 1, "う"), RubyAnnotation(1, 1, "かい")), ruby("迂(う)回でも"))
+        assertEquals(listOf(RubyAnnotation(0, 1, "ろう"), RubyAnnotation(1, 1, "ばん")), ruby("牢(ろう)番"))
+        // The name says nothing about 家, and 君 needs the name before it to be くん instead of きみ.
+        assertEquals(listOf(RubyAnnotation(0, 2, "はたもと")), ruby("籏本(はたもと)家"))
+        assertEquals(listOf(RubyAnnotation(0, 1, "かなで"), RubyAnnotation(1, 1, "くん")), ruby("奏(かなで)君っていう"))
+    }
+
+    @Test
     fun invalidAndOverlappingReadingsNeverHideDialogueOrSpeakerLabels() {
         val input = VideoCue(
             0, 1000, "（あゆみ）東京（駅）", readings = listOf(
