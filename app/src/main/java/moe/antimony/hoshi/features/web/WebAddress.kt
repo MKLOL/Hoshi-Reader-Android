@@ -31,8 +31,8 @@ private val siteEndings: Set<String> = buildSet {
 }
 
 internal fun Char.isUnsafeWebCharacter(): Boolean =
-    isISOControl() || this == '؜' || this in '​'..'‏' || this in ' '..'‮' ||
-        this in '⁦'..'⁩' || this == '﻿'
+    isISOControl() || this == '\u061C' || this in '\u200B'..'\u200F' || this in '\u2028'..'\u202E' ||
+        this in '\u2066'..'\u2069' || this == '\uFEFF'
 
 private fun String.authorityPart(): String =
     substringBefore('/').substringBefore('?').substringBefore('#')
