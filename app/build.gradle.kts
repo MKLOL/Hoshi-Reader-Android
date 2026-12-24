@@ -411,6 +411,8 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach 
 
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     dependsOn(buildRustHost)
+    // Core logic can change without changing the generated Kotlin bindings.
+    inputs.file(rustProjectDir.resolve("target/debug/libhoshiepub.$hostLibExtension"))
     systemProperty("jna.library.path", rustProjectDir.resolve("target/debug").absolutePath)
     inputs.file(sharedRustDir.resolve("tests/fixtures/statistics_merge_android.json"))
     inputs.dir(sharedRustDir.resolve("fixtures"))

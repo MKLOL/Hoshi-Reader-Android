@@ -355,13 +355,14 @@
     <string name="statistics_book_finished">读完</string>
     <string name="statistics_book_not_finished_format">未读完 · %1$s</string>
     <string name="statistics_book_reading_time">阅读时间</string>
-    <string name="statistics_book_pages_read">已读页数</string>
+    <string name="statistics_book_pages_read">翻页次数</string>
     <string name="statistics_book_days_read">阅读天数</string>
     <string name="statistics_book_average_per_day">平均每天</string>
     <string name="statistics_book_reading_speed">阅读速度</string>
-    <string name="statistics_book_speed_pages_format">%1$s 页 / 小时</string>
+    <string name="statistics_book_turn_rate">翻页速度</string>
+    <string name="statistics_book_speed_pages_format">%1$s 次 / 小时</string>
     <string name="statistics_book_speed_characters_format">%1$s 字符 / 小时</string>
-    <string name="statistics_book_per_page">每页</string>
+    <string name="statistics_book_per_page">每次翻页</string>
     <string name="statistics_book_per_hundred_characters">每 100 字符</string>
     <string name="statistics_book_best_day">最佳一天</string>
     <string name="statistics_book_history">历史记录</string>
@@ -381,8 +382,8 @@
         <item quantity="other">连续阅读 %1$d 天</item>
     </plurals>
     <plurals name="statistics_overview_pages_read">
-        <item quantity="one">已读 %1$s 页</item>
-        <item quantity="other">已读 %1$s 页</item>
+        <item quantity="one">翻页 %1$s 次</item>
+        <item quantity="other">翻页 %1$s 次</item>
     </plurals>
     <plurals name="statistics_overview_characters_read">
         <item quantity="one">已读 %1$s 字符</item>
@@ -779,9 +780,23 @@
     <string name="manga_statistics_loading">正在加载统计...</string>
     <string name="manga_statistics_pages_remaining">剩余页数</string>
     <string name="manga_statistics_time_to_finish">读完还需</string>
-    <string name="manga_statistics_pages_read">已读页数</string>
+    <string name="manga_statistics_estimating">正在估算…</string>
+    <string name="manga_statistics_estimate_pending">继续阅读后即可估算</string>
+    <string name="manga_statistics_estimate_finished">0 秒</string>
+    <string name="manga_statistics_estimate_under_minute">不足 1 分钟</string>
+    <string name="manga_statistics_estimate_minutes">约 %1$d 分钟</string>
+    <string name="manga_statistics_estimate_hours">约 %1$d 小时</string>
+    <string name="manga_statistics_estimate_hours_minutes">约 %1$d 小时 %2$d 分钟</string>
+    <string name="manga_statistics_estimate_text_history">根据剩余文字量和你的阅读记录估算。</string>
+    <string name="manga_statistics_estimate_text_current">根据剩余文字量和你在本书中的阅读速度估算。</string>
+    <string name="manga_statistics_estimate_history">根据你的阅读记录估算。</string>
+    <plurals name="manga_statistics_quick_turns">
+        <item quantity="one">快速翻页 %1$d 次（3 秒内）。</item>
+        <item quantity="other">快速翻页 %1$d 次（3 秒内）。</item>
+    </plurals>
+    <string name="manga_statistics_page_turns">向前翻页次数</string>
     <string name="manga_statistics_pace">平均速度</string>
-    <string name="manga_statistics_estimated_pace">预估速度</string>
+    <string name="manga_statistics_pace_pages">计入速度的页数</string>
     <string name="manga_statistics_pace_format">%1$s 页/小时</string>
     <string name="manga_statistics_pace_pending">阅读一页后估算</string>
     <string name="manga_statistics_reading_time">阅读时间</string>

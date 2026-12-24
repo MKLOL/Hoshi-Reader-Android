@@ -357,13 +357,14 @@
     <string name="statistics_book_finished">Finished</string>
     <string name="statistics_book_not_finished_format">Not finished · %1$s</string>
     <string name="statistics_book_reading_time">Reading time</string>
-    <string name="statistics_book_pages_read">Pages read</string>
+    <string name="statistics_book_pages_read">Page turns</string>
     <string name="statistics_book_days_read">Days read</string>
     <string name="statistics_book_average_per_day">Average per day</string>
     <string name="statistics_book_reading_speed">Reading speed</string>
-    <string name="statistics_book_speed_pages_format">%1$s pages / h</string>
+    <string name="statistics_book_turn_rate">Page turn rate</string>
+    <string name="statistics_book_speed_pages_format">%1$s turns / h</string>
     <string name="statistics_book_speed_characters_format">%1$s characters / h</string>
-    <string name="statistics_book_per_page">Per page</string>
+    <string name="statistics_book_per_page">Per turn</string>
     <string name="statistics_book_per_hundred_characters">Per 100 characters</string>
     <string name="statistics_book_best_day">Best day</string>
     <string name="statistics_book_history">History</string>
@@ -383,8 +384,8 @@
         <item quantity="other">%1$d day streak</item>
     </plurals>
     <plurals name="statistics_overview_pages_read">
-        <item quantity="one">%1$s page read</item>
-        <item quantity="other">%1$s pages read</item>
+        <item quantity="one">%1$s page turn</item>
+        <item quantity="other">%1$s page turns</item>
     </plurals>
     <plurals name="statistics_overview_characters_read">
         <item quantity="one">%1$s character read</item>
@@ -781,9 +782,23 @@
     <string name="manga_statistics_loading">Loading statistics...</string>
     <string name="manga_statistics_pages_remaining">Pages Remaining</string>
     <string name="manga_statistics_time_to_finish">Time to Finish</string>
-    <string name="manga_statistics_pages_read">Pages Read</string>
+    <string name="manga_statistics_estimating">Estimating…</string>
+    <string name="manga_statistics_estimate_pending">Keep reading to estimate</string>
+    <string name="manga_statistics_estimate_finished">0s</string>
+    <string name="manga_statistics_estimate_under_minute">&lt;1m</string>
+    <string name="manga_statistics_estimate_minutes">≈ %1$dm</string>
+    <string name="manga_statistics_estimate_hours">≈ %1$dh</string>
+    <string name="manga_statistics_estimate_hours_minutes">≈ %1$dh %2$dm</string>
+    <string name="manga_statistics_estimate_text_history">Based on text left and your reading history.</string>
+    <string name="manga_statistics_estimate_text_current">Based on text left and your pace in this book.</string>
+    <string name="manga_statistics_estimate_history">Based on your reading history.</string>
+    <plurals name="manga_statistics_quick_turns">
+        <item quantity="one">%1$d quick page turn (3s or less).</item>
+        <item quantity="other">%1$d quick page turns (3s or less).</item>
+    </plurals>
+    <string name="manga_statistics_page_turns">Page Turns</string>
     <string name="manga_statistics_pace">Average Pace</string>
-    <string name="manga_statistics_estimated_pace">Estimated Pace</string>
+    <string name="manga_statistics_pace_pages">Pages Used for Pace</string>
     <string name="manga_statistics_pace_format">%1$s pages / h</string>
     <string name="manga_statistics_pace_pending">Read a page to estimate</string>
     <string name="manga_statistics_reading_time">Reading Time</string>

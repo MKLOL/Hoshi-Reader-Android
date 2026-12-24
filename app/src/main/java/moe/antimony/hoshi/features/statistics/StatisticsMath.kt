@@ -203,9 +203,9 @@ fun buildReadingHeatmap(
 
 /** Derived pace figures for one book. */
 data class BookPace(
-    /** Pages per hour for a manga, characters per hour for an EPUB. */
+    /** Forward turns per hour for a manga, characters per hour for an EPUB. */
     val unitsPerHour: Int,
-    /** Seconds per page for a manga, seconds per 100 characters for an EPUB; null when nothing was read. */
+    /** Seconds per forward turn for a manga, seconds per 100 characters for an EPUB; null when nothing was read. */
     val secondsPerUnit: Double?,
     val averageSecondsPerDay: Double,
     val bestDay: DailyReading?,
@@ -216,7 +216,7 @@ fun bookPace(summary: BookReadingSummary): BookPace {
         ContentType.Mokuro -> summary.pagesRead ?: 0
         ContentType.Epub -> summary.charactersRead
     }
-    // The reader sheet shows ReadingTotals.readingSpeed; the same arithmetic, so the same integer.
+    // Library totals include rereads. Only the open volume has a page position for its finish estimate.
     val unitsPerHour = ReadingTotals(readingTime = summary.totalSeconds, charactersRead = units).readingSpeed
     val secondsPerUnit = when (summary.contentType) {
         ContentType.Mokuro -> summary.pagesRead?.takeIf { it > 0 }?.let { summary.totalSeconds / it }

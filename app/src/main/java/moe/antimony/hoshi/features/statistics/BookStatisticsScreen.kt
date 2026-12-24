@@ -215,7 +215,10 @@ private fun BookTotalsCard(summary: BookReadingSummary, pace: BookPace) {
 private fun PaceCard(summary: BookReadingSummary, pace: BookPace) {
     GroupCard {
         StatisticsValueRow(
-            label = stringResource(R.string.statistics_book_reading_speed),
+            label = when (summary.contentType) {
+                ContentType.Mokuro -> stringResource(R.string.statistics_book_turn_rate)
+                ContentType.Epub -> stringResource(R.string.statistics_book_reading_speed)
+            },
             value = when (summary.contentType) {
                 ContentType.Mokuro -> stringResource(R.string.statistics_book_speed_pages_format, formatStatisticsCount(pace.unitsPerHour))
                 ContentType.Epub -> stringResource(R.string.statistics_book_speed_characters_format, formatStatisticsCount(pace.unitsPerHour))

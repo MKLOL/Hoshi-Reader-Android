@@ -109,6 +109,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.findViewTreeLifecycleOwner
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -137,6 +138,7 @@ import moe.antimony.hoshi.R
 import moe.antimony.hoshi.navigation.ReaderSaveRecovery
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.BookRepository
+import moe.antimony.hoshi.epub.MangaForecast
 import moe.antimony.hoshi.epub.ReadingStatistics
 import moe.antimony.hoshi.features.audio.AudioSettings
 import moe.antimony.hoshi.features.ai.AiChatEntry
@@ -175,12 +177,16 @@ import moe.antimony.hoshi.features.reader.ReaderHardwareKeyAction
 import moe.antimony.hoshi.features.reader.usesDarkInterface
 import moe.antimony.hoshi.features.reader.ReaderStatisticsTracker
 import moe.antimony.hoshi.features.statistics.legacyStatisticsZone
+import moe.antimony.hoshi.features.statistics.statisticsClock
+import moe.antimony.hoshi.features.statistics.streakDate
 import moe.antimony.hoshi.features.sync.http.rememberHttpSyncReaderHooks
 import moe.antimony.hoshi.mokuro.MangaTextStatistic
 import moe.antimony.hoshi.mokuro.MokuroBook
+import moe.antimony.hoshi.mokuro.ocrCharacterCount
 import moe.antimony.hoshi.mokuro.ocrCharactersTurnedPast
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.time.ZonedDateTime
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -300,6 +306,9 @@ internal fun MangaReaderScreen(
     val saveRecovery = LocalHoshiAppContainer.current.readerSaveRecovery
     val statisticsDevice = LocalHoshiAppContainer.current.deviceIdentity
     val usageLog = LocalHoshiAppContainer.current.usageLog
+    val readingCache = LocalHoshiAppContainer.current.readingStatisticsOverviewCache
+    // Evaluate on first use off the main thread. Ordinary page turns pay no OCR scan cost.
+    val pageCharacters = remember(book) { lazy { book.pages.map { it.ocrCharacterCount() } } }
     var bookmarkSaveJob by remember(book) { mutableStateOf<Job?>(null) }
     // The page index awaiting the debounced bookmark write, or null when nothing is pending.
     val pendingBookmarkPage = remember(book) { mutableStateOf<moe.antimony.hoshi.epub.Bookmark?>(null) }
@@ -1379,11 +1388,32 @@ internal fun MangaReaderScreen(
                 )
             }
             if (showStatistics) {
+                val finished = pageIndex >= pageCount - 1
+                val forecast by produceState<MangaForecast?>(null, book, usageBookId, finished) {
+                    if (finished) return@produceState
+                    val currentId = usageBookId ?: return@produceState
+                    val reset = currentResetHour.value
+                    val zone = currentLegacyZone.value
+                    val today = streakDate(statisticsClock(ZonedDateTime.now(), reset, zone), reset)
+                    value = withContext(Dispatchers.IO) {
+                        val history = try {
+                            readingCache.load(repository, today.toString(), reset, zone).books.mangaPriorBooks(currentId)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // An unavailable library summary must not prevent use of this book.
+                            emptyList()
+                        }
+                        MangaForecast(pageCharacters.value, history)
+                    }
+                }
                 MangaStatisticsSheet(
                     state = statisticsState,
                     textState = textReadState,
                     pageIndex = pageIndex,
                     pageCount = pageCount,
+                    forecast = forecast,
+                    preparingForecast = !finished && forecast == null,
                     onToggleTracking = ::toggleStatisticsTracking,
                     onDismiss = { showStatistics = false },
                 )

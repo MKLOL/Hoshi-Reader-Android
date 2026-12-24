@@ -89,7 +89,7 @@ class StatisticsScreensInstrumentedTest {
         composeRule.onNodeWithText(zoneLabel).assertIsDisplayed()
         list.performScrollToNode(hasText("Shirokuma"))
         composeRule.onNodeWithText("Shirokuma").assertIsDisplayed()
-        composeRule.onNodeWithText("52 pages read · 4,050 characters read · Last read Sep 12, 2026").assertIsDisplayed()
+        composeRule.onNodeWithText("52 page turns · 4,050 characters read · Last read Sep 12, 2026").assertIsDisplayed()
         composeRule.onAllNodesWithText("35m 15s")[1].assertIsDisplayed() // the book row
         composeRule.onNodeWithText("Shirokuma").performClick()
         composeRule.runOnIdle { assertEquals("m", opened) }
@@ -166,10 +166,12 @@ class StatisticsScreensInstrumentedTest {
         composeRule.onNodeWithText("Not finished · 30.0%").assertIsDisplayed()
         val list = composeRule.onAllNodes(hasScrollAction()).onFirst()
         list.performScrollToNode(hasText("52"))
-        composeRule.onNodeWithText("52").assertIsDisplayed() // pages read
+        composeRule.onNodeWithText("Page turns").assertIsDisplayed()
+        composeRule.onNodeWithText("52").assertIsDisplayed()
         composeRule.onNodeWithText("4,050").assertIsDisplayed() // characters read
-        list.performScrollToNode(hasText("88 pages / h"))
-        composeRule.onNodeWithText("88 pages / h").assertIsDisplayed()
+        list.performScrollToNode(hasText("88 turns / h"))
+        composeRule.onNodeWithText("Page turn rate").assertIsDisplayed()
+        composeRule.onNodeWithText("88 turns / h").assertIsDisplayed()
     }
 
     @Test

@@ -5,6 +5,9 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import moe.antimony.hoshi.core.shared.HoshiCore
 
@@ -39,25 +42,66 @@ fun ReadingStatistics.medianMangaPageSeconds(): Double? {
     return null
 }
 
-/**
- * Session and today's pace use the recorded average. The all-time estimate also supplies the
- * page histogram so the core can trim outliers when it covers nearly all the reading.
- */
-internal fun ReadingStatistics.mangaPageSeconds(estimate: Boolean): Double? {
+internal data class MangaPriorBook(val pages: Int, val characters: Int, val readingSeconds: Double)
+
+/** Prepared once for the sheet. No images or OCR strings cross the Core bridge. */
+internal class MangaForecast(
+    val pageCharacters: List<Int>,
+    priorBooks: List<MangaPriorBook> = emptyList(),
+) {
+    val pageCounts = JsonArray(pageCharacters.map(::JsonPrimitive))
+    val history = JsonArray(priorBooks.filter { it.readingSeconds.isFinite() }.map { book ->
+        buildJsonObject {
+            put("pages", book.pages)
+            put("characters", book.characters)
+            put("readingSeconds", book.readingSeconds)
+        }
+    })
+}
+
+internal data class MangaProgress(
+    val pages: Int,
+    val remainingPages: Int,
+    val secondsPerPage: Double?,
+    val remainingSeconds: Double?,
+    val quickTurns: Int,
+    val historyBooks: Int,
+)
+
+internal fun ReadingStatistics.mangaAveragePageSeconds(): Double? {
     val payload = buildJsonObject {
         put("pages", charactersRead)
         put("readingSeconds", readingTime.takeIf(Double::isFinite)?.let(::JsonPrimitive) ?: JsonNull)
-        if (estimate) put("samples", JsonArray(mangaPageSeconds.map { (seconds, count) ->
-            JsonArray(listOf(JsonPrimitive(seconds), JsonPrimitive(count)))
-        }))
     }
     return (HoshiCore.call("manga.pace", payload) as? JsonPrimitive)?.doubleOrNull
 }
 
-internal fun mangaRemainingSeconds(remainingPages: Int, pageSeconds: Double?): Double? {
+/** Pass the current one-based position separately from the number of tracked forward turns. */
+internal fun ReadingStatistics.mangaProgress(
+    position: Int,
+    pageCount: Int,
+    forecast: MangaForecast? = null,
+): MangaProgress {
     val payload = buildJsonObject {
-        put("remainingPages", remainingPages)
-        put("secondsPerPage", pageSeconds?.takeIf(Double::isFinite)?.let(::JsonPrimitive) ?: JsonNull)
+        put("pages", charactersRead)
+        put("readingSeconds", readingTime.takeIf(Double::isFinite)?.let(::JsonPrimitive) ?: JsonNull)
+        put("position", position)
+        put("pageCount", pageCount)
+        if (forecast != null) {
+            put("pageCharacters", forecast.pageCounts)
+            put("priorBooks", forecast.history)
+            put("samples", JsonArray(mangaPageSeconds.map { (seconds, count) ->
+                JsonArray(listOf(JsonPrimitive(seconds), JsonPrimitive(count)))
+            }))
+        }
     }
-    return (HoshiCore.call("manga.remaining-seconds", payload) as? JsonPrimitive)?.doubleOrNull
+    val result = HoshiCore.call("manga.progress", payload).jsonObject
+    return MangaProgress(
+        pages = result.getValue("pages").jsonPrimitive.int,
+        remainingPages = result.getValue("remainingPages").jsonPrimitive.int,
+        secondsPerPage = result.getValue("secondsPerPage").jsonPrimitive.doubleOrNull,
+        remainingSeconds = result.getValue("remainingSeconds").jsonPrimitive.doubleOrNull,
+        quickTurns = result.getValue("quickTurns").jsonPrimitive.int,
+        historyBooks = result.getValue("historyBooks").jsonPrimitive.int,
+    )
 }

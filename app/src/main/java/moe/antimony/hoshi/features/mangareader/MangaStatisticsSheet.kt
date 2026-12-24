@@ -3,6 +3,8 @@ package moe.antimony.hoshi.features.mangareader
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,13 +32,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.epub.ContentType
+import moe.antimony.hoshi.epub.MangaForecast
+import moe.antimony.hoshi.epub.MangaPriorBook
+import moe.antimony.hoshi.features.reader.BookReadingSummary
+import moe.antimony.hoshi.epub.MangaProgress
 import moe.antimony.hoshi.epub.ReadingStatistics
-import moe.antimony.hoshi.epub.mangaPageSeconds
-import moe.antimony.hoshi.epub.mangaRemainingSeconds
+import moe.antimony.hoshi.epub.mangaAveragePageSeconds
+import moe.antimony.hoshi.epub.mangaProgress
 import moe.antimony.hoshi.features.reader.ReaderBottomPanel
 import moe.antimony.hoshi.features.reader.ReaderStatisticsState
 import moe.antimony.hoshi.features.reader.formatDurationSeconds
@@ -45,6 +53,7 @@ import moe.antimony.hoshi.features.reader.readerSheetStyle
 import moe.antimony.hoshi.features.statistics.formatStatisticsCount
 import java.util.Locale
 import kotlin.math.max
+import kotlin.math.roundToLong
 
 @Composable
 internal fun MangaStatisticsSheet(
@@ -52,6 +61,8 @@ internal fun MangaStatisticsSheet(
     textState: MangaTextReadState?,
     pageIndex: Int,
     pageCount: Int,
+    forecast: MangaForecast? = null,
+    preparingForecast: Boolean = false,
     onToggleTracking: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -82,13 +93,12 @@ internal fun MangaStatisticsSheet(
                 }
             } else {
                 item {
-                    val remainingPages = mangaRemainingPages(pageIndex, pageCount)
                     val allTime = state.allTime
-                    val estimatedPageSeconds = remember(allTime.charactersRead, allTime.readingTime, allTime.mangaPageSeconds) {
-                        allTime.mangaEstimatedPageSeconds()
-                    }
-                    val secondsRemaining = remember(remainingPages, estimatedPageSeconds) {
-                        mangaSecondsRemaining(remainingPages, estimatedPageSeconds)
+                    val progress = remember(
+                        allTime.charactersRead, allTime.readingTime, allTime.mangaPageSeconds,
+                        pageIndex, pageCount, forecast,
+                    ) {
+                        allTime.mangaProgress(mangaStatisticsPosition(pageIndex), pageCount, forecast)
                     }
                     MangaStatisticsSection(
                         title = stringResource(R.string.reader_statistics_all_time),
@@ -96,15 +106,9 @@ internal fun MangaStatisticsSheet(
                         statistic = state.allTime,
                         charactersRead = textState?.allTimeCharacters,
                         accentColor = MaterialTheme.colorScheme.primary,
-                        paceLabel = stringResource(R.string.manga_statistics_estimated_pace),
-                        pageSeconds = estimatedPageSeconds,
-                        extraRows = listOf(
-                            stringResource(R.string.manga_statistics_pages_remaining) to
-                                remainingPages.toString(),
-                            stringResource(R.string.manga_statistics_time_to_finish) to
-                                (secondsRemaining?.let(::formatDurationSeconds)
-                                    ?: stringResource(R.string.manga_statistics_pace_pending)),
-                        ),
+                        progress = progress,
+                        forecast = forecast,
+                        preparingForecast = preparingForecast,
                     )
                 }
                 item {
@@ -218,12 +222,13 @@ private fun MangaStatisticsSection(
     statistic: ReadingStatistics,
     accentColor: Color,
     charactersRead: Int? = null,
-    paceLabel: String = stringResource(R.string.manga_statistics_pace),
-    pageSeconds: Double? = remember(statistic.charactersRead, statistic.readingTime) {
-        statistic.mangaAveragePageSeconds()
-    },
-    extraRows: List<Pair<String, String>> = emptyList(),
+    progress: MangaProgress? = null,
+    forecast: MangaForecast? = null,
+    preparingForecast: Boolean = false,
 ) {
+    val pageSeconds = if (progress != null) progress.secondsPerPage else {
+        remember(statistic.charactersRead, statistic.readingTime) { statistic.mangaAveragePageSeconds() }
+    }
     val metrics = readerSheetDensityMetrics()
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -252,9 +257,16 @@ private fun MangaStatisticsSection(
                 )
             }
             MangaStatisticRow(
-                stringResource(R.string.manga_statistics_pages_read),
+                stringResource(R.string.manga_statistics_page_turns),
                 formatStatisticsCount(statistic.charactersRead),
             )
+            if (progress != null && progress.pages != statistic.charactersRead) {
+                MangaStatisticsDivider()
+                MangaStatisticRow(
+                    stringResource(R.string.manga_statistics_pace_pages),
+                    formatStatisticsCount(progress.pages),
+                )
+            }
             if (charactersRead != null) {
                 MangaStatisticsDivider()
                 MangaStatisticRow(
@@ -264,7 +276,7 @@ private fun MangaStatisticsSection(
             }
             MangaStatisticsDivider()
             MangaStatisticRow(
-                paceLabel,
+                stringResource(R.string.manga_statistics_pace),
                 pageSeconds?.let { secondsPerPage ->
                     stringResource(
                         R.string.manga_statistics_pace_format,
@@ -277,9 +289,14 @@ private fun MangaStatisticsSection(
                 stringResource(R.string.manga_statistics_reading_time),
                 formatDurationSeconds(statistic.readingTime),
             )
-            extraRows.forEach { (label, value) ->
+            if (progress != null) {
                 MangaStatisticsDivider()
-                MangaStatisticRow(label, value)
+                MangaStatisticRow(
+                    stringResource(R.string.manga_statistics_pages_remaining),
+                    formatStatisticsCount(progress.remainingPages),
+                )
+                MangaStatisticsDivider()
+                MangaTimeToFinish(progress, forecast, preparingForecast)
             }
             Spacer(modifier = Modifier.height(metrics.statisticsSectionBottomPaddingDp.dp))
         }
@@ -287,16 +304,59 @@ private fun MangaStatisticsSection(
 }
 
 @Composable
+private fun MangaTimeToFinish(progress: MangaProgress, forecast: MangaForecast?, preparing: Boolean) {
+    val seconds = progress.remainingSeconds
+    val estimate = when {
+        progress.remainingPages == 0 -> stringResource(R.string.manga_statistics_estimate_finished)
+        preparing -> stringResource(R.string.manga_statistics_estimating)
+        seconds == null -> stringResource(R.string.manga_statistics_estimate_pending)
+        forecast == null -> formatDurationSeconds(seconds)
+        seconds < 60 -> stringResource(R.string.manga_statistics_estimate_under_minute)
+        else -> {
+            val minutes = (seconds / 60).roundToLong()
+            when {
+                minutes < 60 -> stringResource(R.string.manga_statistics_estimate_minutes, minutes)
+                minutes % 60 == 0L -> stringResource(R.string.manga_statistics_estimate_hours, minutes / 60)
+                else -> stringResource(R.string.manga_statistics_estimate_hours_minutes, minutes / 60, minutes % 60)
+            }
+        }
+    }
+    MangaStatisticRow(stringResource(R.string.manga_statistics_time_to_finish), estimate)
+    if (preparing || forecast == null || seconds == null || seconds <= 0) return
+    val hasText = remember(forecast.pageCharacters) { forecast.pageCharacters.any { it > 0 } }
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Text(
+            text = stringResource(
+                when {
+                    !hasText -> R.string.manga_statistics_estimate_history
+                    progress.historyBooks > 0 -> R.string.manga_statistics_estimate_text_history
+                    else -> R.string.manga_statistics_estimate_text_current
+                },
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (progress.quickTurns > 0) {
+            Text(
+                text = pluralStringResource(R.plurals.manga_statistics_quick_turns, progress.quickTurns, progress.quickTurns),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun MangaStatisticRow(label: String, value: String) {
     val metrics = readerSheetDensityMetrics()
-    Row(
+    FlowRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = metrics.statisticsRowVerticalPaddingDp.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(text = label, style = MaterialTheme.typography.bodyLarge)
-        Spacer(modifier = Modifier.weight(1f))
+        Text(text = label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(end = 8.dp))
         Text(text = value, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
     }
 }
@@ -309,8 +369,16 @@ private fun MangaStatisticsDivider() {
     )
 }
 
+internal fun List<BookReadingSummary>.mangaPriorBooks(currentId: String): List<MangaPriorBook> =
+    asSequence()
+        .filter { it.contentType == ContentType.Mokuro && it.bookId != currentId }
+        .filter { (it.pagesRead ?: 0) > 0 && it.charactersRead > 0 && it.totalSeconds.isFinite() && it.totalSeconds > 0 }
+        .distinctBy { it.bookId }
+        .map { MangaPriorBook(requireNotNull(it.pagesRead), it.charactersRead, it.totalSeconds) }
+        .toList()
+
 internal fun mangaStatisticsPosition(pageIndex: Int): Int =
-    (pageIndex + 1).coerceAtLeast(0)
+    pageIndex.coerceIn(-1, Int.MAX_VALUE - 1) + 1
 
 internal fun mangaStatisticsCounterAfterPageChange(
     currentCounter: Int,
@@ -326,18 +394,6 @@ internal fun mangaStatisticsCounterAfterPageChange(
  */
 internal fun mangaPageChangeCountsAsRead(isTracking: Boolean, countAsRead: Boolean): Boolean =
     isTracking && countAsRead
-
-internal fun mangaRemainingPages(pageIndex: Int, pageCount: Int): Int =
-    max(pageCount - mangaStatisticsPosition(pageIndex), 0)
-
-internal fun ReadingStatistics.mangaAveragePageSeconds(): Double? =
-    mangaPageSeconds(estimate = false)
-
-internal fun ReadingStatistics.mangaEstimatedPageSeconds(): Double? =
-    mangaPageSeconds(estimate = true)
-
-internal fun mangaSecondsRemaining(remainingPages: Int, estimatedPageSeconds: Double?): Double? =
-    mangaRemainingSeconds(remainingPages, estimatedPageSeconds)
 
 internal fun mangaPageProgress(pageIndex: Int, pageCount: Int): Float {
     if (pageCount <= 0) return 0f

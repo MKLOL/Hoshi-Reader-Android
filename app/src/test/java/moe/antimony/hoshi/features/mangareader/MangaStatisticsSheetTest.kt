@@ -1,6 +1,12 @@
 package moe.antimony.hoshi.features.mangareader
 
+import moe.antimony.hoshi.epub.ContentType
+import moe.antimony.hoshi.epub.MangaForecast
+import moe.antimony.hoshi.epub.MangaPriorBook
 import moe.antimony.hoshi.epub.ReadingStatistics
+import moe.antimony.hoshi.features.reader.BookReadingSummary
+import moe.antimony.hoshi.epub.mangaAveragePageSeconds
+import moe.antimony.hoshi.epub.mangaProgress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -35,93 +41,129 @@ class MangaStatisticsSheetTest {
         assertEquals(4, afterForwardAgain)
     }
 
+    private val book = ReadingStatistics(
+        title = "Volume",
+        dateKey = "2026-12-24",
+        charactersRead = 50,
+        readingTime = 1734.0,
+        // A complete histogram. Dropping five pages at either end would leave 856 seconds on 40 pages.
+        mangaPageSeconds = mapOf(1 to 5, 21 to 24, 22 to 16, 150 to 3, 210 to 1, 213 to 1),
+    )
+
+    @Test
+    fun rereadsAndSlowPagesCannotInflateTheRateOrShortenTheEstimate() {
+        val progress = book.mangaProgress(mangaStatisticsPosition(42), 221)
+        assertEquals(43, progress.pages)
+        assertEquals(178, progress.remainingPages)
+        assertEquals(89.27336, 3600 / progress.secondsPerPage!!, 0.0001)
+        assertEquals(1734.0 / 43 * 178, progress.remainingSeconds!!, 0.0)
+        assertEquals(50, book.charactersRead)
+        assertEquals(1734.0 / 50, book.mangaAveragePageSeconds()!!, 0.0)
+        assertEquals(progress, book.copy(mangaPageSeconds = emptyMap()).mangaProgress(43, 221))
+        assertEquals(progress, book.copy(mangaPageSeconds = mapOf(1 to Int.MAX_VALUE)).mangaProgress(43, 221))
+    }
+
+    @Test
+    fun forecastSeparatesProgressFromReadingTimeOnTextHeavyPages() {
+        val pages = List(221) { 100 }
+        val raw = book.copy(mangaPageSeconds = mapOf(1 to 34, 105 to 16))
+        val alone = raw.mangaProgress(43, 221, MangaForecast(pages))
+        assertEquals(34, alone.quickTurns)
+        assertEquals(43, alone.pages)
+        assertEquals(1734.0 / 43, alone.secondsPerPage!!, 0.0)
+        assertEquals(1734.0 / 16 * 178, alone.remainingSeconds!!, 0.0)
+        val estimate = raw.mangaProgress(43, 221, MangaForecast(pages, listOf(MangaPriorBook(100, 10000, 5000.0))))
+        assertEquals(1, estimate.historyBooks)
+        assertEquals(alone.secondsPerPage, estimate.secondsPerPage)
+        assertEquals(2334.0 / 26 * 178, estimate.remainingSeconds!!, 0.0001)
+        val denser = raw.mangaProgress(43, 221, MangaForecast(List(221) { if (it < 42) 100 else 160 }))
+        assertEquals(alone.remainingSeconds * 1.5, denser.remainingSeconds!!, 0.0001)
+    }
+
+    @Test
+    fun currentBookDuplicatesAndIncompleteOrNonMangaHistoryAreExcluded() {
+        val prior = BookReadingSummary(
+            bookId = "other", title = "Prior", contentType = ContentType.Mokuro,
+            totalSeconds = 5000.0, charactersRead = 10000, pagesRead = 100,
+            startedDateKey = null, lastReadDateKey = null, progress = 0.9,
+            finished = false, coverSource = null, days = emptyList(), onDevice = false,
+        )
+        val books = listOf(
+            prior, prior, prior.copy(bookId = "current"),
+            prior.copy(bookId = "novel", contentType = ContentType.Epub),
+            prior.copy(bookId = "partial", charactersRead = 0),
+            prior.copy(bookId = "invalid", totalSeconds = Double.NaN),
+        )
+        assertEquals(listOf(MangaPriorBook(100, 10000, 5000.0)), books.mangaPriorBooks("current"))
+    }
+
+    @Test
+    fun quickFlipsAloneWaitForEvidenceAndTheEndHasNoTimeLeft() {
+        val fast = book.copy(readingTime = 50.0, mangaPageSeconds = mapOf(1 to 50))
+        val blank = MangaForecast(List(221) { 0 })
+        assertNull(fast.mangaProgress(43, 221, blank).remainingSeconds)
+        assertEquals(0.0, fast.mangaProgress(221, 221, blank).remainingSeconds!!, 0.0)
+    }
+
+    @Test
+    fun goingToALaterPageDoesNotTurnSkippedPagesIntoReading() {
+        val jump = book.mangaProgress(200, 221)
+        assertEquals(50, jump.pages)
+        assertEquals(21, jump.remainingPages)
+        assertEquals(1734.0 / 50, jump.secondsPerPage!!, 0.0)
+        assertEquals(1734.0 / 50 * 21, jump.remainingSeconds!!, 0.0)
+        assertNull(book.copy(charactersRead = 0).mangaProgress(200, 221).remainingSeconds)
+    }
+
+    @Test
+    fun fullReadingTimeIsUsedEvenWhenEverySampleIsPresent() {
+        val totals = book.copy(
+            charactersRead = 20, readingTime = 1691.0,
+            mangaPageSeconds = mapOf(1000 to 1, 40 to 14, 1 to 1, 10 to 3, 100 to 1),
+        )
+        assertEquals(84.55, totals.mangaProgress(20, 30).secondsPerPage!!, 0.0)
+        assertEquals(845.5, totals.mangaProgress(20, 30).remainingSeconds!!, 0.0)
+    }
+
+    @Test
+    fun incompleteHistoryAndEarlierVolumeBothUseActualProgress() {
+        val older = book.copy(charactersRead = 150, readingTime = 6164.0)
+        for (samples in listOf(mapOf(15 to 40, 16 to 40), emptyMap(), mapOf(15 to 75, 16 to 75))) {
+            val progress = older.copy(mangaPageSeconds = samples).mangaProgress(130, 233)
+            assertEquals(103, progress.remainingPages)
+            assertEquals(6164.0 / 130, progress.secondsPerPage!!, 0.0)
+            assertEquals(6164.0 / 130 * 103, progress.remainingSeconds!!, 0.0)
+        }
+    }
+
+    @Test
+    fun androidPaceBitsSurviveTheCoreBridge() {
+        val totals = book.copy(charactersRead = 753_983_455, readingTime = 17_187.030244680296)
+        val progress = totals.mangaProgress(753_983_455, Int.MAX_VALUE)
+        assertEquals(0x3ef7e6fa694a7977L, progress.secondsPerPage!!.toRawBits())
+    }
+
     @Test
     fun pageProgressAndRemainingPagesClampToVolumeBounds() {
         assertEquals(0.25f, mangaPageProgress(pageIndex = 0, pageCount = 4), 0f)
         assertEquals(1.0f, mangaPageProgress(pageIndex = 9, pageCount = 4), 0f)
         assertEquals(0f, mangaPageProgress(pageIndex = 0, pageCount = 0), 0f)
-        assertEquals(3, mangaRemainingPages(pageIndex = 0, pageCount = 4))
-        assertEquals(0, mangaRemainingPages(pageIndex = 9, pageCount = 4))
+        assertEquals(3, book.mangaProgress(mangaStatisticsPosition(0), 4).remainingPages)
+        assertEquals(0, book.mangaProgress(mangaStatisticsPosition(Int.MAX_VALUE), 4).remainingPages)
+        assertNull(book.mangaProgress(0, 4).secondsPerPage)
     }
 
     @Test
-    fun incompleteSamplesUseTheBooksRecordedTimeAndPages() {
-        val totals = ReadingStatistics(
-            title = "Volume",
-            dateKey = "2026-11-16",
-            charactersRead = 150,
-            readingTime = 6164.0,
-            mangaPageSeconds = mapOf(15 to 40, 16 to 40),
-        )
-        val remainingPages = mangaRemainingPages(pageIndex = 129, pageCount = 233)
-        assertEquals(103, remainingPages)
-        for (samples in listOf(totals.mangaPageSeconds, emptyMap(), mapOf(15 to 75, 16 to 75))) {
-            val pace = totals.copy(mangaPageSeconds = samples).mangaEstimatedPageSeconds()!!
-            assertEquals(87.60545, 3600 / pace, 0.001)
-            assertEquals(4232.61333, mangaSecondsRemaining(remainingPages, pace)!!, 0.001)
-        }
-    }
-
-    @Test
-    fun trimsTwoPagesFromEachEndEvenWhenTheBoundaryFallsInsideABucket() {
-        val totals = ReadingStatistics(
-            title = "Volume",
-            dateKey = "2026-11-17",
-            charactersRead = 20,
-            readingTime = 1691.0,
-            mangaPageSeconds = mapOf(1000 to 1, 40 to 14, 1 to 1, 10 to 3, 100 to 1),
-        )
-        val pace = totals.mangaEstimatedPageSeconds()!!
-        assertEquals(36.25, pace, 0.0)
-        assertEquals(362.5, mangaSecondsRemaining(10, pace)!!, 0.0)
-        // These samples cover the time but represent fewer than 90% of the pages.
-        assertEquals(67.64, totals.copy(charactersRead = 25).mangaEstimatedPageSeconds()!!, 0.001)
-        assertEquals(169.1, totals.copy(charactersRead = 10).mangaEstimatedPageSeconds()!!, 0.001)
-    }
-
-    @Test
-    fun pageAndTimeCoverageThresholdsStayInclusive() {
-        val totals = ReadingStatistics(title = "Volume", dateKey = "2026-11-16", charactersRead = 10, readingTime = 1000.0)
-        val lowerTimeBoundary = totals.copy(mangaPageSeconds = mapOf(1 to 1, 99 to 1, 100 to 8))
-        val upperTimeBoundary = totals.copy(mangaPageSeconds = mapOf(1 to 1, 100 to 8, 299 to 1))
-        assertEquals(799.0 / 8, lowerTimeBoundary.mangaEstimatedPageSeconds()!!, 0.0)
-        assertEquals(100.0, upperTimeBoundary.mangaEstimatedPageSeconds()!!, 0.0)
-
-        val pageBoundary = totals.copy(charactersRead = 20, readingTime = 600.0,
-            mangaPageSeconds = mapOf(1 to 1, 30 to 16, 119 to 1, -1 to 100, 900 to 0))
-        assertEquals(30.0, pageBoundary.mangaEstimatedPageSeconds()!!, 0.0)
-        assertEquals(600.0 / 21, pageBoundary.copy(charactersRead = 21).mangaEstimatedPageSeconds()!!, 0.0)
-        assertEquals(600.0 / 17, pageBoundary.copy(charactersRead = 17).mangaEstimatedPageSeconds()!!, 0.0)
-        assertEquals(35.0, pageBoundary.copy(readingTime = 700.0).mangaEstimatedPageSeconds()!!, 0.0)
-        assertEquals(25.0, pageBoundary.copy(readingTime = 500.0).mangaEstimatedPageSeconds()!!, 0.0)
-    }
-
-    @Test
-    fun androidPaceBitsSurviveTheCoreBridge() {
-        val totals = ReadingStatistics(title = "Volume", dateKey = "2026-11-16", charactersRead = 753_983_455,
-            readingTime = 17_187.030244680296, mangaPageSeconds = mapOf(185 to 126_420_183, 8 to 627_563_288))
-        assertEquals(0x3ef7e6fa694a7977L, totals.mangaEstimatedPageSeconds()!!.toRawBits())
-    }
-
-    @Test
-    fun nonFinitePaceAndExtremeHistogramCountsDoNotEscapeIntoReaderStats() {
-        val totals = ReadingStatistics(title = "Volume", dateKey = "2026-11-16", charactersRead = Int.MAX_VALUE,
-            readingTime = Int.MAX_VALUE.toDouble(), mangaPageSeconds = mapOf(1 to Int.MAX_VALUE, 2 to Int.MAX_VALUE))
-        assertEquals(1.0, totals.mangaEstimatedPageSeconds()!!, 0.0)
+    fun missingTimeCannotInventAPaceAndFinishedAlwaysShowsZeroRemaining() {
         for (seconds in listOf(0.0, -30.0, Double.NaN, Double.POSITIVE_INFINITY, Double.MIN_VALUE)) {
-            assertNull(totals.copy(readingTime = seconds).mangaEstimatedPageSeconds())
+            val invalid = book.copy(readingTime = seconds)
+            assertNull(invalid.mangaAveragePageSeconds())
+            assertNull(invalid.mangaProgress(43, 221).secondsPerPage)
+            assertNull(invalid.mangaProgress(43, 221).remainingSeconds)
+            assertEquals(0.0, invalid.mangaProgress(221, 221).remainingSeconds!!, 0.0)
         }
-        assertNull(mangaSecondsRemaining(10, Double.MAX_VALUE))
-        assertEquals(0.0, mangaSecondsRemaining(-1, 30.0)!!, 0.0)
-    }
-
-    @Test
-    fun remainingTimeDistinguishesMissingRecordedPaceFromFinished() {
-        val empty = ReadingStatistics(title = "Volume", dateKey = "2026-11-16")
-        assertNull(mangaSecondsRemaining(10, empty.copy(readingTime = 120.0).mangaEstimatedPageSeconds()))
-        assertNull(mangaSecondsRemaining(10, empty.copy(charactersRead = 1).mangaEstimatedPageSeconds()))
-        assertNull(mangaSecondsRemaining(10, empty.copy(charactersRead = 1, readingTime = Double.NaN).mangaEstimatedPageSeconds()))
-        assertEquals(0.0, mangaSecondsRemaining(0, empty.mangaEstimatedPageSeconds())!!, 0.0)
+        assertNull(book.copy(charactersRead = 1, readingTime = Double.MAX_VALUE).mangaProgress(1, 3).remainingSeconds)
+        assertEquals(0.0, book.copy(charactersRead = 0).mangaProgress(0, 0).remainingSeconds!!, 0.0)
     }
 
     @Test
