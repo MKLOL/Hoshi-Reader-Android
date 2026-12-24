@@ -9,7 +9,7 @@ Semantic Versioning.
 
 ### Fixed
 
-- Manga pace includes your full reading time and shows how many page turns count toward progress. Time to finish now accounts for quick flips, the amount of text ahead and your reading history in other manga.
+- Manga pace includes your full reading time and shows how many page turns count toward progress. Time to finish now accounts for quick flips and the amount of text ahead. It gives wordless pages less weight and limits how much a dense credits page or an unusually slow book can change your forecast.
 
 ## [v1.2.7] - 2026-12-23
 

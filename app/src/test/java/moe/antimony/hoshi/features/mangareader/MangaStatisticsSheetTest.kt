@@ -81,6 +81,43 @@ class MangaStatisticsSheetTest {
     }
 
     @Test
+    fun historyBlendsTypicalBooksAndBoundsOutliersWithoutChangingProgress() {
+        val history = listOf(3000.0, 4000.0, 9000.0).map { MangaPriorBook(100, 10_000, it) }
+        val totals = book.copy(charactersRead = 20, readingTime = 800.0, mangaPageSeconds = emptyMap())
+        val progress = totals.mangaProgress(21, 31, MangaForecast(List(31) { 100 }, history))
+        // Adjusted book rates of 36, 48, 108 seconds per page become 36, 48, 72 before averaging.
+        assertEquals(490.0, progress.remainingSeconds!!, 1e-8)
+        assertEquals(3, progress.historyBooks)
+        assertEquals(40.0, progress.secondsPerPage!!, 0.0)
+        assertEquals(progress, totals.mangaProgress(21, 31, MangaForecast(List(31) { 100 }, history.reversed())))
+    }
+
+    @Test
+    fun wordlessPagesTakeLessTimeAndCreditSpikesAreBounded() {
+        val totals = book.copy(charactersRead = 3, readingTime = 120.0, mangaPageSeconds = emptyMap())
+        fun remaining(short: Int, long: Int): Double {
+            val counts = listOf(100, 100, 100, short, 100, long, 0)
+            return totals.mangaProgress(4, 7, MangaForecast(counts)).remainingSeconds!!
+        }
+        assertEquals(40.0 * (5 + 116 + 270) / 116, remaining(0, 300), 1e-8)
+        assertEquals(remaining(0, 300), remaining(0, Int.MAX_VALUE), 0.0)
+        assertEquals(40.0 * (44 + 116 + 270) / 116, remaining(20, 300), 1e-8)
+    }
+
+    @Test
+    fun extremeTextAtTheEndIsDiscountedButTheSameStoryPageStillCounts() {
+        val totals = book.copy(charactersRead = 50, readingTime = 2000.0, mangaPageSeconds = emptyMap())
+        fun remaining(denseIndex: Int): Double {
+            val counts = List(100) { if (it == denseIndex) 600 else 100 }
+            return totals.mangaProgress(51, 100, MangaForecast(counts)).remainingSeconds!!
+        }
+        // The last page is the finish line, so only 49 pages take time.
+        assertEquals(40.0 * (48 + 270.0 / 116), remaining(94), 1e-8)
+        assertEquals(40.0 * (48 + 20.0 / 116), remaining(95), 1e-8)
+        assertEquals(40.0 * 49, remaining(99), 1e-8)
+    }
+
+    @Test
     fun currentBookDuplicatesAndIncompleteOrNonMangaHistoryAreExcluded() {
         val prior = BookReadingSummary(
             bookId = "other", title = "Prior", contentType = ContentType.Mokuro,
