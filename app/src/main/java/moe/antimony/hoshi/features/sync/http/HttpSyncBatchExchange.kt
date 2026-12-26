@@ -159,6 +159,11 @@ private class HttpSyncWriteTrackingTransport(
     override suspend fun put(key: String, contentType: String, body: ByteArray): HttpSyncKvWriteResponse =
         delegate.put(key, contentType, body).also { response -> record(key, response.etag) }
 
+    override suspend fun putIfUnchanged(
+        key: String, contentType: String, body: ByteArray, expectedEtag: String?,
+    ): HttpSyncKvWriteResponse =
+        delegate.putIfUnchanged(key, contentType, body, expectedEtag).also { response -> record(key, response.etag) }
+
     override suspend fun putFile(
         key: String,
         contentType: String,
@@ -224,7 +229,7 @@ private class HttpSyncWriteTrackingTransport(
 
 /**
  * Durable logical two-map state and bookmark outbox. Bookmark storage is physically sharded by
- * installation because the generic KV API deliberately has no compare-and-swap operation.
+ * installation so page turns on different devices can be uploaded independently.
  *
  * No-change is one metadata-list request. A normal page-turn pass adds one PUT containing every
  * dirty book. A changed remote shard adds one GET before the merge. Concurrent device PUTs target

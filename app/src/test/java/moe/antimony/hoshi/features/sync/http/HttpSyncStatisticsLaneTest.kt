@@ -583,6 +583,13 @@ internal class ContentAddressedKv(
         HttpSyncKvKeyMeta(key, stored.lastModified, stored.etag, stored.body.size.toLong(), stored.contentType)
     } + ghosts.values
 
+    override suspend fun putIfUnchanged(
+        key: String, contentType: String, body: ByteArray, expectedEtag: String?,
+    ): HttpSyncKvWriteResponse {
+        if (values[key]?.etag != expectedEtag) throw HttpSyncException("Precondition failed", 412)
+        return put(key, contentType, body)
+    }
+
     override suspend fun put(key: String, contentType: String, body: ByteArray): HttpSyncKvWriteResponse {
         puts += 1
         putKeys += key

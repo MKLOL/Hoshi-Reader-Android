@@ -3,10 +3,15 @@ package moe.antimony.hoshi.features.sync.http
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.epub.BookRepository
+import moe.antimony.hoshi.epub.DeviceIdentity
 import moe.antimony.hoshi.features.usage.UsageEvent
 import moe.antimony.hoshi.features.usage.UsageEventType
 import moe.antimony.hoshi.features.usage.UsageLog
 import moe.antimony.hoshi.features.usage.loadUsageStatistics
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -14,6 +19,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -155,6 +161,184 @@ class HttpSyncUsageLaneTest {
         HttpSyncUsageLane.gzip((json.encodeToString(UsageEvent.serializer(), event) + "\n").toByteArray())
 
     @Test
+    fun twoInstallsWithTheSameDeviceIdConvergeDespiteOppositeAppendOrders() = runBlocking {
+        val server = ContentAddressedKv()
+        val first = Device("first")
+        val second = Device("second")
+        val id = "phone"
+        suspend fun sync(device: Device) {
+            val errors = device.lane.run(server, server.listing(), id, flush = true, retryFailed = false)
+            assertTrue(errors.toString(), errors.isEmpty())
+        }
+        val days = listOf(today, LocalDate.parse("2026-09-30"))
+        fun line(date: LocalDate, field: String): String {
+            val event = lookup("${date}T10:00", "朝")
+            return json.encodeToString(UsageEvent.serializer(), event).dropLast(1) + ",\"future\":\"$field\"}"
+        }
+        fun append(device: Device, date: LocalDate, field: String) =
+            File(device.directory, "$date.ndjson").appendText(line(date, field) + "\n")
+        for (day in days) {
+            append(first, day, "A")
+            append(second, day, "B")
+        }
+        sync(first)
+        sync(second)
+        // An extra identical occurrence is new history even when both records are known.
+        for (day in days) append(second, day, "B")
+        sync(second)
+        for ((day, key) in days.zip(listOf(usageDayKey(id, today), usageMonthKey(id, YearMonth.parse("2026-09"))))) {
+            val records = HttpSyncUsageLane.gunzip(server.body(key)).decodeToString().lineSequence().filterNot { it.isBlank() }
+            assertEquals(mapOf(line(day, "A") to 1, line(day, "B") to 2), records.groupingBy { it }.eachCount())
+        }
+        server.resetCounts()
+        sync(first)
+        sync(second)
+        assertEquals("A,B,B and B,A,B represent the same history", 0, server.puts)
+        server.resetCounts()
+        for (device in listOf(first, second)) {
+            assertFalse(device.lane.needsRun(server, server.listing(), id))
+            sync(device)
+        }
+        assertEquals("no requests after convergence", 0, server.gets + server.puts)
+    }
+
+    @Test
+    fun replacingAnOwnMonthKeepsRecordsWithoutReadableTimestamps() = runBlocking {
+        for (scenario in listOf("listed", "queued", "cached")) {
+            val server = ContentAddressedKv()
+            val phone = Device(scenario)
+            val month = usageMonthKey(phone.id, YearMonth.parse("2026-09"))
+            val unknown = """{"futureTime":"later","details":{"term":"風"}}"""
+            val known = json.encodeToString(UsageEvent.serializer(), lookup("2026-09-21T08:00", "雲"))
+            val original = "$unknown\n$known\n$unknown\n"
+            val savedMonth = server.put(month, "application/gzip", HttpSyncUsageLane.gzip(original.toByteArray()))
+            if (scenario == "cached") {
+                // A previous reader acknowledged the month but restored only recognized records.
+                File(phone.directory, "2026-09-21.ndjson").writeText("$known\n")
+                phone.log.syncIndexFile.writeText(
+                    """{"scope":"${server.cacheIdentity}","published":{"$month":"${savedMonth.etag}"},"sentStamps":{"$month":"old"}}"""
+                )
+            }
+            phone.write("2026-09-30", lookup("2026-09-30T08:00", "雨"))
+            val listing = if (scenario == "queued") emptyList() else server.listing()
+            val errors = phone.lane.run(server, listing, phone.id, flush = true, retryFailed = true)
+            assertTrue(errors.toString(), errors.isEmpty())
+            val saved = HttpSyncUsageLane.gunzip(server.body(month)).decodeToString().lines()
+            assertEquals(2, saved.count { it == unknown })
+            assertEquals(1, saved.count { it == known })
+            assertTrue(saved.any { "雨" in it })
+            assertFalse(phone.lane.needsRun(server, server.listing(), phone.id))
+
+            val peer = Device("peer-$scenario")
+            assertTrue(peer.lane.run(server, server.listing(), peer.id, flush = true, retryFailed = true).isEmpty())
+            assertEquals("雲", peer.log.eventsOn(LocalDate.parse("2026-09-21")).single().term)
+        }
+    }
+
+    @Test
+    fun unknownMonthlyRecordsAlreadyKeptOnOtherDaysAreNotDuplicated() = runBlocking {
+        val phone = Device("phone")
+        val server = ContentAddressedKv()
+        val month = usageMonthKey(phone.id, YearMonth.parse("2026-09"))
+        val day = usageDayKey(phone.id, LocalDate.parse("2026-09-17"))
+        val unknown = """{"futureTime":"later","details":{"term":"風"}}"""
+        val ownCopy = """{"unrecognized":"local"}"""
+        File(phone.directory, "2026-09-22.ndjson").writeText("$ownCopy\n")
+        server.put(day, "application/gzip", HttpSyncUsageLane.gzip("$unknown\n$unknown\n".toByteArray()))
+        val original = "$unknown\n$unknown\n$unknown\n$ownCopy\n"
+        server.put(month, "application/gzip", HttpSyncUsageLane.gzip(original.toByteArray()))
+        phone.write("2026-09-30", lookup("2026-09-30T08:00", "雨"))
+        // Even a queued listing in month-first order must merge the retained day first.
+        val listing = server.listing().sortedBy { it.key != month }
+        server.resetCounts()
+        val errors = phone.lane.run(server, listing, phone.id, flush = true, retryFailed = true)
+        assertTrue(errors.toString(), errors.isEmpty())
+        val saved = HttpSyncUsageLane.gunzip(server.body(month)).decodeToString().lines()
+        assertEquals(3, saved.count { it == unknown })
+        assertEquals(1, saved.count { it == ownCopy })
+        assertTrue(saved.any { "雨" in it })
+        assertEquals(listOf(month), server.putKeys)
+        assertFalse(phone.lane.needsRun(server, server.listing(), phone.id))
+        assertTrue(phone.lane.run(server, server.listing(), phone.id, flush = true, retryFailed = true).isEmpty())
+        assertEquals(1, server.puts)
+    }
+
+    @Test
+    fun manualSyncForwardsTheCreationGuardAndTheWinningVersion() = runBlocking {
+        val phone = Device("phone")
+        val repository = BookRepository(temporaryFolder.newFolder(), deviceIdentity = DeviceIdentity(phone.id, "Phone"))
+        val state = HttpSyncBatchState(repository, usageLog = phone.log)
+        val server = ContentAddressedKv()
+        state.publishMaps(server)
+        phone.write("2026-09-30", lookup("2026-09-30T10:00", "朝"))
+        val guards = mutableListOf<String?>()
+        lateinit var winner: HttpSyncKvWriteResponse
+        val racing = object : HttpSyncKvTransport by server {
+            override suspend fun putIfUnchanged(
+                key: String, contentType: String, body: ByteArray, expectedEtag: String?,
+            ): HttpSyncKvWriteResponse {
+                if (guards.isEmpty()) winner = server.put(key, contentType, compressed(lookup("2026-09-30T19:00", "夜")))
+                guards.add(expectedEtag)
+                return server.putIfUnchanged(key, contentType, body, expectedEtag)
+            }
+        }
+        val sync = HttpSyncFastSync(state, HttpSyncFullCycleRunner(this)) { racing }
+        val result = sync.syncNow(HttpSyncSettings(baseUrl = "https://example.invalid", bearerToken = "test")) { _, _, _ ->
+            error("Usage sync must not trigger a full book scan")
+        }
+        assertTrue(result.errors.toString(), result.errors.isEmpty())
+        assertEquals(listOf(null, winner.etag), guards)
+        val saved = HttpSyncUsageLane.gunzip(server.body(winner.key)).decodeToString()
+        assertTrue("朝" in saved && "夜" in saved)
+    }
+
+    @Test
+    fun staleDayCreateAndStaleMonthReplacementMergeTheWinningWriteBeforeRetrying() = runBlocking {
+        fun etag(body: ByteArray) = "sha256:" + MessageDigest.getInstance("SHA-256").digest(body)
+            .joinToString("") { "%02x".format(it) }
+        for (month in listOf(false, true)) MockWebServer().use { server ->
+            val phone = Device(if (month) "month" else "day")
+            val date = if (month) "2026-09-30" else today.toString()
+            val key = if (month) usageMonthKey(phone.id, YearMonth.parse("2026-09")) else usageDayKey(phone.id, today)
+            val local = lookup("${date}T10:00", "朝")
+            val first = lookup("2026-09-28T12:00", "昼")
+            val winner = lookup(if (month) "2026-09-29T19:00" else "${date}T19:00", "夜")
+            phone.write(date, local)
+            // The listing is empty. The target can already exist and can change again after GET.
+            val initial = if (month) compressed(first) else null
+            val latest = compressed(winner)
+            val merged = if (month) listOf(first, winner, local) else listOf(local, winner)
+            val bytes = HttpSyncUsageLane.gzip(merged.joinToString("") { json.encodeToString(UsageEvent.serializer(), it) + "\n" }.toByteArray())
+            val receipt = HttpSyncKvWriteResponse(key, "now", etag(bytes), bytes.size.toLong(), "application/gzip")
+            server.enqueue(if (initial == null) MockResponse().setResponseCode(404) else
+                MockResponse().setBody(Buffer().write(initial)).setHeader("ETag", etag(initial)))
+            server.enqueue(MockResponse().setResponseCode(412))
+            server.enqueue(MockResponse().setBody(Buffer().write(latest)).setHeader("ETag", "\"${etag(latest)}\""))
+            server.enqueue(MockResponse().setBody(json.encodeToString(HttpSyncKvWriteResponse.serializer(), receipt)))
+            val client = HttpSyncKvClient(server.url("/api/book_sync").toString(), "test-token")
+            val errors = phone.lane.run(client, emptyList(), phone.id, flush = true, retryFailed = false)
+            assertTrue(errors.toString(), errors.isEmpty())
+            assertEquals(4, server.requestCount)
+            assertEquals("GET", server.takeRequest().method)
+            val stale = server.takeRequest()
+            assertEquals("PUT", stale.method)
+            assertEquals(if (month) null else "*", stale.getHeader("If-None-Match"))
+            assertEquals(initial?.let { "\"${etag(it)}\"" }, stale.getHeader("If-Match"))
+            assertEquals("GET", server.takeRequest().method)
+            val retry = server.takeRequest()
+            assertEquals("PUT", retry.method)
+            assertEquals(null, retry.getHeader("If-None-Match"))
+            assertEquals("\"${etag(latest)}\"", retry.getHeader("If-Match"))
+            assertEquals(bytes.toList(), retry.body.readByteArray().toList())
+
+            val listing = listOf(HttpSyncKvKeyMeta(key, "now", receipt.etag, receipt.size, receipt.contentType))
+            assertFalse(phone.lane.needsRun(client, listing, phone.id))
+            assertTrue(phone.lane.run(client, listing, phone.id, flush = true, retryFailed = true).isEmpty())
+            assertEquals("no requests once converged", 4, server.requestCount)
+        }
+    }
+
+    @Test
     fun aQueuedDayOnlyListingCannotReplaceANewerMonth() = runBlocking {
         val server = ContentAddressedKv()
         val phone = Device("phone")
@@ -235,8 +419,7 @@ class HttpSyncUsageLaneTest {
     fun aFailedUsageReadPreventsSuccessUntilRecovery() = runBlocking {
         val server = ContentAddressedKv()
         val phone = Device("phone")
-        val repository = moe.antimony.hoshi.epub.BookRepository(temporaryFolder.newFolder(),
-            deviceIdentity = moe.antimony.hoshi.epub.DeviceIdentity(phone.id, "Phone"))
+        val repository = BookRepository(temporaryFolder.newFolder(), deviceIdentity = DeviceIdentity(phone.id, "Phone"))
         val lane = HttpSyncStatisticsLane(repository, HttpSyncBookLocks(), usageLane = phone.lane)
         val day = usageDayKey("tablet", today)
         server.put(day, "application/gzip", byteArrayOf(0))
@@ -307,8 +490,10 @@ class HttpSyncUsageLaneTest {
             val day = usageDayKey(phone.id, LocalDate.parse("2026-09-30"))
             server.put(day, "application/gzip", compressed(lookup("2026-09-30T20:00", "雨")))
             val racing = object : HttpSyncKvTransport by server {
-                override suspend fun put(key: String, contentType: String, body: ByteArray): HttpSyncKvWriteResponse {
-                    val receipt = server.put(key, contentType, body)
+                override suspend fun putIfUnchanged(
+                    key: String, contentType: String, body: ByteArray, expectedEtag: String?,
+                ): HttpSyncKvWriteResponse {
+                    val receipt = server.putIfUnchanged(key, contentType, body, expectedEtag)
                     if (key == month) {
                         val target = if (replaceDay) day else month
                         server.put(target, contentType, compressed(lookup("2026-09-30T21:00", "雪")))

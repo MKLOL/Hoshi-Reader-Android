@@ -83,6 +83,21 @@ class HttpSyncKvClientTest {
     }
 
     @Test
+    fun malformedVersionsCannotBecomeUnconditionalWrites() = runBlocking {
+        MockWebServer().use { server ->
+            val client = HttpSyncKvClient(server.url("/api/book_sync").toString(), "test-token")
+            val digest = "sha256:" + "a".repeat(64)
+            for (version in listOf("", "*", "sha256:short", "W/\"$digest\"", "\"\"$digest\"\"", "$digest\r\nX: test")) {
+                val failure = runCatching {
+                    client.putIfUnchanged("sync/maps/usage/phone/2026-09.ndjson.gz", "application/gzip", byteArrayOf(), version)
+                }.exceptionOrNull()
+                assertTrue(failure is HttpSyncException)
+            }
+            assertEquals(0, server.requestCount)
+        }
+    }
+
+    @Test
     fun requestAlreadyOnTheWireCannotAcknowledgeOrApplyAfterDisconnect() = runBlocking<Unit> {
         val connected = AtomicBoolean(true)
         TestKvServer(
@@ -96,6 +111,10 @@ class HttpSyncKvClientTest {
             val write = runCatching { client.put(key, "application/json", "{}".toByteArray()) }
             assertTrue(server.singlePutBodies.containsKey(key))
             assertEquals("Account changed", write.exceptionOrNull()?.message)
+            connected.set(true)
+            val guarded = runCatching { client.putIfUnchanged("new", "application/gzip", byteArrayOf(1), null) }
+            assertTrue(server.singlePutBodies.containsKey("new"))
+            assertEquals("Account changed", guarded.exceptionOrNull()?.message)
             connected.set(true)
             val read = runCatching { client.get(key) }
             assertEquals("Account changed", read.exceptionOrNull()?.message)
