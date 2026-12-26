@@ -14,6 +14,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -25,8 +26,10 @@ import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.DeviceIdentity
+import moe.antimony.hoshi.epub.ReadingStatistics
 import moe.antimony.hoshi.features.dictionary.DictionarySettings
 import moe.antimony.hoshi.features.reader.ReaderSettings
+import moe.antimony.hoshi.mokuro.MangaTextStatistic
 import moe.antimony.hoshi.mokuro.MokuroBook
 import moe.antimony.hoshi.mokuro.MokuroPage
 import moe.antimony.hoshi.ui.theme.HoshiReaderTheme
@@ -120,10 +123,24 @@ class MangaStatisticsIdleInstrumentedTest {
             val later = displayedReadingSeconds()
             assertTrue("Visible statistics must continue counting", later >= caughtUp + 2)
 
+            // Simulate a sync finishing after the reader and its sheet are already open.
+            val remote = ReadingStatistics(
+                title = book.title, dateKey = "2026-01-02", deviceId = "other-tablet",
+                charactersRead = 3, readingTime = 90.0, mangaPageSeconds = mapOf(30 to 3),
+            )
+            repository.saveStatistics(root, listOf(remote))
+            compose.waitUntil(10_000) { displayedReadingSeconds() >= later + 90 }
+            val text = MangaTextStatistic(remote.dateKey, 777, 1, remote.deviceId)
+            repository.saveMangaTextStatistics(root, listOf(text))
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("777").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription(compose.activity.getString(R.string.reader_statistics_pause)).assertExists()
+
             compose.runOnUiThread { visible.value = false }
             compose.waitForIdle()
             repository.awaitPendingStatisticsSaves(root)
-            val savedSeconds = repository.loadStatistics(root).sumOf { it.readingTime }
+            val saved = repository.loadStatistics(root)
+            assertEquals(90.0, saved.single { it.deviceId == remote.deviceId }.readingTime, 0.0)
+            val savedSeconds = saved.filterNot { it.deviceId == remote.deviceId }.sumOf { it.readingTime }
             assertTrue("Leaving the reader must persist time counted while the sheet was hidden", savedSeconds >= later)
             assertTrue("UI refreshes must not count elapsed time twice", savedSeconds <= (SystemClock.elapsedRealtime() - activeSince) / 1000.0 + 1.0)
         } finally {

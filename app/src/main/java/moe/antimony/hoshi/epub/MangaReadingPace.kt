@@ -42,7 +42,12 @@ fun ReadingStatistics.medianMangaPageSeconds(): Double? {
     return null
 }
 
-internal data class MangaPriorBook(val pages: Int, val characters: Int, val readingSeconds: Double)
+internal data class MangaPriorBook(
+    val pages: Int,
+    val characters: Int,
+    val readingSeconds: Double,
+    val syncId: String? = null,
+)
 
 /** Prepared once for the sheet. No images or OCR strings cross the Core bridge. */
 internal class MangaForecast(
@@ -52,6 +57,7 @@ internal class MangaForecast(
     val pageCounts = JsonArray(pageCharacters.map(::JsonPrimitive))
     val history = JsonArray(priorBooks.filter { it.readingSeconds.isFinite() }.map { book ->
         buildJsonObject {
+            book.syncId?.let { put("syncId", it) }
             put("pages", book.pages)
             put("characters", book.characters)
             put("readingSeconds", book.readingSeconds)

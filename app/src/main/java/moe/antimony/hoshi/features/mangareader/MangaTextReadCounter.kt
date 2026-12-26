@@ -44,6 +44,12 @@ class MangaTextReadCounter(
     fun charactersByDate(): Map<String, Int> =
         statistics.groupBy { dayDeviceKey(it.dateKey, it.deviceId) }.mapValues { (_, entries) -> entries.sumOf { it.charactersRead } }
 
+    /** Imported rows count toward the book, never toward this session's characters. */
+    internal fun mergeHistory(incoming: List<MangaTextStatistic>) {
+        if (incoming.isEmpty() || incoming == statistics) return
+        statistics = (statistics + incoming).deduplicateMangaTextStatistics()
+    }
+
     fun add(characters: Int) {
         if (characters <= 0) return
         val today = clock.currentDate().toString()

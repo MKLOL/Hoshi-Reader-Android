@@ -76,6 +76,8 @@ data class BookReadingSummary(
     val onDevice: Boolean = true,
     /** False when this install never knew the position, so [progress] and [finished] mean nothing. */
     val progressKnown: Boolean = true,
+    /** Installed copies and retained history can have different [bookId]s for the same volume. */
+    val syncId: String? = null,
 ) {
     val daysRead: Int get() = days.count { it.seconds > 0.0 }
 }

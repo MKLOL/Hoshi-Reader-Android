@@ -176,6 +176,7 @@ import moe.antimony.hoshi.features.reader.readerHardwareKeyActionForKeyEvent
 import moe.antimony.hoshi.features.reader.ReaderHardwareKeyAction
 import moe.antimony.hoshi.features.reader.usesDarkInterface
 import moe.antimony.hoshi.features.reader.ReaderStatisticsTracker
+import moe.antimony.hoshi.features.reader.observeMangaStatistics
 import moe.antimony.hoshi.features.statistics.legacyStatisticsZone
 import moe.antimony.hoshi.features.statistics.statisticsClock
 import moe.antimony.hoshi.features.statistics.streakDate
@@ -222,6 +223,7 @@ internal fun MangaReaderScreen(
     onOpenSettings: () -> Unit = {},
     navigationAllowed: () -> Boolean = { true },
     localBookId: String = bookRoot.name,
+    bookSyncId: String? = null,
 ) = PlatformReaderUi {
     val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
     val backgroundColor = Color(readerSettings.backgroundColor(systemDark))
@@ -897,6 +899,17 @@ internal fun MangaReaderScreen(
         }
         syncStatisticsState()
     }
+    // The initial emission catches imports made while the sheet was closed. Normal
+    // page-turn saves need no reader-side disk reload while the user is reading.
+    if (showStatistics && statisticsTracker != null && textReadCounter != null) {
+        LaunchedEffect(repository, bookRoot, statisticsTracker, textReadCounter) {
+            repository.observeMangaStatistics(bookRoot).collect { (reading, text) ->
+                statisticsTracker.mergeHistory(reading)
+                textReadCounter.mergeHistory(text)
+                currentSyncStatisticsState.value()
+            }
+        }
+    }
     LaunchedEffect(statisticsTracker, statisticsState?.isTracking) {
         val tracker = statisticsTracker ?: return@LaunchedEffect
         if (tracker.state.isTracking) {
@@ -1389,7 +1402,7 @@ internal fun MangaReaderScreen(
             }
             if (showStatistics) {
                 val finished = pageIndex >= pageCount - 1
-                val forecast by produceState<MangaForecast?>(null, book, usageBookId, finished) {
+                val forecast by produceState<MangaForecast?>(null, book, usageBookId, bookSyncId, finished) {
                     if (finished) return@produceState
                     val currentId = usageBookId ?: return@produceState
                     val reset = currentResetHour.value
@@ -1397,7 +1410,8 @@ internal fun MangaReaderScreen(
                     val today = streakDate(statisticsClock(ZonedDateTime.now(), reset, zone), reset)
                     value = withContext(Dispatchers.IO) {
                         val history = try {
-                            readingCache.load(repository, today.toString(), reset, zone).books.mangaPriorBooks(currentId)
+                            readingCache.load(repository, today.toString(), reset, zone)
+                                .books.mangaPriorBooks(currentId, bookSyncId)
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {

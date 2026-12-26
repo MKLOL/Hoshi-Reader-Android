@@ -96,6 +96,26 @@ class ReadingStatisticsOverviewCacheTest {
     }
 
     @Test
+    fun installedAndRetainedBooksKeepTheirSyncIdsAcrossMetadataOnlyChanges() = runBlocking {
+        val repository = BookRepository(folder.root)
+        val day = "2027-01-10"
+        val book = repository.book("installed")
+        val retained = requireNotNull(repository.statisticsHistoryRoot("remote", "Retained"))
+        repository.saveStatistics(book, listOf(row(day)))
+        repository.saveStatistics(retained, listOf(row(day)))
+        val first = cache.load(repository, day, 0).books
+        assertEquals("installed", first.single { it.onDevice }.syncId)
+        assertEquals("remote", first.single { !it.onDevice }.syncId)
+
+        val metadata = requireNotNull(repository.loadMetadata(book))
+        repository.saveMetadata(book, metadata.copy(syncId = "server-key"))
+        val reloaded = cache.load(repository, day, 0).books
+        assertEquals(metadata.id, reloaded.single { it.onDevice }.bookId)
+        assertEquals("server-key", reloaded.single { it.onDevice }.syncId)
+        assertEquals("remote", reloaded.single { !it.onDevice }.syncId)
+    }
+
+    @Test
     fun sameStampRestoreAndResetChangesStillUpdateTheCorrectReadingDay() = runBlocking {
         val repository = BookRepository(folder.root)
         val book = repository.book("book")

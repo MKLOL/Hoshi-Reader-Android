@@ -137,7 +137,7 @@ class MangaStatisticsSheetInstrumentedTest {
         assertReadable("89.3 pages / h")
         assertReadable("28m 54s")
         assertReadable("Time to Finish")
-        assertReadable("≈ 4h 26m")
+        assertReadable("≈ 4h 22m")
         assertReadable("Based on text left and your reading history.")
         assertReadable("34 quick page turns (3s or less).")
         composeRule.onNodeWithText("Estimating…").assertDoesNotExist()

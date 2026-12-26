@@ -369,13 +369,17 @@ private fun MangaStatisticsDivider() {
     )
 }
 
-internal fun List<BookReadingSummary>.mangaPriorBooks(currentId: String): List<MangaPriorBook> =
-    asSequence()
+internal fun List<BookReadingSummary>.mangaPriorBooks(currentId: String, currentSyncId: String?): List<MangaPriorBook> {
+    // The current volume may have no summary yet. Exclude its other copies even on the first page.
+    // Core picks one eligible copy per other sync ID after checking page counts and timing.
+    return asSequence()
         .filter { it.contentType == ContentType.Mokuro && it.bookId != currentId }
         .filter { (it.pagesRead ?: 0) > 0 && it.charactersRead > 0 && it.totalSeconds.isFinite() && it.totalSeconds > 0 }
         .distinctBy { it.bookId }
-        .map { MangaPriorBook(requireNotNull(it.pagesRead), it.charactersRead, it.totalSeconds) }
+        .filter { currentSyncId == null || it.syncId != currentSyncId }
+        .map { MangaPriorBook(requireNotNull(it.pagesRead), it.charactersRead, it.totalSeconds, it.syncId) }
         .toList()
+}
 
 internal fun mangaStatisticsPosition(pageIndex: Int): Int =
     pageIndex.coerceIn(-1, Int.MAX_VALUE - 1) + 1

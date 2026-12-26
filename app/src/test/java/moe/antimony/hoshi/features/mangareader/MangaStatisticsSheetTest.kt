@@ -71,13 +71,32 @@ class MangaStatisticsSheetTest {
         assertEquals(34, alone.quickTurns)
         assertEquals(43, alone.pages)
         assertEquals(1734.0 / 43, alone.secondsPerPage!!, 0.0)
-        assertEquals(1734.0 / 16 * 178, alone.remainingSeconds!!, 0.0)
+        assertEquals(1700.0 / 16 * 178, alone.remainingSeconds!!, 0.0)
         val estimate = raw.mangaProgress(43, 221, MangaForecast(pages, listOf(MangaPriorBook(100, 10000, 5000.0))))
         assertEquals(1, estimate.historyBooks)
         assertEquals(alone.secondsPerPage, estimate.secondsPerPage)
-        assertEquals(2334.0 / 26 * 178, estimate.remainingSeconds!!, 0.0001)
+        assertEquals(2300.0 / 26 * 178, estimate.remainingSeconds!!, 0.0001)
         val denser = raw.mangaProgress(43, 221, MangaForecast(List(221) { if (it < 42) 100 else 160 }))
         assertEquals(alone.remainingSeconds * 1.5, denser.remainingSeconds!!, 0.0001)
+    }
+
+    @Test
+    fun flippingThirtyPagesCannotInflateTheNextHundredPagesOfReading() {
+        val totals = book.copy(charactersRead = 33, readingTime = 150.0, mangaPageSeconds = mapOf(2 to 30, 30 to 3))
+        val progress = totals.mangaProgress(34, 134, MangaForecast(List(134) { 100 }))
+        assertEquals(30, progress.quickTurns)
+        assertEquals(150.0 / 33, progress.secondsPerPage!!, 0.0)
+        assertEquals(3000.0, progress.remainingSeconds!!, 0.0)
+    }
+
+    @Test
+    fun jumpingToTheCoverRetainsMeasuredTimeWithoutExtrapolatingFromOnePage() {
+        val totals = book.copy(charactersRead = 50, readingTime = 2000.0, mangaPageSeconds = mapOf(40 to 50))
+        for (cover in listOf(0, 100, 300)) {
+            val forecast = MangaForecast(listOf(cover) + List(150) { 100 })
+            assertEquals(6000.0, totals.mangaProgress(1, 151, forecast).remainingSeconds!!, 0.0)
+            assertEquals(5960.0, totals.mangaProgress(2, 151, forecast).remainingSeconds!!, 0.0)
+        }
     }
 
     @Test
@@ -131,7 +150,33 @@ class MangaStatisticsSheetTest {
             prior.copy(bookId = "partial", charactersRead = 0),
             prior.copy(bookId = "invalid", totalSeconds = Double.NaN),
         )
-        assertEquals(listOf(MangaPriorBook(100, 10000, 5000.0)), books.mangaPriorBooks("current"))
+        assertEquals(listOf(MangaPriorBook(100, 10000, 5000.0)), books.mangaPriorBooks("current", null))
+    }
+
+    @Test
+    fun priorBooksExcludeOtherCopiesOfTheCurrentVolumeAndCountEachSyncIdOnce() {
+        val prior = BookReadingSummary(
+            bookId = "installed", syncId = "prior", title = "Same title", contentType = ContentType.Mokuro,
+            totalSeconds = 5000.0, charactersRead = 10000, pagesRead = 100,
+            startedDateKey = null, lastReadDateKey = null, progress = 0.9,
+            finished = false, coverSource = null, days = emptyList(),
+        )
+        val books = listOf(
+            // A new reader has no statistics of its own, but a second copy might.
+            prior.copy(bookId = "old-copy", syncId = "current-sync"),
+            prior.copy(bookId = "incomplete", charactersRead = 0),
+            prior.copy(bookId = "old-partial", pagesRead = 20, totalSeconds = 5100.0),
+            prior,
+            prior.copy(bookId = "another-copy"),
+            prior.copy(bookId = "history:other", syncId = "other", onDevice = false, totalSeconds = 4000.0),
+            prior.copy(bookId = "local-1", syncId = null, totalSeconds = 3000.0),
+            prior.copy(bookId = "local-2", syncId = null, totalSeconds = 2000.0),
+        )
+        val history = books.mangaPriorBooks("current", "current-sync")
+        val result = ReadingStatistics("Current", "2026-12-25").mangaProgress(1, 11, MangaForecast(List(11) { 100 }, history))
+        assertEquals(4, result.historyBooks)
+        // The four distinct volumes contribute 60, 48, 36 and 24 seconds per page.
+        assertEquals(420.0, result.remainingSeconds!!, 1e-8)
     }
 
     @Test

@@ -1,6 +1,9 @@
 package moe.antimony.hoshi.features.reader
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -59,7 +62,7 @@ internal class ReadingStatisticsOverviewCache(
                 val seen = mutableSetOf<String>()
                 val summaries = mutableListOf<BookReadingSummary>()
 
-                suspend fun add(root: File, retainedRoot: File?, input: BookStatisticsInput) {
+                suspend fun add(root: File, retainedRoot: File?, syncId: String?, input: BookStatisticsInput) {
                     val path = root.absolutePath
                     seen += path
                     val book = books.getOrPut(path) { CachedBook() }
@@ -85,6 +88,7 @@ internal class ReadingStatisticsOverviewCache(
                     book.summary?.let { summary ->
                         summaries += summary.copy(
                             bookId = input.bookId,
+                            syncId = syncId,
                             title = input.title,
                             progress = input.progress.coerceIn(0.0, 1.0),
                             finished = isBookCompleted(input.progress),
@@ -97,8 +101,9 @@ internal class ReadingStatisticsOverviewCache(
 
                 for (entry in repository.loadBookEntries()) {
                     // Retained history may still exist until this read folds it into a reinstalled book.
-                    val retained = syncIdForMetadata(entry.metadata)?.takeIf(joined::add)?.let(history::get)
-                    add(entry.root, retained?.root, BookStatisticsInput(
+                    val syncId = syncIdForMetadata(entry.metadata)
+                    val retained = syncId?.takeIf(joined::add)?.let(history::get)
+                    add(entry.root, retained?.root, syncId, BookStatisticsInput(
                         bookId = entry.metadata.id,
                         title = entry.displayTitle,
                         contentType = bookContentType(entry.root),
@@ -109,7 +114,7 @@ internal class ReadingStatisticsOverviewCache(
                 }
                 for ((id, retained) in history) {
                     if (id in joined) continue
-                    add(retained.root, null, BookStatisticsInput(
+                    add(retained.root, null, id, BookStatisticsInput(
                         bookId = STATISTICS_HISTORY_BOOK_ID_PREFIX + id,
                         title = retained.title,
                         contentType = retained.contentType,
@@ -234,6 +239,14 @@ private class ReadingDateTotals {
         dirty.clear()
     }
 }
+
+/** Read both counters on opening the sheet and when this book changes during a sync. */
+internal fun BookRepository.observeMangaStatistics(root: File) =
+    statisticsChanges
+        .map { captureSource(this, root, null, ContentType.Mokuro) }
+        .distinctUntilChanged { previous, current -> previous != null && previous == current }
+        .map { loadStatistics(root) to loadMangaTextStatistics(root) }
+        .flowOn(Dispatchers.IO)
 
 private sealed interface Stamp {
     data object Missing : Stamp

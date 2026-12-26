@@ -231,6 +231,17 @@ class ReaderStatisticsTracker(
         return statisticsByDate.values.flatten()
     }
 
+    /** Include late sync rows without restarting the session or the page currently being timed. */
+    internal fun mergeHistory(incoming: List<ReadingStatistics>) {
+        if (incoming.all { it in recordsForDate(it.dateKey) }) return
+        // Include the working row, which can be ahead of the debounced save on disk.
+        val merged = (statisticsForPersistence() + incoming).deduplicateReadingStatistics()
+        statisticsByDate.clear()
+        statisticsByDate.putAll(merged.groupBy { it.dateKey })
+        todayOnThisDevice = statisticForDate(clock.currentDate())
+        currentState = currentState.copy(today = todayAcrossDevices(), allTime = allTimeStatistic(merged))
+    }
+
     private fun storeToday() {
         val date = todayOnThisDevice.dateKey
         statisticsByDate[date] = recordsForDate(date)

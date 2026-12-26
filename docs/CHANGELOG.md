@@ -7,6 +7,11 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+
+- Manga statistics refresh when Book Sync brings in reading time, page turns or character counts from another device while the book is open.
+- Quickly flipping through pages no longer inflates time to finish. Going back to the cover keeps your reading pace available for the estimate, and duplicate copies of a synced volume count only once in your reading history for estimates.
+
 ## [v1.2.8] - 2026-12-24
 
 ### Fixed
