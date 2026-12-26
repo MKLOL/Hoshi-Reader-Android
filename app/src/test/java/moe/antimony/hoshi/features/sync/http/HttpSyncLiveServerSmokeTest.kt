@@ -102,7 +102,7 @@ class HttpSyncLiveServerSmokeTest {
             val putResp = client.put(key, "application/json; charset=utf-8", body)
             assertEquals(key, putResp.key)
             assertTrue("etag is a sha256 prefix", putResp.etag.startsWith("sha256:"))
-            assertEquals(body.size, putResp.size)
+            assertEquals(body.size.toLong(), putResp.size)
 
             // GET round-trips bytes + headers
             val fetched = client.get(key)
@@ -209,7 +209,7 @@ class HttpSyncLiveServerSmokeTest {
         try {
             val response = client.putFile(key, "application/zip", file)
             assertEquals(key, response.key)
-            assertEquals(file.length().toInt(), response.size)
+            assertEquals(file.length(), response.size)
             assertTrue(response.etag.startsWith("sha256:"))
 
             val fetched = client.get(key)
