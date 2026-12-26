@@ -9,7 +9,7 @@ import moe.antimony.hoshi.epub.ReadingStatistics
 import moe.antimony.hoshi.features.reader.loadReadingStatisticsOverview
 import moe.antimony.hoshi.features.sync.http.FakeKvTransport
 import moe.antimony.hoshi.features.sync.http.HttpSyncStatisticsSync
-import moe.antimony.hoshi.features.sync.http.StatisticsRemoteListing
+import moe.sui.booksync.StatisticsRemoteListing
 import moe.antimony.hoshi.features.sync.http.StatisticsSyncKind
 import moe.antimony.hoshi.features.sync.http.statisticsKey
 import moe.antimony.hoshi.features.usage.UsageLog

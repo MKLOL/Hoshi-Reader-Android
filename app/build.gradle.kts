@@ -214,6 +214,8 @@ android {
         }
     }
     sourceSets["main"].java.directories.add(sharedRustDir.resolve("android/java").absolutePath)
+    sourceSets["main"].kotlin.directories.add(sharedRustDir.resolve("android/kotlin").absolutePath)
+    sourceSets["test"].kotlin.directories.add(sharedRustDir.resolve("tests/book-sync/kotlin").absolutePath)
     sourceSets["main"].assets.directories.add(boundaryAssetsDir.get().asFile.absolutePath)
     sourceSets["main"].java.directories.add(uniffiOutDir.absolutePath)
     sourceSets["debug"].jniLibs.directories.add(rustDebugJniLibsDir.absolutePath)

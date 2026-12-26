@@ -1,6 +1,5 @@
 package moe.antimony.hoshi.epub
 
-import kotlinx.serialization.Serializable
 import java.io.File
 
 /**
@@ -12,11 +11,7 @@ import java.io.File
  * with the iOS app, which would reject unknown fields. Instead the type is derived from
  * disk structure — a mokuro book directory carries a [MOKURO_SIDECAR_FILE].
  */
-@Serializable
-enum class ContentType {
-    Epub,
-    Mokuro,
-}
+typealias ContentType = moe.sui.booksync.ContentType
 
 /**
  * Sidecar file written into a mokuro book directory by the importer (a verbatim copy of

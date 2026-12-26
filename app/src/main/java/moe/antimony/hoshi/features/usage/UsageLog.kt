@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.usage
 
+import moe.sui.booksync.UsageDay as OwnDay
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -192,8 +193,6 @@ class UsageLog(
             emptyList()
         }
     }
-
-    internal data class OwnDay(val date: LocalDate, val stamp: String)
 
     private fun stamp(file: File) = "${file.name}:${file.length()}:${file.lastModified()}"
 

@@ -32,86 +32,25 @@ import moe.antimony.hoshi.storage.writeSidecarAtomically
 import moe.antimony.hoshi.features.statistics.legacyStatisticsZone
 import moe.antimony.hoshi.features.statistics.streakDate
 import java.time.Instant
+import moe.sui.booksync.StatisticsLaneKey
+import moe.sui.booksync.StatisticsMaps
+import moe.sui.booksync.StatisticsMaps.LegacyKeys
+import moe.sui.booksync.StatisticsMaps.legacyKeys
+import moe.sui.booksync.StatisticsMaps.describeRemoteBook
+import moe.sui.booksync.isUsableDeviceId
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
-/**
- * Per-device statistics live under the map prefix. Every installed build (0.11.15+) skips
- * `sync/maps/` keys it does not know when it looks for changes, so these keys never make an
- * older device run a full reconcile.
- */
-internal const val STATISTICS_SHARD_PREFIX: String = "${SYNC_MAP_PREFIX}stats/"
-private const val PREFERENCES_FILE_NAME = "settings.json"
-private val SHARD_MONTH = Regex("^\\d{4}-\\d{2}$")
+typealias HttpSyncStatisticsShard = moe.sui.booksync.HttpSyncStatisticsShard
+typealias HttpSyncStatisticsShardBook = moe.sui.booksync.HttpSyncStatisticsShardBook
+typealias HttpSyncStatisticsPreferences = moe.sui.booksync.HttpSyncStatisticsPreferences
+internal const val STATISTICS_SHARD_PREFIX = moe.sui.booksync.STATISTICS_SHARD_PREFIX
+internal fun statisticsShardKey(deviceId: String, month: String) = moe.sui.booksync.statisticsShardKey(deviceId, month)
+internal fun statisticsPreferencesKey(deviceId: String) = moe.sui.booksync.statisticsPreferencesKey(deviceId)
+internal fun parseStatisticsLaneKey(key: String) = moe.sui.booksync.parseStatisticsLaneKey(key)
+
 private val DATE_KEY = Regex("^\\d{4}-\\d{2}-\\d{2}$")
-
-/** `sync/maps/stats/{deviceId}/{yyyy-MM}.json`: one device's own statistics for one month. */
-internal fun statisticsShardKey(deviceId: String, month: String): String =
-    "$STATISTICS_SHARD_PREFIX$deviceId/$month.json"
-
-/** `sync/maps/stats/{deviceId}/settings.json`: the streak goal and day reset that device last chose. */
-internal fun statisticsPreferencesKey(deviceId: String): String =
-    "$STATISTICS_SHARD_PREFIX$deviceId/$PREFERENCES_FILE_NAME"
-
-internal sealed interface StatisticsLaneKey {
-    val deviceId: String
-
-    data class Shard(override val deviceId: String, val month: String) : StatisticsLaneKey
-    data class Preferences(override val deviceId: String) : StatisticsLaneKey
-}
-
-internal fun parseStatisticsLaneKey(key: String): StatisticsLaneKey? {
-    if (!key.startsWith(STATISTICS_SHARD_PREFIX)) return null
-    val parts = key.removePrefix(STATISTICS_SHARD_PREFIX).split('/')
-    if (parts.size != 2 || !isUsableDeviceId(parts[0])) return null
-    val (deviceId, file) = parts
-    if (file == PREFERENCES_FILE_NAME) return StatisticsLaneKey.Preferences(deviceId)
-    val month = file.removeSuffix(".json").takeIf { file.endsWith(".json") && SHARD_MONTH.matches(it) }
-        ?: return null
-    return StatisticsLaneKey.Shard(deviceId, month)
-}
-
-private fun isUsableDeviceId(deviceId: String): Boolean = isValidSyncId(deviceId) && deviceId.trim('.').isNotEmpty()
-
-/**
- * One device's own reading for one month, every book. Only that device ever writes the key, so
- * a plain PUT can never drop another device's days — the generic KV store has no
- * compare-and-swap, and this is how statistics stay correct without one.
- */
-@Serializable
-data class HttpSyncStatisticsShard(
-    val version: Int = SUPPORTED_VERSION,
-    val deviceId: String = "",
-    val month: String = "",
-    /** By sync id, so a day survives the book being renamed, re-imported, deleted or never downloaded. */
-    val books: Map<String, HttpSyncStatisticsShardBook> = emptyMap(),
-) {
-    companion object {
-        const val SUPPORTED_VERSION: Int = 1
-    }
-}
-
-@Serializable
-data class HttpSyncStatisticsShardBook(
-    val title: String? = null,
-    val contentType: ContentType? = null,
-    val reading: List<ReadingStatistics> = emptyList(),
-    val mangaText: List<MangaTextStatistic> = emptyList(),
-)
-
-/** The streak goal and day reset a device chose; the newest choice of any device applies everywhere. */
-@Serializable
-data class HttpSyncStatisticsPreferences(
-    val version: Int = 1,
-    val streakMinimumMinutes: Int,
-    val dayResetHour: Int,
-    /** Epoch milliseconds of the choice; 1 marks a value chosen before choices were synced. */
-    val updatedAt: Long,
-    /** The IANA zone reading days are counted in; absent from builds before it was chosen. */
-    val timeZone: String? = null,
-    val goalHistory: String = "",
-)
 
 /** The statistics settings as the app stores them, with when they were last chosen. */
 data class StatisticsPreferences(
@@ -173,12 +112,6 @@ data class StatisticsSyncStatus(
     /** What keeps some reading out right now; null when nothing does. */
     val problem: StatisticsSyncProblem? = null,
 )
-
-/** A statistics body this build cannot use. */
-internal open class StatisticsDataException(message: String) : Exception(message)
-
-/** Written by a newer app version, or gone from the server: skipped quietly and checked again later. */
-internal class StatisticsSkippedException(message: String) : StatisticsDataException(message)
 
 data class StatisticsLaneResult(
     /** Books whose statistics here gained days from other devices. */
@@ -280,16 +213,6 @@ class HttpSyncStatisticsLane(
         /** False while a history folder only guesses its type. */
         val typeKnown: Boolean,
     )
-
-    private data class LegacyKeys(
-        val reading: HttpSyncKvKeyMeta? = null,
-        val manga: HttpSyncKvKeyMeta? = null,
-        val metadata: HttpSyncKvKeyMeta? = null,
-        val epubManifest: HttpSyncKvKeyMeta? = null,
-        val payloadManifest: HttpSyncKvKeyMeta? = null,
-    ) {
-        val statistics: List<HttpSyncKvKeyMeta> get() = listOfNotNull(reading, manga)
-    }
 
     private data class OwnEntriesSnapshot(
         val stamp: List<Long>,
@@ -413,12 +336,7 @@ class HttpSyncStatisticsLane(
             val known = if (own) index.published[meta.key] else index.applied[meta.key]
             if (known == meta.etag || skipped(meta)) continue
             try {
-                if (meta.size > MAX_STATISTICS_BLOB_BYTES) {
-                    throw StatisticsDataException("Statistics at ${meta.key} exceed the $MAX_STATISTICS_BLOB_BYTES-byte limit.")
-                }
-                val fetched = transport.getBounded(meta.key, MAX_STATISTICS_BLOB_BYTES)
-                    ?: throw StatisticsSkippedException("Statistics at ${meta.key} are no longer on the server.")
-                val shard = decodeShard(meta.key, key, fetched.body)
+                val (fetched, shard) = StatisticsMaps.fetchShard(transport, meta, key)
                 for ((syncId, book) in shard.books.toSortedMap()) {
                     if (!isValidSyncId(syncId)) continue
                     // A shard speaks only for its own device and month.
@@ -485,11 +403,7 @@ class HttpSyncStatisticsLane(
                     val meta = if (kind == StatisticsSyncKind.Reading) remote?.reading else remote?.manga
                     if (skipped(meta) || (meta == null && skippedOwn(kind.key(syncId)))) continue
                     try {
-                        if (meta != null && meta.size > MAX_STATISTICS_BLOB_BYTES) {
-                            throw StatisticsDataException("Statistics at ${meta.key} exceed the $MAX_STATISTICS_BLOB_BYTES-byte limit.")
-                        }
-                        val listed = meta?.let { StatisticsRemoteListing.Listed(it.size.toInt(), it.lastModified, it.etag) }
-                            ?: StatisticsRemoteListing.Absent
+                        val listed = StatisticsMaps.listed(meta)
                         val outcome = statisticsSync.sync(transport, root.root, syncId, kind, listed)
                         if (outcome.downloaded) downloaded += syncId
                         if (outcome.uploaded) {
@@ -535,7 +449,7 @@ class HttpSyncStatisticsLane(
                     continue
                 }
                 try {
-                    val written = transport.put(key, JSON_CONTENT_TYPE, body)
+                    val written = StatisticsMaps.publishMonth(transport, deviceId, month, body)
                     index = index.copy(
                         published = index.published + (key to written.etag),
                         publishedSha = index.publishedSha + (key to sha),
@@ -695,49 +609,6 @@ class HttpSyncStatisticsLane(
         },
     )
 
-    private fun legacyKeys(listing: List<HttpSyncKvKeyMeta>): Map<String, LegacyKeys> {
-        val keys = mutableMapOf<String, LegacyKeys>()
-        for (meta in listing) {
-            val parts = meta.key.split('/')
-            if (parts.size != 3 || parts[0] != "books" || !isValidSyncId(parts[1])) continue
-            val current = keys[parts[1]] ?: LegacyKeys()
-            keys[parts[1]] = when (parts[2]) {
-                "statistics" -> current.copy(reading = meta)
-                "manga_statistics" -> current.copy(manga = meta)
-                "metadata" -> current.copy(metadata = meta)
-                "epub.manifest" -> current.copy(epubManifest = meta)
-                "payload.manifest" -> current.copy(payloadManifest = meta)
-                else -> continue
-            }
-        }
-        return keys
-    }
-
-    /**
-     * Title and type of a book known only from the server. The listing usually tells the type
-     * (OCR statistics or a manifest), and the days carry the title; the book's metadata is
-     * fetched only when the type is still open.
-     */
-    private suspend fun describeRemoteBook(transport: HttpSyncKvTransport, remote: LegacyKeys?): Pair<String?, ContentType?> {
-        val listedType = when {
-            remote?.manga != null -> ContentType.Mokuro
-            remote?.epubManifest != null -> ContentType.Epub
-            else -> null
-        }
-        val metadata = remote?.metadata
-        if (listedType != null || metadata == null) return null to listedType
-        val blob = try {
-            transport.getBounded(metadata.key, MAX_METADATA_BYTES)?.let {
-                json.decodeFromString(HttpSyncMetadataBlob.serializer(), it.body.toString(Charsets.UTF_8))
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        }
-        return blob?.title?.takeIf { it.isNotBlank() } to blob?.contentType?.toLocal()
-    }
-
     /** A history folder that only knew its sync id takes the title its days carry. */
     private suspend fun nameFromEntries(root: StatisticsRoot) {
         if (readStatisticsHistoryInfo(root.root)?.title?.isNotBlank() == true) return
@@ -786,10 +657,7 @@ class HttpSyncStatisticsLane(
         }
         ownEntriesCache.keys.retainAll(live)
         return books.mapValues { (month, byBook) ->
-            json.encodeToString(
-                HttpSyncStatisticsShard.serializer(),
-                HttpSyncStatisticsShard(deviceId = deviceId, month = month, books = byBook.toSortedMap()),
-            ).toByteArray(Charsets.UTF_8)
+            StatisticsMaps.encodeMonth(deviceId, month, byBook)
         }
     }
 
@@ -807,27 +675,6 @@ class HttpSyncStatisticsLane(
         }
         return OwnEntriesSnapshot(stamp, reading, mangaText).also { ownEntriesCache[path] = it }
     }
-
-    private fun decodeShard(key: String, parsed: StatisticsLaneKey.Shard, body: ByteArray): HttpSyncStatisticsShard {
-        val version = runCatching {
-            json.decodeFromString(VersionProbe.serializer(), body.toString(Charsets.UTF_8)).version
-        }.getOrNull()
-        if (version != null && version > HttpSyncStatisticsShard.SUPPORTED_VERSION) {
-            throw StatisticsSkippedException("Statistics at $key: written by a newer version ($version).")
-        }
-        val shard = try {
-            json.decodeFromString(HttpSyncStatisticsShard.serializer(), body.toString(Charsets.UTF_8))
-        } catch (error: Exception) {
-            throw StatisticsDataException("Statistics at $key: malformed JSON (${error.message ?: error.javaClass.simpleName})")
-        }
-        if (shard.deviceId != parsed.deviceId || shard.month != parsed.month) {
-            throw StatisticsDataException("Statistics at $key: written for another device or month.")
-        }
-        return shard
-    }
-
-    @Serializable
-    private data class VersionProbe(val version: Int = 1)
 
     private suspend fun preferencesDirty(index: LaneIndex, deviceId: String?, listing: List<HttpSyncKvKeyMeta>): Boolean {
         val store = preferencesStore ?: return false
@@ -861,16 +708,7 @@ class HttpSyncStatisticsLane(
             val known = if (own) index.published[meta.key] else index.applied[meta.key]
             if (known == meta.etag || (!retryFailed && blocked(meta))) continue
             try {
-                val fetched = transport.getBounded(meta.key, MAX_METADATA_BYTES)
-                    ?: throw StatisticsSkippedException("Settings at ${meta.key} are no longer on the server.")
-                val text = fetched.body.toString(Charsets.UTF_8)
-                val version = runCatching { json.decodeFromString(VersionProbe.serializer(), text).version }.getOrNull()
-                if (version != null && version > 1) throw StatisticsSkippedException("Settings at ${meta.key}: written by a newer version.")
-                val value = try {
-                    json.decodeFromString(HttpSyncStatisticsPreferences.serializer(), text)
-                } catch (error: Exception) {
-                    throw StatisticsDataException("Settings at ${meta.key}: malformed JSON (${error.message ?: error.javaClass.simpleName})")
-                }
+                val (fetched, value) = StatisticsMaps.fetchPreferences(transport, meta)
                 index = index.copy(
                     preferences = index.preferences + (meta.key to value),
                     applied = if (own) index.applied else index.applied + (meta.key to fetched.etag),
@@ -903,8 +741,7 @@ class HttpSyncStatisticsLane(
             if (!unread && !(!retryFailed && ownBlocked(ownKey))) {
                 try {
                     val blob = local.toBlob()
-                    val body = json.encodeToString(HttpSyncStatisticsPreferences.serializer(), blob).toByteArray(Charsets.UTF_8)
-                    val written = transport.put(ownKey, JSON_CONTENT_TYPE, body)
+                    val (written, body) = StatisticsMaps.publishPreferences(transport, deviceId, blob)
                     index = index.copy(
                         published = index.published + (ownKey to written.etag),
                         publishedSha = index.publishedSha + (ownKey to sha256(body)),
@@ -1007,9 +844,7 @@ class HttpSyncStatisticsLane(
         private const val FIRST_RETRY_MS: Long = 30_000L
         const val MAX_RETRY_MS: Long = 10 * 60_000L
         private const val STATUS_REFRESH_MS: Long = 30_000L
-        private const val MAX_METADATA_BYTES: Int = 64 * 1024
         private const val INDEX_FILE_NAME = ".http_sync_statistics_lane.json"
-        private const val JSON_CONTENT_TYPE = "application/json; charset=utf-8"
         private const val LEGACY_CHOICE_STAMP = 1L
 
         /** Failure slot for "some own month could not be published". */

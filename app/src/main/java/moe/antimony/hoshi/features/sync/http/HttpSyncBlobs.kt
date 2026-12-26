@@ -35,33 +35,7 @@ import java.time.Instant
 
 // ----- Per-key wire shapes ---------------------------------------------------------------
 
-@Serializable
-data class HttpSyncMetadataBlob(
-    val title: String,
-    val contentType: HttpSyncContentType,
-    /**
-     * Bookshelf shelf/folder placement. `null` means the book is intentionally unshelved.
-     * Older blobs may omit this field entirely; pull code treats omission as "leave the
-     * local shelf alone" so legacy sync metadata cannot wipe local organization.
-     */
-    val shelfName: String? = null,
-    /**
-     * RFC 3339 UTC — when local shelf organization last changed. Used to avoid applying
-     * stale remote shelf placement over a newer local move. Optional for older blobs.
-     */
-    val shelfUpdatedAt: String? = null,
-    /** RFC 3339 UTC — when the book was first imported on this device. Optional. */
-    val importedAt: String? = null,
-    /** RFC 3339 UTC — set when the user deletes the book; other devices honour it. */
-    val deletedAt: String? = null,
-    /**
-     * Edit-depth revision (Lamport counter). Each deliberate local edit sets
-     * `rev = max(localRev, lastSeenRemoteRev) + 1`. The event timestamp chooses the winner;
-     * `rev` is the deterministic tie-breaker. `null` (legacy blobs) is treated as 0.
-     * See [compareRevisioned] and [HttpSyncRevisionStore].
-     */
-    val rev: Int? = null,
-)
+typealias HttpSyncMetadataBlob = moe.sui.booksync.HttpSyncMetadataBlob
 
 @Serializable
 data class HttpSyncBookmarkBlob(
@@ -138,23 +112,7 @@ data class HttpSyncSentencesBlob(
     }
 }
 
-@Serializable
-enum class HttpSyncContentType {
-    @SerialName("epub") Epub,
-    @SerialName("mokuro") Mokuro;
-
-    fun toLocal(): ContentType = when (this) {
-        Epub -> ContentType.Epub
-        Mokuro -> ContentType.Mokuro
-    }
-
-    companion object {
-        fun fromLocal(content: ContentType): HttpSyncContentType = when (content) {
-            ContentType.Epub -> Epub
-            ContentType.Mokuro -> Mokuro
-        }
-    }
-}
+typealias HttpSyncContentType = moe.sui.booksync.HttpSyncContentType
 
 // ----- Key builders ----------------------------------------------------------------------
 
@@ -213,17 +171,8 @@ internal fun deriveSyncId(title: String?, folderName: String?): String? {
 internal fun syncIdForMetadata(metadata: BookMetadata): String? =
     metadata.syncId?.takeIf(::isValidSyncId) ?: deriveSyncId(metadata.title, metadata.folder)
 
-internal fun isValidSyncId(syncId: String): Boolean =
-    syncId.length in 1..SYNC_ID_MAX_SEGMENT_LENGTH && syncId.all {
-        it in 'a'..'z' ||
-            it in 'A'..'Z' ||
-            it in '0'..'9' ||
-            it == '_' ||
-            it == '.' ||
-            it == '-'
-    }
-
-private const val SYNC_ID_MAX_SEGMENT_LENGTH = 64
+internal fun isValidSyncId(syncId: String) = moe.sui.booksync.isValidSyncId(syncId)
+private const val SYNC_ID_MAX_SEGMENT_LENGTH = moe.sui.booksync.SYNC_ID_MAX_SEGMENT_LENGTH
 private const val SYNC_ID_HASH_HEX_LENGTH = 16
 
 private fun shortTitleHash(title: String): String =

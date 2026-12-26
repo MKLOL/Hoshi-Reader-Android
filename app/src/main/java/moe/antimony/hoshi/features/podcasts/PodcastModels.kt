@@ -1,73 +1,12 @@
 package moe.antimony.hoshi.features.podcasts
 
-import java.security.MessageDigest
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
 import moe.antimony.hoshi.features.sync.http.HttpSyncSettings
 
-@Serializable
-data class PodcastEpisode(
-    val id: String,
-    val title: String,
-    @SerialName("published_at") val publishedAt: String,
-    /** Original recording length; 0 (or a missing field) means unknown. */
-    @SerialName("duration_seconds") val durationSeconds: Int = 0,
-    val status: String,
-    @SerialName("lesson_duration_seconds") val lessonDurationSeconds: Double? = null,
-    @SerialName("error_code") val errorCode: String? = null,
-    /** The server's one-sentence reason for the last failed preparation (stage and cause). */
-    @SerialName("error_message") val errorMessage: String? = null,
-    @SerialName("failure_count") val failureCount: Int = 0,
-    /** The show this episode belongs to; empty when the server predates shows. */
-    val show: String = "",
-    /** False when the server needs an administrator to resolve and reset this failure. */
-    val retryable: Boolean = true,
-    /** The server has the original recording and its timed transcript for this episode. */
-    val transcript: Boolean = false,
-    /** The lesson was uploaded by an administrator instead of made by the server's pipeline. */
-    val uploaded: Boolean = false,
-)
-
-/** The server's lesson worker as seen by the web tier: heartbeat liveness and start-up problems. */
-@Serializable
-internal data class PodcastWorkerStatus(
-    val alive: Boolean = true,
-    @SerialName("last_seen_seconds") val lastSeenSeconds: Int? = null,
-    val problems: List<String> = emptyList(),
-)
-
-/** One podcast the server prepares lessons from; [feedStale] is that show's own listing. */
-@Serializable
-internal data class PodcastShow(
-    val id: String,
-    val name: String,
-    @SerialName("feed_stale") val feedStale: Boolean = false,
-)
-
-/** How far the server has got with the one lesson it is generating. */
-@Serializable
-internal data class PodcastGeneration(
-    val episode: String = "",
-    val stage: String = "",
-    val done: Int = 0,
-    val total: Int = 0,
-    val percent: Int = 0,
-    /** Seconds since the worker last reported; null when the server did not say. */
-    @SerialName("age_seconds") val ageSeconds: Int? = null,
-)
-
-@Serializable
-internal data class PodcastCatalogue(
-    val episodes: List<PodcastEpisode>,
-    /** Empty when the server predates shows; the app then lists every episode together. */
-    val shows: List<PodcastShow> = emptyList(),
-    @SerialName("feed_stale") val feedStale: Boolean = false,
-    val worker: PodcastWorkerStatus? = null,
-    /** Null when the server did not say; the app then shows no attempt count. */
-    @SerialName("max_failures") val maxFailures: Int? = null,
-    /** Null on a server without progress reporting, or when nothing is being generated. */
-    val generating: PodcastGeneration? = null,
-)
+typealias PodcastEpisode = moe.sui.booksync.PodcastEpisode
+internal typealias PodcastWorkerStatus = moe.sui.booksync.PodcastWorkerStatus
+internal typealias PodcastShow = moe.sui.booksync.PodcastShow
+internal typealias PodcastGeneration = moe.sui.booksync.PodcastGeneration
+internal typealias PodcastCatalogue = moe.sui.booksync.PodcastCatalogue
 
 /** Attempts left before the server refuses Prepare, or null when the server did not say. */
 internal fun podcastAttemptsLeft(maxFailures: Int?, failureCount: Int): Int? =
@@ -115,9 +54,6 @@ internal fun podcastDownloadReasonRes(code: String): Int? = when (code) {
     else -> null
 }
 
-@Serializable
-internal data class PodcastAccess(val enabled: Boolean = false)
-
 /** A chip has to stay readable, so a show name gets far less room than an error sentence. */
 private const val MAX_SHOW_NAME = 60
 
@@ -156,11 +92,10 @@ internal object PodcastKeys {
     fun transcriptWorkName(account: String, episode: String) = "podcast-$account-$episode-transcript"
 }
 
-internal fun podcastAccount(settings: HttpSyncSettings): String = MessageDigest.getInstance("SHA-256")
-    .digest("${settings.baseUrl.trimEnd('/')}\n${settings.bearerToken}".toByteArray())
-    .joinToString("") { "%02x".format(it) }
+internal fun podcastAccount(settings: HttpSyncSettings): String =
+    moe.sui.booksync.httpSyncCacheIdentity(settings.baseUrl, settings.bearerToken)
 
-internal fun validPodcastId(value: String) = value.matches(Regex("[a-f0-9]{64}"))
+internal fun validPodcastId(value: String) = moe.sui.booksync.validPodcastId(value)
 
 internal fun podcastResumePosition(savedMs: Long, durationSeconds: Double?): Long =
     if (savedMs < 0 || (durationSeconds != null && savedMs >= (durationSeconds * 1000).toLong() - 1000)) 0 else savedMs

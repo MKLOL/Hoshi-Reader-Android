@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.sync.http
 
+import moe.sui.booksync.StatisticsRemoteListing
 import moe.antimony.hoshi.storage.BookCollectionAccess
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers

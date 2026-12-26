@@ -1,29 +1,9 @@
 package moe.antimony.hoshi.mokuro
 
-import kotlinx.serialization.EncodeDefault
-import kotlinx.serialization.ExperimentalSerializationApi
-import kotlinx.serialization.Serializable
 import moe.antimony.hoshi.epub.DeviceIdentity
 import moe.antimony.hoshi.epub.StatisticsMerge
 
-/**
- * One day's manga text read, in OCR characters, for one book. Stored in the book's
- * `manga_statistics.json` (Android-only and excluded from the sync payload). The shared
- * `statistics.json` keeps counting pages for manga so its numbers mean the same thing on
- * every platform; this sidecar adds the "how much text" dimension next to it.
- */
-@OptIn(ExperimentalSerializationApi::class)
-@Serializable
-data class MangaTextStatistic(
-    val dateKey: String,
-    val charactersRead: Int = 0,
-    val lastModified: Long = 0,
-    /** The device these characters were read on; see [moe.antimony.hoshi.epub.ReadingStatistics.deviceId]. */
-    @EncodeDefault(EncodeDefault.Mode.NEVER)
-    val deviceId: String? = null,
-    @EncodeDefault(EncodeDefault.Mode.NEVER)
-    val deviceName: String? = null,
-)
+typealias MangaTextStatistic = moe.sui.booksync.MangaTextStatistic
 
 /** Collapses duplicate (day, device) entries, keeping the most recently modified one, like `statistics.json`. */
 fun List<MangaTextStatistic>.deduplicateMangaTextStatistics(): List<MangaTextStatistic> =

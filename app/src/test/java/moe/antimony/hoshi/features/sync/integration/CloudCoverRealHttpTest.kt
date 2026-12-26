@@ -1,10 +1,10 @@
 package moe.antimony.hoshi.features.sync.integration
 
+import moe.sui.booksync.firstMokuroPagePath
 import kotlinx.coroutines.runBlocking
 import moe.antimony.hoshi.features.sync.http.HttpSyncException
 import moe.antimony.hoshi.features.sync.http.RawZip
 import moe.antimony.hoshi.features.sync.http.fetchRemoteMangaCover
-import moe.antimony.hoshi.features.sync.http.firstMokuroPagePath
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue

@@ -1621,19 +1621,8 @@ class FullSyncRetry(private val now: () -> Long = System::currentTimeMillis) {
     }
 }
 
-/** A fresh prefix listing; it never acknowledges keys in the library-wide delta index. */
-internal suspend fun HttpSyncKvTransport.listReaderKeys(prefix: String): List<HttpSyncKvKeyMeta> {
-    val keys = mutableListOf<HttpSyncKvKeyMeta>()
-    val cursors = mutableSetOf<String>()
-    var cursor: String? = null
-    do {
-        val page = list(prefix = prefix, cursor = cursor, limit = 200)
-        keys += page.keys
-        if (!page.truncated) return keys
-        cursor = page.nextCursor?.takeIf { it.isNotBlank() && cursors.add(it) }
-            ?: throw HttpSyncException(R.string.http_sync_invalid_pagination)
-    } while (true)
-}
+internal suspend fun HttpSyncKvTransport.listReaderKeys(prefix: String): List<HttpSyncKvKeyMeta> =
+    moe.sui.booksync.listBookSyncKeys(this, prefix) { HttpSyncException(R.string.http_sync_invalid_pagination) }
 
 internal fun compareBookmarkEntries(
     left: HttpSyncBookmarkMapEntry,

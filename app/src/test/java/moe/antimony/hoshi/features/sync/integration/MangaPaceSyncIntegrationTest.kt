@@ -12,7 +12,7 @@ import moe.antimony.hoshi.features.sync.http.HttpSyncStatisticsBlob
 import moe.antimony.hoshi.features.sync.http.HttpSyncStatisticsLane
 import moe.antimony.hoshi.features.sync.http.HttpSyncStatisticsShard
 import moe.antimony.hoshi.features.sync.http.HttpSyncStatisticsSync
-import moe.antimony.hoshi.features.sync.http.StatisticsRemoteListing
+import moe.sui.booksync.StatisticsRemoteListing
 import moe.antimony.hoshi.features.sync.http.StatisticsSyncKind
 import moe.antimony.hoshi.features.sync.http.StatisticsSyncOutcome
 import moe.antimony.hoshi.features.sync.http.statisticsKey

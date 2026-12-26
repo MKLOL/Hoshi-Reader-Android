@@ -14,21 +14,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
-import java.io.IOException
-import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlin.random.Random
 
 internal enum class AnonymousStatsOutcome {
@@ -168,7 +156,7 @@ internal class AnonymousStatsReporter(
             null
         }
         // 2xx, and 3xx/4xx a retry would only repeat, count as handled; the rest backs off.
-        val handled = status != null && status in 200..499 && status != 408 && status != 429
+        val handled = moe.sui.booksync.anonymousReportHandled(status)
         val at = now()
         lock.withLock {
             val state = install.state()
@@ -206,7 +194,7 @@ internal class AnonymousStatsReporter(
 
     companion object {
         /** Fixed: reports never follow the HTTP sync server the user configured. */
-        const val ENDPOINT = "https://dragos.games/api/book_sync/v1/stats"
+        const val ENDPOINT = moe.sui.booksync.ANONYMOUS_STATS_ENDPOINT
         const val SEND_INTERVAL_MILLIS = 20L * 60 * 60 * 1000
         const val FIRST_REPORT_DELAY_MILLIS = 20L * 60 * 60 * 1000
         const val RETRY_INTERVAL_MILLIS = 60L * 60 * 1000
@@ -217,55 +205,9 @@ internal class AnonymousStatsReporter(
 /** 60–300 s after the app comes to the foreground. */
 internal fun randomStartDelayMillis(random: Random = Random.Default): Long = random.nextLong(60_000, 300_001)
 
-internal fun interface AnonymousStatsTransport {
-    /** POSTs [json] to [url] and returns the HTTP status. Throws on a network failure. */
-    suspend fun post(url: String, json: String): Int
-}
-
-/**
- * Plain JSON POST: no Authorization header, no sync token and no cookies (OkHttp keeps none by
- * default). Redirects are not followed, so the body never reaches another server. Cancelling the
- * calling coroutine cancels the request.
- */
-internal class OkHttpAnonymousStatsTransport(
-    clientFactory: () -> OkHttpClient = ::anonymousStatsHttpClient,
-) : AnonymousStatsTransport {
-    // Built on the first report, on the IO thread, not while the app starts.
-    private val client by lazy(clientFactory)
-
-    override suspend fun post(url: String, json: String): Int {
-        val request = Request.Builder()
-            .url(url)
-            // A byte body keeps the content type exactly `application/json` (no charset suffix).
-            .post(json.toByteArray(Charsets.UTF_8).toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-        return suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    continuation.resumeWithException(e)
-                }
-
-                override fun onResponse(call: Call, response: Response) {
-                    response.use { continuation.resume(it.code) }
-                }
-            })
-        }
-    }
-
-    private companion object {
-        val JSON_MEDIA_TYPE = "application/json".toMediaType()
-    }
-}
-
-internal fun anonymousStatsHttpClient(): OkHttpClient =
-    OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .build()
+internal typealias AnonymousStatsTransport = moe.sui.booksync.AnonymousStatsTransport
+internal typealias OkHttpAnonymousStatsTransport = moe.sui.booksync.OkHttpAnonymousStatsTransport
+internal fun anonymousStatsHttpClient() = moe.sui.booksync.anonymousStatsHttpClient()
 
 /**
  * Test runs never report: instrumentation (androidTest registers with AndroidX Test), a device in

@@ -11,7 +11,7 @@ import moe.antimony.hoshi.features.ai.EPUB_TRANSLATIONS_FILENAME
 import moe.antimony.hoshi.features.ai.EpubTranslationStore
 import moe.antimony.hoshi.features.ai.AiChatHistoryStore
 import moe.antimony.hoshi.features.sync.http.HttpSyncStatisticsSync
-import moe.antimony.hoshi.features.sync.http.StatisticsRemoteListing
+import moe.sui.booksync.StatisticsRemoteListing
 import moe.antimony.hoshi.features.sync.http.HttpSyncActiveBooks
 import moe.antimony.hoshi.features.sync.http.HttpSyncBookLocks
 import moe.antimony.hoshi.features.sync.http.HttpSyncBookmarkBlob
