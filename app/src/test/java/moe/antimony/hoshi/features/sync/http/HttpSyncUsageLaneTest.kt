@@ -147,6 +147,106 @@ class HttpSyncUsageLaneTest {
         assertFalse(tablet.lane.needsRun(server, server.listing(), "tablet"))
     }
 
+    private fun compressed(event: UsageEvent): ByteArray =
+        HttpSyncUsageLane.gzip((json.encodeToString(UsageEvent.serializer(), event) + "\n").toByteArray())
+
+    @Test
+    fun aFailedMonthlyUpdateKeepsTheNewDayUntilARetrySucceeds() = runBlocking {
+        val server = ContentAddressedKv()
+        val phone = Device("phone")
+        val month = usageMonthKey(phone.id, YearMonth.parse("2026-09"))
+        val day = usageDayKey(phone.id, LocalDate.parse("2026-09-30"))
+        phone.write("2026-09-29", lookup("2026-09-29T21:00", "雨"))
+        phone.lane.run(server, server.listing(), phone.id, flush = true, retryFailed = false)
+
+        // An older install uploaded another day after this install compacted September.
+        server.put(day, "application/gzip", compressed(lookup("2026-09-30T21:00", "雪")))
+        server.failPuts = { it == month }
+        val errors = phone.lane.run(server, server.listing(), phone.id, flush = true, retryFailed = false)
+        assertTrue(errors.isNotEmpty())
+        assertTrue("the day is the server's only copy", day in server.keys())
+
+        server.failPuts = { false }
+        phone.lane.run(server, server.listing(), phone.id, flush = true, retryFailed = false)
+        assertTrue("backoff must also keep the day", day in server.keys())
+        phone.lane.run(server, server.listing(), phone.id, flush = true, retryFailed = true)
+        assertFalse(day in server.keys())
+        val saved = HttpSyncUsageLane.gunzip(server.body(month)).decodeToString()
+        assertTrue("雨" in saved && "雪" in saved)
+    }
+
+    @Test
+    fun aChangedOrMissingMonthMustBeRestoredBeforeRemovingItsDays() = runBlocking {
+        for (missing in listOf(false, true)) {
+            val server = ContentAddressedKv(opaqueEtags = true)
+            val phone = Device(if (missing) "missing" else "changed")
+            val month = usageMonthKey(phone.id, YearMonth.parse("2026-09"))
+            val day = usageDayKey(phone.id, LocalDate.parse("2026-09-30"))
+            val rain = lookup("2026-09-29T21:00", "雨")
+            val snow = lookup("2026-09-30T21:00", "雪")
+            phone.write("2026-09-29", rain)
+            phone.write("2026-09-30", snow)
+            phone.lane.run(server, server.listing(), phone.id, flush = true, retryFailed = false)
+
+            // Neither restored record adds local lines. The old stamp alone cannot prove coverage.
+            if (missing) server.delete(month) else server.put(month, "application/gzip", compressed(rain))
+            server.put(day, "application/gzip", compressed(snow))
+            phone.lane.run(server, server.listing(), phone.id, flush = true, retryFailed = false)
+            assertTrue(month in server.keys())
+            val saved = HttpSyncUsageLane.gunzip(server.body(month)).decodeToString()
+            assertTrue("雨" in saved && "雪" in saved)
+            assertFalse(day in server.keys())
+        }
+    }
+
+    @Test
+    fun replacementDuringMonthlyUploadKeepsTheDayForTheNextPass() = runBlocking {
+        for (replaceDay in listOf(true, false)) {
+            val server = ContentAddressedKv()
+            val phone = Device(if (replaceDay) "day" else "month")
+            val month = usageMonthKey(phone.id, YearMonth.parse("2026-09"))
+            val day = usageDayKey(phone.id, LocalDate.parse("2026-09-30"))
+            server.put(day, "application/gzip", compressed(lookup("2026-09-30T20:00", "雨")))
+            val racing = object : HttpSyncKvTransport by server {
+                override suspend fun put(key: String, contentType: String, body: ByteArray): HttpSyncKvWriteResponse {
+                    val receipt = server.put(key, contentType, body)
+                    if (key == month) {
+                        val target = if (replaceDay) day else month
+                        server.put(target, contentType, compressed(lookup("2026-09-30T21:00", "雪")))
+                    }
+                    return receipt
+                }
+            }
+            phone.lane.run(racing, server.listing(), phone.id, flush = true, retryFailed = false)
+            assertTrue("a concurrent change must prevent deletion", day in server.keys())
+            phone.lane.run(server, server.listing(), phone.id, flush = true, retryFailed = false)
+            assertFalse(day in server.keys())
+            val saved = HttpSyncUsageLane.gunzip(server.body(month)).decodeToString()
+            assertTrue("雨" in saved && "雪" in saved)
+        }
+    }
+
+    @Test
+    fun unreadableUsageBodiesAreNeverPublished() = runBlocking {
+        for (compressedLimit in listOf(true, false)) {
+            val server = ContentAddressedKv()
+            val lane = moe.sui.booksync.UsageExchange(
+                ownDays = { listOf(moe.sui.booksync.UsageDay(today, "stamp")) },
+                snapshotDays = {
+                    val bytes = if (compressedLimit) kotlin.random.Random(1).nextBytes(16 * 1024 * 1024)
+                        else ByteArray(64 * 1024 * 1024 + 1)
+                    "stamp" to bytes
+                },
+                mergeOwnDay = { _, _ -> }, storeDeviceDay = { _, _, _ -> }, clearDeviceDays = {},
+                usageInstantZone = { _, _ -> newYork }, readIndex = { "" }, hasIndex = { false },
+                saveIndexText = {}, today = { today },
+            )
+            val errors = lane.run(server, server.listing(), "phone", flush = true, retryFailed = false)
+            assertEquals(0, server.puts)
+            assertTrue(errors.isNotEmpty())
+        }
+    }
+
     @Test
     fun legacyEventsAtCompactedMonthBoundariesKeepTheirRecordedDay() = runBlocking {
         val server = ContentAddressedKv()

@@ -8,6 +8,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -40,6 +42,36 @@ class HttpSyncKvClientTest {
             json.encodeToString(HttpSyncKvList.serializer(), listed)).keys.single().size)
         assertEquals(bytes, json.decodeFromString(HttpSyncKvWriteResponse.serializer(),
             json.encodeToString(HttpSyncKvWriteResponse.serializer(), written)).size)
+    }
+
+    @Test
+    fun incompleteListingCannotMasqueradeAsAnEmptyLibrary() = runBlocking {
+        MockWebServer().use { server ->
+            val client = HttpSyncKvClient(server.url("/api/book_sync").toString(), "test-token")
+            for (body in listOf("{}", """{"keys":[]}""", """{"truncated":false}""")) {
+                server.enqueue(MockResponse().setBody(body))
+                val failure = runCatching { client.list() }.exceptionOrNull()
+                assertTrue("Accepted incomplete listing $body", failure is HttpSyncException)
+            }
+            server.enqueue(MockResponse().setBody("""{"keys":[],"truncated":false}"""))
+            assertTrue(client.list().keys.isEmpty())
+        }
+    }
+
+    @Test
+    fun truncatedListingMustAdvanceItsCursor() = runBlocking {
+        MockWebServer().use { server ->
+            val client = HttpSyncKvClient(server.url("/api/book_sync").toString(), "test-token")
+            val row = """{"key":"books/c","lastModified":"stamp","etag":"v1","size":3,"contentType":"text/plain"}"""
+            for (next in listOf(null, " ", "books/b", "books/a")) {
+                val cursor = next?.let { ",\"nextCursor\":\"$it\"" }.orEmpty()
+                server.enqueue(MockResponse().setBody("""{"keys":[$row],"truncated":true$cursor}"""))
+                val failure = runCatching { client.list(cursor = "books/b") }.exceptionOrNull()
+                assertTrue("Accepted invalid next cursor '$next'", failure is HttpSyncException)
+            }
+            server.enqueue(MockResponse().setBody("""{"keys":[$row],"truncated":true,"nextCursor":"books/c"}"""))
+            assertEquals("books/c", client.list(cursor = "books/b").nextCursor)
+        }
     }
 
     @Test
