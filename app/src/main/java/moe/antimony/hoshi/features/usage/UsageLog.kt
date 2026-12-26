@@ -126,12 +126,16 @@ class UsageLog(
     /**
      * Adds the lines of [text] this device's own file for [date] does not hold yet: what an
      * earlier install of this device sent before it was reinstalled. True when it changed.
+     * A day without lines still gets its file: sync fetches a day that has none on every pass.
      */
     suspend fun mergeOwnDay(date: LocalDate, text: String): Boolean = withContext(io) {
         val file = fileFor(date)
         val missing = missingEvents(file, text)
-        if (missing.isEmpty()) return@withContext false
         file.parentFile?.mkdirs()
+        if (missing.isEmpty()) {
+            file.createNewFile()
+            return@withContext false
+        }
         val prefix = if (file.length() > 0 && !file.endsWithNewline()) "\n" else ""
         file.appendText(prefix + missing)
         invalidateAround(date)

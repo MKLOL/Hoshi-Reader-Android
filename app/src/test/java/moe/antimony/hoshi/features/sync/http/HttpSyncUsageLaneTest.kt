@@ -433,6 +433,89 @@ class HttpSyncUsageLaneTest {
     }
 
     @Test
+    fun aFailedKeyTheServerNoLongerListsStopsShowingAProblem() = runBlocking {
+        val server = ContentAddressedKv()
+        val phone = Device("phone")
+        val repository = BookRepository(temporaryFolder.newFolder(), deviceIdentity = DeviceIdentity(phone.id, "Phone"))
+        val lane = HttpSyncStatisticsLane(repository, HttpSyncBookLocks(), usageLane = phone.lane)
+        val day = usageDayKey("tablet", today)
+        server.put(day, "application/gzip", byteArrayOf(0))
+        assertTrue(lane.run(server, server.listing()).errors.isNotEmpty())
+        assertFalse(lane.needsRun(server, server.listing()))
+        lane.markChecked()
+        assertTrue("the key is still listed", lane.status.value.problem != null)
+
+        server.delete(day)
+        assertFalse("nothing is left to transfer", lane.needsRun(server, server.listing()))
+        lane.markChecked()
+        assertEquals(null, lane.status.value.problem)
+    }
+
+    @Test
+    fun aLineCutInsideACharacterLosesOnlyItself() = runBlocking {
+        val server = ContentAddressedKv()
+        val phone = Device("phone")
+        val tablet = Device("tablet")
+        // Today travels as a day, September as a whole month.
+        val dates = listOf(today, LocalDate.parse("2026-09-30"))
+        for (date in dates) {
+            phone.write("$date", lookup("${date}T10:00", "猫"))
+            // A full disk cut this line after the first byte of 食. The next event starts a new line.
+            val whole = json.encodeToString(UsageEvent.serializer(), lookup("${date}T10:01", "食"))
+            File(phone.directory, "$date.ndjson")
+                .appendBytes(whole.substringBefore("食").toByteArray() + "食".toByteArray().first() + '\n'.code.toByte())
+            phone.write("$date", lookup("${date}T10:02", "犬"))
+        }
+        suspend fun sync(device: Device, id: String = device.id) {
+            val errors = device.lane.run(server, server.listing(), id, flush = true, retryFailed = false)
+            assertTrue(errors.toString(), errors.isEmpty())
+            assertFalse(device.lane.needsRun(server, server.listing(), id))
+        }
+        sync(phone)
+        sync(tablet)
+        for (date in dates) assertEquals(listOf("猫", "犬"), tablet.log.eventsOn(date).map { it.term })
+
+        for (date in dates) phone.write("$date", lookup("${date}T10:03", "鳥"))
+        sync(phone)
+        sync(tablet)
+        val reinstalled = Device("reinstalled")
+        sync(reinstalled, phone.id)
+        for (date in dates) {
+            for (device in listOf(tablet, reinstalled)) {
+                assertEquals(device.id, listOf("猫", "犬", "鳥"), device.log.eventsOn(date).map { it.term })
+            }
+            assertEquals("the damaged line is kept once", 4, File(phone.directory, "$date.ndjson").readLines().size)
+        }
+        server.resetCounts()
+        sync(phone)
+        sync(reinstalled, phone.id)
+        assertEquals("both installs have settled", 0, server.gets + server.puts)
+    }
+
+    @Test
+    fun anOwnDayOrMonthWithoutEventsSettlesAfterAReinstall() = runBlocking {
+        // A full disk can create a day's file without its first line.
+        for (date in listOf("2026-10-02", "2026-09-20")) {
+            val server = ContentAddressedKv()
+            val before = Device("before-$date")
+            File(before.directory, "$date.ndjson").writeBytes(ByteArray(0))
+            assertTrue(before.lane.run(server, server.listing(), "phone", flush = true, retryFailed = false).isEmpty())
+            assertEquals(1, server.keys().size)
+
+            val after = Device("after-$date")
+            assertTrue(after.lane.run(server, server.listing(), "phone", flush = true, retryFailed = false).isEmpty())
+            assertFalse(date, after.lane.needsRun(server, server.listing(), "phone"))
+            server.resetCounts()
+            assertTrue(after.lane.run(server, server.listing(), "phone", flush = true, retryFailed = false).isEmpty())
+            assertEquals(date, 0, server.gets + server.puts)
+
+            after.write(date, lookup("${date}T10:00", "朝"))
+            assertTrue(after.lane.run(server, server.listing(), "phone", flush = true, retryFailed = false).isEmpty())
+            assertTrue("朝" in HttpSyncUsageLane.gunzip(server.body(server.keys().single())).decodeToString())
+        }
+    }
+
+    @Test
     fun aFailedMonthlyUpdateKeepsTheNewDayUntilARetrySucceeds() = runBlocking {
         val server = ContentAddressedKv()
         val phone = Device("phone")

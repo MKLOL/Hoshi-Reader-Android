@@ -101,6 +101,24 @@ class UsageLogTest {
     }
 
     @Test
+    fun mergingAnEmptyDayOnlyCreatesItsFile() = runBlocking {
+        val log = log(File(folder.root, "new"))
+        val day = LocalDate.parse("2026-09-23")
+        for (text in listOf("", "\n")) {
+            assertFalse(log.mergeOwnDay(day, text))
+            assertEquals(listOf(day), log.ownDays().map { it.date })
+            assertEquals(0, log.ownDayBytes(day)?.size)
+        }
+        assertEquals("no event was written", 0L, log.changes.value)
+
+        log.append(log.newEvent(UsageEventType.ReaderOpened))
+        val before = log.ownDayBytes(day)!!.toList()
+        assertFalse(log.mergeOwnDay(day, ""))
+        assertEquals(before, log.ownDayBytes(day)!!.toList())
+        assertEquals(1, log.eventsOn(day).size)
+    }
+
+    @Test
     fun changesCountEveryWrite() = runBlocking {
         val log = log()
         repeat(3) { log.append(log.newEvent(UsageEventType.PageTurned)) }
