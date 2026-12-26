@@ -117,7 +117,7 @@ class HttpSyncUsageLaneTest {
     }
 
     @Test
-    fun aMonthThatIsOverGoesUpAsOneKeyAndItsDayKeysAreRemoved() = runBlocking {
+    fun aFinishedMonthHasOneSnapshotAndKeepsItsDailyBackups() = runBlocking {
         val server = ContentAddressedKv()
         val phone = Device("phone")
         val tablet = Device("tablet")
@@ -129,12 +129,16 @@ class HttpSyncUsageLaneTest {
         tablet.lane.run(server, server.listing(), "tablet", flush = false, retryFailed = false)
         assertEquals(2, server.keys().count { it.startsWith(USAGE_PREFIX) })
 
-        // October: September goes up as one key and its day keys are removed.
+        // October: September goes up as one snapshot. DELETE on this server is unconditional.
         phone.lane = HttpSyncUsageLane(phone.log, now = { nowMs }, today = { today })
         assertTrue(phone.lane.needsRun(server, server.listing(), "phone"))
         phone.lane.run(server, server.listing(), "phone", flush = false, retryFailed = false)
         phone.lane.run(server, server.listing(), "phone", flush = false, retryFailed = false)
-        assertEquals(setOf("sync/maps/usage/phone/2026-09.ndjson.gz"), server.keys().filter { it.startsWith(USAGE_PREFIX) }.toSet())
+        assertEquals(setOf(
+            "sync/maps/usage/phone/2026-09.ndjson.gz",
+            "sync/maps/usage/phone/2026-09-29.ndjson.gz",
+            "sync/maps/usage/phone/2026-09-30.ndjson.gz",
+        ), server.keys().filter { it.startsWith(USAGE_PREFIX) }.toSet())
         assertFalse(phone.lane.needsRun(server, server.listing(), "phone"))
 
         // Another device keeps every day, also one that only ever arrives in the month's key.
@@ -149,6 +153,101 @@ class HttpSyncUsageLaneTest {
 
     private fun compressed(event: UsageEvent): ByteArray =
         HttpSyncUsageLane.gzip((json.encodeToString(UsageEvent.serializer(), event) + "\n").toByteArray())
+
+    @Test
+    fun aQueuedDayOnlyListingCannotReplaceANewerMonth() = runBlocking {
+        val server = ContentAddressedKv()
+        val phone = Device("phone")
+        val month = usageMonthKey(phone.id, YearMonth.parse("2026-09"))
+        val day = usageDayKey(phone.id, LocalDate.parse("2026-09-30"))
+        val snow = lookup("2026-09-30T19:00", "雪")
+        server.put(day, "application/gzip", compressed(snow))
+        val queued = server.listing()
+        // The month was written but the daily key has not been removed.
+        val interrupted = object : HttpSyncKvTransport by server {
+            override suspend fun delete(key: String) = throw HttpSyncException("Deletion failed")
+        }
+        phone.lane.run(interrupted, queued, phone.id, flush = true, retryFailed = true)
+        assertTrue(month in server.keys() && day in server.keys())
+
+        // Another writer restores a record after the queued pass took its listing.
+        server.put(month, "application/gzip", compressed(lookup("2026-09-29T17:00", "雨")))
+        phone.lane.run(server, queued, phone.id, flush = true, retryFailed = true)
+        assertTrue("the queued pass must not erase the restored record",
+            "雨" in HttpSyncUsageLane.gunzip(server.body(month)).decodeToString())
+        phone.lane.run(server, server.listing(), phone.id, flush = true, retryFailed = true)
+        val saved = HttpSyncUsageLane.gunzip(server.body(month)).decodeToString()
+        assertTrue("雨" in saved && "雪" in saved)
+    }
+
+    @Test
+    fun aServerWithoutConditionalDeleteKeepsDaysAndConverges() = runBlocking {
+        val server = ContentAddressedKv()
+        val phone = Device("phone")
+        val month = usageMonthKey(phone.id, YearMonth.parse("2026-09"))
+        val day = usageDayKey(phone.id, LocalDate.parse("2026-09-30"))
+        server.put(day, "application/gzip", compressed(lookup("2026-09-30T19:00", "雪")))
+        phone.lane.run(server, server.listing(), phone.id, flush = true, retryFailed = true)
+        assertTrue(month in server.keys() && day in server.keys())
+        assertFalse(phone.lane.needsRun(server, server.listing(), phone.id))
+        server.resetCounts()
+        val lists = server.lists
+        phone.lane.run(server, server.listing(), phone.id, flush = true, retryFailed = true)
+        assertEquals("covered days do not trigger repeat compaction", 0, server.gets + server.puts + server.lists - lists)
+    }
+
+    @Test
+    fun aLateDailyBackupCannotHideAPeersMonthlyEvents() = runBlocking {
+        val server = ContentAddressedKv()
+        val phone = Device("phone")
+        val date = LocalDate.parse("2026-09-30")
+        val month = usageMonthKey("tablet", YearMonth.from(date))
+        val day = usageDayKey("tablet", date)
+        val rain = lookup("2026-09-30T17:00", "雨")
+        val snow = lookup("2026-09-30T18:00", "雪")
+        server.put(month, "application/gzip", compressed(rain))
+        phone.lane.run(server, server.listing(), phone.id, flush = false, retryFailed = false)
+        server.put(day, "application/gzip", compressed(snow))
+        phone.lane.run(server, server.listing(), phone.id, flush = false, retryFailed = false)
+        assertEquals(listOf(rain, snow), phone.log.eventsOn(date))
+
+        val both = listOf(rain, snow).joinToString("") { json.encodeToString(UsageEvent.serializer(), it) + "\n" }
+        server.put(month, "application/gzip", HttpSyncUsageLane.gzip(both.toByteArray()))
+        phone.lane.run(server, server.listing(), phone.id, flush = false, retryFailed = false)
+        assertEquals("overlap is counted once", listOf(rain, snow), phone.log.eventsOn(date))
+    }
+
+    @Test
+    fun aTruncatedOwnDayCannotReplaceItsIntactServerMonth() = runBlocking {
+        val server = ContentAddressedKv()
+        val phone = Device("phone")
+        val month = usageMonthKey(phone.id, YearMonth.parse("2026-09"))
+        val rain = lookup("2026-09-29T17:00", "雨")
+        phone.write("2026-09-29", rain, lookup("2026-09-29T18:00", "雪"))
+        phone.lane.run(server, server.listing(), phone.id, flush = true, retryFailed = false)
+        File(phone.directory, "2026-09-29.ndjson").writeText(json.encodeToString(UsageEvent.serializer(), rain) + "\n")
+        phone.lane.run(server, server.listing(), phone.id, flush = true, retryFailed = true)
+        assertTrue("雪" in HttpSyncUsageLane.gunzip(server.body(month)).decodeToString())
+        assertEquals(2, phone.log.eventsOn(LocalDate.parse("2026-09-29")).size)
+    }
+
+    @Test
+    fun aFailedUsageReadPreventsSuccessUntilRecovery() = runBlocking {
+        val server = ContentAddressedKv()
+        val phone = Device("phone")
+        val repository = moe.antimony.hoshi.epub.BookRepository(temporaryFolder.newFolder(),
+            deviceIdentity = moe.antimony.hoshi.epub.DeviceIdentity(phone.id, "Phone"))
+        val lane = HttpSyncStatisticsLane(repository, HttpSyncBookLocks(), usageLane = phone.lane)
+        val day = usageDayKey("tablet", today)
+        server.put(day, "application/gzip", byteArrayOf(0))
+        assertTrue(lane.run(server, server.listing()).errors.isNotEmpty())
+        assertTrue(lane.status.value.problem != null)
+        lane.markChecked()
+        assertTrue("the retry pause is not a successful sync", lane.status.value.problem != null)
+        server.put(day, "application/gzip", compressed(lookup("2026-10-04T12:00", "雲")))
+        assertTrue(lane.run(server, server.listing()).errors.isEmpty())
+        assertTrue(lane.status.value.problem == null)
+    }
 
     @Test
     fun aFailedMonthlyUpdateKeepsTheNewDayUntilARetrySucceeds() = runBlocking {
@@ -170,13 +269,13 @@ class HttpSyncUsageLaneTest {
         phone.lane.run(server, server.listing(), phone.id, flush = true, retryFailed = false)
         assertTrue("backoff must also keep the day", day in server.keys())
         phone.lane.run(server, server.listing(), phone.id, flush = true, retryFailed = true)
-        assertFalse(day in server.keys())
+        assertTrue(day in server.keys())
         val saved = HttpSyncUsageLane.gunzip(server.body(month)).decodeToString()
         assertTrue("雨" in saved && "雪" in saved)
     }
 
     @Test
-    fun aChangedOrMissingMonthMustBeRestoredBeforeRemovingItsDays() = runBlocking {
+    fun aChangedOrMissingMonthIsRestoredAndDailyBackupsSurvive() = runBlocking {
         for (missing in listOf(false, true)) {
             val server = ContentAddressedKv(opaqueEtags = true)
             val phone = Device(if (missing) "missing" else "changed")
@@ -195,7 +294,7 @@ class HttpSyncUsageLaneTest {
             assertTrue(month in server.keys())
             val saved = HttpSyncUsageLane.gunzip(server.body(month)).decodeToString()
             assertTrue("雨" in saved && "雪" in saved)
-            assertFalse(day in server.keys())
+            assertTrue(day in server.keys())
         }
     }
 
@@ -220,7 +319,7 @@ class HttpSyncUsageLaneTest {
             phone.lane.run(racing, server.listing(), phone.id, flush = true, retryFailed = false)
             assertTrue("a concurrent change must prevent deletion", day in server.keys())
             phone.lane.run(server, server.listing(), phone.id, flush = true, retryFailed = false)
-            assertFalse(day in server.keys())
+            assertTrue(day in server.keys())
             val saved = HttpSyncUsageLane.gunzip(server.body(month)).decodeToString()
             assertTrue("雨" in saved && "雪" in saved)
         }
@@ -285,7 +384,13 @@ class HttpSyncUsageLaneTest {
         phone.lane.run(server, server.listing(), "phone", flush = true, retryFailed = false)
         val key = usageDayKey("phone", LocalDate.parse("2026-10-02"))
 
-        // The server was wiped: the day goes up again.
+        // The server was wiped while this process was still running.
+        server.delete(key)
+        assertTrue(phone.lane.needsRun(server, server.listing(), "phone"))
+        phone.lane.run(server, server.listing(), "phone", flush = false, retryFailed = false)
+        assertTrue(key in server.keys())
+
+        // Also restore after an app restart with only the persisted index.
         server.delete(key)
         phone.lane = HttpSyncUsageLane(phone.log, now = { nowMs }, today = { today })
         assertTrue(phone.lane.needsRun(server, server.listing(), "phone"))

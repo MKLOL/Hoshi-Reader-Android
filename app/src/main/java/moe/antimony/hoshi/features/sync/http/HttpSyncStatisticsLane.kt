@@ -512,7 +512,8 @@ class HttpSyncStatisticsLane(
     }
 
     private fun publishStatus() {
-        val outstanding = failures.values.mapNotNull { it.problem }.firstOrNull()
+        val outstanding = failures.values.firstNotNullOfOrNull { it.problem }
+            ?: usageLane?.pendingError?.let(::problemOf)
         val current = _status.value
         if (outstanding != null) {
             if (current.problem != outstanding) _status.value = current.copy(problem = outstanding)
@@ -560,6 +561,7 @@ class HttpSyncStatisticsLane(
     private fun problemOf(error: Throwable): StatisticsSyncProblem? = when (error) {
         is StatisticsSkippedException -> null
         is StatisticsDataException -> StatisticsSyncProblem.Unreadable
+        is java.util.zip.ZipException, is java.io.EOFException -> StatisticsSyncProblem.Unreadable
         is HttpSyncException -> when {
             error.httpCode != null || HTTP_STATUS.containsMatchIn(error.message.orEmpty()) -> StatisticsSyncProblem.Server
             error.message.orEmpty().contains("malformed", ignoreCase = true) -> StatisticsSyncProblem.Unreadable

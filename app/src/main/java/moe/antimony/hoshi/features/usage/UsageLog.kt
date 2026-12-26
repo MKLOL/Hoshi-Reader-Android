@@ -129,32 +129,48 @@ class UsageLog(
      */
     suspend fun mergeOwnDay(date: LocalDate, text: String): Boolean = withContext(io) {
         val file = fileFor(date)
-        val existing = if (file.isFile) file.readLines().filter { it.isNotBlank() }.toHashSet() else HashSet()
-        // Every line is kept, even one this build cannot read (a newer build's event): reads skip those.
-        val missing = text.lineSequence().filter { it.isNotBlank() && it !in existing }.distinct().toList()
+        val missing = missingEvents(file, text)
         if (missing.isEmpty()) return@withContext false
         file.parentFile?.mkdirs()
         val prefix = if (file.length() > 0 && !file.endsWithNewline()) "\n" else ""
-        file.appendText(prefix + missing.joinToString("\n", postfix = "\n"))
+        file.appendText(prefix + missing)
         invalidateAround(date)
         writes.update { it + 1 }
         true
     }
 
-    /** Stores another device's own day file for [date] as it sent it (replacing an older copy). */
+    /** Retained daily and monthly backups overlap. Either one can contain events the other lacks. */
     suspend fun storeDeviceDay(deviceId: String, date: LocalDate, text: String) = withContext(io) {
         require(moe.antimony.hoshi.features.sync.http.isValidSyncId(deviceId) && deviceId.trim('.').isNotEmpty())
         val folder = File(File(directory, DEVICES_DIRECTORY), deviceId)
         folder.mkdirs()
         val target = File(folder, DateTimeFormatter.ISO_LOCAL_DATE.format(date) + FILE_SUFFIX)
+        val missing = missingEvents(target, text)
+        if (missing.isEmpty()) return@withContext
         val temporary = File(folder, target.name + ".tmp")
-        temporary.writeText(text)
-        if (!temporary.renameTo(target)) {
-            target.delete()
-            check(temporary.renameTo(target)) { "Could not store $target" }
+        temporary.outputStream().buffered().use { output ->
+            if (target.isFile) {
+                target.inputStream().use { it.copyTo(output) }
+                if (target.length() > 0 && !target.endsWithNewline()) output.write('\n'.code)
+            }
+            output.write(missing.toByteArray())
         }
+        check(temporary.renameTo(target)) { "Could not store $target" }
         invalidateAround(date)
         writes.update { it + 1 }
+    }
+
+    /** Merge append-only logs without losing unknown events or repeated identical lines. */
+    private fun missingEvents(file: File, text: String): String {
+        val existing = if (file.isFile) file.useLines { it.groupingBy { line -> line }.eachCount().toMutableMap() }
+            else mutableMapOf()
+        return buildString {
+            for (line in text.lineSequence()) {
+                if (line.isBlank()) continue
+                val copies = existing[line] ?: 0
+                if (copies > 0) existing[line] = copies - 1 else appendLine(line)
+            }
+        }
     }
 
     /** Drops every other device's day files (another sync account's). */

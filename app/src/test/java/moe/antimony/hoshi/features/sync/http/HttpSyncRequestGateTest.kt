@@ -92,9 +92,11 @@ class HttpSyncRequestGateTest {
             val size = options.getValue("limit").toInt()
             val found = values.keys.filter { it.startsWith(options["prefix"].orEmpty()) && it > options["cursor"].orEmpty() }
             val page = found.take(size)
+            // The KV service returns null on the last page, including a full final page.
+            val truncated = page.size < found.size
             return Json.encodeToString(HttpSyncKvList(page.map {
                 HttpSyncKvKeyMeta(it, "2026-12-22T00:00:00Z", "etag-$it", values.getValue(it).size.toLong(), "application/json")
-            }, page.size < found.size, page.lastOrNull())).encodeToByteArray()
+            }, truncated, page.lastOrNull()?.takeIf { truncated })).encodeToByteArray()
         }
 
         override fun close() { http.stop(0); pool.shutdownNow() }

@@ -63,11 +63,19 @@ class HttpSyncKvClientTest {
         MockWebServer().use { server ->
             val client = HttpSyncKvClient(server.url("/api/book_sync").toString(), "test-token")
             val row = """{"key":"books/c","lastModified":"stamp","etag":"v1","size":3,"contentType":"text/plain"}"""
-            for (next in listOf(null, " ", "books/b", "books/a")) {
+            for (next in listOf(null, " ", "books/b", "books/a", "books/z")) {
                 val cursor = next?.let { ",\"nextCursor\":\"$it\"" }.orEmpty()
                 server.enqueue(MockResponse().setBody("""{"keys":[$row],"truncated":true$cursor}"""))
                 val failure = runCatching { client.list(cursor = "books/b") }.exceptionOrNull()
                 assertTrue("Accepted invalid next cursor '$next'", failure is HttpSyncException)
+            }
+            for (invalid in listOf(
+                """{"keys":[$row],"truncated":false,"nextCursor":"books/c"}""",
+                """{"keys":[${row.replace("v1", " ")}],"truncated":false}""",
+                """{"keys":[$row,$row],"truncated":false}""",
+            )) {
+                server.enqueue(MockResponse().setBody(invalid))
+                assertTrue("Accepted invalid page $invalid", runCatching { client.list() }.exceptionOrNull() is HttpSyncException)
             }
             server.enqueue(MockResponse().setBody("""{"keys":[$row],"truncated":true,"nextCursor":"books/c"}"""))
             assertEquals("books/c", client.list(cursor = "books/b").nextCursor)
