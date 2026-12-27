@@ -7,6 +7,10 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- Seiun’s new launcher icon shows 星雲 and its reading, せいうん, against a blue and violet nebula.
+
 ### Fixed
 
 - Book Sync keeps daily backups alongside monthly history and merges events when two uploads overlap. Statistics now reports failed usage syncs and protects existing history from incomplete server listings and oversized updates.
