@@ -100,7 +100,8 @@ internal fun VideoLibrary(
         },
     )
     if (statistics) VideoStatistics { statistics = false }
-    if (history) VideoTranslationHistory(movies = state.movies, close = { history = false })
+    // Restored behind the file picker, the export would otherwise start before the library is loaded.
+    if (history && state.ready) VideoTranslationHistory(movies = state.movies, close = { history = false })
     publishShow?.let { show ->
         // Never redirect a pending confirmation to another account.
         val owner = rememberSaveable(show) { account.orEmpty() }

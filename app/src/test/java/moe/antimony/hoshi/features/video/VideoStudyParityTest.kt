@@ -2,6 +2,7 @@ package moe.antimony.hoshi.features.video
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.IntRect
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.coroutines.runBlocking
@@ -51,6 +52,13 @@ class VideoStudyParityTest {
     @Test fun frameSelectionAcceptsReverseDragsAndClipsAtThePictureEdge() {
         assertNull(frameSelection(Offset.Zero, Offset(1f, 30f), 100, 40))
         assertEquals(Rect(.1f, 0f, 1f, .5f), frameSelection(Offset(120f, 20f), Offset(10f, -2f), 100, 40))
+    }
+
+    @Test fun aThinSelectionGrowsToWhatTextRecognitionAccepts() {
+        assertEquals(IntRect(100, 494, 900, 526), recognizedPixels(Rect(.1f, .5f, .9f, .52f), 1000, 1000))
+        assertEquals("grows inwards at an edge", IntRect(0, 968, 32, 1000), recognizedPixels(Rect(0f, .99f, .01f, 1f), 1000, 1000))
+        assertEquals("a large selection stays as drawn", IntRect(100, 200, 500, 800), recognizedPixels(Rect(.1f, .2f, .5f, .8f), 1000, 1000))
+        assertEquals("a picture that small is used whole", IntRect(0, 0, 32, 20), recognizedPixels(Rect(.4f, .4f, .5f, .5f), 40, 20).let { it.copy(left = 0, right = it.width) })
     }
 
     @Test fun shortAudioCannotBeMistakenForTheFullSentence() {

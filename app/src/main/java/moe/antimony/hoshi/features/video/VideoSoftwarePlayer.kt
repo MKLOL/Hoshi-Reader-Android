@@ -8,6 +8,9 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import androidx.core.content.ContextCompat
 import java.util.concurrent.Executors
 import org.videolan.libvlc.LibVLC
@@ -152,6 +155,14 @@ internal class VideoSoftwarePlayer(
     /** The next start creates a new input, which knows nothing of the rate, the place or the audio track. */
     private fun reopen() {
         engine.stop()
+        // A new input reads the same descriptor from where the last one left it, at the end.
+        descriptor?.let {
+            try {
+                Os.lseek(it.fileDescriptor, 0, OsConstants.SEEK_SET)
+            } catch (_: ErrnoException) {
+                // Not every provider hands out a seekable file. libVLC reports it if it cannot read on.
+            }
+        }
         initialized = false
         appliedAudio = false
         ended = false

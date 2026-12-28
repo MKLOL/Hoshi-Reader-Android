@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.google.mlkit.vision.common.InputImage
@@ -86,14 +87,28 @@ internal fun frameSelection(a: Offset, b: Offset, width: Int, height: Int): Rect
     return Rect(left / width, top / height, right / width, bottom / height)
 }
 
+/** ML Kit rejects a picture under 32 pixels on a side, which one short line easily is. */
+private const val MIN_RECOGNIZED_SIDE = 32
+
+/** The pixels of [region], grown around its middle to what ML Kit accepts, within the picture. */
+internal fun recognizedPixels(region: Rect, width: Int, height: Int): IntRect {
+    fun side(start: Float, end: Float, size: Int): Pair<Int, Int> {
+        val first = (start * size).toInt().coerceIn(0, size - 1)
+        val length = ((end - start) * size).roundToInt().coerceIn(1, size - first)
+        val wanted = maxOf(length, minOf(MIN_RECOGNIZED_SIDE, size))
+        val from = (first - (wanted - length) / 2).coerceIn(0, size - wanted)
+        return from to from + wanted
+    }
+    val (left, right) = side(region.left, region.right, width)
+    val (top, bottom) = side(region.top, region.bottom, height)
+    return IntRect(left, top, right, bottom)
+}
+
 internal suspend fun recognizeFrame(bitmap: Bitmap, region: Rect?): String? = withContext(Dispatchers.Default) {
     try {
         val crop = if (region == null) bitmap else {
-            val left = (region.left * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
-            val top = (region.top * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
-            Bitmap.createBitmap(bitmap, left, top,
-                (region.width * bitmap.width).roundToInt().coerceIn(1, bitmap.width - left),
-                (region.height * bitmap.height).roundToInt().coerceIn(1, bitmap.height - top))
+            val pixels = recognizedPixels(region, bitmap.width, bitmap.height)
+            Bitmap.createBitmap(bitmap, pixels.left, pixels.top, pixels.width, pixels.height)
         }
         val client = TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
         suspendCancellableCoroutine { continuation ->
