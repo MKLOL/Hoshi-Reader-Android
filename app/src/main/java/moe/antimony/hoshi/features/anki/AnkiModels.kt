@@ -21,6 +21,13 @@ data class AnkiNoteType(
 )
 
 @Serializable
+data class AnkiNoteMappings(
+    val id: Long?,
+    val name: String?,
+    val fields: Map<String, String>,
+)
+
+@Serializable
 enum class AnkiBackendKind {
     AnkiDroid,
     AnkiConnect,
@@ -52,6 +59,10 @@ data class AnkiSettings(
     val ankiDroidForceSync: Boolean = false,
     val ankiConnectUrl: String = "",
     val ankiConnectForceSync: Boolean = false,
+    // The active mapping stays in fieldMappings for compatibility with existing installs.
+    val inactiveNoteMappings: List<AnkiNoteMappings> = emptyList(),
+    val automaticNoteType: Boolean = false,
+    val needsNoteTypeConfirmation: Boolean = false,
 )
 
 internal fun AnkiSettings.findSelectedDeck(decks: List<AnkiDeck>): AnkiDeck? =

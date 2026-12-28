@@ -96,7 +96,7 @@ class AnkiRepositoryTest {
                 "Sentence" to "{sentence}",
                 "Picture" to "{book-cover}",
             ),
-            fieldMappingsAfterFetch(noteType, AnkiSettings()),
+            AnkiSettings().selectNoteType(noteType).fieldMappings,
         )
     }
 
@@ -115,12 +115,12 @@ class AnkiRepositoryTest {
 
         assertEquals(
             mapOf("Expression" to "{expression}"),
-            fieldMappingsAfterFetch(noteType, current),
+            current.selectNoteType(noteType).fieldMappings,
         )
     }
 
     @Test
-    fun fetchAppliesLapisDefaultsWhenSwitchingFromNonLapisToLapis() {
+    fun explicitSwitchFromNonLapisToLapisAppliesLapisDefaults() {
         val noteType = AnkiNoteType(
             id = 7L,
             name = "Lapis",
@@ -140,7 +140,7 @@ class AnkiRepositoryTest {
                 "Sentence" to "{sentence}",
                 "Picture" to "{book-cover}",
             ),
-            fieldMappingsAfterFetch(noteType, current),
+            current.selectNoteType(noteType).fieldMappings,
         )
     }
 
@@ -152,10 +152,10 @@ class AnkiRepositoryTest {
             fieldMappings = mapOf("Expression" to "{expression}", "MainDefinition" to "{glossary}"),
         )
 
-        assertEquals(
-            emptyMap<String, String>(),
-            fieldMappingsAfterFetch(AnkiNoteType(5L, "Basic", listOf("Front", "Back")), current),
-        )
+        val basic = AnkiNoteType(5L, "Basic", listOf("Front", "Back"))
+        val updated = current.copy(availableNoteTypes = listOf(basic)).selectDeck(AnkiDeck(2L, "Mining"))
+        assertEquals(emptyMap<String, String>(), updated.fieldMappings)
+        assertEquals(current.fieldMappings, updated.inactiveNoteMappings.single().fields)
     }
 
     @Test
@@ -168,12 +168,12 @@ class AnkiRepositoryTest {
 
         assertEquals(
             mapOf("Front" to "{expression}"),
-            fieldMappingsAfterFetch(AnkiNoteType(5L, "Basic", listOf("Front", "Definition")), current),
+            current.selectNoteType(AnkiNoteType(5L, "Basic", listOf("Front", "Definition"))).fieldMappings,
         )
     }
 
     @Test
-    fun fetchResetsMappingsWhenSwitchingBetweenDifferentLapisNoteTypes() {
+    fun explicitSwitchBetweenDifferentLapisNoteTypesGetsFreshMappings() {
         val current = AnkiSettings(
             selectedNoteTypeId = 7L,
             selectedNoteTypeName = "Old Lapis",
@@ -182,10 +182,9 @@ class AnkiRepositoryTest {
 
         assertEquals(
             mapOf("Expression" to "{expression}", "MainDefinition" to "{glossary-first}"),
-            fieldMappingsAfterFetch(
+            current.selectNoteType(
                 AnkiNoteType(8L, "New Lapis", listOf("Expression", "MainDefinition")),
-                current,
-            ),
+            ).fieldMappings,
         )
     }
 

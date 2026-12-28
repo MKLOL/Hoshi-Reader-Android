@@ -7,6 +7,10 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- Seiun suggests Anki fields when you first choose a deck or note type and remembers your edits for each note type. Use **Fill empty fields** to add suggestions without replacing your templates. If your note type disappears, Seiun waits for you to choose a replacement before adding cards.
+
 ### Fixed
 
 - Book Sync keeps daily backups alongside monthly history and merges events when two uploads overlap. Statistics now reports failed usage syncs and protects existing history from incomplete server listings and oversized updates.

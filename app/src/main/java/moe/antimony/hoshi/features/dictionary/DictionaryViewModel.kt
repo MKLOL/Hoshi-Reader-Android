@@ -377,15 +377,18 @@ internal class DictionaryViewModel(
             )
         }
         repository.updateAnkiSettings { current ->
-            current.copy(
-                fieldMappings = current.fieldMappings.mapValues { (_, template) ->
+            fun renameFields(fields: Map<String, String>) =
+                fields.mapValues { (_, template) ->
                     renameMap.entries.fold(template) { value, (oldTitle, newTitle) ->
                         value.replace(
                             oldValue = "{single-glossary-$oldTitle}",
                             newValue = "{single-glossary-$newTitle}",
                         )
                     }
-                },
+                }
+            current.copy(
+                fieldMappings = renameFields(current.fieldMappings),
+                inactiveNoteMappings = current.inactiveNoteMappings.map { it.copy(fields = renameFields(it.fields)) },
             )
         }
     }

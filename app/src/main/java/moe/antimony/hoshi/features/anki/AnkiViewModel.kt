@@ -33,7 +33,8 @@ data class AnkiUiState(
         get() = settings.findSelectedNoteType(availableNoteTypes)
 
     val isConfigured: Boolean
-        get() = settings.selectedDeckId != null && settings.selectedNoteTypeId != null
+        get() = settings.selectedDeckId != null && settings.selectedNoteTypeId != null &&
+            !settings.needsNoteTypeConfirmation && selectedNoteType?.let(settings::missingFirstField) != true
 
     val popupSettings: AnkiPopupSettings
         get() = AnkiPopupSettings(
@@ -128,40 +129,25 @@ class AnkiViewModel(
 
     fun selectDeck(deck: AnkiDeck) {
         viewModelScope.launch {
-            repository.updateSettings {
-                it.copy(
-                    selectedDeckId = deck.id,
-                    selectedDeckName = deck.name,
-                    availableDecks = (it.availableDecks + deck).distinctBy(AnkiDeck::id),
-                )
-            }
+            repository.updateSettings { it.selectDeck(deck) }
         }
     }
 
     fun selectNoteType(noteType: AnkiNoteType) {
         viewModelScope.launch {
-            repository.updateSettings {
-                it.copy(
-                    selectedNoteTypeId = noteType.id,
-                    selectedNoteTypeName = noteType.name,
-                    availableNoteTypes = (it.availableNoteTypes + noteType).distinctBy(AnkiNoteType::id),
-                    fieldMappings = LapisPreset.applyDefaults(noteType, emptyMap()),
-                )
-            }
+            repository.updateSettings { it.selectNoteType(noteType) }
+        }
+    }
+
+    fun fillEmptyFields() {
+        viewModelScope.launch {
+            repository.updateSettings { it.fillEmptyFields() }
         }
     }
 
     fun updateFieldMapping(field: String, value: String) {
         viewModelScope.launch {
-            repository.updateSettings { settings ->
-                val trimmed = value.trim()
-                val mappings = if (trimmed.isEmpty()) {
-                    settings.fieldMappings - field
-                } else {
-                    settings.fieldMappings + (field to value)
-                }
-                settings.copy(fieldMappings = mappings)
-            }
+            repository.updateSettings { it.editField(field, value) }
         }
     }
 
