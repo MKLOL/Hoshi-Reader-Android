@@ -270,6 +270,7 @@ class DictionaryViewModelTest {
                     "Sentence" to "{sentence} {single-glossary-Other}",
                     "Combined" to "{single-glossary-${old.index.title}} / {single-glossary-${old.index.title}}",
                 ),
+                unavailableFieldMappings = mapOf("Notes" to "{single-glossary-${old.index.title}}"),
                 inactiveNoteMappings = listOf(
                     AnkiNoteMappings(5L, "Basic", mapOf("Back" to "{single-glossary-${old.index.title}}")),
                 ),
@@ -320,6 +321,10 @@ class DictionaryViewModelTest {
         assertEquals(
             mapOf("Back" to "{single-glossary-${updated.index.title}}"),
             repository.savedAnkiSettings?.inactiveNoteMappings?.single()?.fields,
+        )
+        assertEquals(
+            mapOf("Notes" to "{single-glossary-${updated.index.title}}"),
+            repository.savedAnkiSettings?.unavailableFieldMappings,
         )
         assertTrue(messages.contains("Downloading ${updated.index.title}"))
     }

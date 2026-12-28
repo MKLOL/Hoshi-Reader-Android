@@ -388,6 +388,7 @@ internal class DictionaryViewModel(
                 }
             current.copy(
                 fieldMappings = renameFields(current.fieldMappings),
+                unavailableFieldMappings = renameFields(current.unavailableFieldMappings),
                 inactiveNoteMappings = current.inactiveNoteMappings.map { it.copy(fields = renameFields(it.fields)) },
             )
         }

@@ -160,6 +160,22 @@ class AnkiBackendAdapterTest {
     }
 
     @Test
+    fun adapterRejectsIncompleteOrAmbiguousCatalogs() {
+        for (names in listOf(listOf("Expression", " "), listOf("Expression", "Expression"))) {
+            val ids = mapOf(1L to names[0], 2L to names[1])
+            assertAnkiFetchFailure(AnkiFetchFailure.ModelFieldsUnavailable) {
+                AnkiDroidBackendAdapter(FakeAnkiContentApi(fields = mapOf(7L to names))).fetchNoteTypes()
+            }
+            assertAnkiFetchFailure(AnkiFetchFailure.DeckListUnavailable) {
+                AnkiDroidBackendAdapter(FakeAnkiContentApi(decks = ids)).fetchDecks()
+            }
+            assertAnkiFetchFailure(AnkiFetchFailure.ModelListUnavailable) {
+                AnkiDroidBackendAdapter(FakeAnkiContentApi(models = ids)).fetchNoteTypes()
+            }
+        }
+    }
+
+    @Test
     fun adapterReportsUnreadableModelFieldsAndSkipsUnusableModels() {
         val backend = AnkiDroidBackendAdapter(
             FakeAnkiContentApi(

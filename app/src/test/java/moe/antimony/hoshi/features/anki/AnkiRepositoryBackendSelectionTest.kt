@@ -20,6 +20,7 @@ import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.ui.UiText
@@ -124,6 +125,56 @@ class AnkiRepositoryBackendSelectionTest {
         )
         assertEquals(0, backend.addMediaFromBytesCalls)
         assertFalse(backend.addNoteCalled)
+    }
+
+    @Test
+    fun newConnectionCannotUseStaleFieldsForMiningOrDuplicateChecksUntilExplicitFetch() = runBlocking {
+        val deck = AnkiDeck(7L, "Mining")
+        val type = AnkiNoteType(8L, "Lapis", listOf("Expression", "SentenceAudio"))
+        val original = AnkiSettings(availableNoteTypes = listOf(type)).selectDeck(deck)
+        val pending = original.withProvider(AnkiBackendKind.AnkiConnect, "https://anki.example.com")
+        val settings = InMemoryAnkiSettingsRepository(pending)
+        val backend = RecordingBackend(decks = listOf(deck), noteTypes = listOf(type))
+        val repo = repository(settingsRepository = settings, ankiConnectBackendFactory = { backend })
+        suspend fun mine() = repo.mineEntry(
+            """{"expression":"猫"}""", AnkiMiningContext("猫"), listOf(deck), listOf(type),
+        )
+        assertFalse(mine())
+        assertFalse(repo.isDuplicate("猫", listOf(deck), listOf(type)))
+        assertFalse(backend.addNoteCalled)
+        assertEquals(0, backend.duplicateCalls)
+        assertEquals(0, backend.fetchDecksCalls)
+        assertTrue(repo.fetchConfiguration() is AnkiFetchResult.Success)
+        assertTrue(AnkiUiState(repo.settings.first()).isConfigured)
+        assertTrue(AnkiUiState(repo.settings.first()).popupSettings.needsSasayakiAudio)
+        assertTrue(mine())
+    }
+
+    @Test
+    fun emptyRenderedFirstFieldNeverSendsAnEmptyCardOrForcesSync() = runBlocking {
+        val deck = AnkiDeck(1L, "Default")
+        val model = AnkiNoteType(2L, "Basic", listOf("Front", "Back"))
+        for (kind in AnkiBackendKind.entries) {
+            val backend = RecordingBackend(decks = listOf(deck), noteTypes = listOf(model))
+            val saved = AnkiSettings(
+                backendKind = kind,
+                ankiConnectUrl = "https://anki.example.com",
+                ankiConnectForceSync = true, ankiDroidForceSync = true,
+                availableNoteTypes = listOf(model),
+                allowDupes = true,
+            ).selectDeck(deck).editField("Front", "{reading}").editField("Back", "{expression}")
+            val repo = repository(
+                backend = backend,
+                settingsRepository = InMemoryAnkiSettingsRepository(saved),
+                ankiConnectBackendFactory = { backend },
+            )
+            assertFalse(repo.mineEntry("""{"expression":"猫"}""", AnkiMiningContext("猫"), emptyList(), emptyList()))
+            assertFalse(backend.addNoteCalled)
+            assertEquals(0, backend.syncCalls)
+            assertTrue(repo.mineEntry("""{"expression":"猫","reading":"ねこ"}""", AnkiMiningContext("猫"), emptyList(), emptyList()))
+            assertEquals(mapOf("Front" to "ねこ", "Back" to "猫"), backend.lastFields)
+            assertEquals(1, backend.syncCalls)
+        }
     }
 
     @Test

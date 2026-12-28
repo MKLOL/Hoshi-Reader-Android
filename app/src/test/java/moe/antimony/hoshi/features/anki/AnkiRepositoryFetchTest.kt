@@ -126,6 +126,62 @@ class AnkiRepositoryFetchTest {
     }
 
     @Test
+    fun legacyAudioAndManualBlanksSurviveReducedFieldsAndProviderRoundTrip() = runBlocking {
+        val full = AnkiNoteType(7L, "Lapis", listOf("Expression", "SentenceAudio", "ExpressionAudio", "Sentence"))
+        val original = Json.decodeFromString<AnkiSettings>(
+            """{"selectedDeckId":2,"selectedDeckName":"Mining","selectedNoteTypeId":7,"selectedNoteTypeName":"Lapis",
+               "fieldMappings":{"Expression":"{expression}","SentenceAudio":"clip {sasayaki-audio}","Sentence":"{sentence}"},
+               "tags":"personal","allowDupes":true}""",
+        )
+        for (providerId in listOf(7L, 99L)) {
+            val settings = InMemoryAnkiSettingsRepository(original)
+            val smaller = full.copy(id = providerId, fields = listOf("Expression", "Sentence"))
+            val reduced = repository(FakeAnkiBackend(noteTypes = listOf(smaller)), settings)
+            reduced.fetchConfiguration()
+            assertEquals(original.fieldMappings - "SentenceAudio", settings.current.fieldMappings)
+            assertFalse(AnkiUiState(settings.current).popupSettings.needsSasayakiAudio)
+            settings.update { it.editField("Sentence", "") }
+            reduced.fetchConfiguration()
+
+            val restored = InMemoryAnkiSettingsRepository(Json.decodeFromString(Json.encodeToString(settings.current)))
+            repository(FakeAnkiBackend(noteTypes = listOf(full)), restored).fetchConfiguration()
+            assertEquals(original.fieldMappings - "Sentence", restored.current.fieldMappings)
+            assertTrue(AnkiUiState(restored.current).popupSettings.needsSasayakiAudio)
+            assertFalse(AnkiUiState(restored.current).popupSettings.needsAudio)
+            assertEquals(original.tags, restored.current.tags)
+            assertTrue(restored.current.allowDupes)
+        }
+    }
+
+    @Test
+    fun lateResponseFromAnotherProviderDoesNotReplaceCurrentConfiguration() = runBlocking {
+        val ready = AnkiSettings(
+            selectedDeckId = 44L, selectedDeckName = "Custom", selectedNoteTypeId = 88L,
+            selectedNoteTypeName = "Custom", fieldMappings = mapOf("Term" to "{expression}"),
+        )
+        for (next in listOf(ready, ready.copy(backendKind = AnkiBackendKind.AnkiConnect, ankiConnectUrl = "https://new.example.com"))) {
+            val settings = InMemoryAnkiSettingsRepository(
+                ready.copy(backendKind = AnkiBackendKind.AnkiConnect, ankiConnectUrl = "https://old.example.com"),
+            )
+            val old = object : AnkiBackend by FakeAnkiBackend() {
+                override fun fetchNoteTypes(): List<AnkiNoteType> {
+                    runBlocking { settings.update { next } }
+                    return listOf(AnkiNoteType(5L, "Basic", listOf("Front")))
+                }
+            }
+            val result = AnkiRepository(
+                context = ContextWrapper(null),
+                backend = FakeAnkiBackend(),
+                settingsRepository = settings,
+                localAudioRepository = LocalAudioRepository(Files.createTempDirectory("hoshi-anki-test").toFile()),
+                ankiConnectBackendFactory = { old },
+            ).fetchConfiguration()
+            assertEquals(next, settings.current)
+            assertFalse(result is AnkiFetchResult.Success)
+        }
+    }
+
+    @Test
     fun fetchUsesDeckAffinityThenKeepsManualMappingsWhenTheProviderChangesIds() = runBlocking {
         val settings = InMemoryAnkiSettingsRepository()
         val other = AnkiNoteType(8L, "Lapis", listOf("Expression", "Sentence"))

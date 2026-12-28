@@ -86,12 +86,19 @@ class AnkiDroidBackendAdapter(
 ) : AnkiBackend {
     override fun isAvailable(): Boolean = api.isAvailable()
 
-    override fun fetchDecks(): List<AnkiDeck> =
-        api.deckList().map { (id, name) -> AnkiDeck(id, name) }
+    private fun Collection<String>.hasInvalidNames(): Boolean = any { it.isBlank() } || distinct().size != size
+
+    override fun fetchDecks(): List<AnkiDeck> {
+        val decks = api.deckList()
+        if (decks.values.hasInvalidNames()) throw AnkiFetchException(AnkiFetchFailure.DeckListUnavailable)
+        return decks.map { (id, name) -> AnkiDeck(id, name) }
+    }
 
     override fun fetchNoteTypes(): List<AnkiNoteType> {
         val unreadableModels = mutableListOf<String>()
-        val noteTypes = api.modelList().mapNotNull { (id, name) ->
+        val models = api.modelList()
+        if (models.values.hasInvalidNames()) throw AnkiFetchException(AnkiFetchFailure.ModelListUnavailable)
+        val noteTypes = models.mapNotNull { (id, name) ->
             val fields = runCatching { api.fieldList(id) }
                 .getOrElse { error ->
                     if (error is AnkiFetchException && error.failure == AnkiFetchFailure.ModelFieldsUnavailable) {
@@ -100,7 +107,7 @@ class AnkiDroidBackendAdapter(
                     }
                     throw error
                 }
-            if (fields.isEmpty()) {
+            if (fields.isEmpty() || fields.hasInvalidNames()) {
                 unreadableModels += name
                 null
             } else {

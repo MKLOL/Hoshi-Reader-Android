@@ -34,7 +34,8 @@ data class AnkiUiState(
 
     val isConfigured: Boolean
         get() = settings.selectedDeckId != null && settings.selectedNoteTypeId != null &&
-            !settings.needsNoteTypeConfirmation && selectedNoteType?.let(settings::missingFirstField) != true
+            settings.catalogBeforeSwitch == null && !settings.needsNoteTypeConfirmation &&
+            selectedNoteType?.let(settings::missingFirstField) != true
 
     val popupSettings: AnkiPopupSettings
         get() = AnkiPopupSettings(
@@ -62,9 +63,18 @@ class AnkiViewModel(
     init {
         viewModelScope.launch {
             repository.settings.collectLatest { settings ->
-                _uiState.value = _uiState.value.copy(settings = settings)
+                val state = _uiState.value
+                if (!state.settings.sameProviderAs(settings)) {
+                    attemptedRestoreFetch = false
+                    attemptedAnkiConnectPing = false
+                    _uiState.value = AnkiUiState(settings = settings)
+                } else {
+                    _uiState.value = state.copy(settings = settings)
+                }
                 if (
                     !attemptedRestoreFetch &&
+                    settings.catalogBeforeSwitch == null &&
+                    (settings.backendKind == AnkiBackendKind.AnkiDroid || settings.ankiConnectUrl.isNotBlank()) &&
                     settings.selectedDeckId != null &&
                     settings.selectedNoteTypeId != null &&
                     (settings.availableDecks.isEmpty() || settings.availableNoteTypes.isEmpty())
@@ -86,8 +96,12 @@ class AnkiViewModel(
 
     fun fetchConfiguration() {
         viewModelScope.launch {
+            val provider = _uiState.value.settings
             _uiState.value = _uiState.value.copy(isFetching = true, errorMessage = null, errorAction = null)
-            when (val result = repository.fetchConfiguration()) {
+            val result = repository.fetchConfiguration()
+            if (!provider.sameProviderAs(_uiState.value.settings)) return@launch
+            when (result) {
+                AnkiFetchResult.Superseded -> _uiState.value = _uiState.value.copy(isFetching = false)
                 is AnkiFetchResult.Success -> _uiState.value = _uiState.value.copy(
                     decks = result.decks,
                     noteTypes = result.noteTypes,
@@ -165,7 +179,7 @@ class AnkiViewModel(
 
     fun updateBackendKind(value: AnkiBackendKind) {
         viewModelScope.launch {
-            repository.updateSettings { it.copy(backendKind = value) }
+            repository.updateSettings { it.withProvider(value) }
         }
     }
 
@@ -178,23 +192,21 @@ class AnkiViewModel(
             return
         }
         viewModelScope.launch {
-            repository.updateSettings {
-                it.copy(
-                    ankiConnectUrl = value,
-                    backendKind = AnkiBackendKind.AnkiConnect,
-                )
-            }
+            repository.updateSettings { it.withProvider(AnkiBackendKind.AnkiConnect, value) }
             _uiState.value = _uiState.value.copy(isAnkiConnectReachable = false, ankiConnectMessage = null)
         }
     }
 
     fun pingAnkiConnect() {
         viewModelScope.launch {
+            val provider = _uiState.value.settings
             _uiState.value = _uiState.value.copy(
                 isConnectingAnkiConnect = true,
                 ankiConnectMessage = null,
             )
-            when (val result = repository.pingAnkiConnect()) {
+            val result = repository.pingAnkiConnect()
+            if (!provider.sameProviderAs(_uiState.value.settings)) return@launch
+            when (result) {
                 AnkiConnectConnectionResult.Connected -> _uiState.value = _uiState.value.copy(
                     isConnectingAnkiConnect = false,
                     isAnkiConnectReachable = true,

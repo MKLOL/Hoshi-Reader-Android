@@ -113,11 +113,16 @@ class AnkiRepository(
                 },
             )
         }
+        var applied = false
         settingsRepository.update { current ->
+            // A slow response must never replace the next provider's saved settings.
+            applied = current.sameProviderAs(currentSettings)
+            if (!applied) return@update current
             val selectedDeck = selectDeckAfterFetch(decks, current)
-            current.copy(availableDecks = decks, availableNoteTypes = noteTypes).selectDeck(selectedDeck)
+            current.copy(availableDecks = decks, availableNoteTypes = noteTypes, catalogBeforeSwitch = null)
+                .selectDeck(selectedDeck)
         }
-        AnkiFetchResult.Success(decks, noteTypes)
+        if (applied) AnkiFetchResult.Success(decks, noteTypes) else AnkiFetchResult.Superseded
     }
 
     suspend fun pingAnkiConnect(): AnkiConnectConnectionResult = withContext(Dispatchers.IO) {
@@ -143,14 +148,14 @@ class AnkiRepository(
         noteTypes: List<AnkiNoteType>,
     ): Boolean = withContext(Dispatchers.IO) {
         val settings = settings.first()
-        if (settings.needsNoteTypeConfirmation) return@withContext false
+        if (settings.needsNoteTypeConfirmation || settings.catalogBeforeSwitch != null) return@withContext false
         val activeBackend = activeBackendOrError(settings).getOrElse { return@withContext false }
         val availableDecks = decks.ifEmpty { activeBackend.fetchDecks() }
         val availableNoteTypes = noteTypes.ifEmpty { activeBackend.fetchNoteTypes() }
         val deck = settings.findSelectedDeck(availableDecks) ?: return@withContext false
         val noteType = settings.findSelectedNoteType(availableNoteTypes) ?: return@withContext false
         if (settings.missingFirstField(noteType)) return@withContext false
-        val fieldMappings = settings.fieldMappings
+        val fieldMappings = settings.fieldMappings.filterKeys { it in noteType.fields }
         val payload = runCatching { AnkiMiningPayload.fromJson(rawPayload) }.getOrNull()
             ?: return@withContext false
         val needsCover = fieldMappings.referencesAnkiHandlebar("{book-cover}")
@@ -189,6 +194,8 @@ class AnkiRepository(
                 .let(::normalizeAnkiDictionaryHtml)
         }.filterValues { it.isNotBlank() }
 
+        // A configured template may still render empty, e.g. a missing reading or audio clip.
+        if (fields[noteType.fields.first()].isNullOrBlank()) return@withContext false
         val added = activeBackend.addNote(
             deck = deck,
             noteType = noteType,
@@ -217,7 +224,7 @@ class AnkiRepository(
                 !available -> AnkiFetchFailure.ApiUnavailable.userMessageRes
                 error is AnkiFetchException -> error.failure.userMessageRes
                 settings.selectedDeckId == null || settings.selectedNoteTypeId == null ||
-                    settings.needsNoteTypeConfirmation -> R.string.anki_not_set_up
+                    settings.needsNoteTypeConfirmation || settings.catalogBeforeSwitch != null -> R.string.anki_not_set_up
                 settings.findSelectedNoteType(settings.availableNoteTypes)?.let(settings::missingFirstField) == true ->
                     R.string.anki_first_field_required
                 else -> R.string.anki_add_failed
@@ -232,7 +239,7 @@ class AnkiRepository(
         noteTypes: List<AnkiNoteType>,
     ): Boolean = withContext(Dispatchers.IO) {
         val settings = settings.first()
-        if (settings.needsNoteTypeConfirmation) return@withContext false
+        if (settings.needsNoteTypeConfirmation || settings.catalogBeforeSwitch != null) return@withContext false
         val activeBackend = activeBackendOrError(settings).getOrElse { return@withContext false }
         val availableNoteTypes = noteTypes.ifEmpty { activeBackend.fetchNoteTypes() }
         val availableDecks = decks.ifEmpty { activeBackend.fetchDecks() }
@@ -405,6 +412,8 @@ internal fun selectNoteTypeAfterFetch(
         ?: noteTypes.first()
 
 sealed interface AnkiFetchResult {
+    data object Superseded : AnkiFetchResult
+
     data class Success(
         val decks: List<AnkiDeck>,
         val noteTypes: List<AnkiNoteType>,

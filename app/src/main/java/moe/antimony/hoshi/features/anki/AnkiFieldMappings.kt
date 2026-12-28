@@ -30,6 +30,7 @@ internal fun AnkiSettings.selectDeck(deck: AnkiDeck?): AnkiSettings {
             selectedNoteTypeId = fallback.id,
             selectedNoteTypeName = fallback.name,
             fieldMappings = emptyMap(),
+            unavailableFieldMappings = emptyMap(),
             inactiveNoteMappings = savedMappings(),
             automaticNoteType = false,
             needsNoteTypeConfirmation = true,
@@ -55,7 +56,7 @@ private val AnkiSettings.hasNoteType: Boolean
 // Even an empty mapping is a saved choice. Never archive an unconfirmed placeholder.
 private fun AnkiSettings.savedMappings(): List<AnkiNoteMappings> =
     if (hasNoteType && !needsNoteTypeConfirmation) {
-        inactiveNoteMappings + AnkiNoteMappings(selectedNoteTypeId, selectedNoteTypeName, fieldMappings)
+        inactiveNoteMappings + AnkiNoteMappings(selectedNoteTypeId, selectedNoteTypeName, unavailableFieldMappings + fieldMappings)
     } else {
         inactiveNoteMappings
     }
@@ -78,6 +79,7 @@ internal fun AnkiSettings.selectNoteType(
         selectedNoteTypeName = noteType.name,
         availableNoteTypes = types,
         fieldMappings = mappings.filterKeys { it in noteType.fields },
+        unavailableFieldMappings = mappings.filterKeys { it !in noteType.fields },
         inactiveNoteMappings = if (previous == null) saved else saved - previous,
         automaticNoteType = automatic,
         needsNoteTypeConfirmation = false,
