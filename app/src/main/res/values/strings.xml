@@ -569,6 +569,7 @@
     <string name="anki_droid_force_sync_description">Starts AnkiDroid sync after a card is added. AnkiDroid may ignore syncs run more often than every 5 minutes.</string>
     <string name="anki_fields">Fields</string>
     <string name="anki_fill_empty_fields">Fill empty fields</string>
+    <string name="anki_choose_replacement_deck">Your previous deck is unavailable. Choose a deck before adding cards.</string>
     <string name="anki_confirm_replacement">Your previous note type is unavailable. Choose a note type or fill in the fields before adding cards.</string>
     <string name="anki_first_field_required">Set the first field in Anki settings before adding cards.</string>
     <string name="anki_tags">Tags</string>

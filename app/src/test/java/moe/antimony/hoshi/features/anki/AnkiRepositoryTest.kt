@@ -4,6 +4,7 @@ import moe.antimony.hoshi.features.audio.LocalAudioResolver
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -207,7 +208,7 @@ class AnkiRepositoryTest {
     }
 
     @Test
-    fun fetchSelectionFallsBackOnlyWhenCurrentSelectionIsMissing() {
+    fun fetchUsesDefaultDeckOnlyForFreshSetup() {
         val current = AnkiSettings(
             selectedDeckId = 99L,
             selectedDeckName = "Old Deck",
@@ -220,7 +221,9 @@ class AnkiRepositoryTest {
             AnkiNoteType(7L, "Lapis", listOf("Expression", "MainDefinition", "Sentence")),
         )
 
-        assertEquals(AnkiDeck(2L, "Mining"), selectDeckAfterFetch(decks, current))
+        assertNull(selectDeckAfterFetch(decks, current))
+        assertEquals(AnkiDeck(2L, "Mining"), selectDeckAfterFetch(decks, AnkiSettings()))
+        assertEquals(AnkiDeck(2L, "Mining"), selectDeckAfterFetch(decks, current.copy(selectedDeckName = "Mining")))
         assertEquals(AnkiNoteType(7L, "Lapis", listOf("Expression", "MainDefinition", "Sentence")), selectNoteTypeAfterFetch(noteTypes, current))
     }
 }

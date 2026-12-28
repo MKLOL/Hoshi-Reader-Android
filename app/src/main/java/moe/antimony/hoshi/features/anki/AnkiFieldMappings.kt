@@ -13,11 +13,12 @@ internal fun AnkiNoteType.fillEmptyMappings(current: Map<String, String>): Map<S
 internal fun AnkiSettings.missingFirstField(type: AnkiNoteType): Boolean =
     type.fields.firstOrNull()?.let { fieldMappings[it].isNullOrBlank() } ?: true
 
-internal fun AnkiSettings.selectDeck(deck: AnkiDeck): AnkiSettings {
+internal fun AnkiSettings.selectDeck(deck: AnkiDeck?): AnkiSettings {
     val updated = copy(
-        selectedDeckId = deck.id,
-        selectedDeckName = deck.name,
-        availableDecks = (availableDecks + deck).distinctBy(AnkiDeck::id),
+        selectedDeckId = deck?.id,
+        selectedDeckName = deck?.name,
+        needsDeckSelection = deck == null,
+        availableDecks = if (deck == null) availableDecks else (availableDecks + deck).distinctBy(AnkiDeck::id),
     )
     if (availableNoteTypes.isEmpty()) return updated
 
@@ -38,7 +39,7 @@ internal fun AnkiSettings.selectDeck(deck: AnkiDeck): AnkiSettings {
     // Older installs never stored whether the note type was picked manually. Treat it
     // as an explicit choice, even if its fields happen to match today's defaults.
     val automatic = automaticNoteType || (!hasNoteType && fieldMappings.isEmpty())
-    val preferred = if (automatic) {
+    val preferred = if (automatic && deck != null) {
         AnkiFieldMapper.preferredModel(deck.name, availableNoteTypes.map { it.name })
     } else {
         null
