@@ -82,6 +82,38 @@ class BookRepositoryDataSourceTest {
     }
 
     @Test
+    fun aTitleLongerThanAFileNameIsImportedReplacedAndKeepsItsSyncIdentity() = runBlocking {
+        val files = Files.createTempDirectory("epub-long-title").toFile()
+        try {
+            val source = BookImportDataSource(files, BookFileDataSource(files))
+            suspend fun install(title: String, text: String): java.io.File {
+                val staged = files.resolve("staged")
+                SyncCorpus.writeEpub(staged, title, text)
+                return source.installImportedEpub(staged, title).root
+            }
+            for (start in listOf("転生したら" + "漢".repeat(110), "Vol 1: " + "𠮷".repeat(70))) {
+                val first = install(start + "上", "First edition")
+                assertTrue(first.name, first.name.toByteArray().size <= 200)
+                assertTrue(start.startsWith(first.name.substringBeforeLast('_').replace("Vol 1_", "Vol 1:")))
+                assertEquals("the same title replaces its book", first, install(start + "上", "Second edition"))
+                val other = install(start + "下", "Another book")
+                assertTrue("another title does not", other != first)
+                for ((book, title) in listOf(first to start + "上", other to start + "下")) {
+                    // An iPhone names the folder after the whole title.
+                    val iphone = moe.antimony.hoshi.features.sync.http.deriveSyncId(title, title.replace(':', '_'))
+                    val metadata = requireNotNull(BookSidecarDataSource().loadMetadata(book))
+                    assertEquals(title, metadata.title)
+                    assertEquals(iphone, metadata.syncId)
+                    assertEquals(iphone, moe.antimony.hoshi.features.sync.http.deriveSyncId(title, book.name))
+                    assertTrue(iphone != moe.antimony.hoshi.features.sync.http.deriveSyncId(title, "${book.name}-1"))
+                }
+            }
+        } finally {
+            files.deleteRecursively()
+        }
+    }
+
+    @Test
     fun titlelessEpubUsesItsStoredImportTitleEvenAfterTheUserRenamesIt() = runBlocking {
         val files = Files.createTempDirectory("titleless-reimport").toFile()
         try {

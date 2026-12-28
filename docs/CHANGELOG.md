@@ -31,6 +31,7 @@ Semantic Versioning.
 - Switching the Book Sync account and back no longer hides the lookups and reading time of your other devices when the first sync was interrupted.
 - Manga statistics refresh when Book Sync brings in reading time, page turns or character counts from another device while the book is open.
 - Quickly flipping through pages no longer inflates time to finish. Going back to the cover keeps your reading pace available for the estimate, and duplicate copies of a synced volume count only once in your reading history for estimates.
+- EPUB and manga with very long titles, over about 85 Japanese characters, can be imported.
 
 ## [v1.2.8] - 2026-12-24
 

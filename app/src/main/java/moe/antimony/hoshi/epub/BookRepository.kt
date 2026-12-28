@@ -1723,7 +1723,17 @@ private const val SASAYAKI_MATCH_FILE_NAME = "sasayaki_match.json"
 private const val SASAYAKI_PLAYBACK_FILE_NAME = "sasayaki_playback.json"
 private const val APPLE_REFERENCE_EPOCH_SECONDS = 978_307_200.0
 
-private fun String.sanitizeImportedBookTitle(): String =
+private fun String.sanitizeImportedBookTitle(): String = importedTitleName().shortenedToFileName()
+
+/** The folder name [folder] stands for: the shortened one of a long [title] counts as the whole. */
+internal fun wholeImportFolderName(title: String, folder: String): String {
+    val whole = title.importedTitleName()
+    val short = whole.shortenedToFileName()
+    val suffix = folder.removePrefix(short)
+    return if (short != whole && folder.startsWith(short) && suffix.matches(Regex("(?:-[1-9][0-9]*)?"))) whole + suffix else folder
+}
+
+private fun String.importedTitleName(): String =
     split(Regex("[\\\\/:*?\"<>|\\n\\r\\u0000-\\u001F]"))
         .joinToString("_")
         .trim()
@@ -1731,6 +1741,27 @@ private fun String.sanitizeImportedBookTitle(): String =
             val dots = name.takeWhile { it == '.' }.length
             "_".repeat(dots) + name.drop(dots)
         }
+
+/**
+ * Android's storage takes names of 255 bytes, which are 85 Japanese characters. A hash of the whole
+ * title keeps two long titles with the same beginning apart. The rest leaves room for `-12`.
+ */
+private fun String.shortenedToFileName(): String {
+    if (toByteArray().size <= MAX_BOOK_FOLDER_BYTES) return this
+    val hash = java.security.MessageDigest.getInstance("SHA-256").digest(toByteArray()).take(8)
+        .joinToString("") { "%02x".format(it) }
+    var end = 0
+    var bytes = hash.length + 1
+    while (end < length) {
+        val next = offsetByCodePoints(end, 1)
+        bytes += substring(end, next).toByteArray().size
+        if (bytes > MAX_BOOK_FOLDER_BYTES) break
+        end = next
+    }
+    return "${take(end).trimEnd()}_$hash"
+}
+
+private const val MAX_BOOK_FOLDER_BYTES = 200
 
 internal fun String.isUuidString(): Boolean =
     runCatching { UUID.fromString(this) }.isSuccess

@@ -152,7 +152,7 @@ internal fun deriveSyncId(title: String?): String? {
  */
 internal fun deriveSyncId(title: String?, folderName: String?): String? {
     val base = deriveSyncId(title) ?: return null
-    val folder = folderName?.trim().orEmpty()
+    val folder = moe.antimony.hoshi.epub.wholeImportFolderName(title.orEmpty(), folderName?.trim().orEmpty()).trim()
     val raw = title.orEmpty().trim()
     // The legacy ASCII slug of both 青い空 1 and 赤い海 1 is just "1". Keep
     // existing title-only and fully hashed IDs, but qualify a lossy mixed slug.
