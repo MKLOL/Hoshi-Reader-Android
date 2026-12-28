@@ -1,0 +1,352 @@
+package moe.antimony.hoshi.features.video
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
+import androidx.annotation.VisibleForTesting
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.Writer
+import java.time.LocalDate
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+
+internal data class VideoStudyEpisode(
+    val latest: VideoStudySession,
+    val sessions: List<VideoStudySession>,
+    val metrics: VideoStudyMetrics,
+    val firstFinishMs: Long?,
+)
+
+internal data class VideoStudyStreak(val current: Int, val longest: Int, val daysMet: Int)
+
+@Serializable
+internal data class VideoStudyDay(val metrics: VideoStudyMetrics, val goal: Int)
+
+internal data class VideoDashboard(
+    val today: LocalDate,
+    val days: Map<LocalDate, VideoStudyDay>,
+    val totals: VideoStudyMetrics,
+    val goal: Int,
+    val streak: VideoStudyStreak,
+    val episodes: List<VideoStudyEpisode>,
+    val recording: Boolean,
+    val bytes: Long,
+    val incomplete: Boolean,
+) {
+    companion object {
+        /** Sessions are in insertion order, even when the wall clock changes. */
+        fun build(
+            today: LocalDate, days: Map<LocalDate, VideoStudyDay>, goal: Int,
+            sessions: List<VideoStudySession>, recording: Boolean, bytes: Long, incomplete: Boolean,
+        ): VideoDashboard {
+            val episodes = sessions.groupBy { it.movieId }.values.map { group ->
+                var first: Long? = null
+                val metrics = VideoStudyMetrics()
+                group.forEach { session ->
+                    metrics += session.metrics
+                    if (first == null && session.metrics.completions > 0) first = metrics.elapsedMs
+                }
+                VideoStudyEpisode(group.last(), group.asReversed(), metrics, first)
+            }.sortedByDescending { it.latest.endedMs }
+            val totals = VideoStudyMetrics()
+            var longest = 0
+            var run = 0
+            var last: LocalDate? = null
+            var met = 0
+            days.toSortedMap().forEach { (date, day) ->
+                totals += day.metrics
+                if (date <= today && day.metrics.watchedMs >= day.goal * 60_000L) {
+                    run = if (last?.plusDays(1) == date) run + 1 else 1
+                    met++
+                    longest = maxOf(longest, run)
+                    last = date
+                }
+            }
+            val current = if (last == today || last == today.minusDays(1)) run else 0
+            val recent = days.filterKeys { it <= today && it > today.minusDays(366) }
+            return VideoDashboard(today, recent, totals, goal, VideoStudyStreak(current, longest, met),
+                episodes, recording, bytes, incomplete)
+        }
+    }
+}
+
+/** One JSON object per line, using the same time units and envelopes as iOS. */
+internal object VideoHistoryExport {
+    val header = """{"type":"format","version":1,"medium":"video","dates":"unixMilliseconds","times":"seconds"}"""
+
+    fun session(value: VideoStudySession): JsonObject = buildJsonObject {
+        put("type", "session")
+        put("data", buildJsonObject {
+            put("id", value.id)
+            put("movieID", value.movieId)
+            put("title", value.title)
+            value.show?.let { put("show", it) }
+            value.season?.let { put("season", it) }
+            value.episode?.let { put("episode", it) }
+            put("started", value.startedMs)
+            put("ended", value.endedMs)
+            put("startPosition", value.startPositionMs / 1000.0)
+            put("position", value.positionMs / 1000.0)
+            put("duration", value.durationMs / 1000.0)
+            put("metrics", buildJsonObject {
+                val m = value.metrics
+                put("watched", m.watchedMs / 1000.0)
+                put("paused", m.pausedMs / 1000.0)
+                put("focused", m.focusedMs / 1000.0)
+                put("pauses", m.pauses)
+                put("wordTaps", m.wordTaps)
+                put("lookups", m.lookups)
+                put("translations", m.translations)
+                put("cues", m.cues)
+                put("translationRequests", m.translationRequests)
+                put("linesSaved", m.linesSaved)
+                put("frameRequests", m.frames)
+                put("inputs", m.inputs)
+                put("seeks", m.seeks)
+                put("replays", m.replays)
+                put("completions", m.completions)
+                put("cards", m.cards)
+            })
+            putJsonArray("hours") {
+                value.hours.forEach { hour ->
+                    add(buildJsonObject {
+                        put("start", hour.startMs)
+                        put("seconds", hour.watchedMs / 1000.0)
+                    })
+                }
+            }
+        })
+    }
+
+    fun event(session: String, event: VideoStudyAction): JsonObject = buildJsonObject {
+        put("type", "event")
+        put("data", buildJsonObject {
+            put("sessionID", session)
+            put("kind", event.kind.name)
+            put("at", event.atMs)
+            put("position", event.positionMs / 1000.0)
+            put("rate", event.speed)
+            put("watched", event.watchedMs / 1000.0)
+            put("paused", event.pausedMs / 1000.0)
+            put("focused", event.focusedMs / 1000.0)
+            event.source?.let { put("source", it) }
+            event.value?.let { put("value", it) }
+            event.cueStartMs?.let { put("cueStart", it / 1000.0) }
+            event.cueEndMs?.let { put("cueEnd", it / 1000.0) }
+        })
+    }
+
+    fun compressed(session: String, events: List<VideoStudyAction>): ByteArray {
+        val bytes = ByteArrayOutputStream()
+        GZIPOutputStream(bytes).bufferedWriter().use { output ->
+            events.forEach { output.appendLine(event(session, it).toString()) }
+        }
+        return bytes.toByteArray()
+    }
+
+    fun expand(bytes: ByteArray, destination: Writer) {
+        GZIPInputStream(ByteArrayInputStream(bytes)).bufferedReader().use { it.copyTo(destination) }
+    }
+}
+
+/**
+ * The private journal is never placed in a book folder or backup. Reads and
+ * writes share one serial lane. Sessions replace earlier checkpoints by id;
+ * event blocks and daily increments append in the same transaction.
+ */
+internal class VideoStudyStore @VisibleForTesting constructor(
+    private val context: Context, private val eventLimit: Long = 24L * 1024 * 1024,
+) {
+    private val lane = Dispatchers.IO.limitedParallelism(1)
+    private val scope = CoroutineScope(lane + SupervisorJob())
+    private val file by lazy { context.noBackupFilesDir.resolve("video-study.sqlite") }
+    private val db by lazy {
+        SQLiteDatabase.openOrCreateDatabase(file, null).also { connection ->
+            connection.execSQL("CREATE TABLE IF NOT EXISTS options (name TEXT PRIMARY KEY, value INTEGER NOT NULL)")
+            connection.execSQL("CREATE TABLE IF NOT EXISTS daily (day INTEGER PRIMARY KEY, data TEXT NOT NULL)")
+            connection.execSQL("CREATE TABLE IF NOT EXISTS sessions (uid TEXT UNIQUE, data TEXT NOT NULL)")
+            connection.execSQL("CREATE TABLE IF NOT EXISTS blocks (data BLOB NOT NULL)")
+        }
+    }
+    private val backlog = ArrayDeque<VideoStudyBatch>()
+    private var incomplete = false
+
+    @Volatile
+    var revision = 0L
+        private set
+
+    private fun option(key: String, default: Long): Long =
+        db.rawQuery("SELECT value FROM options WHERE name=?", arrayOf(key)).use {
+            if (it.moveToFirst()) it.getLong(0) else default
+        }
+
+    private fun set(key: String, value: Long) = db.execSQL(
+        "INSERT OR REPLACE INTO options(name,value) VALUES(?,?)", arrayOf<Any>(key, value),
+    )
+
+    private inline fun transaction(action: () -> Unit) {
+        db.beginTransaction()
+        try {
+            action()
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun enqueue(batch: VideoStudyBatch) {
+        scope.launch {
+            if (backlog.size >= 32) {
+                backlog.removeFirst()
+                incomplete = true
+            }
+            backlog.addLast(batch)
+            // Storage can fill during playback. Keep failed batches for the
+            // next write, and surface persistent failures on the dashboard.
+            try { flush() } catch (_: Exception) { /* retry pending */ }
+        }
+    }
+
+    private fun day(date: Long): VideoStudyDay? =
+        db.rawQuery("SELECT data FROM daily WHERE day=?", arrayOf(date.toString())).use {
+            if (it.moveToFirst()) Json.decodeFromString<VideoStudyDay>(it.getString(0)) else null
+        }
+
+    private fun save(date: Long, day: VideoStudyDay) {
+        db.execSQL("INSERT OR REPLACE INTO daily(day,data) VALUES(?,?)", arrayOf<Any>(date, Json.encodeToString(day)))
+    }
+
+    private fun flush() {
+        if (backlog.isEmpty()) return
+        transaction {
+            val goal = option("goal", 10).toInt()
+            val recording = option("enabled", 1) == 1L
+            var bytes = option("bytes", 0)
+            for (batch in backlog) {
+                for ((key, counts) in batch.daily) {
+                    val total = day(key) ?: VideoStudyDay(VideoStudyMetrics(), goal)
+                    total.metrics += counts
+                    save(key, total)
+                }
+                if (!recording || batch.revision != revision) continue
+                val session = batch.session
+                val data = Json.encodeToString(session)
+                // Keep the original rowid when replacing a checkpoint.
+                db.execSQL("INSERT OR IGNORE INTO sessions(uid,data) VALUES(?,?)", arrayOf(session.id, data))
+                db.execSQL("UPDATE sessions SET data=? WHERE uid=?", arrayOf(data, session.id))
+                if (batch.actions.isEmpty()) continue
+                val block = VideoHistoryExport.compressed(session.id, batch.actions)
+                db.execSQL("INSERT INTO blocks(data) VALUES(?)", arrayOf(block))
+                bytes += block.size
+            }
+            if (bytes > eventLimit) {
+                var cutoff = 0L
+                db.rawQuery("SELECT rowid,length(data) FROM blocks ORDER BY rowid", null).use {
+                    while (bytes > eventLimit * 7 / 8 && it.moveToNext()) {
+                        cutoff = it.getLong(0)
+                        bytes -= it.getLong(1)
+                    }
+                }
+                db.execSQL("DELETE FROM blocks WHERE rowid<=?", arrayOf(cutoff))
+                set("trimmed", 1L)
+            }
+            set("bytes", bytes)
+        }
+        backlog.clear()
+    }
+
+    private fun sessions(read: (VideoStudySession) -> Unit) {
+        db.rawQuery("SELECT data FROM sessions ORDER BY rowid", null).use {
+            while (it.moveToNext()) read(Json.decodeFromString(it.getString(0)))
+        }
+    }
+
+    suspend fun load(): VideoDashboard = withContext(lane) {
+        flush()
+        val days = mutableMapOf<LocalDate, VideoStudyDay>()
+        db.rawQuery("SELECT day,data FROM daily ORDER BY day", null).use {
+            while (it.moveToNext()) days[LocalDate.ofEpochDay(it.getLong(0))] = Json.decodeFromString(it.getString(1))
+        }
+        val rows = mutableListOf<VideoStudySession>()
+        sessions { rows.add(it) }
+        VideoDashboard.build(LocalDate.now(), days, option("goal", 10).toInt(), rows, option("enabled", 1) == 1L,
+            file.length(), incomplete || option("trimmed", 0) != 0L)
+    }
+
+    suspend fun goal(minutes: Int) = withContext(lane) {
+        require(minutes in 1..600)
+        flush()
+        transaction {
+            set("goal", minutes.toLong())
+            val today = LocalDate.now().toEpochDay()
+            day(today)?.let { save(today, it.copy(goal = minutes)) }
+        }
+    }
+
+    suspend fun recording(enabled: Boolean) = withContext(lane) {
+        flush()
+        set("enabled", if (enabled) 1L else 0L)
+        revision++
+    }
+
+    suspend fun clear() = withContext(lane) {
+        flush()
+        transaction {
+            db.execSQL("DELETE FROM sessions")
+            db.execSQL("DELETE FROM blocks")
+            set("bytes", 0)
+            set("trimmed", 0)
+        }
+        revision++
+        incomplete = false
+        // Compact only after explicit deletion, outside the transaction.
+        runCatching { db.execSQL("VACUUM") }
+        Unit
+    }
+
+    suspend fun export(uri: Uri) = withContext(lane) {
+        flush()
+        requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use { out ->
+            out.appendLine(VideoHistoryExport.header)
+            sessions { row ->
+                ensureActive()
+                out.appendLine(VideoHistoryExport.session(row).toString())
+            }
+            db.rawQuery("SELECT data FROM blocks ORDER BY rowid", null).use {
+                while (it.moveToNext()) {
+                    ensureActive()
+                    VideoHistoryExport.expand(it.getBlob(0), out)
+                }
+            }
+        }
+    }
+
+    @VisibleForTesting
+    suspend fun close() = withContext(lane) {
+        scope.cancel()
+        db.close()
+    }
+
+    companion object {
+        @Volatile private var shared: VideoStudyStore? = null
+
+        fun get(context: Context): VideoStudyStore = shared ?: synchronized(this) {
+            shared ?: VideoStudyStore(context.applicationContext).also { shared = it }
+        }
+    }
+}

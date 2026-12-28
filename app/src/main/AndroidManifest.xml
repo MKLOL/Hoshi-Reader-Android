@@ -23,6 +23,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
         <package android:name="com.ichi2.anki" />
         <provider android:authorities="com.ichi2.anki.flashcards" />
     </queries>
@@ -144,6 +147,16 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" android:mimeType="video/*" />
+                <!-- Dedicated subtitle types only. Keep plain text and generic binary files out. -->
+                <data android:mimeType="application/x-subrip" />
+                <data android:mimeType="application/srt" />
+                <data android:mimeType="text/srt" />
+                <data android:mimeType="text/x-srt" />
+                <data android:mimeType="text/vtt" />
+                <data android:mimeType="application/x-ssa" />
+                <data android:mimeType="application/x-ass" />
+                <data android:mimeType="text/x-ssa" />
+                <data android:mimeType="text/x-ass" />
             </intent-filter>
         </activity-alias>
         <activity

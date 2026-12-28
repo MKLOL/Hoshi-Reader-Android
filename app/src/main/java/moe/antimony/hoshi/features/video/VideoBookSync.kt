@@ -1,6 +1,8 @@
 package moe.antimony.hoshi.features.video
 
 import android.content.Context
+import android.net.Uri
+import android.os.ParcelFileDescriptor
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -149,7 +151,11 @@ internal class VideoBookSync(private val client: suspend () -> VideoBookSyncStor
         val repository = app.httpSyncSettingsRepository()
         val settings = repository.settings.first()
         if (!settings.isConfigured) throw VideoSyncNotConfigured()
-        VideoBookSyncStore(repository.transportFor(settings), app.cacheDir, metadata)
+        VideoBookSyncStore(repository.transportFor(settings), app.cacheDir, metadata, openExternal = { uri ->
+            val descriptor = app.contentResolver.openFileDescriptor(Uri.parse(uri), "r")
+                ?: throw VideoException(VideoProblem.VIDEO)
+            ParcelFileDescriptor.AutoCloseInputStream(descriptor)
+        })
     })
 
     suspend fun list(): List<CloudVideo> = withContext(Dispatchers.IO) { client().list() }
@@ -160,8 +166,10 @@ internal class VideoBookSync(private val client: suspend () -> VideoBookSyncStor
         current.current(id)
     }
 
-    suspend fun upload(movie: VideoMovie, decided: Boolean, progress: (Float) -> Unit): Unit = withContext(Dispatchers.IO) {
-        client().upload(movie, decided, transferProgress(progress))
+    suspend fun upload(owner: String, movie: VideoMovie, decided: Boolean, progress: (Float) -> Unit): Unit = withContext(Dispatchers.IO) {
+        val current = client()
+        if (current.account != owner) throw VideoSyncNotConfigured()
+        current.upload(movie, decided, transferProgress(progress))
     }
 
     /** Finished parts stay in [partial], so an interrupted download continues from them. */
@@ -198,6 +206,7 @@ internal class VideoBookSyncStore(
     private val transport: HttpSyncKvTransport, private val cache: File,
     private val metadata: VideoCatalogueCache = VideoCatalogueCache(),
     private val space: VideoTransferSpace = VideoTransferSpace.shared,
+    private val openExternal: ((String) -> FileInputStream)? = null,
 ) {
     val account get() = transport.cacheIdentity
 
@@ -334,13 +343,28 @@ internal class VideoBookSyncStore(
 
         currentCoroutineContext().ensureActive()
         val video = movie.file
-        val size = video.length()
+        fun openVideo(expected: Long? = null) = movie.externalUri?.let { uri ->
+            val stream = openExternal?.invoke(uri) ?: throw VideoException(VideoProblem.VIDEO)
+            try {
+                verify(expected == null || stream.channel.size() == expected)
+                verify(movie.id == VideoFormats.movieId(stream.channel))
+                stream
+            } catch (error: Throwable) {
+                stream.close()
+                throw error
+            }
+        }
+            ?: video.inputStream()
+        fun checkedSize() = openVideo().use {
+            if (movie.externalUri == null) verify(movie.id == VideoFormats.movieId(it.channel))
+            it.channel.size()
+        }
+        val size = checkedSize()
         val modified = video.lastModified()
-        verify(size > 0 && movie.id == VideoFormats.movieId(video))
         if (dir.usableSpace < minOf(size, PART_SIZE)) throw VideoException(VideoProblem.STORAGE)
         val hashes = mutableListOf<String>()
         val whole = sha256()
-        video.inputStream().use { input ->
+        openVideo(size).use { input ->
             var remaining = size
             while (remaining > 0) {
                 val n = minOf(remaining, PART_SIZE)
@@ -361,7 +385,7 @@ internal class VideoBookSyncStore(
         currentCoroutineContext().ensureActive()
         val existing = transport.listReaderKeys(entry.partPrefix).associateBy { it.key }
         val part = File(dir, "segment")
-        video.inputStream().use { input ->
+        openVideo(size).use { input ->
             var sent = 0L
             for ((index, expected) in hashes.withIndex()) {
                 currentCoroutineContext().ensureActive()
@@ -383,7 +407,8 @@ internal class VideoBookSyncStore(
                 progress(0.1f + 0.85f * sent / size)
             }
         }
-        verify(size == video.length() && modified == video.lastModified())
+        if (movie.externalUri != null) verify(size == checkedSize())
+        else verify(size == video.length() && modified == video.lastModified())
         send(entry.sourceKey, japanese, entry.japanese, "application/x-subrip")
         send(entry.translationKey, translated, entry.translated, "application/x-subrip")
         currentCoroutineContext().ensureActive()

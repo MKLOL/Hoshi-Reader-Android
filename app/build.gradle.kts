@@ -249,6 +249,9 @@ dependencies {
     // Compile-only still builds the player's sources, but packages nothing. R8 then drops the
     // video screens, which BuildConfig.VIDEO_PLAYER makes unreachable.
     if (videoPlayer) implementation(libs.videolan.libvlc) else compileOnly(libs.videolan.libvlc)
+    // Bundled Japanese OCR keeps paused frames local, including on offline devices.
+    val frameOcr = "com.google.mlkit:text-recognition-japanese:16.0.1"
+    if (videoPlayer) implementation(frameOcr) else compileOnly(frameOcr)
     implementation(libs.okhttp)
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.media3.session)

@@ -17,6 +17,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -102,10 +104,28 @@ private fun Section(@StringRes title: Int) {
 }
 
 @Composable
-internal fun VideoOptions(session: VideoPlayback, movie: VideoMovie, cues: List<VideoCue>, choose: (Boolean) -> Unit, done: () -> Unit) {
+internal fun VideoOptions(session: VideoPlayback, movie: VideoMovie, cues: List<VideoCue>, choose: (Boolean) -> Unit,
+    focusDelay: Boolean = false, open: (VideoPanel) -> Unit = {}, cards: () -> Unit = {}, done: () -> Unit) {
     val prefs = session.options
     VideoStudyPanel(R.string.video_options, done) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 22.dp)) {
+        val scroll = rememberScrollState()
+        var target by remember { mutableStateOf<Int?>(null) }
+        LaunchedEffect(focusDelay, target) { if (focusDelay) target?.let { scroll.scrollTo(it) } }
+        Column(Modifier.verticalScroll(scroll).padding(horizontal = 20.dp).padding(bottom = 22.dp)) {
+            Section(R.string.video_study_actions)
+            if (cues.isNotEmpty()) {
+                TextButton({ open(VideoPanel.Recent) }, enabled = session.position - session.delayMs >= cues.first().startMs) {
+                    Text(stringResource(R.string.video_recent))
+                }
+                TextButton({ open(VideoPanel.History) }) { Text(stringResource(R.string.video_translations_archive)) }
+                VideoExportButton(R.string.video_export_template, "application/x-subrip", "Seiun.srt") {
+                    it.write(VideoSubtitles.export(cues, translated = false))
+                }
+            }
+            TextButton({ open(VideoPanel.Frame) }) { Text(stringResource(R.string.video_read_frame)) }
+            TextButton({ open(VideoPanel.Statistics) }) { Text(stringResource(R.string.video_stats_title)) }
+            TextButton(cards) { Text(stringResource(R.string.settings_popup_cards)) }
+            TextButton({ open(VideoPanel.Report) }) { Text(stringResource(R.string.video_report)) }
             Section(R.string.video_subtitles)
             TextButton(onClick = { choose(false) }) { Text(stringResource(R.string.video_add_source)) }
             if (movie.source != null) {
@@ -120,7 +140,9 @@ internal fun VideoOptions(session: VideoPlayback, movie: VideoMovie, cues: List<
             if (movie.source != null) {
                 SettingToggle(R.string.video_keep, prefs.keep) { prefs.keep = it }
                 SettingToggle(R.string.video_furigana, prefs.furigana) { prefs.furigana = it }
-                Section(R.string.video_delay)
+                Box(Modifier.onGloballyPositioned { target = it.positionInParent().y.toInt() }) {
+                    Section(R.string.video_delay)
+                }
                 fun offsetText() = (session.delayMs / 1000.0).toString()
                 var offset by remember { mutableStateOf(offsetText()) }
                 fun updateDelay(delta: Long) {
@@ -151,7 +173,7 @@ internal fun VideoOptions(session: VideoPlayback, movie: VideoMovie, cues: List<
                 SettingSlider(R.string.video_size, prefs.size, 18f..46f, 27, prefs.size.toInt().toString()) { prefs.size = it }
                 SettingSlider(R.string.video_inset, prefs.inset, 0f..160f, 159, prefs.inset.toInt().toString()) { prefs.inset = it }
                 SettingSlider(R.string.video_opacity, prefs.opacity, 0f..1f, 19, "${(prefs.opacity * 100).toInt()}%") { prefs.opacity = it }
-                TextButton(onClick = { prefs.size = 28f; prefs.inset = 16f; prefs.opacity = 0.58f; prefs.furigana = true }) {
+                TextButton(onClick = { prefs.size = 28f; prefs.inset = 4f; prefs.opacity = 0.58f; prefs.furigana = true }) {
                     Text(stringResource(R.string.video_reset))
                 }
             }

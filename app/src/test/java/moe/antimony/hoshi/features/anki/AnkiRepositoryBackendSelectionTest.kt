@@ -819,6 +819,160 @@ class AnkiRepositoryBackendSelectionTest {
         assertEquals(2, exportedNames.toSet().size)
     }
 
+    private class TestVideoSource : AnkiVideoSource {
+        var current = true
+        var invalidateAfterClip = false
+        var picture: ByteArray? = byteArrayOf(10)
+        var frames = 0
+        var clips = 0
+        var sent = 0
+        override suspend fun isCurrent() = current
+        override fun fields() = AnkiVideoFields(
+            sentence = "僕と僕<犬>", sourceTitle = "Episode · 1:05",
+            readings = "<ruby>僕<rt>ぼく</rt></ruby>", translation = "Me and me",
+        )
+        override suspend fun frameJpeg(): ByteArray? { frames++; return picture }
+        override suspend fun sentenceAudio(context: android.content.Context): ByteArray {
+            clips++
+            if (invalidateAfterClip) current = false
+            return byteArrayOf(20)
+        }
+        override suspend fun didMine() { sent++ }
+    }
+
+    private val videoType = AnkiNoteType(
+        5L, "Lapis",
+        listOf("Expression", "ExpressionAudio", "Sentence", "SentenceAudio", "Picture", "SentenceFurigana",
+            "SentenceTranslation", "MiscInfo"),
+    )
+
+    private fun videoSettings(mappings: Map<String, String> = videoType.defaultMappings()) =
+        InMemoryAnkiSettingsRepository(AnkiSettings(
+            backendKind = AnkiBackendKind.AnkiConnect, ankiConnectUrl = "https://anki.example.com",
+            selectedDeckId = 1L, selectedNoteTypeId = videoType.id, fieldMappings = mappings,
+        ))
+
+    private suspend fun AnkiRepository.mineTestVideo(source: TestVideoSource, audio: String = "") =
+        mineEntry(
+            """{"expression":"僕","reading":"ぼく","matched":"僕","audio":"$audio"}""",
+            AnkiMiningContext("別の文", sentenceOffset = 2, videoMining = source),
+            listOf(AnkiDeck(1L, "Mining")), listOf(videoType),
+        )
+
+    @Test fun videoLapisExportsOneFrameAndBothClipsWithReadingsAndOriginalSentence() = runBlocking {
+        val source = TestVideoSource()
+        val settings = videoSettings()
+        val before = settings.current
+        val backend = RecordingBackend()
+        var spoken = ""
+        val repo = repository(
+            settingsRepository = settings, ankiConnectBackendFactory = { backend },
+            loadAudioSettings = { AudioSettings(audioSources = emptyList()) },
+            synthesizeWord = { spoken = it; byteArrayOf(50) },
+        )
+        assertTrue(repo.mineTestVideo(source))
+        assertEquals("ぼく", spoken)
+        assertEquals(3, backend.addMediaFromBytesCalls)
+        assertEquals(1, source.frames)
+        assertEquals(1, source.clips)
+        assertEquals(1, source.sent)
+        assertEquals(before, settings.current)
+        with(backend.lastFields) {
+            assertEquals("僕と<b>僕</b>&lt;犬&gt;", get("Sentence"))
+            assertEquals("Me and me", get("SentenceTranslation"))
+            assertEquals(source.fields().readings, get("SentenceFurigana"))
+            assertEquals("Episode · 1:05", get("MiscInfo"))
+            assertTrue(getValue("Picture").startsWith("<img src=\"seiun_frame_"))
+            assertTrue(getValue("SentenceAudio").endsWith(".m4a"))
+            assertTrue(getValue("ExpressionAudio").endsWith(".wav"))
+        }
+    }
+
+    @Test fun emptyHttpRecordingUsesJapaneseSpeechInsteadOfUploadingAnEmptyFile() = runBlocking {
+        val backend = RecordingBackend()
+        var spoken = ""
+        val repo = repository(
+            settingsRepository = videoSettings(mapOf("Expression" to "{expression}", "ExpressionAudio" to "{audio}")),
+            ankiConnectBackendFactory = { backend },
+            synthesizeWord = { spoken = it; byteArrayOf(42) },
+        )
+        assertTrue(repo.mineTestVideo(TestVideoSource(), trackUrl("empty.mp3", byteArrayOf())))
+        assertEquals("ぼく", spoken)
+        assertEquals(1, backend.addMediaFromBytesCalls)
+        assertTrue(backend.lastFields.getValue("ExpressionAudio").endsWith(".wav"))
+        assertTrue(backend.lastMediaBytes.contentEquals(byteArrayOf(42)))
+    }
+
+    @Test fun videoUsesExistingPronunciationAndDoesNotTouchCustomOrClearedFields() = runBlocking {
+        val source = TestVideoSource()
+        val backend = RecordingBackend()
+        val repo = repository(
+            settingsRepository = videoSettings(mapOf("Expression" to "word {expression}", "ExpressionAudio" to "{audio}")),
+            ankiConnectBackendFactory = { backend }, synthesizeWord = { error("Recording is available") },
+        )
+        assertTrue(repo.mineTestVideo(source, trackUrl("word.mp3", byteArrayOf(1, 2))))
+        assertEquals(1, backend.addMediaFromBytesCalls)
+        assertEquals(setOf("Expression", "ExpressionAudio"), backend.lastFields.keys)
+        assertEquals("word 僕", backend.lastFields["Expression"])
+        assertEquals(0, source.frames)
+        assertEquals(0, source.clips)
+    }
+
+    @Test fun videoRefusesAnOldLookupOrASeekDuringExportBeforeUploadingAnything() = runBlocking {
+        val source = TestVideoSource()
+        val backend = RecordingBackend()
+        val repo = repository(settingsRepository = videoSettings(), ankiConnectBackendFactory = { backend })
+        source.current = false
+        assertFalse(repo.mineTestVideo(source))
+        assertEquals(0, source.frames)
+        source.current = true
+        source.invalidateAfterClip = true
+        assertFalse(repo.mineTestVideo(source))
+        assertEquals(1, source.frames)
+        assertEquals(1, source.clips)
+        assertEquals(0, backend.addMediaFromBytesCalls)
+        assertFalse(backend.addNoteCalled)
+        assertEquals(0, source.sent)
+    }
+
+    @Test fun anUnavailableRequestedFrameDoesNotSilentlyProduceAnIncompleteCard() = runBlocking {
+        val source = TestVideoSource().apply { picture = null }
+        val backend = RecordingBackend()
+        val repo = repository(settingsRepository = videoSettings(), ankiConnectBackendFactory = { backend })
+        val result = runCatching { repo.mineTestVideo(source) }
+        assertTrue(result.isFailure)
+        assertFalse(backend.addNoteCalled)
+        assertEquals(0, source.sent)
+    }
+
+    @Test fun videoSpeechFallbackDoesNotChangeBookCardsOrRequestVideoMedia() = runBlocking {
+        val backend = RecordingBackend()
+        val repo = repository(
+            settingsRepository = videoSettings(), ankiConnectBackendFactory = { backend },
+            loadAudioSettings = { AudioSettings(audioSources = emptyList()) },
+            synthesizeWord = { error("A book card must not trigger video speech") },
+        )
+        assertTrue(repo.mineEntry(
+            """{"expression":"僕","reading":"ぼく"}""", AnkiMiningContext("僕と私"),
+            listOf(AnkiDeck(1L, "Mining")), listOf(videoType),
+        ))
+        assertEquals("僕と私", backend.lastFields["SentenceFurigana"])
+        assertEquals(0, backend.addMediaFromBytesCalls)
+    }
+
+    @Test fun videoDoesNotAdvertiseFailedAnkiWritesAsMined() = runBlocking {
+        val source = TestVideoSource()
+        val backend = RecordingBackend(addNoteResult = false)
+        val repo = repository(
+            settingsRepository = videoSettings(mapOf("Expression" to "{expression}")),
+            ankiConnectBackendFactory = { backend },
+        )
+        assertFalse(repo.mineTestVideo(source))
+        assertTrue(backend.addNoteCalled)
+        assertEquals(0, source.sent)
+        assertEquals(0, backend.addMediaFromBytesCalls)
+    }
+
     private fun repository(
         backend: AnkiBackend = RecordingBackend(),
         settingsRepository: InMemoryAnkiSettingsRepository = InMemoryAnkiSettingsRepository(),
@@ -827,6 +981,7 @@ class AnkiRepositoryBackendSelectionTest {
         loadAudioSettings: suspend () -> AudioSettings = {
             AudioSettings(audioSources = listOf(AudioSource("Test audio", audioServer.url("/list").toString())))
         },
+        synthesizeWord: suspend (String) -> ByteArray? = { null },
         showMessage: (UiText) -> Unit = {},
     ): AnkiRepository {
         val cacheDir = Files.createTempDirectory("hoshi-anki-cache").toFile()
@@ -841,6 +996,7 @@ class AnkiRepositoryBackendSelectionTest {
             ankiConnectBackendFactory = ankiConnectBackendFactory,
             loadDictionaryMedia = loadDictionaryMedia,
             loadAudioSettings = loadAudioSettings,
+            synthesizeWord = synthesizeWord,
             showMessage = showMessage,
         )
     }

@@ -54,6 +54,10 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
@@ -104,6 +108,9 @@ internal fun VideoCaption(
     lookup: (String, Int, Int) -> List<LookupResult> = LocalHoshiAppContainer.current.dictionaryRepository::lookup,
     fullWidthOverride: Boolean? = null,
     onPopupBoundsChanged: (List<ReaderSelectionRect>) -> Unit = {},
+    playback: VideoPlayback? = null,
+    study: VideoStudy? = null,
+    onRecent: ((VideoCaptionFrame) -> Unit)? = null,
 ) {
     val dictionary = LocalHoshiAppContainer.current.dictionaryRepository
     // The caption keeps its first tap callback, so read what can change later through state.
@@ -115,6 +122,7 @@ internal fun VideoCaption(
     var rowBounds by remember { mutableStateOf(Rect.Zero) }
     var origin by remember { mutableStateOf(Offset.Zero) }
     var request by remember { mutableStateOf<Job?>(null) }
+    var lookupRevision by remember { mutableStateOf(0L) }
     var popups by remember { mutableStateOf<List<LookupPopupItem>>(emptyList()) }
     var highlight by remember { mutableStateOf<IntRange?>(null) }
     var missing by remember { mutableStateOf<Int?>(null) }
@@ -135,6 +143,7 @@ internal fun VideoCaption(
     }
 
     fun clear() {
+        lookupRevision++
         request?.cancel()
         request = null
         popups = emptyList()
@@ -145,6 +154,7 @@ internal fun VideoCaption(
 
     fun dismiss() {
         if (pinned == null) return
+        study?.record(VideoStudyEvent.popupDismiss)
         clear()
         pinned = null
         onActive(false)
@@ -160,6 +170,18 @@ internal fun VideoCaption(
 
     fun select(word: ReaderSelectionData) {
         inspect()
+        val revision = lookupRevision
+        val cue = miningCue(shown, word.sentenceOffset)
+        study?.record(VideoStudyEvent.wordTap, cue)
+        val mining = playback?.let { session ->
+            videoMiningSource(session, shown, word, { session.captureFrame() },
+                onMined = { study?.record(VideoStudyEvent.cardSent, cue) },
+                onAttempt = { study?.record(VideoStudyEvent.cardAttempt, cue) },
+                onFailed = { study?.record(VideoStudyEvent.cardFailure, cue) },
+                onPronunciation = { study?.record(VideoStudyEvent.pronunciation, cue, it) }) {
+                pinned === snapshot && lookupRevision == revision
+            }
+        }
         // Anchor horizontally to the glyph and vertically to the entire visible cue.
         val selection = word.copy(
             normalizedOffset = null,
@@ -171,8 +193,9 @@ internal fun VideoCaption(
         highlight = selection.videoHighlight(1)
         request = scope.launch {
             val result = withContext(Dispatchers.IO) {
-                createLookupPopupItem(selection.inLine(shown), options, lookup = lookup)
+                createLookupPopupItem(selection.inLine(shown), options.copy(videoMining = mining), lookup = lookup)
             }
+            study?.record(VideoStudyEvent.lookupResult, cue, value = if (result == null) 0.0 else 1.0)
             if (result == null) {
                 val hasTerms = withContext(Dispatchers.IO) {
                     runCatching { dictionary.loadDictionaries(DictionaryType.Term).any { it.isEnabled } }.getOrDefault(false)
@@ -186,7 +209,7 @@ internal fun VideoCaption(
     }
 
     DisposableEffect(Unit) {
-        onDispose { if (pinned != null) onActive(false) }
+        onDispose { lookupRevision++; if (pinned != null) onActive(false) }
     }
     BackHandler(enabled = pinned != null, onBack = ::dismiss)
     val dismissLayer = if (pinned == null) Modifier else Modifier.pointerInput(Unit) {
@@ -202,12 +225,14 @@ internal fun VideoCaption(
     ) {
         key(shown) {
             CaptionRow(
-                hasTranslation = snapshot.translations.isNotEmpty(),
+                hasTranslation = onRecent != null || snapshot.translations.isNotEmpty(),
                 translate = {
-                    inspect()
-                    notes = true
+                    if (onRecent != null) onRecent(snapshot) else {
+                        inspect()
+                        notes = true
+                    }
                 },
-                modifier = modifier.widthIn(max = 960.dp).padding(horizontal = 12.dp)
+                modifier = modifier.fillMaxWidth().padding(horizontal = 8.dp)
                     .onGloballyPositioned { rowBounds = it.boundsInRoot() },
             ) {
                 Column(
@@ -216,21 +241,30 @@ internal fun VideoCaption(
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    SentenceText(
-                        sentence = sentence,
-                        highlight = highlight,
-                        foreground = Color.White,
-                        fontFamily = FontFamily.SansSerif,
-                        fontSizeSp = fontSize,
-                        lineHeightMultiplier = 1.4f,
-                        showFurigana = showFurigana,
-                        screenOrigin = { origin },
-                        onTapOutside = ::dismiss,
-                        onTapSeparator = {}, // A near miss must not close the card and resume the video.
-                        onWordTap = ::select,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.captionActions(sentence, { origin }, ::select),
-                    )
+                    BoxWithConstraints {
+                        val measure = rememberTextMeasurer()
+                        val fitted = remember(sentence.text, fontSize, measure, constraints.maxWidth) {
+                            val width = measure.measure(sentence.text, TextStyle(fontSize = fontSize.sp,
+                                fontFamily = FontFamily.SansSerif), softWrap = false).size.width
+                            videoCaptionSize(fontSize, width, constraints.maxWidth)
+                        }
+                        SentenceText(
+                            sentence = sentence,
+                            highlight = highlight,
+                            foreground = Color.White,
+                            fontFamily = FontFamily.SansSerif,
+                            fontSizeSp = fitted,
+                            balanceLines = true,
+                            lineHeightMultiplier = 1.4f,
+                            showFurigana = showFurigana,
+                            screenOrigin = { origin },
+                            onTapOutside = ::dismiss,
+                            onTapSeparator = {}, // A near miss must not close the card and resume the video.
+                            onWordTap = ::select,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.captionActions(sentence, { origin }, ::select),
+                        )
+                    }
                 }
             }
         }
@@ -263,8 +297,12 @@ internal fun VideoCaption(
                     maxOf(insets.getBottom(density), belowRowTop),
                 ),
                 popups = popups,
-                onPopupsChange = { if (it.isEmpty()) dismiss() else popups = it },
-                lookupChildPopup = { createLookupPopupItem(it, options, lookup = lookup) },
+                onPopupsChange = {
+                    if (it.size > popups.size) study?.record(VideoStudyEvent.dictionaryTap)
+                    if (it.isEmpty()) dismiss() else popups = it
+                },
+                lookupChildPopup = { createLookupPopupItem(it,
+                    options.copy(videoMining = popups.firstOrNull()?.state?.ankiContext?.videoMining), lookup = lookup) },
                 onPopupBoundsChanged = onPopupBoundsChanged,
                 dismissOnOutsideStylusTouch = false,
                 modifier = Modifier.fillMaxSize(),
@@ -393,4 +431,11 @@ private fun Modifier.captionActions(
             }
         }
     }
+}
+
+/** Fit a near miss on one line without making long or accessibility-sized captions tiny. */
+internal fun videoCaptionSize(size: Float, width: Int, available: Int): Float {
+    if (width <= available || width <= 0) return size
+    val fit = size * (available - 2).coerceAtLeast(0) / width
+    return if (fit >= maxOf(18f, size * .875f)) fit else size
 }

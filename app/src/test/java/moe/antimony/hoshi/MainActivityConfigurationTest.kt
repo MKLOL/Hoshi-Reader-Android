@@ -6,6 +6,7 @@ import org.junit.Test
 import org.w3c.dom.Element
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
+import moe.antimony.hoshi.features.video.subtitleOpenTypes
 
 class MainActivityConfigurationTest {
     @Test
@@ -74,6 +75,13 @@ class MainActivityConfigurationTest {
         val alias = applicationManifestElement().getElementsByTagName("activity-alias").item(0) as Element
         assertTrue(alias.getAttribute("android:name").endsWith(".OpenVideo"))
         assertTrue(alias.hasIntentFilter("android.intent.action.VIEW", "video/*", setOf("content")))
+        assertTrue(subtitleOpenTypes.containsAll(setOf("application/x-subrip", "text/vtt", "text/x-ass", "text/x-ssa")))
+        for (type in subtitleOpenTypes) {
+            assertTrue(type, alias.hasIntentFilter("android.intent.action.VIEW", type, setOf("content")))
+        }
+        for (type in listOf("text/plain", "text/*", "application/epub+zip", "application/octet-stream", "*/*")) {
+            assertFalse(type, alias.hasIntentFilter("android.intent.action.VIEW", type))
+        }
         assertTrue(alias.getAttribute("android:enabled") == "\${videoPlayer}")
         val declared = applicationManifestElement().getElementsByTagName("meta-data").let { items ->
             (0 until items.length).map { items.item(it) as Element }

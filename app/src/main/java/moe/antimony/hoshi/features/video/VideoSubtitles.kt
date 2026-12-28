@@ -125,7 +125,7 @@ internal object VideoSubtitles {
     /** Lines to prepare before they are needed: any on screen, then those around the clock. */
     fun nearby(cues: List<VideoCue>, timeMs: Long): List<Int> {
         val latest = latest(cues, timeMs)
-        return (activeIndices(cues, timeMs, keepLast = true) + (latest - 2..latest + 8)).filter { it in cues.indices }.distinct()
+        return (activeIndices(cues, timeMs, keepLast = true, limit = DISPLAY_LIMIT) + (latest - 2..latest + 8)).filter { it in cues.indices }.distinct()
     }
 
     private fun latest(cues: List<VideoCue>, timeMs: Long): Int {
@@ -152,7 +152,10 @@ internal object VideoSubtitles {
     fun activeIndex(cues: List<VideoCue>, timeMs: Long, keepLast: Boolean): Int =
         activeIndices(cues, timeMs, keepLast).lastOrNull() ?: -1
 
-    fun activeIndices(cues: List<VideoCue>, timeMs: Long, keepLast: Boolean): List<Int> {
+    const val DISPLAY_LIMIT = 8
+
+    fun activeIndices(cues: List<VideoCue>, timeMs: Long, keepLast: Boolean, limit: Int = Int.MAX_VALUE): List<Int> {
+        if (limit <= 0) return emptyList()
         val latest = latest(cues, timeMs)
         if (latest < 0) return emptyList()
         val ends = (cues as? Timeline)?.maxEnds
@@ -164,7 +167,10 @@ internal object VideoSubtitles {
         val active = ArrayList<Int>()
         for (i in latest downTo 0) {
             if (ends != null && ends[i] <= cutoff) break
-            if (cues[i].endMs > cutoff) active.add(i)
+            if (cues[i].endMs > cutoff) {
+                active.add(i)
+                if (active.size >= limit) break
+            }
         }
         active.reverse()
         return active

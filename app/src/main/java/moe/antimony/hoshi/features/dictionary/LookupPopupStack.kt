@@ -5,6 +5,7 @@ import moe.antimony.hoshi.epub.SasayakiMatch
 import moe.antimony.hoshi.dictionary.LookupEngine
 import moe.antimony.hoshi.features.audio.AudioSettings
 import moe.antimony.hoshi.features.anki.AnkiMiningContext
+import moe.antimony.hoshi.features.anki.AnkiVideoSource
 import moe.antimony.hoshi.features.reader.ReaderSelectionData
 import java.util.UUID
 import moe.antimony.hoshi.features.reader.PopupCardStyle
@@ -31,6 +32,7 @@ internal data class LookupPopupOptions(
     val documentTitle: String? = null,
     val coverPath: String? = null,
     val studySource: String? = null,
+    val videoMining: AnkiVideoSource? = null,
 )
 
 internal data class LookupPopupItem(
@@ -132,6 +134,7 @@ internal fun popupFromResults(
                 documentTitle = options.documentTitle,
                 coverPath = options.coverPath,
                 sentenceOffset = selection.sentenceOffset,
+                videoMining = options.videoMining,
             ),
         ),
     ) to first.matchedCharacterCount

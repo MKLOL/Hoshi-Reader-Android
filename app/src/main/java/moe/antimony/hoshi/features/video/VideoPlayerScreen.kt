@@ -2,12 +2,21 @@ package moe.antimony.hoshi.features.video
 
 import android.view.KeyEvent
 import android.view.SurfaceView
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -58,12 +67,38 @@ import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.mangareader.MangaFurigana
 
 @Composable
-internal fun VideoPlayerScreen(movieId: String, exit: () -> Unit, model: VideoLibraryModel = viewModel()) {
+internal fun VideoPlayerScreen(movieId: String, exit: () -> Unit, model: VideoLibraryModel = viewModel(), onCards: () -> Unit = {}) {
     val state by model.state.collectAsStateWithLifecycle()
     val movie = state.movies.find { it.id == movieId }
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-        if (movie != null) key(movieId) {
-            MaterialTheme(colorScheme = darkColorScheme()) { MoviePlayer(movie, state, model, exit) }
+        if (movie != null) key(movieId, movie.externalUri) {
+            var verified by remember { mutableStateOf<Boolean?>(if (movie.externalUri == null) true else null) }
+            var retry by rememberSaveable { mutableStateOf(false) }
+            val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri != null) {
+                    model.reconnect(movie.id, uri)
+                    retry = true
+                }
+            }
+            LaunchedEffect(state.operation, retry) {
+                if (state.operation == null && (verified == null || retry)) {
+                    verified = model.verifyExternal(movie)
+                    retry = false
+                }
+            }
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                when (verified) {
+                    null -> CircularProgressIndicator()
+                    false -> AlertDialog(onDismissRequest = exit,
+                        text = { Text(stringResource(R.string.video_drive_unavailable)) },
+                        confirmButton = { TextButton({ picker.launch(arrayOf("*/*")) }, enabled = state.operation == null) {
+                            Text(stringResource(R.string.video_reconnect))
+                        } },
+                        dismissButton = { TextButton(exit) { Text(stringResource(R.string.action_back)) } })
+                    true -> MoviePlayer(movie, state, model, exit, onCards,
+                        reconnect = { verified = false })
+                }
+            }
         }
         else if (state.ready) TextButton(onClick = exit) { Text(stringResource(R.string.video_missing)) }
         else CircularProgressIndicator()
@@ -71,18 +106,25 @@ internal fun VideoPlayerScreen(movieId: String, exit: () -> Unit, model: VideoLi
     VideoMessages(state, model)
 }
 
-private enum class VideoPanel { Options, Transcript }
+internal enum class VideoPanel { Options, Transcript, Recent, History, Frame, Statistics, Report }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: VideoLibraryModel, exit: () -> Unit) {
+private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: VideoLibraryModel, exit: () -> Unit,
+    onCards: () -> Unit, reconnect: () -> Unit) {
     val context = LocalContext.current
     val activity = LocalActivity.current
     val window = activity?.window
     val options = remember { VideoPreferences(context.applicationContext, movie.id) }
     val session = rememberVideoPlayback(movie, options, model.continuation, model::save)
-    var panel by remember { mutableStateOf<VideoPanel?>(null) }
+    val study = rememberVideoStudy(movie)
+    var tracking by remember { mutableStateOf(false) }
+    var recent by remember { mutableStateOf<VideoRecent?>(null) }
+    var panel by rememberSaveable { mutableStateOf<VideoPanel?>(null) }
     var frozen by remember { mutableStateOf<VideoCaptionFrame?>(null) }
+    var delaySettings by rememberSaveable { mutableStateOf(false) }
+    var lastReplay by remember { mutableStateOf<VideoCue?>(null) }
+    var completed by remember { mutableStateOf(false) }
     val lookup = frozen != null
     var prepared by remember { mutableStateOf(movie.source == null) }
     var picking by rememberSaveable { mutableStateOf(false) }
@@ -102,6 +144,15 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
         clearSelection()
     }
     var feedback by remember { mutableStateOf<Int?>(null) }
+    var playFeedback by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(session.playing, session.waiting, session.failed, tracking) {
+        playFeedback = null
+        if (!session.waiting && tracking && !session.failed) {
+            playFeedback = session.playing
+            delay(3000)
+            playFeedback = null
+        }
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         picking = false
         if (uri != null) model.attach(movie.id, uri, translatedFile)
@@ -114,13 +165,30 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     }
 
     val scope = rememberCoroutineScope()
+    DisposableEffect(session, context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) session.cancelPanelResume()
+            }
+        }
+        ContextCompat.registerReceiver(context, receiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { context.unregisterReceiver(receiver) }
+    }
     if (prepared) LifecycleStartEffect(session, window) {
+        tracking = true
         val bars = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         val oldBehavior = bars?.systemBarsBehavior
         bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         bars?.hide(WindowInsetsCompat.Type.systemBars())
-        val start = scope.launch { session.start(context, model.resume(movie)) }
+        val start = scope.launch(Dispatchers.Main.immediate) {
+            val resume = model.resume(movie)
+            ensureActive()
+            session.start(context, resume)
+        }
         onStopOrDispose {
+            tracking = false
+            study.suspendTracking()
             model.continuation.leave(session, rebuilding = activity?.isChangingConfigurations == true)
             start.cancel()
             session.stop()
@@ -130,6 +198,10 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     }
 
     LaunchedEffect(movie.source, movie.translation) {
+        if (prepared && cues.isNotEmpty()) {
+            study.record(VideoStudyEvent.trackChanged)
+            study.resetCues()
+        }
         val source = movie.source
         cues = emptyList()
         try {
@@ -151,6 +223,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
         prepared = true
     }
     LaunchedEffect(session) {
+        if (movie.externalUri != null) return@LaunchedEffect
         // Only the end needs this, so leave the file alone while playback starts.
         snapshotFlow { session.duration > 0L && session.position > session.duration / 2 }.first { it }
         session.contentEndsAt(withContext(Dispatchers.IO) { videoContentEnd(movie.file) })
@@ -167,27 +240,157 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
             }
         }
     }
-    LaunchedEffect(session.player, session.software) {
+    val indices by remember(cues) {
+        derivedStateOf { VideoSubtitles.activeIndices(cues, session.position - session.delayMs, options.keep,
+            limit = VideoSubtitles.DISPLAY_LIMIT) }
+    }
+    val visible by rememberUpdatedState(remember(cues, indices) { captionFor(cues, indices) })
+    val measuring = tracking && panel != VideoPanel.Statistics
+    LaunchedEffect(measuring) { if (!measuring) study.suspendTracking() }
+    LaunchedEffect(session.player, session.software, measuring, session.playing, session.waiting) {
         if (session.player == null && session.software == null) return@LaunchedEffect
-        var savedAt = android.os.SystemClock.elapsedRealtime()
-        while (true) {
-            delay(if (session.playing) 48L else 300L)
-            session.tick()
-            val now = android.os.SystemClock.elapsedRealtime()
-            if (now - savedAt > 5000L) {
-                session.save()
-                savedAt = now
+        withContext(Dispatchers.Main.immediate) {
+            var savedAt = android.os.SystemClock.elapsedRealtime()
+            while (true) {
+                if (measuring && !session.failed) {
+                    val advancing = session.player?.isPlaying ?: session.playing
+                    val ended = session.completed
+                    study.sample(session.position, session.duration, options.speed, advancing,
+                        session.waiting || (session.playing && !advancing), visible?.lines.orEmpty(), session.delayMs)
+                    if (ended && !completed) study.complete()
+                    completed = ended
+                    lastReplay?.let {
+                        val delta = session.position - session.delayMs - it.startMs
+                        if (delta !in -700L..700L) lastReplay = null
+                    }
+                }
+                delay(if (session.playing) 48L else 300L)
+                session.tick()
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - savedAt > 5000L) {
+                    session.save()
+                    savedAt = now
+                }
             }
         }
     }
     // Picture and timing adjustments remain live. Study sheets own a temporary pause.
-    val shouldPause = panel == VideoPanel.Transcript || lookup || picking ||
+    val shouldPause = (panel != null && panel != VideoPanel.Options) || lookup || picking ||
         state.operation != null || state.message != null || subtitleError != null
     val blocked = shouldPause || panel != null
-    LaunchedEffect(shouldPause) { session.panel(shouldPause) }
+    fun pauseForStudy() {
+        if (session.playing && panel != VideoPanel.Statistics)
+            study.record(VideoStudyEvent.pauseRequest, source = "study")
+        session.panel(true)
+    }
+    LaunchedEffect(shouldPause) {
+        if (shouldPause) {
+            pauseForStudy()
+            if (panel == VideoPanel.Report) session.cancelPanelResume()
+        } else session.panel(false)
+    }
     LaunchedEffect(blocked) { if (!blocked) options.save() }
     LaunchedEffect(lastTouch) { delay(670); feedback = null }
+    LaunchedEffect(panel) {
+        panel?.let { study.record(when (it) {
+            VideoPanel.Transcript -> VideoStudyEvent.subtitleList
+            VideoPanel.History -> VideoStudyEvent.translationHistory
+            else -> VideoStudyEvent.panel
+        }, source = it.name) }
+    }
+    LaunchedEffect(session.failed) {
+        if (session.failed) {
+            study.record(VideoStudyEvent.playbackError)
+            study.suspendTracking()
+        }
+    }
+    ObserveVideoSettings(session, study)
 
+    fun seek(ms: Long, source: String) {
+        lastReplay = null
+        study.record(VideoStudyEvent.seek, source = source, value = ms.coerceIn(0L,
+            session.duration.takeIf { it > 0 } ?: Long.MAX_VALUE) / 1000.0)
+        study.resetCues()
+        session.seek(ms)
+    }
+    fun toggle(source: String) {
+        study.record(if (session.playing) VideoStudyEvent.pauseRequest else VideoStudyEvent.playRequest, source = source)
+        session.toggle()
+        lastTouch++
+        feedback = null
+    }
+    fun jump(amount: Int, source: String = "key") {
+        seek(session.position + amount * 1000L, source)
+        lastTouch++
+        feedback = amount
+    }
+    fun openRecent(frame: VideoCaptionFrame? = visible) {
+        val page = VideoRecent.snapshot(cues, frame?.lines.orEmpty(), session.position, session.delayMs) ?: return
+        study.record(VideoStudyEvent.translationOpen, page.opened.last())
+        recent = page
+        pauseForStudy()
+        clearSelection()
+        panel = VideoPanel.Recent
+    }
+    fun replay(ms: Long, source: String, cue: VideoCue? = null) {
+        study.record(VideoStudyEvent.translationReplay, cue, source)
+        study.resetCues()
+        val target = (ms + session.delayMs).coerceIn(0L, session.duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
+        study.record(VideoStudyEvent.seek, cue, source, target / 1000.0)
+        session.playFromPanel(target)
+        lastReplay = cue
+        panel = null
+    }
+    fun step(forward: Boolean) {
+        discardLookup()
+        adjacentPosition(cues, session.position, session.delayMs, forward)?.let {
+            study.record(VideoStudyEvent.subtitleJump, source = if (forward) "next" else "previous")
+            seek(it, "subtitle")
+        }
+        lastTouch++
+    }
+    // Keep launchers registered while DocumentsUI stops and restarts the decoder.
+    when (panel) {
+        VideoPanel.Options -> VideoOptions(session, movie, cues, ::choose, focusDelay = delaySettings, open = {
+            if (it == VideoPanel.Recent) openRecent() else panel = it
+        }, cards = {
+            session.panel(true)
+            session.cancelPanelResume()
+            session.save(true)
+            panel = null
+            onCards()
+        }) {
+            session.save(true)
+            panel = null
+        }
+        VideoPanel.Transcript -> VideoTranscript(cues, session.position - session.delayMs, session.delayMs, options.keep,
+            { panel = null }) {
+                study.record(VideoStudyEvent.subtitleJump, it, "transcript")
+                seek(it.startMs + session.delayMs + 20, "transcript")
+                panel = null
+            }
+        VideoPanel.Recent -> if (recent == null) {
+            LaunchedEffect(Unit) { panel = null }
+        } else recent?.let { snapshot ->
+            VideoRecentPanel(snapshot, options.furigana, { panel = null }, { replay(it.startMs, "recent", it) }, study)
+        }
+        VideoPanel.History -> VideoTranslationHistory(listOf(movie), { panel = null }, cues) { index ->
+            cues.getOrNull(index)?.let {
+                study.record(VideoStudyEvent.translationView, it, "history")
+                study.record(VideoStudyEvent.subtitleJump, it, "history")
+                seek(it.startMs + session.delayMs, "history")
+                panel = null
+            }
+        }
+        VideoPanel.Frame -> VideoFrameReader(session, study) { panel = null }
+        VideoPanel.Statistics -> VideoStatistics(movie.id) { panel = null }
+        VideoPanel.Report -> VideoProblemReport(session) { panel = null }
+        null -> Unit
+    }
+    subtitleError?.let {
+        AlertDialog(onDismissRequest = { subtitleError = null }, text = { Text(stringResource(it)) },
+            confirmButton = { TextButton(onClick = { subtitleError = null }) { Text(stringResource(R.string.action_ok)) } })
+    }
     // A seek or shortcut during the resume check would be applied to a placeholder
     // position and immediately replaced. Keep Back available before the engine starts.
     if (session.player == null && session.software == null && !session.failed) {
@@ -200,28 +403,34 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
         return
     }
 
-    fun jump(amount: Int) {
-        session.seek(session.position + amount * 1000L)
-        lastTouch++
-        feedback = amount
-    }
-    fun step(forward: Boolean) {
-        discardLookup()
-        adjacentPosition(cues, session.position, session.delayMs, forward)?.let(session::seek)
-        lastTouch++
-    }
     var focused by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(blocked) { if (!blocked) focus.requestFocus() }
-    BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().focusRequester(focus).onFocusChanged { focused = it.isFocused }.onPreviewKeyEvent { key ->
+    BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().pointerInput(study) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            study.record(VideoStudyEvent.input, source = "touch")
+        }
+    }.focusRequester(focus).onFocusChanged { focused = it.isFocused }.onPreviewKeyEvent { key ->
         val event = key.nativeKeyEvent
-        if (blocked || !focused || event.action != KeyEvent.ACTION_DOWN) false else when (event.keyCode) {
-            KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { session.toggle(); true }
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0)
+            study.record(VideoStudyEvent.input, source = "keyboard")
+        if (lookup && panel == null && event.action == KeyEvent.ACTION_DOWN && event.hasNoModifiers() &&
+            (event.keyCode == KeyEvent.KEYCODE_X || event.keyCode == KeyEvent.KEYCODE_ESCAPE)) {
+            if (event.keyCode == KeyEvent.KEYCODE_X) openRecent(frozen) else clearSelection()
+            true
+        } else if (blocked || !focused || event.action != KeyEvent.ACTION_DOWN) false else when (event.keyCode) {
+            KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { toggle("key"); true }
+            KeyEvent.KEYCODE_X -> if (event.hasNoModifiers()) { openRecent(); true } else false
             KeyEvent.KEYCODE_B -> if (!event.hasNoModifiers()) false else {
-                val index = VideoSubtitles.previousIndex(cues, session.position - session.delayMs)
+                val time = session.position - session.delayMs
+                val cursor = lastReplay?.startMs?.takeIf { time in (it - 700)..it }
+                val index = VideoSubtitles.previousIndex(cues, cursor ?: (time + 1))
                 cues.getOrNull(index)?.let {
-                    session.seek(it.startMs + session.delayMs)
-                    if (!session.playing) session.toggle()
+                    study.record(VideoStudyEvent.subtitleJump, it, "replay")
+                    seek(it.startMs + session.delayMs, "replay")
+                    lastReplay = it
+                    if (!session.playing) toggle("replay")
                 }
                 true
             }
@@ -241,16 +450,17 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
         if (session.failed) {
             Column(Modifier.align(Alignment.Center).padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(stringResource(R.string.video_unsupported), color = Color.White)
+                if (movie.externalUri != null) TextButton(onClick = reconnect) { Text(stringResource(R.string.video_reconnect)) }
                 TextButton(onClick = exit) { Text(stringResource(R.string.video_title), color = Color.White) }
             }
         } else {
             val action = stringResource(if (session.playing) R.string.video_pause else R.string.video_play)
             Box(Modifier.fillMaxSize().semantics {
-                if (!blocked && !controls) onClick(label = action) { session.toggle(); true }
+                if (!blocked && !controls) onClick(label = action) { toggle("accessibility"); true }
             }.pointerInput(blocked) {
                 if (!blocked) detectTapGestures(
-                    onTap = { session.toggle(); lastTouch++ },
-                    onDoubleTap = { point -> jump(if (point.x < size.width / 2f) -options.seek else options.seek) },
+                    onTap = { toggle("tap") },
+                    onDoubleTap = { point -> jump(if (point.x < size.width / 2f) -options.seek else options.seek, "doubleTap") },
                 )
             })
             if (options.picture.showNotice && !blocked) {
@@ -272,10 +482,14 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
                     modifier = Modifier.align(if (amount > 0) Alignment.CenterEnd else Alignment.CenterStart)
                         .padding(28.dp).background(Color.Black.copy(alpha = 0.7f), MaterialTheme.shapes.medium).padding(14.dp))
             }
-            val indices by remember(cues) {
-                derivedStateOf { VideoSubtitles.activeIndices(cues, session.position - session.delayMs, options.keep) }
+            if (!blocked && !session.waiting) playFeedback?.let {
+                Icon(if (it) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                    stringResource(if (it) R.string.video_playing_now else R.string.video_paused_now),
+                    Modifier.align(Alignment.TopStart).windowInsetsPadding(WindowInsets.displayCutout)
+                        .padding(start = 12.dp, top = buttonTop).size(34.dp)
+                        .background(Color.Black.copy(alpha = .55f), CircleShape).padding(6.dp), tint = Color.White)
             }
-            val caption = frozen ?: remember(cues, indices) { captionFor(cues, indices) }
+            val caption = frozen ?: visible
             if (caption != null) key(captionEpoch) {
                 // Preserve room for the visible caption and a full-size touch target
                 // even with a large user inset on a short landscape display.
@@ -285,17 +499,22 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
                 val top = minOf(128.dp, (available - 80.dp).coerceAtLeast(0.dp))
                 val inset = minOf(options.inset.dp, maxHeight * 0.25f, (available - top - 80.dp).coerceAtLeast(0.dp))
                 VideoCaption(caption, { active ->
-                    if (active) session.panel(true)
+                    if (active) pauseForStudy()
                     frozen = if (active) caption else null
                 }, Modifier.windowInsetsPadding(WindowInsets.displayCutout)
                     .padding(top = top, bottom = bottom + inset)
                     .heightIn(max = maxHeight * 0.6f),
                     onLookupResize = ::discardLookup,
+                    playback = session, study = study, onRecent = ::openRecent,
                     headerBottomPx = if (controls) headerHeight else 0,
                     fontSize = options.size, showFurigana = options.furigana, boxOpacity = options.opacity, title = movie.title)
             }
             if (frozen == null) IconButton(
-                onClick = { discardLookup(); controls = !controls },
+                onClick = {
+                    discardLookup()
+                    controls = !controls
+                    study.record(VideoStudyEvent.gesture, source = if (controls) "controls" else "fullscreen")
+                },
                 modifier = Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.displayCutout)
                     .padding(top = buttonTop, end = 10.dp).size(48.dp)
                     .background(Color.Black.copy(alpha = 0.65f), CircleShape),
@@ -305,8 +524,12 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
             }
             if (controls) {
                 VideoControls(session, movie.title, cues.isNotEmpty(), compact, exit,
-                    { discardLookup(); panel = VideoPanel.Options }, { clearSelection(); panel = VideoPanel.Transcript },
-                    ::step, ::discardLookup, { choose(false) }, onHeaderHeight = { headerHeight = it })
+                    { discardLookup(); delaySettings = false; panel = VideoPanel.Options },
+                    { discardLookup(); delaySettings = true; panel = VideoPanel.Options },
+                    if (maxWidth >= 680.dp) ({ clearSelection(); panel = VideoPanel.History }) else null,
+                    { clearSelection(); panel = VideoPanel.Transcript },
+                    ::step, ::discardLookup, { choose(false) }, { toggle("controls") }, ::seek,
+                    onHeaderHeight = { headerHeight = it })
             } else if (session.duration > 0) {
                 LinearProgressIndicator(progress = { (session.position.toFloat() / session.duration.coerceAtLeast(1)).coerceIn(0f, 1f) },
                     modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp),
@@ -314,23 +537,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
             }
         }
     }
-    when (panel) {
-        VideoPanel.Options -> VideoOptions(session, movie, cues, ::choose) {
-            session.save(true)
-            panel = null
-        }
-        VideoPanel.Transcript -> VideoTranscript(cues, session.position - session.delayMs, session.delayMs, options.keep,
-            { panel = null }) {
-                session.cancelPanelResume()
-                session.seek(it.startMs + session.delayMs + 20)
-                panel = null
-            }
-        null -> Unit
-    }
-    subtitleError?.let {
-        AlertDialog(onDismissRequest = { subtitleError = null }, text = { Text(stringResource(it)) },
-            confirmButton = { TextButton(onClick = { subtitleError = null }) { Text(stringResource(R.string.action_ok)) } })
-    }
+
 }
 
 /** The picture of whichever player is running, cropped and zoomed as chosen. */
@@ -338,6 +545,10 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
 @Composable
 internal fun VideoSurface(session: VideoPlayback, modifier: Modifier) {
     var surface by remember(session.software) { mutableStateOf<SurfaceView?>(null) }
+    DisposableEffect(session, surface, session.player, session.software) {
+        session.surface = surface
+        onDispose { session.surface = null }
+    }
     VideoPictureFrame(session, surface, modifier) {
         val software = session.software
         if (software != null) key(software) {
@@ -379,10 +590,14 @@ private fun BoxScope.VideoControls(
     compact: Boolean,
     exit: () -> Unit,
     settings: () -> Unit,
+    timing: () -> Unit,
+    history: (() -> Unit)?,
     transcript: () -> Unit,
     step: (Boolean) -> Unit,
     discardLookup: () -> Unit,
     add: () -> Unit,
+    toggle: () -> Unit,
+    seek: (Long, String) -> Unit,
     onHeaderHeight: (Int) -> Unit,
 ) {
     val shade = Color.Black.copy(alpha = 0.86f)
@@ -393,6 +608,9 @@ private fun BoxScope.VideoControls(
             verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = exit) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.action_back)) }
             Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+            if (hasSubtitles && history != null) IconButton(onClick = history) {
+                Icon(Icons.Rounded.History, stringResource(R.string.video_translations_archive))
+            }
             if (hasSubtitles) IconButton(onClick = transcript) {
                 Icon(Icons.AutoMirrored.Rounded.ListAlt, stringResource(R.string.video_transcript))
             } else IconButton(onClick = add) {
@@ -409,7 +627,7 @@ private fun BoxScope.VideoControls(
                 Text(videoTime(preview ?: session.position), style = MaterialTheme.typography.labelMedium)
                 Slider(value = (preview ?: session.position).toFloat(), valueRange = 0f..session.duration.coerceAtLeast(1).toFloat(),
                     onValueChange = { discardLookup(); preview = it.toLong() },
-                    onValueChangeFinished = { preview?.let(session::seek); preview = null },
+                    onValueChangeFinished = { preview?.let { seek(it, "slider") }; preview = null },
                     enabled = session.duration > 0, modifier = Modifier.weight(1f).height(if (compact) 32.dp else 44.dp)
                         .semantics { contentDescription = posLabel },
                     colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White,
@@ -420,7 +638,7 @@ private fun BoxScope.VideoControls(
                 verticalAlignment = Alignment.CenterVertically) {
                 if (hasSubtitles) {
                     val delayLabel = stringResource(R.string.video_delay)
-                    TextButton(onClick = settings, contentPadding = PaddingValues(0.dp),
+                    TextButton(onClick = timing, contentPadding = PaddingValues(0.dp),
                         modifier = Modifier.widthIn(min = 52.dp).semantics { contentDescription = delayLabel }) {
                         Text(stringResource(R.string.video_delay_value, session.delayMs / 1000f),
                             style = MaterialTheme.typography.labelSmall, maxLines = 1)
@@ -429,14 +647,14 @@ private fun BoxScope.VideoControls(
                 if (hasSubtitles) IconButton(modifier = Modifier.weight(1f), onClick = { step(false) }) {
                     Icon(Icons.Rounded.SkipPrevious, stringResource(R.string.video_previous))
                 }
-                IconButton(modifier = Modifier.weight(1f), onClick = { discardLookup(); session.seek(session.position - 10000L) }) {
+                IconButton(modifier = Modifier.weight(1f), onClick = { discardLookup(); seek(session.position - 10000L, "back") }) {
                     Icon(Icons.Rounded.Replay10, stringResource(R.string.video_back))
                 }
-                IconButton(modifier = Modifier.weight(1f), onClick = { discardLookup(); session.toggle() }) {
+                IconButton(modifier = Modifier.weight(1f), onClick = { discardLookup(); toggle() }) {
                     if (session.playing) Icon(Icons.Rounded.Pause, stringResource(R.string.video_pause), Modifier.size(36.dp))
                     else Icon(Icons.Rounded.PlayArrow, stringResource(R.string.video_play), Modifier.size(36.dp))
                 }
-                IconButton(modifier = Modifier.weight(1f), onClick = { discardLookup(); session.seek(session.position + 10000L) }) {
+                IconButton(modifier = Modifier.weight(1f), onClick = { discardLookup(); seek(session.position + 10000L, "forward") }) {
                     Icon(Icons.Rounded.Forward10, stringResource(R.string.video_forward))
                 }
                 if (hasSubtitles) IconButton(modifier = Modifier.weight(1f), onClick = { step(true) }) {
@@ -467,6 +685,36 @@ private fun VideoSpeedMenu(session: VideoPlayback) {
                     open = false
                 })
             }
+        }
+    }
+}
+
+@Composable
+private fun ObserveVideoSettings(session: VideoPlayback, study: VideoStudy) {
+    val p = session.options
+    LaunchedEffect(session, study) {
+        var before = emptyMap<VideoStudyEvent, Double>()
+        snapshotFlow {
+            mapOf(
+                VideoStudyEvent.speed to p.speed.toDouble(),
+                VideoStudyEvent.delay to session.delayMs / 1000.0,
+                VideoStudyEvent.subtitleSize to p.size.toDouble(),
+                VideoStudyEvent.subtitleInset to p.inset.toDouble(),
+                VideoStudyEvent.subtitleOpacity to p.opacity.toDouble(),
+                VideoStudyEvent.audioTrack to p.audioIndex.toDouble(),
+                VideoStudyEvent.zoom to p.picture.zoom.toDouble(),
+                VideoStudyEvent.furigana to if (p.furigana) 1.0 else 0.0,
+                VideoStudyEvent.keepLast to if (p.keep) 1.0 else 0.0,
+                VideoStudyEvent.crop to if (p.picture.mode == null) 0.0 else 1.0,
+            )
+        }.collectLatest { current ->
+            if (before.isNotEmpty()) {
+                delay(180) // A drag is one adjustment, not one event per pixel.
+                for ((event, value) in current) if (before[event] != value) {
+                    study.record(event, value = value)
+                }
+            }
+            before = current
         }
     }
 }

@@ -42,6 +42,7 @@ internal class PopupWebViewCallbacks(
     val onLookupRedirect: (String) -> List<LookupResult> = { query -> LookupEngine.lookup(query) },
     val onLookupRedirected: (Int) -> Unit = {},
     val onPlayWordAudio: (String, AudioPlaybackMode) -> Unit = { _, _ -> },
+    val onPronunciation: (Boolean) -> Unit = {},
     val onContentReady: (Double) -> Unit = {},
     val onScroll: () -> Unit = {},
     val onMineEntry: (String, (Boolean) -> Unit) -> Unit = { _, reply -> reply(false) },
@@ -357,7 +358,11 @@ internal class PopupWebViewBridge(
             "playWordAudio" -> payload.optJSONObject("body")?.let { body ->
                 val url = body.optString("url").takeIf { it.isNotBlank() } ?: return
                 val mode = AudioPlaybackMode.fromRawValue(body.optString("mode"))
-                postCurrent { it.onPlayWordAudio(url, mode) }
+                val automatic = body.optBoolean("automatic")
+                postCurrent {
+                    it.onPlayWordAudio(url, mode)
+                    it.onPronunciation(automatic)
+                }
             }
             "textSelected" -> payload.optJSONObject("body")?.toSelectionData(selectionOffsetHolder.offsetX, selectionOffsetHolder.offsetY)?.let { selection ->
                 postCurrent { callbacks ->

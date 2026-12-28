@@ -10,7 +10,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -28,7 +27,32 @@ internal fun VideoLibrary(
     val state by model.state.collectAsStateWithLifecycle()
     var remove by remember { mutableStateOf<VideoMovie?>(null) }
     var uploadId by rememberSaveable { mutableStateOf<String?>(null) }
+    var uploadOwner by rememberSaveable { mutableStateOf<String?>(null) }
     var separate by rememberSaveable { mutableStateOf(false) }
+    var statistics by rememberSaveable { mutableStateOf(false) }
+    var history by rememberSaveable { mutableStateOf(false) }
+    var pickShow by rememberSaveable { mutableStateOf<String?>(null) }
+    var publishShow by rememberSaveable { mutableStateOf<String?>(null) }
+    var externalFolder by rememberSaveable { mutableStateOf(false) }
+    var reconnectId by rememberSaveable { mutableStateOf<String?>(null) }
+    val artwork by model.artwork.state.collectAsStateWithLifecycle()
+    val account = artwork.account
+    val hasShows = state.movies.any { it.series != null }
+    LaunchedEffect(account, hasShows) { if (account != null && hasShows) model.refreshArtwork() }
+    val cover = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) pickShow?.let { model.chooseArtwork(it, uri) }
+        pickShow = null
+    }
+    val drive = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
+        if (it.isNotEmpty()) model.select(it, external = true)
+    }
+    val reconnect = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) reconnectId?.let { model.reconnect(it, uri) }
+        reconnectId = null
+    }
+    val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        if (tree != null) model.folder(tree, externalFolder)
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
         if (it.isNotEmpty()) model.select(it)
     }
@@ -57,21 +81,43 @@ internal fun VideoLibrary(
         onBrowse = model::browse,
         onDownload = model::download,
         onCancel = model::cancelDownload,
+        onCancelUpload = model::cancelUpload,
         onAdd = add,
         onSeparate = { separate = true },
         onRemove = { remove = it },
+        actions = VideoLibraryActions(
+            statistics = { statistics = true }, history = { history = true }, syncPositions = model::syncPositions,
+            drive = { drive.launch(arrayOf("*/*")) },
+            reconnect = { id -> reconnectId = id; reconnect.launch(arrayOf("*/*")) },
+            folder = { external -> externalFolder = external; folder.launch(null) },
+            artwork = model.artwork, choose = { pickShow = it; cover.launch(arrayOf("image/*")) },
+            publish = { publishShow = it }, remove = model::removeArtwork,
+        ),
         onUpload = { movie ->
             if (movie.source != null && movie.translation != null) model.browse()
+            uploadOwner = account
             uploadId = movie.id
         },
     )
+    if (statistics) VideoStatistics { statistics = false }
+    if (history) VideoTranslationHistory(movies = state.movies, close = { history = false })
+    publishShow?.let { show ->
+        // Never redirect a pending confirmation to another account.
+        val owner = rememberSaveable(show) { account.orEmpty() }
+        if (owner != account) LaunchedEffect(owner, account) { publishShow = null }
+        else VideoConfirmation(show, R.string.video_artwork_share, R.string.video_artwork_upload, { publishShow = null }) {
+            publishShow = null
+            model.uploadArtwork(show, owner)
+        }
+    }
     if (separate) SeparateVideoPicker({ separate = false }) { video, source, translation ->
         separate = false
         model.separate(video, source, translation)
     }
     remove?.let { movie ->
         VideoConfirmation(movie.title.ifEmpty { stringResource(R.string.video_damaged) },
-            R.string.video_remove_message, R.string.video_remove, { remove = null }) {
+            if (movie.externalUri != null) R.string.video_remove_link else R.string.video_remove_message,
+            R.string.video_remove, { remove = null }) {
             remove = null
             model.remove(movie.id)
         }
@@ -79,6 +125,7 @@ internal fun VideoLibrary(
     uploadId?.let { id ->
         val movie = state.movies.firstOrNull { it.id == id }
         when {
+            uploadOwner != account -> LaunchedEffect(id, account) { uploadId = null }
             movie == null -> if (state.ready) LaunchedEffect(id) { uploadId = null }
             movie.source == null || movie.translation == null -> {
                 VideoConfirmation(movie.title, R.string.video_missing_files, R.string.video_open, { uploadId = null }) {
@@ -89,7 +136,7 @@ internal fun VideoLibrary(
             else -> {
                 fun upload(series: VideoSeries?, decided: Boolean) {
                     uploadId = null
-                    model.upload(movie, series, decided)
+                    uploadOwner?.let { model.upload(it, movie, series, decided) }
                 }
                 VideoUploadDialog(movie, state, model::browse, { uploadId = null }, { upload(null, false) }) { upload(it, true) }
             }
@@ -122,15 +169,6 @@ internal fun VideoMessages(state: VideoLibraryState, model: VideoLibraryModel) {
     state.operation?.let { label ->
         AlertDialog(onDismissRequest = {}, title = { Text(stringResource(label)) },
             text = {
-                // Scope this to the visible transfer dialog, including during fingerprinting.
-                if (label == R.string.video_uploading) {
-                    val view = LocalView.current
-                    DisposableEffect(view) {
-                        val previous = view.keepScreenOn
-                        view.keepScreenOn = true
-                        onDispose { view.keepScreenOn = previous }
-                    }
-                }
                 val progress = state.progress
                 if (progress != null) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
                 else LinearProgressIndicator(Modifier.fillMaxWidth())

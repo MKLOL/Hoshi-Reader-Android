@@ -192,7 +192,10 @@ internal object LookupPopupHtml {
                             textSelected: { postMessage: function(selection) { window.HoshiAndroidPopup.postMessage('textSelected', selection); } },
                             tapOutside: { postMessage: function() { window.HoshiAndroidPopup.postMessage('tapOutside'); } },
                             swipeDismiss: { postMessage: function() { window.HoshiAndroidPopup.postMessage('swipeDismiss'); } },
-                            playWordAudio: { postMessage: function(content) { window.HoshiAndroidPopup.postMessage('playWordAudio', content); } },
+                            playWordAudio: { postMessage: function(content) {
+                                content.automatic = window.hoshiAudioAutomatic === true;
+                                window.HoshiAndroidPopup.postMessage('playWordAudio', content);
+                            } },
                             buttonFrames: { postMessage: function(frames) { window.HoshiAndroidPopup.postMessage('buttonFrames', frames); } },
                             visualStateButtonFrames: { postMessage: function(frames) { window.HoshiAndroidPopup.postMessage('visualStateButtonFrames', frames); } },
                             contentReady: { postMessage: function(frames) {
@@ -532,7 +535,10 @@ internal object LookupPopupHtml {
                             textSelected: { postMessage: function(selection) { window.HoshiAndroidPopup.postMessage('textSelected', selection); } },
                             tapOutside: { postMessage: function() { window.HoshiAndroidPopup.postMessage('tapOutside'); } },
                             swipeDismiss: { postMessage: function() { window.HoshiAndroidPopup.postMessage('swipeDismiss'); } },
-                            playWordAudio: { postMessage: function(content) { window.HoshiAndroidPopup.postMessage('playWordAudio', content); } },
+                            playWordAudio: { postMessage: function(content) {
+                                content.automatic = window.hoshiAudioAutomatic === true;
+                                window.HoshiAndroidPopup.postMessage('playWordAudio', content);
+                            } },
                             buttonFrames: { postMessage: function() {} },
                             visualStateButtonFrames: { postMessage: function() {} },
                             shellReady: { postMessage: function() { window.HoshiAndroidPopup.postMessage('shellReady'); } },

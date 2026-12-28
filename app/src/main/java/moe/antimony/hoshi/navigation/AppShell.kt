@@ -335,7 +335,8 @@ fun AppShell(
                         onClose = ::popRoute,
                         modifier = Modifier.fillMaxSize(),
                     )
-                    is AppRoute.VideoPlayerRoute -> if (BuildConfig.VIDEO_PLAYER) VideoPlayerScreen(route.movieId, ::popRoute)
+                    is AppRoute.VideoPlayerRoute -> if (BuildConfig.VIDEO_PLAYER) VideoPlayerScreen(route.movieId, ::popRoute,
+                        onCards = { backStack.add(AppRoute.SettingsDetailRoute(SettingsDetailSection.PopupCards, videoPreview = true)) })
                     is AppRoute.PodcastTranscriptRoute -> PodcastTranscriptScreen(
                         episodeId = route.episodeId,
                         readerSettings = currentReaderSettings,
@@ -554,6 +555,7 @@ private fun SettingsDetailDestination(
         )
         SettingsDetailSection.PopupCards -> PopupCardsSettingsScreen(
             settings = readerSettings, onSettingsChange = onReaderSettingsChange, onClose = onClose,
+            videoPreview = BuildConfig.VIDEO_PLAYER && route.videoPreview,
         )
         SettingsDetailSection.Manga -> MangaReaderSettingsScreen(
             settings = readerSettings,

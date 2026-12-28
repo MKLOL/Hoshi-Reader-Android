@@ -194,7 +194,7 @@ private fun UsageTrendCharts(usage: UsageStatistics, today: LocalDate, days: Int
 }
 
 @Composable
-private fun TrendChartCard(
+internal fun TrendChartCard(
     title: String,
     points: List<TrendPoint>,
     formatValue: (Double) -> String,

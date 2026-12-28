@@ -3,7 +3,14 @@ package moe.antimony.hoshi.features.video
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.view.SurfaceView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.core.content.edit
@@ -54,8 +61,8 @@ internal class VideoPreferences(context: Context, private val id: String) {
     var furigana by mutableStateOf(prefs.getBoolean("furigana.$id", true))
     var size by mutableFloatStateOf(prefs.getFloat("size.$id", 28f))
     var opacity by mutableFloatStateOf(prefs.getFloat("opacity.$id", 0.58f))
-    var inset by mutableFloatStateOf(prefs.getFloat("inset.$id", 16f))
-    var seek by mutableIntStateOf(prefs.getInt("seek", 10))
+    var inset by mutableFloatStateOf(prefs.getFloat("inset.$id", 4f))
+    var seek by mutableIntStateOf(prefs.getInt("seek", 5))
     var speed by mutableFloatStateOf(prefs.getFloat("speed.$id", 1f))
     val picture = VideoPicturePreferences(context, id)
     var audioIndex by mutableIntStateOf(prefs.getInt("audio.$id", -1))
@@ -151,6 +158,11 @@ internal class VideoPlayback(
         private set
     val wantsToPlay get() = if (player == null && software == null) startPlaying else playing
     private var resumePanel = false
+    private var openingExternal: Job? = null
+    var miningRevision by mutableLongStateOf(0)
+        private set
+    var surface: SurfaceView? = null
+    val completed get() = !failed && !brokeOff && (ended || player?.playbackState == Player.STATE_ENDED)
     private var contentEnd: Long? = null
     private var checkpoints = VideoCheckpoints(VideoResume(movie, null))
     private val supply = VideoSupply()
@@ -176,7 +188,9 @@ internal class VideoPlayback(
             return
         }
         val engine = ExoPlayer.Builder(context,
-            DefaultRenderersFactory(context).setEnableDecoderFallback(true)).build()
+            DefaultRenderersFactory(context).setEnableDecoderFallback(true)).apply {
+                if (movie.externalUri != null) setMediaSourceFactory(videoDriveSource(context, movie.id))
+            }.build()
         player = engine
         engine.addListener(this)
         engine.setAudioAttributes(AudioAttributes.DEFAULT, true)
@@ -186,7 +200,7 @@ internal class VideoPlayback(
             // Seiun renders the source track. Never let a default embedded translation overlay it.
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             .build()
-        engine.setMediaItem(MediaItem.fromUri(Uri.fromFile(movie.file)), position)
+        engine.setMediaItem(MediaItem.fromUri(movie.playbackUri()), position)
         engine.setPlaybackSpeed(options.speed)
         engine.prepare()
         engine.playWhenReady = startPlaying && !blocked
@@ -194,6 +208,7 @@ internal class VideoPlayback(
 
     private fun startSoftware(autoplay: Boolean) {
         val context = app ?: return
+        miningRevision++
         useSoftware = true
         leaving = false
         position = checkpoints.place
@@ -201,8 +216,35 @@ internal class VideoPlayback(
         audio = emptyList()
         waiting = true
         playing = autoplay
+        if (movie.externalUri == null) {
+            attachSoftware(context, autoplay, null)
+            return
+        }
+        // The document provider can block. VLC needs the descriptor to stay
+        // open until the native player releases it, even if the drive goes away.
+        openingExternal = CoroutineScope(Dispatchers.Main.immediate).launch {
+            var fd: ParcelFileDescriptor? = null
+            try {
+                withContext(Dispatchers.IO) {
+                    context.checkedVideoStream(movie.playbackUri(), movie.id).use {
+                        fd = ParcelFileDescriptor.dup(it.fd)
+                    }
+                }
+                if (isActive && fd != null) {
+                    attachSoftware(context, autoplay && !blocked, fd)
+                    if (software != null) fd = null
+                } else if (isActive) softwareState(false, false, failed = true)
+            } catch (_: Exception) {
+                if (isActive) softwareState(false, false, failed = true)
+            } finally {
+                runCatching { fd?.close() }
+            }
+        }
+    }
+
+    private fun attachSoftware(context: Context, autoplay: Boolean, descriptor: ParcelFileDescriptor?) {
         try {
-            software = VideoSoftwarePlayer(context, this, autoplay)
+            software = VideoSoftwarePlayer(context, this, autoplay, descriptor)
         } catch (_: RuntimeException) {
             softwareState(false, false, failed = true)
         } catch (_: UnsatisfiedLinkError) {
@@ -282,6 +324,7 @@ internal class VideoPlayback(
     }
 
     fun selectAudio(choice: VideoAudio) {
+        miningRevision++
         options.audioIndex = audio.indexOfFirst(choice::isSameTrack)
         if (choice.group == null) {
             software?.selectAudio(choice.id)
@@ -358,6 +401,7 @@ internal class VideoPlayback(
     }
 
     fun seek(ms: Long) {
+        miningRevision++
         position = ms.coerceIn(0, duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
         player?.let { engine ->
             // Rewinding an ended item must not replay until the user chooses Play.
@@ -396,6 +440,11 @@ internal class VideoPlayback(
 
     fun cancelPanelResume() { resumePanel = false }
 
+    fun playFromPanel(ms: Long) {
+        seek(ms)
+        resumePanel = true
+    }
+
     fun panel(open: Boolean) {
         if (open == blocked) return
         blocked = open
@@ -419,6 +468,10 @@ internal class VideoPlayback(
     }
 
     fun stop() {
+        miningRevision++
+        surface = null
+        openingExternal?.cancel()
+        openingExternal = null
         // Do not resume a dismissed lookup or a backgrounded movie when focus returns.
         startPlaying = false
         resumePanel = false

@@ -991,6 +991,7 @@ private class LookupPopupHostView(
             onPlayWordAudio = { url, mode ->
                 WordAudioPlayer.get(context).play(url, mode)
             },
+            onPronunciation = { automatic -> state.ankiContext.videoMining?.pronounced(automatic) },
             onMineEntry = mine@{ payload, reply ->
                 if (state.previewUiScale != null) { reply(false); return@mine }
                 lookupScope.launch {
@@ -1013,7 +1014,10 @@ private class LookupPopupHostView(
             },
             onContentReady = ready@{ viewportWidth ->
                 val expectedWidth = displayedWebFrame?.widthDp ?: (webView.width / density.toDouble())
-                if (!hasMeasuredCard() || abs(viewportWidth - expectedWidth) > 1.0) return@ready
+                // Chromium rounds through CSS and physical pixels. At 1.75x a 522 px
+                // card can report 524 px. Keep the stricter iframe check for manga.
+                val tolerance = if (mangaPage != null) 1.0 else 1.0 + 1.0 / density
+                if (!hasMeasuredCard() || abs(viewportWidth - expectedWidth) > tolerance) return@ready
                 if (documentScale != popupScale || documentFontScale != fontScale) applyCardTypography()
                 if (state.results.isNotEmpty()) {
                     fun reveal() {
@@ -1030,7 +1034,7 @@ private class LookupPopupHostView(
                         webView.postVisualStateCallback(callbacks.documentGeneration, object : WebView.VisualStateCallback() {
                             override fun onComplete(requestId: Long) {
                                 if (requestId == callbacks.documentGeneration && isAttachedToWindow &&
-                                    hasMeasuredCard() && abs(viewportWidth - (displayedWebFrame?.widthDp ?: (webView.width / density.toDouble()))) <= 1.0) reveal()
+                                    hasMeasuredCard() && abs(viewportWidth - (displayedWebFrame?.widthDp ?: (webView.width / density.toDouble()))) <= tolerance) reveal()
                             }
                         })
                     }

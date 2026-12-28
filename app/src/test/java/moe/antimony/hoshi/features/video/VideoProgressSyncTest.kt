@@ -168,8 +168,8 @@ class VideoProgressSyncTest {
         sync.push(a.id)
         sync.sync()
         bSync.sync()
-        assertEquals(a.copy(positionMs = 1500, durationMs = 10000, delayMs = -55), library.movie(a.id))
-        assertEquals(b.copy(positionMs = 1500, durationMs = 10000, delayMs = 80), bRepo.movie(b.id))
+        assertEquals(a.copy(positionMs = 1500, durationMs = 10000, delayMs = -55, watchedAtMs = NOW - 2), library.movie(a.id))
+        assertEquals(b.copy(positionMs = 1500, durationMs = 10000, delayMs = 80, watchedAtMs = NOW - 2), bRepo.movie(b.id))
         assertEquals(2, server.puts)
         library.save(a.id, 0, 10000, -55, "account-a", NOW)
         sync.push(a.id)
@@ -191,7 +191,7 @@ class VideoProgressSyncTest {
         assertEquals(VideoProgress(2000, 5000, NOW - 5), saved(movie))
         put(movie, VideoProgress(0, 5000, NOW))
         restarted.sync()
-        assertEquals(movie.copy(durationMs = 5000, delayMs = 15), install())
+        assertEquals(movie.copy(durationMs = 5000, delayMs = 15, watchedAtMs = NOW), install())
         assertNull(library.pending(movie.id, "account-a"))
     }
 
@@ -314,7 +314,7 @@ class VideoProgressSyncTest {
         put(movie, VideoProgress(2500, 8000, NOW), "c".repeat(32))
         put(movie, VideoProgress(3000, 6000, NOW), "d".repeat(32))
         sync.sync()
-        assertEquals(movie.copy(positionMs = 3000, durationMs = 6000), library.movie(movie.id))
+        assertEquals(movie.copy(positionMs = 3000, durationMs = 6000, watchedAtMs = NOW), library.movie(movie.id))
     }
 
     @Test fun untimestampedOlderInstallNeverOverridesActualPlayback() = runBlocking {

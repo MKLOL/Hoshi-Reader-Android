@@ -61,6 +61,7 @@ import moe.antimony.hoshi.ui.asString
 import moe.antimony.hoshi.ui.hoshiOutlinedTextFieldColors
 import moe.antimony.hoshi.ui.hoshiSingleLineTextFieldLineLimits
 import moe.antimony.hoshi.ui.rememberSyncedTextFieldState
+import moe.sui.anki.AnkiFieldMapper
 
 @Composable
 fun AnkiView(
@@ -211,6 +212,21 @@ fun AnkiView(
             }
             val selectedNoteType = uiState.selectedNoteType
             if (selectedNoteType != null) {
+                if (moe.antimony.hoshi.BuildConfig.VIDEO_PLAYER && uiState.isConfigured) {
+                    item {
+                        val picture = remember(selectedNoteType, uiState.settings.fieldMappings) {
+                            selectedNoteType.videoPictureSettings(uiState.settings.fieldMappings)
+                        }
+                        AnkiVideoPictureCard(picture) { field ->
+                            val latest = viewModel.uiState.value
+                            if (latest.isConfigured && latest.selectedNoteType == selectedNoteType &&
+                                selectedNoteType.videoPictureSettings(latest.settings.fieldMappings).emptyField == field
+                            ) {
+                                viewModel.updateFieldMapping(field, "{video-screenshot}")
+                            }
+                        }
+                    }
+                }
                 item {
                     val suggestions = remember(selectedNoteType) { selectedNoteType.defaultMappings() }
                     Row(
@@ -266,6 +282,42 @@ fun AnkiView(
                 }
             }
         }
+    }
+}
+
+internal data class AnkiVideoPictureSettings(val enabled: Boolean, val emptyField: String?)
+
+internal fun AnkiNoteType.videoPictureSettings(configured: Map<String, String>): AnkiVideoPictureSettings {
+    val active = videoMappings(configured.filterKeys { it in fields }, hasTranslation = false)
+    val enabled = active.referencesAnkiHandlebar("{video-screenshot}") ||
+        active.referencesAnkiHandlebar("{book-cover}")
+    val emptyField = if (enabled) null else fields.firstOrNull {
+        AnkiFieldMapper.role(it) == "Picture" && configured[it].isNullOrBlank()
+    }
+    return AnkiVideoPictureSettings(enabled, emptyField)
+}
+
+@Composable
+private fun AnkiVideoPictureCard(picture: AnkiVideoPictureSettings, onAssign: (String) -> Unit) {
+    AnkiCard {
+        ListItem(
+            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
+            headlineContent = { Text(stringResource(R.string.anki_video_screenshots)) },
+            supportingContent = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(stringResource(
+                        if (picture.enabled) R.string.anki_video_screenshots_enabled
+                        else R.string.anki_video_screenshots_disabled,
+                    ))
+                    Text(stringResource(R.string.anki_video_screenshots_cover))
+                    picture.emptyField?.let { field ->
+                        TextButton(onClick = { onAssign(field) }) {
+                            Text(stringResource(R.string.anki_video_screenshots_use_field, field))
+                        }
+                    }
+                }
+            },
+        )
     }
 }
 
@@ -560,7 +612,9 @@ internal object AnkiHandlebarOptions {
         "{document-title}",
         "{book-cover}",
         "{sasayaki-audio}",
-    )
+    ) + if (moe.antimony.hoshi.BuildConfig.VIDEO_PLAYER) {
+        listOf("{video-screenshot}", "{sentence-furigana}", "{sentence-translation}")
+    } else emptyList()
 
     suspend fun load(dictionaryNames: () -> List<String>): List<String> = withContext(Dispatchers.IO) {
         forTermDictionaries(dictionaryNames())

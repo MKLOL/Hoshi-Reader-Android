@@ -37,8 +37,9 @@ sealed interface AppRoute : NavKey {
     data object SettingsRoute : AppRoute
 
     @Serializable
-    data class SettingsDetailRoute(
+    data class SettingsDetailRoute @JvmOverloads constructor(
         val section: SettingsDetailSection,
+        val videoPreview: Boolean = false,
     ) : AppRoute
 
     /** Reading statistics: streak, heatmap and every book's time; pushed from Books or Settings. */

@@ -8,6 +8,23 @@ import kotlinx.serialization.json.Json
 
 class AnkiUiStateTest {
     @Test
+    fun screenshotHintUsesActualVideoMappingsAndOffersOnlyUnusedImageFields() {
+        val basic = AnkiNoteType(1L, "Basic", listOf("Front", "Back"))
+        assertTrue(basic.videoPictureSettings(basic.defaultMappings()).enabled)
+        val type = AnkiNoteType(2L, "Lapis", listOf("Expression", "Picture", "Image"))
+        val custom = mapOf("Expression" to "{expression}", "Picture" to "my art", "Image" to "  ")
+        val enabled = AnkiVideoPictureSettings(true, null)
+        assertEquals(enabled, type.videoPictureSettings(type.defaultMappings()))
+        assertEquals(enabled, type.videoPictureSettings(custom + ("Image" to "use {video-screenshot}")))
+        assertEquals(enabled, type.videoPictureSettings(custom + ("Picture" to "{book-cover}")))
+        assertEquals(AnkiVideoPictureSettings(false, "Image"), type.videoPictureSettings(custom))
+        assertEquals(AnkiVideoPictureSettings(false, null), type.videoPictureSettings(custom + ("Image" to "reserved")))
+        assertEquals(AnkiVideoPictureSettings(false, "Image"),
+            type.videoPictureSettings(custom + ("Old field" to "{video-screenshot}")))
+        assertEquals("my art", custom["Picture"])
+    }
+
+    @Test
     fun currentNoteTypeIdTakesPriorityWhenAnOlderNameWasReused() {
         val selected = AnkiNoteType(7L, "Renamed", listOf("Expression"))
         val nameReused = AnkiNoteType(8L, "Original", listOf("Front", "Back"))

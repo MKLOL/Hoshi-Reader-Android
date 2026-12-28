@@ -28,7 +28,9 @@ import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.HoshiApplication
 import moe.antimony.hoshi.R
 
-internal data class VideoSelection<T>(val movie: T, val source: T?, val translation: T?, val ambiguous: Boolean)
+internal data class VideoSelection<T>(
+    val movie: T, val source: T?, val translation: T?, val ambiguous: Boolean, val external: Boolean = false,
+)
 
 // Keep the URI paired with its display name, even when both providers use the same basename.
 internal fun <T> videoSelection(items: List<T>, name: (T) -> String): VideoSelection<T> {
@@ -79,6 +81,7 @@ internal data class VideoLibraryState(
     val historyFailed: Boolean = false,
     @param:StringRes val listError: Int? = null,
     val downloads: Map<String, VideoDownload> = emptyMap(),
+    val uploads: Map<String, VideoUpload> = emptyMap(),
     val prompt: VideoSelection<VideoDocument>? = null,
     val openId: String? = null,
     @param:StringRes val operation: Int? = null,
@@ -139,6 +142,7 @@ internal fun videoProblemText(error: Exception): Int = when (error) {
         VideoProblem.KEPT -> R.string.video_subtitles_kept
     }
     is VideoSyncNotConfigured -> R.string.video_no_account
+    is VideoDriveUnavailable -> if (error.changed) R.string.video_drive_changed else R.string.video_drive_unavailable
     else -> R.string.video_bad_storage
 }
 
@@ -146,6 +150,9 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
     private val container = (application as HoshiApplication).appContainer
     private val positions = container.videoProgress
     val repository = positions.repository
+    private val drive = VideoDrive(application, repository)
+    val artwork = VideoShowArtwork(application)
+    private var loadingArtwork: Job? = null
     private val sync by lazy { VideoBookSync(application) }
     private val mutable = MutableStateFlow(VideoLibraryState())
     val state = mutable.asStateFlow()
@@ -153,6 +160,7 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
     private var job: Job? = null
     private var listing: Job? = null
     private val queue = container.videoDownloads
+    private val uploads = container.videoUploads
     private val accounts = application.httpSyncSettingsRepository().settings.map {
         if (it.isConfigured) httpSyncCacheIdentity(it.baseUrl, it.bearerToken) else null
     }.distinctUntilChanged()
@@ -164,6 +172,22 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
 
     init {
         viewModelScope.launch { positions.revision.collect { refresh() } }
+        viewModelScope.launch {
+            var previous = uploads.state.value
+            uploads.state.collect { current ->
+                mutable.update { it.copy(uploads = if (current.owner == account) current.items else emptyMap()) }
+                if (current.owner == account && previous.owner == account && previous.completed != current.completed) {
+                    refresh()
+                    // Discard a catalogue requested before the upload committed.
+                    if (state.value.cloud != null || listing?.isActive == true) {
+                        listing?.cancel()
+                        listing = null
+                        browse()
+                    }
+                }
+                previous = current
+            }
+        }
         viewModelScope.launch {
             accounts.catch {
                 mutable.update { it.copy(cloud = null, downloads = emptyMap(), listError = R.string.video_sync_failed) }
@@ -177,6 +201,8 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
                     refresh()
                 }
                 account = owner
+                mutable.update { it.copy(uploads = uploads.state.value.takeIf { it.owner == owner }?.items.orEmpty()) }
+                artwork.switchAccount(owner)
                 // Ends another library's downloads and shows the ones still waiting.
                 retryVideoSyncLater { queue.reconnect() }
                 if (owner == null) return@collectLatest
@@ -231,13 +257,15 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
         }
     }
 
-    fun select(uris: List<Uri>) = run(R.string.video_importing) {
+    fun select(uris: List<Uri>, external: Boolean = false) = run(R.string.video_importing) {
         val docs = withContext(Dispatchers.IO) {
             val resolver = getApplication<Application>().contentResolver
             uris.distinct().map { uri ->
                 if (uri.scheme != "content") throw VideoException(VideoProblem.VIDEO)
-                val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-                    if (it.moveToFirst()) it.getString(0) else null
+                val name = videoProviderCall { signal ->
+                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null, signal)?.use {
+                        if (it.moveToFirst()) it.getString(0) else null
+                    }
                 } ?: uri.lastPathSegment.orEmpty()
                 VideoDocument(uri, name)
             }
@@ -253,7 +281,19 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
             }
             return@run
         }
-        val selection = withContext(Dispatchers.IO) { videoSelection(docs, VideoDocument::name) }
+        if (docs.size == 2) {
+            val movie = docs.singleOrNull { VideoFormats.isVideo(it.name) }
+            val translation = docs.singleOrNull { VideoFormats.isTranslation(it.name) }
+            if (movie != null && translation != null) {
+                add(VideoSelection(movie, null, translation, false, external))
+                return@run
+            }
+        }
+        if (docs.count { VideoFormats.isVideo(it.name) } > 1) {
+            importBatch(docs, null, external)
+            return@run
+        }
+        val selection = withContext(Dispatchers.IO) { videoSelection(docs, VideoDocument::name).copy(external = external) }
         if (selection.ambiguous) mutable.update { it.copy(prompt = selection) }
         else add(selection)
     }
@@ -262,7 +302,7 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
 
     fun separate(movie: Uri, source: Uri?, translation: Uri?) = run(R.string.video_importing) {
         if (translation != null && source == null) throw VideoException(VideoProblem.SOURCE)
-        val video = repository.add(pick(movie), source?.let(::pick), translation?.let(::pick))
+        val video = drive.changing { repository.add(pick(movie), source?.let(::pick), translation?.let(::pick)) }
         val movies = positions.movies()
         mutable.update { it.copy(movies = movies, openId = video.id) }
     }
@@ -273,10 +313,73 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
     }
 
     private suspend fun add(selection: VideoSelection<VideoDocument>) {
-        val movie = repository.add(pick(selection.movie.uri), selection.source?.let { pick(it.uri) },
-            selection.translation?.let { pick(it.uri) })
+        val uri = selection.movie.uri
+        val source = selection.source?.let { pick(it.uri) }
+        val translation = selection.translation?.let { pick(it.uri) }
+        val movie = drive.changing(uri.takeIf { selection.external }) {
+            if (selection.external) drive.link(uri, source, translation)
+            else repository.add(pick(uri), source, translation)
+        }
         val movies = positions.movies()
         mutable.update { it.copy(movies = movies, openId = movie.id) }
+    }
+
+    suspend fun verifyExternal(movie: VideoMovie): Boolean = drive.verify(movie)
+
+    fun reconnect(movieId: String, uri: Uri) = run(R.string.video_importing) {
+        drive.changing(uri) { drive.link(uri, reconnectId = movieId) }
+        val movies = positions.movies()
+        mutable.update { it.copy(movies = movies) }
+    }
+
+    fun folder(tree: Uri, external: Boolean) = run(R.string.video_importing) {
+        val docs = videoFolderDocuments(getApplication<Application>().contentResolver, tree)
+        importBatch(docs, tree.takeIf { external })
+    }
+
+    private suspend fun importBatch(docs: List<VideoDocument>, driveTree: Uri?, external: Boolean = driveTree != null) {
+        val selections = withContext(Dispatchers.IO) { videoFolderSelections(docs, VideoDocument::name) }
+        if (selections.isEmpty()) {
+            mutable.update { it.copy(message = R.string.video_folder_empty) }
+            return
+        }
+        val failed = mutableListOf<String>()
+        var firstError: Int? = null
+        var opened: String? = null
+        drive.changing(driveTree) {
+            for ((index, selection) in selections.withIndex()) {
+                try {
+                    val uri = selection.movie.uri
+                    val video = if (external) drive.link(uri, persistDocument = driveTree == null)
+                        else repository.add(pick(uri), null, null)
+                    opened = video.id
+                    val source = selection.source?.let { pick(it.uri) }
+                    val translation = selection.translation?.let { pick(it.uri) }
+                    if (source != null || translation != null) {
+                        try {
+                            repository.attachDiscovered(video.id, source, translation)
+                        } catch (problem: VideoException) {
+                            // A bad translated track should not cost the episode its Japanese track.
+                            if (source != null && translation != null && problem.problem == VideoProblem.TRANSLATION)
+                                repository.attachDiscovered(video.id, source, null)
+                            throw problem
+                        }
+                    }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    if (firstError == null) firstError = videoProblemText(error)
+                    failed += selection.movie.name
+                }
+                progress((index + 1f) / selections.size)
+            }
+        }
+        val movies = positions.movies()
+        mutable.update { state ->
+            state.copy(movies = movies, openId = opened.takeIf { failed.isEmpty() && selections.size == 1 },
+                message = if (failed.size > 1) R.string.video_folder_partial else firstError,
+                messageAbout = failed.takeIf { it.isNotEmpty() }?.take(4)?.joinToString("\n"))
+        }
     }
 
     fun attach(id: String, uri: Uri, translated: Boolean) = run(R.string.video_importing) {
@@ -285,9 +388,51 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
         mutable.update { it.copy(movies = movies) }
     }
 
-    fun remove(id: String) = run(R.string.video_removing) { repository.remove(id) }
+    fun remove(id: String) = run(R.string.video_removing) {
+        cancelUpload(id)
+        drive.changing { repository.remove(id) }
+    }
+
+    fun syncPositions() = run(R.string.video_syncing_positions, cloud = true) {
+        val owner = accounts.first() ?: throw VideoSyncNotConfigured()
+        try {
+            positions.sync(expectedAccount = owner)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            mutable.update { it.copy(message = R.string.video_positions_sync_failed) }
+            return@run
+        }
+        if (accounts.first() != owner) throw VideoSyncNotConfigured()
+        mutable.update { it.copy(message = R.string.video_positions_synced) }
+        if (state.value.cloud != null) browse()
+    }
+
+    fun refreshArtwork() {
+        loadingArtwork?.cancel()
+        loadingArtwork = viewModelScope.launch { artwork.refresh() }
+    }
+
+    fun chooseArtwork(show: String, uri: Uri) = run(R.string.video_importing) {
+        try {
+            artwork.choose(show, uri)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            mutable.update { it.copy(message = R.string.video_artwork_invalid) }
+        }
+    }
+
+    fun removeArtwork(show: String) = run(R.string.video_removing) { artwork.remove(show) }
+
+    fun uploadArtwork(show: String, owner: String) = run(R.string.video_artwork_uploading, cloud = true) {
+        artwork.upload(show, owner)
+        mutable.update { it.copy(message = R.string.video_artwork_uploaded) }
+    }
+
     fun browse() {
         if (listing?.isActive == true) return
+        refreshArtwork()
         mutable.update { it.copy(listing = true, listError = null, historyFailed = false) }
         listing = viewModelScope.launch {
             try {
@@ -322,7 +467,7 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
 
     fun download(item: CloudVideo) {
         val owner = item.account ?: return
-        if (owner != account) return
+        if (owner != account || uploads.state.value.items[item.id]?.let { it.error == null } == true) return
         change { queue.add(owner, item.id) }
     }
 
@@ -341,14 +486,14 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
         }
     }
 
-    fun upload(movie: VideoMovie, series: VideoSeries?, decided: Boolean) = run(R.string.video_uploading, cloud = true) {
+    fun upload(owner: String, movie: VideoMovie, series: VideoSeries?, decided: Boolean) {
         require(series == null || series.isValid())
-        sync.upload(movie.copy(series = series), decided, progress)
-        if (decided) repository.organize(movie.id, series)
-        retryVideoSyncLater { positions.sync(movie.id) }
-        mutable.update { it.copy(message = R.string.video_uploaded) }
-        browse()
+        if (owner != account || state.value.cloud == null || state.value.listing || state.value.listError != null ||
+            movie.id in queue.state.value.items) return
+        uploads.add(owner, movie.copy(series = series), decided)
     }
+
+    fun cancelUpload(id: String) { account?.let { uploads.cancel(it, id) } }
 
     fun cancel() { job?.cancel() }
     fun dismiss() { mutable.update { it.copy(prompt = null, message = null, messageAbout = null) } }

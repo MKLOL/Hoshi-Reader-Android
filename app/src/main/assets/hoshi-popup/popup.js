@@ -601,7 +601,7 @@ function applyButtonSlotVisualState(slot) {
     slot.querySelector('path').setAttribute('d', buttonIconPaths[iconName]);
 }
 
-async function playEntryAudio(entryIndex) {
+async function playEntryAudio(entryIndex, automatic = false) {
     const entry = window.lookupEntries?.[entryIndex];
     if (!entry) { return; }
     const audioSlot = getButtonSlot('audio', entryIndex);
@@ -609,7 +609,11 @@ async function playEntryAudio(entryIndex) {
     const generation = renderGeneration;
     const audio = await entryAudioUrl(entryIndex, entry.expression, entry.reading);
     if (generation !== renderGeneration) return;
-    if (!audio || !playWordAudio(audio)) {
+    // The shared playback bridge posts synchronously. Only mark this one request.
+    window.hoshiAudioAutomatic = automatic;
+    const played = audio && playWordAudio(audio);
+    window.hoshiAudioAutomatic = false;
+    if (!played) {
         updateButtonSlot(audioSlot, { state: 'error' });
         setTimeout(() => updateButtonSlot(audioSlot, { state: 'default' }), 1500);
     }
@@ -1039,7 +1043,7 @@ window.renderPopup = function(startIndex = 0) {
             entryDiv.appendChild(createEntryHeader(entry, idx));
 
             if (window.audioEnableAutoplay && window.audioSources?.length && idx === 0) {
-                playEntryAudio(idx);
+                playEntryAudio(idx, true);
             }
 
             const tags = createTags(entry);

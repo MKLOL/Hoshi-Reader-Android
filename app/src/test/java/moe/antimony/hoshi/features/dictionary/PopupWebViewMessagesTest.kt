@@ -114,6 +114,7 @@ class PopupWebViewMessagesTest {
         bridge.postMessage("""{"name":"swipeDismiss","documentGeneration":7}""")
         bridge.postMessage("""{"name":"popupScrolled","documentGeneration":7}""")
         bridge.postMessage("""{"name":"playWordAudio","body":{"url":"https://audio.example/a.mp3","mode":"interrupt"},"documentGeneration":7}""")
+        bridge.postMessage("""{"name":"playWordAudio","body":{"url":"https://audio.example/b.mp3","mode":"duck","automatic":true},"documentGeneration":7}""")
         bridge.postMessage("""{"name":"duplicateCheck","id":"1","body":"読む","documentGeneration":7}""")
         bridge.postMessage("""{"name":"mineEntry","id":"2","body":{"expression":"読む"},"documentGeneration":7}""")
         bridge.postMessage("""{"name":"textSelected","body":{"text":"読む","sentence":"本を読む","rect":{"x":1,"y":2,"width":3,"height":4}},"documentGeneration":7}""")
@@ -124,6 +125,7 @@ class PopupWebViewMessagesTest {
             onTapOutside = { updatedCalls += "tapOutside" },
             onSwipeDismiss = { updatedCalls += "swipeDismiss" },
             onScroll = { updatedCalls += "scroll" },
+            onPronunciation = { updatedCalls += "automatic:$it" },
             onPlayWordAudio = { url, mode -> updatedCalls += "audio:$url:${mode == AudioPlaybackMode.Interrupt}" },
             onDuplicateCheck = { expr, reply -> updatedCalls += "dup:$expr"; reply(true) },
             onMineEntry = { _, reply -> updatedCalls += "mine"; reply(true) },
@@ -142,6 +144,9 @@ class PopupWebViewMessagesTest {
                 "swipeDismiss",
                 "scroll",
                 "audio:https://audio.example/a.mp3:true",
+                "automatic:false",
+                "audio:https://audio.example/b.mp3:false",
+                "automatic:true",
                 "dup:読む",
                 "mine",
                 "select:読む",

@@ -312,7 +312,7 @@ class VideoRepositoryTest {
 
     @Test fun watchedVideoCanBeRemovedFromFullStorageWithoutLosingItsPlace() = runBlocking {
         val movie = install()
-        repository.save(movie.id, 1690, 3500, -80)
+        repository.save(movie.id, 1690, 3500, -80, changedAtMs = 1234)
         val full = VideoRepository(root) { file, text ->
             if (movie.file.exists()) throw IOException("No space left on device")
             writeSidecarAtomically(file, text)
@@ -320,7 +320,7 @@ class VideoRepositoryTest {
         full.remove(movie.id)
         assertTrue(repository.list().isEmpty())
         assertFalse(movie.file.exists())
-        assertEquals(movie.copy(positionMs = 1690, durationMs = 3500, delayMs = -80), install())
+        assertEquals(movie.copy(positionMs = 1690, durationMs = 3500, delayMs = -80, watchedAtMs = 1234), install())
     }
 
     @Test fun restoresWholeBundleAndProgressAcrossReopensAndRemovesAllThreeFiles() = runBlocking {
@@ -328,10 +328,10 @@ class VideoRepositoryTest {
         assertEquals("sample", movie.file.readText())
         val source = checkNotNull(movie.source)
         assertEquals("Japanese", VideoSubtitles.read(source, movie.translation).single().translation)
-        repository.save(movie.id, 1690, 3500, -80)
+        repository.save(movie.id, 1690, 3500, -80, changedAtMs = 1234)
         val reopened = VideoRepository(root)
         assertEquals(
-            movie.copy(positionMs = 1690, durationMs = 3500, delayMs = -80),
+            movie.copy(positionMs = 1690, durationMs = 3500, delayMs = -80, watchedAtMs = 1234),
             reopened.list().single(),
         )
         reopened.remove(movie.id)
@@ -353,14 +353,14 @@ class VideoRepositoryTest {
 
     @Test fun removedMoviesRestoreOnlyTheirOwnProgressAfterReinstall() = runBlocking {
         val movie = install()
-        repository.save(movie.id, 1690, 3500, -80)
+        repository.save(movie.id, 1690, 3500, -80, changedAtMs = 1234)
         repository.remove(movie.id)
         repository.save(movie.id, 0, 0, 0) // A late player callback cannot erase a bookmark.
         val other = install("different episode")
         assertEquals(0L, other.positionMs)
         assertTrue(runCatching { install(shift = true) }.isFailure)
         val restored = install()
-        assertEquals(movie.copy(positionMs = 1690, durationMs = 3500, delayMs = -80), restored)
+        assertEquals(movie.copy(positionMs = 1690, durationMs = 3500, delayMs = -80, watchedAtMs = 1234), restored)
         assertEquals(restored, VideoRepository(root).list().single { it.id == movie.id })
     }
 

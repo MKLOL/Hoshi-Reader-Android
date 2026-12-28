@@ -187,6 +187,8 @@ data class AnkiMiningContext(
     val coverPath: String? = null,
     val sasayakiAudioPath: String? = null,
     val sentenceOffset: Int? = null,
+    val videoMining: AnkiVideoSource? = null,
+    val videoFields: AnkiVideoFields? = null,
 )
 
 object AnkiHandlebarRenderer {
@@ -219,7 +221,10 @@ object AnkiHandlebarRenderer {
             "{glossary-first}" -> payload.glossaryFirst
             "{selected-glossary}" -> payload.singleGlossaryForDictionary(payload.selectedDictionary)
             "{popup-selection-text}" -> payload.popupSelectionText
-            "{sentence}" -> sentenceValue(payload, context)
+            "{sentence}" -> context.videoFields?.highlight(payload.matched, context.sentenceOffset) ?: sentenceValue(payload, context)
+            "{sentence-furigana}" -> context.videoFields?.readings.orEmpty()
+            "{sentence-translation}" -> context.videoFields?.translation.orEmpty()
+            "{video-screenshot}" -> context.videoFields?.picture.orEmpty()
             "{frequencies}" -> payload.frequenciesHtml
             "{frequency-harmonic-rank}" -> payload.freqHarmonicRank
             "{pitch-accent-positions}" -> payload.pitchPositions

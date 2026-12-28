@@ -97,6 +97,7 @@ import moe.antimony.hoshi.features.video.VideoProgressSync
 import moe.antimony.hoshi.features.video.VideoRepository
 import moe.antimony.hoshi.features.video.retryVideoSyncLater
 import moe.antimony.hoshi.features.video.videoTransfer
+import moe.antimony.hoshi.features.video.createVideoUploads
 import moe.antimony.hoshi.features.update.AndroidUpdateDownloadManager
 import moe.antimony.hoshi.features.update.GitHubReleaseUpdateRepository
 import moe.antimony.hoshi.features.update.UpdateCheckService
@@ -174,6 +175,7 @@ internal class HoshiAppContainer(context: Context) {
     val videoProgress = VideoProgressSync(
         VideoRepository(appContext), client = { httpSyncSettingsRepository.currentTransport() },
     )
+    val videoUploads by lazy { createVideoUploads(appContext, appScope, videoProgress) }
     val videoDownloads: VideoDownloads by lazy {
         VideoDownloads(
             filesDir = appContext.filesDir,

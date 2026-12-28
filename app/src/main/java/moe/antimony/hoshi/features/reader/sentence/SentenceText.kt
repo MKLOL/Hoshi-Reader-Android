@@ -43,6 +43,7 @@ import androidx.compose.ui.text.intl.Locale
 import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.sp
 import moe.antimony.hoshi.features.reader.ReaderSelectionData
 import moe.antimony.hoshi.features.reader.ReaderSelectionRect
@@ -82,6 +83,7 @@ internal fun SentenceText(
     textAlign: TextAlign = TextAlign.Start,
     /** A tap on punctuation or a space, where no word can start. */
     onTapSeparator: () -> Unit = onTapOutside,
+    balanceLines: Boolean = false,
 ) {
     val density = LocalDensity.current
     val selectionDensity by rememberUpdatedState(LocalPlatformDensity.current ?: density)
@@ -217,7 +219,9 @@ internal fun SentenceText(
         Text(
             text = annotated,
             inlineContent = inlineContent,
-            style = plainStyle.copy(lineHeight = lineHeight, textAlign = textAlign),
+            style = plainStyle.copy(lineHeight = lineHeight, textAlign = textAlign,
+                lineBreak = if (balanceLines) LineBreak(LineBreak.Strategy.Balanced, LineBreak.Strictness.Strict,
+                    LineBreak.WordBreak.Phrase) else plainStyle.lineBreak),
             onTextLayout = { layout = it },
             modifier = modifier
                 .testTag("sentence-text")

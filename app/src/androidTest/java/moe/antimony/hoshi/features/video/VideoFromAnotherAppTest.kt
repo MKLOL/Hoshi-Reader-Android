@@ -1,6 +1,8 @@
 package moe.antimony.hoshi.features.video
 
+import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.os.CancellationSignal
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,6 +23,9 @@ import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.ui.theme.HoshiReaderTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
@@ -32,12 +37,14 @@ class VideoFromAnotherAppTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val container get() = (context.applicationContext as HoshiApplication).appContainer
     private val files = mutableListOf<File>()
+    private val sidecars = mutableListOf<File>()
     private var pending by mutableStateOf<Uri?>(null)
     private var handled = 0
 
     @Before fun videosOnly() = assumeTrue(BuildConfig.VIDEO_PLAYER)
 
     @After fun removeWhatWasAdded() = runBlocking {
+        sidecars.forEach { it.delete() }
         for (file in files) {
             container.videoProgress.repository.remove(VideoFormats.movieId(file))
             file.delete()
@@ -55,6 +62,74 @@ class VideoFromAnotherAppTest {
     private fun inLibrary(): Boolean = runBlocking {
         val installed = container.videoProgress.repository.list().map { it.id }
         installed.containsAll(files.map(VideoFormats::movieId))
+    }
+
+    @Test fun externalOpensAcceptSubtitleTypesAndAliasButNeverClaimPlainText() {
+        val inbox = PendingVideoOpens()
+        val app = context.packageName
+        val request = Intent(Intent.ACTION_VIEW)
+        for (type in subtitleOpenTypes + listOf("video/mp4", "Text/VTT; charset=UTF-8")) {
+            assertTrue(type, inbox.recognizes(request.setType(type), app))
+        }
+        for (type in listOf("text/plain", "application/epub+zip", "application/octet-stream")) {
+            assertFalse(type, inbox.recognizes(request.setType(type), app))
+        }
+        assertTrue(inbox.recognizes(request.setType(null).setClassName(app, "$app.OpenVideo"), app))
+    }
+
+    @Test fun consecutiveOpensSurviveRecreationWithoutReimportingHandledFiles() {
+        val first = Uri.parse("content://test/movie")
+        val second = Uri.parse("content://test/ja")
+        val third = Uri.parse("content://test/notes")
+        val inbox = PendingVideoOpens()
+        inbox.enqueue(Uri.parse("file:///ignore"))
+        inbox.enqueue(first)
+        inbox.enqueue(second)
+        inbox.enqueue(second)
+        inbox.enqueue(third)
+        assertEquals(first, inbox.next)
+        inbox.consume()
+        val state = Bundle()
+        inbox.save(state)
+        val restored = PendingVideoOpens()
+        restored.restore(state)
+        assertEquals(second, restored.next)
+        restored.consume()
+        assertEquals(third, restored.next)
+        restored.consume()
+        assertNull(restored.next)
+        restored.enqueue(third)
+        assertEquals(third, restored.next)
+    }
+
+    @Test fun movieThenJapaneseThenNotesAttachInOrderAndOnlyOpenTheFinishedMovie() {
+        val inbox = PendingVideoOpens()
+        inbox.enqueue(video("queued"))
+        val file = files.single()
+        fun subtitle(suffix: String, text: String): Uri {
+            val sub = File(file.parentFile, file.nameWithoutExtension + suffix)
+            sidecars += sub
+            sub.writeText("1\n00:00:01,000 --> 00:00:02,000\n$text\n")
+            return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", sub)
+        }
+        inbox.enqueue(subtitle(".ja.srt", "食べる"))
+        inbox.enqueue(subtitle(".translated.srt", "Eat"))
+        val played = mutableListOf<String>()
+        compose.setContent {
+            CompositionLocalProvider(LocalHoshiAppContainer provides container) {
+                HoshiReaderTheme(darkTheme = false, dynamicColor = false) {
+                    VideoLibrary(Modifier.fillMaxSize(), inbox.next, consume = inbox::consume, onPlay = { played += it })
+                }
+            }
+        }
+        compose.waitUntil(20_000) { inbox.next == null && played.isNotEmpty() }
+        compose.waitForIdle()
+        val id = VideoFormats.movieId(file)
+        assertEquals(listOf(id), played)
+        val movie = runBlocking { container.videoProgress.repository.list().single { it.id == id } }
+        val line = VideoSubtitles.read(requireNotNull(movie.source), movie.translation).single()
+        assertEquals("食べる", line.text)
+        assertEquals("Eat", line.translation)
     }
 
     /**

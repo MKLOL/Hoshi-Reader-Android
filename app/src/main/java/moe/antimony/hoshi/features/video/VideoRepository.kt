@@ -96,6 +96,7 @@ internal class VideoRepository(
         val season: Int? = null,
         val episode: Int? = null,
         val stamp: VideoProgressStamp? = null,
+        val externalUri: String? = null,
     ) {
         fun resume() = Resume(positionMs, durationMs, delayMs, stamp)
 
@@ -112,6 +113,7 @@ internal class VideoRepository(
                 return File(directory, name)
             }
             require(VideoFormats.isVideo(media))
+            require(externalUri == null || externalUri.startsWith("content://"))
             require(source == null || VideoFormats.isSubtitle(source))
             require(translation == null || translation.endsWith(".srt"))
             // An empty or offline library must not start playing from another
@@ -123,6 +125,8 @@ internal class VideoRepository(
                 if (otherAccount) waiting?.positionMs ?: 0L else positionMs,
                 waiting?.durationMs?.takeIf { it > 0 } ?: durationMs, delayMs,
                 videoSeries(title, show, season, episode), standalone = show == "",
+                externalUri = externalUri,
+                watchedAtMs = if (otherAccount) waiting?.updatedAtMs ?: 0L else stamp?.at ?: 0L,
             )
         }
     }
@@ -220,7 +224,9 @@ internal class VideoRepository(
 
     private class Listed(val added: Long, val movie: VideoMovie, val show: String?)
 
-    private fun missingMedia(dir: File, entry: Entry) = Files.notExists(entry.movie(dir).file.toPath())
+    // Drive availability is checked on open. Never spin up every drive while listing the library.
+    private fun missingMedia(dir: File, entry: Entry) =
+        entry.externalUri == null && Files.notExists(entry.movie(dir).file.toPath())
 
     // Only a confirmed missing file or a damaged index is repairable. An index that could not
     // be read this time must never grant permission to replace a healthy local copy.
@@ -333,7 +339,7 @@ internal class VideoRepository(
                 lock.withLock {
                     val dir = directory(id)
                     // Removed or damaged in the meantime: import the file as usual.
-                    readable(dir)?.takeIf { !missingMedia(dir, it) }?.let { old ->
+                    readable(dir)?.takeIf { it.externalUri == null && !missingMedia(dir, it) }?.let { old ->
                         return@staged if (sub != null || tr != null) replace(dir, old, sub, tr) else old.movie(dir)
                     }
                 }
@@ -350,7 +356,39 @@ internal class VideoRepository(
                         publish(stage, dir, entry)
                     }
                     old == null -> repair(dir, entry) { replace(dir, it, sub, tr, media) }
-                    missingMedia(dir, old) -> replace(dir, old, sub, tr, media)
+                    old.externalUri != null || missingMedia(dir, old) -> replace(dir, old, sub, tr, media)
+                    sub != null || tr != null -> replace(dir, old, sub, tr)
+                    else -> old.movie(dir)
+                }
+            }
+        }
+    }
+
+    /** Store a verified, seekable document in place. Only its subtitles and bookmark live here. */
+    suspend fun link(
+        uri: String, id: String, name: String, source: VideoPick?, translation: VideoPick?,
+        reconnectId: String? = null,
+    ): VideoMovie = files {
+        if (!uri.startsWith("content://") || !VideoFormats.isVideo(name) ||
+            (reconnectId != null && id != reconnectId)) throw VideoException(VideoProblem.VIDEO)
+        val media = "linked." + name.substringAfterLast('.').lowercase()
+        val title = name.substringBeforeLast('.').filterNot(Char::isISOControl).trim().ifBlank { media }
+        staged { stage ->
+            val (sub, tr) = subtitles(source, translation, stage)
+            if (sub != null) VideoSubtitles.read(sub, tr, imported = true)
+            val dir = directory(id)
+            lock.withLock {
+                val old = if (dir.exists()) read(dir) else null
+                when {
+                    reconnectId != null && old?.externalUri == null -> throw VideoException(VideoProblem.VIDEO)
+                    old == null -> {
+                        if (sub == null && tr != null) throw VideoException(VideoProblem.SOURCE)
+                        publish(stage, dir, Entry(title, media, sub?.name, tr?.name,
+                            added = System.currentTimeMillis(), externalUri = uri))
+                    }
+                    old.externalUri != null || missingMedia(dir, old) ->
+                        replace(dir, old.copy(externalUri = uri, media = media), sub, tr)
+                    // Keep the local copy even if its original is later disconnected.
                     sub != null || tr != null -> replace(dir, old, sub, tr)
                     else -> old.movie(dir)
                 }
@@ -495,6 +533,19 @@ internal class VideoRepository(
         NamedSubtitles(attached, failed)
     }
 
+    /** A folder import discovered sidecars by name. Never overwrite an existing track or translation. */
+    suspend fun attachDiscovered(id: String, source: VideoPick?, translation: VideoPick?) = files {
+        staged { stage ->
+            val (sub, tr) = subtitles(source, translation, stage)
+            val dir = directory(id)
+            lock.withLock {
+                val entry = read(dir)
+                val (track, notes) = additions(entry.movie(dir), sub, tr) ?: throw VideoException(VideoProblem.KEPT)
+                if (track != null || notes != null) replace(dir, entry, track, notes)
+            }
+        }
+    }
+
     /** The files that add something to what the video shows now. Null when one of them would replace a line. */
     private fun additions(movie: VideoMovie, sub: File?, tr: File?): Pair<File?, File?>? {
         val current = movie.source?.takeIf { it.isFile } ?: return sub to tr
@@ -549,6 +600,7 @@ internal class VideoRepository(
         }
         val updated = entry.copy(
             media = media?.let { incoming.getValue(it).name } ?: entry.media,
+            externalUri = if (media == null) entry.externalUri else null,
             source = if (track != null) track.source else incoming.getValue(checkNotNull(sub)).name,
             translation = tr?.let { incoming.getValue(it).name } ?: track?.translation,
         )

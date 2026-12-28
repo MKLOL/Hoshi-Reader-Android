@@ -28,6 +28,8 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 
 /** Short silent clips in the real players: files that cannot seek, break off, or need libVLC. */
 @RunWith(AndroidJUnit4::class)
@@ -58,7 +60,7 @@ class VideoPlayersInstrumentedTest {
     }
 
     private fun open(clip: String, at: Long = 0, length: Long = 0, start: Boolean = true) {
-        val file = copy(clip)
+        val file = if (clip.startsWith("qa/")) File(context.cacheDir, clip) else copy(clip)
         val movie = VideoMovie(ID, clip, file, positionMs = at, durationMs = length)
         session = VideoPlayback(movie, VideoPreferences(context, ID), start) { _, checkpoint -> saved += checkpoint }
         if (shown == null) compose.setContent {
@@ -88,6 +90,56 @@ class VideoPlayersInstrumentedTest {
     }
 
     private fun onUi(action: () -> Unit) = compose.runOnUiThread(action)
+
+    @Test fun pausingForStudyDoesNotReopenOrResumeAfterRouteLoss() {
+        open("dub.mkv")
+        until("first video frame") { session.playing && session.position > 300 && session.surface != null }
+        val original = session.player ?: session.software
+        onUi { session.panel(true) }
+        until("paused") { !session.playing && !session.waiting }
+        val bitmap = runBlocking { withTimeout(4500) { session.captureFrame() } }
+        assertNotNull(bitmap)
+        bitmap?.recycle()
+        onUi {
+            session.cancelPanelResume()
+            session.panel(false)
+            assertFalse(session.playing)
+            session.panel(true)
+            session.playFromPanel(500L)
+            session.panel(false)
+        }
+        until("resumed") { session.playing && session.position > 700 }
+        assertTrue(original === (session.player ?: session.software))
+    }
+
+    /** Optional real footage, supplied only to the private QA device. */
+    @Test fun realFootageStudyResumeSeekAndCapture() {
+        val name = InstrumentationRegistry.getArguments().getString("videoFixture")
+        assumeTrue(name in setOf("01-h264.mp4", "02-dual.mkv", "03-camera.mov", "04-hevc.mp4", "05-vp9.mkv", "06-silent.wmv"))
+        open("qa/" + name)
+        until("visible video") { session.playing && session.position > 350 && session.surface != null }
+        val engine = session.player ?: session.software
+        if (name == "06-silent.wmv") assertNotNull(session.software)
+        var previous: android.graphics.Bitmap? = null
+        for (point in listOf(2400L, 9100L, 4100L, 11800L)) {
+            onUi { session.panel(true) }
+            until("study pause") { !session.playing && !session.waiting }
+            onUi { session.seek(point) }
+            until("paused seek") {
+                !session.waiting && session.software?.settling != true && kotlin.math.abs(point - session.position) < 600
+            }
+            val captured = requireNotNull(runBlocking { withTimeout(5000) { session.captureFrame() } })
+            val thumb = android.graphics.Bitmap.createScaledBitmap(captured, 60, 36, true)
+            if (captured !== thumb) captured.recycle()
+            previous?.let { assertFalse("Stale paused frame at " + point, it.sameAs(thumb)); it.recycle() }
+            previous = thumb
+            onUi { session.panel(false) }
+            until("resume") { session.playing && session.position > point + 300L }
+            assertTrue(engine === (session.player ?: session.software))
+            assertFalse(session.failed)
+        }
+        previous?.recycle()
+    }
 
     @Test fun aFileWithoutAnIndexSeeksAndResumes() {
         open("no-index.mkv", at = 9_000)

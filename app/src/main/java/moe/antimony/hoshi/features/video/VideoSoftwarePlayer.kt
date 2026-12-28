@@ -7,7 +7,7 @@ import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.net.Uri
+import android.os.ParcelFileDescriptor
 import androidx.core.content.ContextCompat
 import java.util.concurrent.Executors
 import org.videolan.libvlc.LibVLC
@@ -23,6 +23,7 @@ internal class VideoSoftwarePlayer(
     private val context: Context,
     private val session: VideoPlayback,
     private val startPlaying: Boolean,
+    private val descriptor: ParcelFileDescriptor? = null,
 ) {
     private val vlc = LibVLC(context, mutableListOf("--android-display-chroma=RV32", "--no-video-title-show", "--no-sub-autodetect-file",
         "--audio-language=ja,jpn", "--no-metadata-network-access"))
@@ -36,6 +37,7 @@ internal class VideoSoftwarePlayer(
     private var renderStill = !startPlaying
     private var stillSince = 0L
     private var pendingSeek: Long? = null
+    val settling get() = pendingSeek != null || renderStill || !frames
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
@@ -44,7 +46,10 @@ internal class VideoSoftwarePlayer(
     private val hold = VideoFocus()
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && !closed) pause()
+            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && !closed) {
+                session.cancelPanelResume()
+                pause()
+            }
         }
     }
     private var frames = false
@@ -107,7 +112,12 @@ internal class VideoSoftwarePlayer(
         // and turns a wide view on an upright phone.
         engine.setUseOrientationFromBounds(true)
         engine.attachViews(view, null, true, false)
-        val media = Media(vlc, Uri.fromFile(session.movie.file))
+        val media = try {
+            if (descriptor != null) Media(vlc, descriptor.fileDescriptor) else Media(vlc, session.movie.playbackUri())
+        } catch (_: RuntimeException) {
+            session.softwareState(false, false, failed = true)
+            return
+        }
         try {
             // Off also for pictures the platform can decode. With its decoder, libVLC sometimes came back
             // to a paused video with the clock at 0:00, the first picture or none at all. Commit 7cee5dcc
@@ -251,6 +261,7 @@ internal class VideoSoftwarePlayer(
         releaseWorker.execute {
             engine.stop()
             engine.release()
+            runCatching { descriptor?.close() }
             vlc.release()
         }
     }

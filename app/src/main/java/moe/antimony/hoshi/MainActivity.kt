@@ -29,9 +29,10 @@ import moe.antimony.hoshi.navigation.AppShell
 import moe.antimony.hoshi.ui.theme.HoshiReaderTheme
 import moe.antimony.hoshi.features.podcasts.PodcastKeys
 import moe.antimony.hoshi.features.sync.http.HttpSyncOnboarding
+import moe.antimony.hoshi.features.video.PendingVideoOpens
 
 class MainActivity : ComponentActivity() {
-    private var pendingVideoUri by mutableStateOf<Uri?>(null)
+    private val pendingVideoOpens = PendingVideoOpens()
     private var pendingImportUri by mutableStateOf<Uri?>(null)
     private var pendingPodcasts by mutableStateOf(false)
     private var pendingNewsUrl by mutableStateOf<String?>(null)
@@ -47,7 +48,7 @@ class MainActivity : ComponentActivity() {
                 pendingPodcasts = intent.getBooleanExtra(PodcastKeys.OPEN_EXTRA, false)
             }
         } else {
-            pendingVideoUri = savedInstanceState.getString("pendingVideoUri")?.let(Uri::parse)
+            if (BuildConfig.VIDEO_PLAYER) pendingVideoOpens.restore(savedInstanceState)
             pendingImportUri = savedInstanceState.getString("pendingImportUri")?.let(Uri::parse)
             pendingNewsUrl = savedInstanceState.getString("pendingNewsUrl")
             pendingPodcasts = savedInstanceState.getBoolean("pendingPodcasts")
@@ -80,8 +81,8 @@ class MainActivity : ComponentActivity() {
                     AppShell(
                         pendingPodcasts = pendingPodcasts,
                         onPendingPodcastsConsumed = { pendingPodcasts = false },
-                        pendingVideoUri = pendingVideoUri,
-                        onPendingVideoConsumed = { pendingVideoUri = null },
+                        pendingVideoUri = pendingVideoOpens.next,
+                        onPendingVideoConsumed = pendingVideoOpens::consume,
                         pendingImportUri = pendingImportUri,
                         onPendingImportConsumed = { pendingImportUri = null },
                         pendingNewsUrl = pendingNewsUrl,
@@ -120,7 +121,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putString("pendingVideoUri", pendingVideoUri?.toString())
+        pendingVideoOpens.save(outState)
         outState.putString("pendingImportUri", pendingImportUri?.toString())
         outState.putString("pendingNewsUrl", pendingNewsUrl)
         outState.putBoolean("pendingPodcasts", pendingPodcasts)
@@ -137,9 +138,8 @@ class MainActivity : ComponentActivity() {
     private fun handleFileIntent(intent: Intent?) {
         if (intent?.action != Intent.ACTION_VIEW) return
         val uri = intent.data ?: return
-        val video = intent.type?.startsWith("video/") == true || intent.component?.className == "$packageName.OpenVideo"
-        if (video) {
-            if (BuildConfig.VIDEO_PLAYER && uri.scheme == "content") pendingVideoUri = uri
+        if (pendingVideoOpens.recognizes(intent, packageName)) {
+            if (BuildConfig.VIDEO_PLAYER) pendingVideoOpens.enqueue(uri)
         } else pendingImportUri = uri
     }
 

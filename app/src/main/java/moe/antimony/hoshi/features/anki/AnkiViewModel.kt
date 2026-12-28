@@ -253,6 +253,7 @@ class AnkiViewModel(
 
     fun mineEntryAsync(rawPayload: String, context: AnkiMiningContext, onResult: (Boolean) -> Unit) {
         viewModelScope.launch {
+            context.videoMining?.attempted()
             // Closing the screen must not drop a note the user already asked for.
             val attempt = withContext(NonCancellable) {
                 runCatching {
@@ -265,6 +266,7 @@ class AnkiViewModel(
                 }
             }
             val mined = attempt.getOrDefault(false)
+            if (!mined) context.videoMining?.failed()
             onResult(mined)
             if (!mined) repository.reportMiningFailure(attempt.exceptionOrNull())
         }

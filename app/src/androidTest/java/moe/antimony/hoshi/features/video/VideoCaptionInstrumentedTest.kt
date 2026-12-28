@@ -384,7 +384,14 @@ class VideoCaptionInstrumentedTest {
     }
 
     private fun awaitCardAboveRow(word: String) {
-        compose.waitUntil(15_000) { popupBounds.get().size == 1 }
+        try {
+            compose.waitUntil(15_000) { popupBounds.get().size == 1 }
+        } catch (error: androidx.compose.ui.test.ComposeTimeoutException) {
+            throw AssertionError("Expected card for $word, looked up " + lookedUp.get() +
+                ", transitions " + transitions + ", cards " + popupBounds.get() +
+                ", row " + bounds("video-caption-row") + ", text " + bounds("sentence-text") +
+                ", viewport " + bounds("video-test-viewport"), error)
+        }
         assertEquals(word, lookedUp.get())
         val viewport = bounds("video-test-viewport")
         val rowTop = (minOf(bounds("video-caption-row").top, bounds("video-translate").top,

@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.video
 
+import android.net.Uri
 import android.os.CancellationSignal
 import java.io.EOFException
 import java.io.File
@@ -23,7 +24,12 @@ internal data class VideoMovie(
     val playable: Boolean = true,
     /** Someone said that it belongs to no show. Without that, a missing [series] only means that nothing is known. */
     val standalone: Boolean = false,
+    /** An external movie stores only a bookmark and its subtitle sidecars locally. */
+    val externalUri: String? = null,
+    val watchedAtMs: Long = 0,
 )
+
+internal fun VideoMovie.playbackUri(): Uri = externalUri?.let(Uri::parse) ?: Uri.fromFile(file)
 
 /** Imports a video opened from another app once, even if the request is still shown afterwards. */
 internal class IncomingVideo<T : Any> {

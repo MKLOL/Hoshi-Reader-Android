@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
+private class AnkiVideoFrameFailure : Exception()
+
 class AnkiRepository(
     private val context: Context,
     private val backend: AnkiBackend,
@@ -34,6 +36,7 @@ class AnkiRepository(
     private val findWordAudio: (AudioSettings, term: String, reading: String) -> String? = { settings, term, reading ->
         AudioRequestHandler(localAudioRepository, settings = { settings }).findWordAudio(term, reading)
     },
+    private val synthesizeWord: suspend (String) -> ByteArray? = { japaneseWordAudio(context, it) },
     private val showMessage: (UiText) -> Unit = {},
 ) {
     val settings: Flow<AnkiSettings> = settingsRepository.settings
@@ -155,31 +158,57 @@ class AnkiRepository(
         val deck = settings.findSelectedDeck(availableDecks) ?: return@withContext false
         val noteType = settings.findSelectedNoteType(availableNoteTypes) ?: return@withContext false
         if (settings.missingFirstField(noteType)) return@withContext false
-        val fieldMappings = settings.fieldMappings.filterKeys { it in noteType.fields }
+        val configured = settings.fieldMappings.filterKeys { it in noteType.fields }
         val payload = runCatching { AnkiMiningPayload.fromJson(rawPayload) }.getOrNull()
             ?: return@withContext false
+        val source = context.videoMining
+        suspend fun stillCurrent() = source == null ||
+            (source.isCurrent() && this@AnkiRepository.settings.first() == settings)
+        if (!stillCurrent()) return@withContext false
+        val video = source?.fields()
+        val fieldMappings = if (video != null) noteType.videoMappings(configured, video.translation.isNotBlank())
+            else configured
         val needsCover = fieldMappings.referencesAnkiHandlebar("{book-cover}")
         val needsSasayakiAudio = fieldMappings.referencesAnkiHandlebar("{sasayaki-audio}")
         val needsAudio = fieldMappings.referencesAnkiHandlebar("{audio}")
+        val needsFrame = source != null && (needsCover || fieldMappings.referencesAnkiHandlebar("{video-screenshot}"))
+        // Get a paused frame before any slow operations. Never attach another cue's media
+        // or send it to a different provider after switching settings.
+        val frame = if (needsFrame) source?.frameJpeg()?.takeIf { it.isNotEmpty() } ?: throw AnkiVideoFrameFailure() else null
+        val clip = if (needsSasayakiAudio) source?.sentenceAudio(this@AnkiRepository.context)?.takeIf { it.isNotEmpty() } else null
+        if (!stillCurrent()) return@withContext false
+        val picture = frame?.let {
+            addMediaBytes(it, "seiun_frame_${sha1Hex(it)}.jpg", "image/jpeg", activeBackend, settings.backendKind)
+                ?.takeIf(String::isNotBlank) ?: throw AnkiVideoFrameFailure()
+        }
+        val sentenceAudio = clip?.let {
+            addMediaBytes(it, "seiun_sentence_${sha1Hex(it)}.m4a", "audio/mp4", activeBackend, settings.backendKind)
+        }
         val mediaContext = AnkiMiningContext(
             sentence = context.sentence,
-            documentTitle = context.documentTitle,
-            coverPath = context.coverPath?.takeIf { needsCover }?.let {
+            documentTitle = video?.sourceTitle ?: context.documentTitle,
+            coverPath = if (source != null) picture else context.coverPath?.takeIf { needsCover }?.let {
                 addHashedMediaFile(it, "hoshi_cover", activeBackend, settings.backendKind)
             },
-            sasayakiAudioPath = context.sasayakiAudioPath?.takeIf { needsSasayakiAudio }?.let {
+            sasayakiAudioPath = if (source != null) sentenceAudio else context.sasayakiAudioPath?.takeIf { needsSasayakiAudio }?.let {
                 addHashedMediaFile(it, "hoshi_sasayaki", activeBackend, settings.backendKind)
             },
             sentenceOffset = context.sentenceOffset,
+            videoFields = video?.copy(picture = picture),
         )
         val mediaPayload = payload.copy(
             audio = if (needsAudio) {
                 // The card sends no address when it had not found the recording by the time of the tap.
                 payload.audio.ifBlank {
-                    findWordAudio(loadAudioSettings(), payload.expression, payload.reading.ifBlank { payload.expression }).orEmpty()
+                    runCatching {
+                        findWordAudio(loadAudioSettings(), payload.expression, payload.reading.ifBlank { payload.expression })
+                    }.getOrNull().orEmpty()
                 }.takeIf { it.isNotBlank() }
                     ?.let { addRemoteAudio(it, activeBackend, settings.backendKind) }
-                    .orEmpty()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: source?.let { pronunciationText(payload.expression, payload.reading) }?.let { synthesizeWord(it) }?.let {
+                        addMediaBytes(it, "seiun_voice_${sha1Hex(it)}.wav", "audio/wav", activeBackend, settings.backendKind)
+                    }.orEmpty()
             } else {
                 ""
             },
@@ -195,7 +224,7 @@ class AnkiRepository(
         }.filterValues { it.isNotBlank() }
 
         // A configured template may still render empty, e.g. a missing reading or audio clip.
-        if (fields[noteType.fields.first()].isNullOrBlank()) return@withContext false
+        if (fields[noteType.fields.first()].isNullOrBlank() || !stillCurrent()) return@withContext false
         val added = activeBackend.addNote(
             deck = deck,
             noteType = noteType,
@@ -206,6 +235,13 @@ class AnkiRepository(
             checkDuplicatesAcrossAllModels = settings.checkDuplicatesAcrossAllModels,
         )
         if (added) {
+            source?.didMine()
+            if (source != null && (needsSasayakiAudio && sentenceAudio.isNullOrBlank() ||
+                    needsAudio && mediaPayload.audio.isBlank())) {
+                withContext(Dispatchers.Main.immediate) {
+                    showMessage(UiText.Resource(R.string.anki_video_audio_missing))
+                }
+            }
             when (settings.backendKind) {
                 AnkiBackendKind.AnkiConnect -> if (settings.ankiConnectForceSync) activeBackend.sync()
                 AnkiBackendKind.AnkiDroid -> if (settings.ankiDroidForceSync) activeBackend.sync()
@@ -220,6 +256,7 @@ class AnkiRepository(
             val settings = settings.first()
             val available = activeBackendOrError(settings).mapCatching { it.isAvailable() }.getOrDefault(false)
             when {
+                error is AnkiVideoFrameFailure -> R.string.anki_video_frame_failed
                 !available && settings.backendKind == AnkiBackendKind.AnkiConnect -> R.string.anki_fetch_connect_ankiconnect_failed
                 !available -> AnkiFetchFailure.ApiUnavailable.userMessageRes
                 error is AnkiFetchException -> error.failure.userMessageRes
@@ -261,8 +298,7 @@ class AnkiRepository(
                 url = url,
                 readLocalAudio = localAudioRepository::loadAudio,
                 readRemoteAudio = audioSettings::readRemoteAudio,
-            )
-                ?: return null
+            )?.takeIf { it.isNotEmpty() } ?: return null
             val media = ankiAudioMediaFile(url, data)
             addMediaBytes(data, media.preferredName, media.mimeType, activeBackend, backendKind)
         }.getOrNull()

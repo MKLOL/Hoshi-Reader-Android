@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -41,18 +42,36 @@ import moe.antimony.hoshi.ui.theme.currentLargeScreenUiScale
 import moe.antimony.hoshi.ui.theme.currentPopupReadability
 import kotlin.math.roundToInt
 
+/** The editor changes raw dimensions. The video panel applies scale once to its frame. */
+private fun PopupCardStyle.videoTranslationControls(width: Double, height: Double): ResolvedPopupCardStyle =
+    normalized().let {
+        ResolvedPopupCardStyle(it.width ?: width * .96, it.height ?: height * .96,
+            it.scale ?: 1.0, it.fontScale ?: 1.0)
+    }
+
+/** Dimensions inside the player's safe area and its 8 dp padding on each side. */
+internal fun PopupCardStyle.resolveVideoTranslation(availableWidth: Double, availableHeight: Double): ResolvedPopupCardStyle {
+    val controls = videoTranslationControls(availableWidth, availableHeight)
+    return controls.copy(
+        width = (controls.width * controls.scale).coerceIn(320.0, 1600.0).coerceAtMost(availableWidth.coerceAtLeast(1.0)),
+        height = (controls.height * controls.scale).coerceAtLeast(260.0).coerceAtMost(availableHeight.coerceAtLeast(1.0)),
+        scale = 1.0,
+    )
+}
+
 @Composable
 internal fun PopupCardsSettingsScreen(
     settings: ReaderSettings,
     onSettingsChange: (ReaderSettings) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    videoPreview: Boolean = false,
 ) {
     // The drag state is immediate. Commit once at the end of a gesture, or on leaving,
     // instead of letting asynchronous disk emissions pull the thumb back mid-drag.
     var draft by rememberSaveable(stateSaver = cardEditorSaver(settings)) { mutableStateOf(settings) }
     var savedDraft by rememberSaveable(stateSaver = cardEditorSaver(settings)) { mutableStateOf(settings) }
-    var dictionary by rememberSaveable { mutableStateOf(true) }
+    var dictionary by rememberSaveable(videoPreview) { mutableStateOf(!videoPreview) }
     var fullPreview by rememberSaveable { mutableStateOf(false) }
     val latestSave by rememberUpdatedState(onSettingsChange)
     val latestSettings by rememberUpdatedState(settings)
@@ -76,8 +95,21 @@ internal fun PopupCardsSettingsScreen(
     val window = LocalWindowInfo.current.containerSize
     val windowWidth = window.width / density.density.toDouble()
     val windowHeight = window.height / density.density.toDouble()
-    val style = if (dictionary) draft.dictionaryCardStyle(defaults) else
-        draft.translationCard.resolveTranslation(defaults, windowWidth, windowHeight)
+    val video = videoPreview && !dictionary
+    val safe = WindowInsets.safeDrawing
+    val direction = LocalLayoutDirection.current
+    val availableWidth = if (video) (windowWidth - 16 -
+        (safe.getLeft(density, direction) + safe.getRight(density, direction)) / density.density.toDouble()).coerceAtLeast(1.0)
+        else windowWidth
+    val availableHeight = if (video) (windowHeight - 16 -
+        (safe.getTop(density) + safe.getBottom(density)) / density.density.toDouble()).coerceAtLeast(1.0)
+        else windowHeight
+    val style = when {
+        dictionary -> draft.dictionaryCardStyle(defaults)
+        video -> draft.translationCard.videoTranslationControls(availableWidth, availableHeight)
+        else -> draft.translationCard.resolveTranslation(defaults, windowWidth, windowHeight)
+    }
+    val preview = if (video) draft.translationCard.resolveVideoTranslation(availableWidth, availableHeight) else style
     val overrides = if (dictionary) draft.dictionaryCard else draft.translationCard
     val update: (PopupCardStyle) -> Unit = {
         draft = if (dictionary) draft.copy(dictionaryCard = it) else draft.copy(translationCard = it)
@@ -118,16 +150,18 @@ internal fun PopupCardsSettingsScreen(
                     ) {
                         if (!fullPreview) {
                         if (dictionary) DictionaryCardPreview(draft, style, windowWidth, windowHeight)
-                        else AiChatCard(translation, style, onDismiss = {}, onRetry = {}, onAskLive = {},
+                        else AiChatCard(translation, preview, onDismiss = {}, onRetry = {}, onAskLive = {},
                             modifier = Modifier.padding(16.dp).size(
-                                minOf(style.width, windowWidth - 32).coerceAtLeast(1.0).dp,
-                                minOf(style.height, windowHeight - 80).coerceAtLeast(1.0).dp,
+                                if (video) preview.width.dp else minOf(style.width, windowWidth - 32).coerceAtLeast(1.0).dp,
+                                if (video) preview.height.dp else minOf(style.height, windowHeight - 80).coerceAtLeast(1.0).dp,
                             ))
                         }
                     }
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(stringResource(R.string.card_defaults_description), style = MaterialTheme.typography.bodySmall)
-                        CardStyleSliders(style, overrides, onChange = update, onFinished = save, widthLimit = maxOf(style.width, windowWidth - 12), heightLimit = maxOf(style.height, windowHeight - 80))
+                        CardStyleSliders(style, overrides, onChange = update, onFinished = save,
+                            widthLimit = if (video) 1600.0 else maxOf(style.width, windowWidth - 12),
+                            heightLimit = if (video) 2000.0 else maxOf(style.height, windowHeight - 80))
                         TextButton(onClick = {
                             // Reset the legacy dimensions as well, so old custom values don't
                             // become the device defaults again after tapping Reset.
@@ -152,6 +186,11 @@ internal fun PopupCardsSettingsScreen(
                     DictionaryCardPreview(draft, style, windowWidth, windowHeight, fullscreen = true, onDismiss = { fullPreview = false })
                     TextButton(onClick = { fullPreview = false }, modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding()) {
                         Text(stringResource(R.string.action_done))
+                    }
+                } else if (video) {
+                    Box(Modifier.fillMaxSize().safeDrawingPadding().padding(8.dp), contentAlignment = Alignment.Center) {
+                        AiChatCard(translation, preview, onDismiss = { fullPreview = false }, onRetry = {}, onAskLive = {},
+                            modifier = Modifier.size(preview.width.dp, preview.height.dp).testTag("video-card-preview"))
                     }
                 } else AiChatPopupView(translation, onDismiss = { fullPreview = false }, onRetry = {}, onAskLive = {}, cardStyle = draft.translationCard)
             }

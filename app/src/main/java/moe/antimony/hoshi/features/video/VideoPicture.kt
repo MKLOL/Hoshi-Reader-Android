@@ -170,6 +170,7 @@ private fun PictureScan(session: VideoPlayback, surface: SurfaceView?, p: VideoP
         val result = when {
             !auto -> surface?.let { scanPlayback(session, it, manual = true) }
                 ?: scanVideoPicture(session.movie.file, request)
+            session.movie.externalUri != null -> surface?.let { scanPlayback(session, it, manual = false) }
             surface != null && (software != null || uhd) -> scanPlayback(session, surface, manual = false)
             else -> {
                 delay(1500)
@@ -231,7 +232,7 @@ internal fun VideoPictureFrame(session: VideoPlayback, surface: SurfaceView?, mo
     }
     LaunchedEffect(session, session.software, session.pictureAspect) {
         if (session.software == null) return@LaunchedEffect
-        val read = videoPictureAspect(session.movie.file)
+        val read = if (session.movie.externalUri == null) videoPictureAspect(session.movie.file) else null
         val shown = session.pictureAspect
         if (shown > 0f) p.checkDetected(shown, read)
         p.frameAspect = if (shown > 0f) shown else read ?: 0f
