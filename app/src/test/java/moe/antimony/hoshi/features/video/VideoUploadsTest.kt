@@ -14,6 +14,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.sync.http.ContentAddressedKv
+import moe.antimony.hoshi.features.sync.http.HttpSyncException
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -96,6 +97,27 @@ class VideoUploadsTest {
         assertTrue(queue.add("A", movie("one"), true))
         assertTrue(queue.state.value.items.isEmpty())
         assertEquals(2L, queue.state.value.completed)
+    }
+
+    @Test fun uploadStorageErrorsExplainWhetherTheTransferStartedAndAllowRetry() {
+        val queue = VideoUploads(scope, account) { _, movie, _, _ ->
+            when (movie.id) {
+                "preflight" -> throw VideoUploadQuotaExceeded()
+                "partial" -> throw HttpSyncException("Not enough space", 507)
+                "other" -> throw HttpSyncException("Service unavailable", 503)
+            }
+        }
+        for ((id, message) in mapOf(
+            "preflight" to R.string.video_upload_quota,
+            "partial" to R.string.video_upload_storage_full,
+            "other" to R.string.video_sync_failed,
+        )) {
+            assertTrue(queue.add("A", movie(id), true))
+            assertEquals(message, queue.state.value.items.getValue(id).error)
+        }
+        assertEquals(0L, queue.state.value.completed)
+        assertTrue(queue.add("A", movie("fits"), true))
+        assertEquals(1L, queue.state.value.completed)
     }
 
     @Test fun transportCannotStartAnUploadUnderADifferentAccount() = runBlocking<Unit> {

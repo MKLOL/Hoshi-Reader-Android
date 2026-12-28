@@ -245,6 +245,14 @@ fun AnkiView(
                             Text(stringResource(R.string.anki_fill_empty_fields))
                         }
                     }
+                    if (uiState.settings.shouldSuggestAnswer(selectedNoteType)) {
+                        Text(
+                            text = stringResource(R.string.anki_answer_hint),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
+                    }
                     if (uiState.settings.missingFirstField(selectedNoteType)) {
                         Text(
                             text = stringResource(

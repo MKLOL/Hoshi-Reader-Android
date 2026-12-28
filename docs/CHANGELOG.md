@@ -14,14 +14,14 @@ Semantic Versioning.
 - Save a video frame, dialogue from your selected audio track, readings, translation and timestamp to Anki. When no pronunciation recording is available, Seiun can use an installed Japanese voice. Existing field mappings are preserved.
 - Video statistics show viewing time, pauses, time to first finish and study activity per episode. You can export or clear detailed history and turn it off.
 - Import folders with matching subtitles, link videos on a drive without copying them, reconnect drives, choose show artwork and resume the most recently watched episode. Search by season and episode, such as S2 E4.
-- Book Sync can share artwork, sync playback positions and queue uploads while you watch. You can cancel individual transfers. Unfinished uploads stop if you close the app process or change accounts.
+- Book Sync can share artwork, sync playback positions and queue uploads while you watch. When the server reports a storage limit, Seiun checks that the video and subtitles fit before sending them. Retries reuse matching parts and subtitles. You can cancel individual transfers. Unfinished uploads stop if you close the app process or change accounts.
 - Open subtitle files from Files. Video settings also include a translation card preview and a bug report with an optional frame attachment.
 
 ### Changed
 
 - Captions sit lower by default and use more of the screen. Seiun adjusts line breaks and fits short overflows on one line. The timing shortcut opens directly at subtitle delay.
 
-- Seiun suggests Anki fields when you first choose a deck or note type. **Fill empty fields** keeps your custom templates. If a field temporarily disappears, its template returns with it. Seiun waits for you to choose a replacement if your deck or note type disappears.
+- Seiun suggests Anki fields when you first choose a deck or note type. It recognizes English definition fields and asks you to check the answer when it can only identify the word or metadata. **Fill empty fields** keeps your custom templates. If a field temporarily disappears, its template returns with it. Seiun waits for you to choose a replacement if your deck or note type disappears.
 - After switching between AnkiDroid and AnkiConnect or changing the server address, tap **Fetch** in Anki settings before adding cards. Switching back before fetching restores the previous setup.
 - Seiun’s new launcher icon shows 星雲 and its reading, せいうん, against a blue and violet nebula.
 

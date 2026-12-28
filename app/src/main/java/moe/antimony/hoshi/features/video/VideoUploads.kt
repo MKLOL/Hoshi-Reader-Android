@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.features.sync.http.HttpSyncException
 import moe.antimony.hoshi.features.sync.http.httpSyncCacheIdentity
 import moe.antimony.hoshi.features.sync.http.httpSyncSettingsRepository
 
@@ -105,8 +106,12 @@ internal class VideoUploads(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (problem: Exception) {
-                error = if (problem is VideoException || problem is VideoSyncNotConfigured)
-                    videoProblemText(problem) else R.string.video_sync_failed
+                error = when {
+                    problem is VideoUploadQuotaExceeded -> R.string.video_upload_quota
+                    problem is HttpSyncException && problem.httpCode == 507 -> R.string.video_upload_storage_full
+                    problem is VideoException || problem is VideoSyncNotConfigured -> videoProblemText(problem)
+                    else -> R.string.video_sync_failed
+                }
             } finally {
                 synchronized(this@VideoUploads) {
                     if (jobs[id] === job) {

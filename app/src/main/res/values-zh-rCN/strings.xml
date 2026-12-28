@@ -570,6 +570,7 @@
     <string name="anki_choose_replacement_deck">之前的牌组不可用。请先选择牌组，再添加卡片。</string>
     <string name="anki_confirm_replacement">之前的笔记类型不可用。请先选择笔记类型或填写字段，再添加卡片。</string>
     <string name="anki_first_field_required">请先在 Anki 设置中填写第一个字段，再添加卡片。</string>
+    <string name="anki_answer_hint">卡片背面可能为空。如需显示释义，请在答案字段中填入 {glossary}。</string>
     <string name="anki_tags">标签</string>
     <string name="anki_handlebar">占位符</string>
     <string name="anki_duplicate_scope_collection">全库</string>
@@ -1273,6 +1274,8 @@
     <string name="video_no_account">要传输视频和两份字幕，请先完成设置 → 高级 → 书籍同步。</string>
     <string name="video_positions_sync_failed">视频播放位置未能同步。请再次同步以重试。</string>
     <string name="video_sync_failed">传输失败。请检查网络和原始文件后重试。</string>
+    <string name="video_upload_quota">书籍同步的剩余空间或文件数量配额不足，无法上传此视频及其字幕。本次未上传任何文件。请前往书籍同步网站清理空间，或选择较小的视频。</string>
+    <string name="video_upload_storage_full">书籍同步存储空间已满。已上传的分段可能仍占用空间。请前往书籍同步网站清理空间，然后重试以继续上传。</string>
     <string name="video_copy_damaged">书籍同步中的此视频已损坏，无法下载。请检查服务器上的副本。</string>
     <string name="video_importing">正在导入…</string>
     <string name="video_removing">正在移除…</string>

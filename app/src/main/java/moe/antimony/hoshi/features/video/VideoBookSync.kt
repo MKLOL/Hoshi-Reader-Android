@@ -25,10 +25,15 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.R
+import moe.antimony.hoshi.features.sync.http.HttpSyncException
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvKeyMeta
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
 import moe.antimony.hoshi.features.sync.http.HttpSyncTooLargeException
 import moe.antimony.hoshi.features.sync.http.httpSyncSettingsRepository
 import moe.antimony.hoshi.features.sync.http.listReaderKeys
+import moe.sui.booksync.HttpSyncKvStorage
+import moe.sui.booksync.listBookSyncInventory
 
 private const val INDEX = "videos/v1/index/"
 private const val BUNDLE = "${INDEX}catalogue.json"
@@ -124,7 +129,7 @@ internal data class CloudVideo(
 ) {
     val series get() = neighbours.takeIf { show == null } ?: videoSeries(title, show, season, episode)
     val key get() = "$INDEX$id/entry.json"
-    private val folder get() = "videos/v1/files/$id/"
+    val folder get() = "videos/v1/files/$id/"
     val partPrefix get() = "$folder$digest/"
     fun partKey(number: Int) = "$partPrefix$number.part"
     val sourceKey get() = "$folder$japanese/source.ja.srt"
@@ -138,6 +143,9 @@ internal data class CloudVideo(
 }
 
 internal class VideoSyncNotConfigured : Exception()
+
+/** Rejected locally. Unlike a server 507, this attempt has not sent any files. */
+internal class VideoUploadQuotaExceeded : IOException()
 
 /** The server's copy is missing or does not match its catalogue entry. Trying again cannot help. */
 internal class VideoTransferRejected : IOException()
@@ -322,6 +330,42 @@ internal class VideoBookSyncStore(
         verify(result.key == key && result.size == file.length() && result.etag == "sha256:$digest")
     }
 
+    /** Match the server's peak usage in PUT order. A smaller index cannot free space until publication. */
+    private fun HttpSyncKvStorage.checkUpload(
+        entry: CloudVideo, existing: Map<String, HttpSyncKvKeyMeta>, japanese: File, translated: File, index: ByteArray,
+    ) {
+        // An inconsistent listing must never give more replacement credit than the account owns.
+        var unlisted = usedBytes - (entryBytes ?: 0L)
+        verify(existing.size.toLong() <= usedFiles - (if (entryBytes == null) 0L else 1L))
+        for (asset in existing.values) {
+            verify(asset.size in 0L..unlisted)
+            unlisted -= asset.size
+        }
+        var used = usedBytes
+        var files = usedFiles
+        fun account(previous: Long?, bytes: Long) {
+            if (previous == null) {
+                if (files >= limitFiles) throw VideoUploadQuotaExceeded()
+                files++
+            } else {
+                used -= previous
+            }
+            // Subtract before adding so even extreme account totals cannot wrap into free space.
+            if (bytes > limitBytes - used || files > limitFiles) throw VideoUploadQuotaExceeded()
+            used += bytes
+        }
+        var remaining = entry.bytes
+        var part = 0
+        while (remaining > 0) {
+            val bytes = minOf(PART_SIZE, remaining)
+            account(existing[entry.partKey(part++)]?.size, bytes)
+            remaining -= bytes
+        }
+        account(existing[entry.sourceKey]?.size, japanese.length())
+        account(existing[entry.translationKey]?.size, translated.length())
+        account(entryBytes, index.size.toLong())
+    }
+
     /** Not [decided] when nobody said whether the video belongs to a show. The entry then leaves that open. */
     suspend fun upload(movie: VideoMovie, decided: Boolean = true, progress: (Float) -> Unit) = staged { dir ->
         currentCoroutineContext().ensureActive()
@@ -383,7 +427,13 @@ internal class VideoBookSyncStore(
         )
         verify(entry.isValid())
         currentCoroutineContext().ensureActive()
-        val existing = transport.listReaderKeys(entry.partPrefix).associateBy { it.key }
+        val body = catalogueJson.encodeToString(CloudVideo.serializer(), entry).encodeToByteArray()
+        val inventory = listBookSyncInventory(transport, entry.folder) {
+            HttpSyncException(R.string.http_sync_invalid_pagination)
+        }
+        val existing = inventory.keys.associateBy { it.key }
+        // Older servers and unlimited accounts omit storage. Never borrow another account's totals.
+        inventory.storage?.checkUpload(entry, existing, japanese, translated, body)
         val part = File(dir, "segment")
         openVideo(size).use { input ->
             var sent = 0L
@@ -409,11 +459,16 @@ internal class VideoBookSyncStore(
         }
         if (movie.externalUri != null) verify(size == checkedSize())
         else verify(size == video.length() && modified == video.lastModified())
-        send(entry.sourceKey, japanese, entry.japanese, "application/x-subrip")
-        send(entry.translationKey, translated, entry.translated, "application/x-subrip")
+        suspend fun sendSubtitle(key: String, file: File, hash: String) {
+            val remote = existing[key]
+            if (remote?.etag != "sha256:$hash" || remote.size != file.length()) {
+                send(key, file, hash, "application/x-subrip")
+            }
+        }
+        sendSubtitle(entry.sourceKey, japanese, entry.japanese)
+        sendSubtitle(entry.translationKey, translated, entry.translated)
         currentCoroutineContext().ensureActive()
         // The only mutable key is published last. Interrupted uploads keep the old entry playable.
-        val body = catalogueJson.encodeToString(CloudVideo.serializer(), entry).encodeToByteArray()
         val result = transport.put(entry.key, "application/json", body)
         verify(result.key == entry.key && result.size == body.size.toLong() &&
             result.etag == "sha256:" + sha256().digest(body).toHexString())

@@ -45,13 +45,15 @@ class AnkiFieldMappingsInstrumentedTest {
         val deck = AnkiDeck(4L, "Mining ig")
         val lapis = AnkiNoteType(7L, "Lapis", listOf("Expression", "MainDefinition", "SentenceAudio"))
         val basic = AnkiNoteType(9L, "Basic", listOf("Front", "Back"))
+        val vocabulary = AnkiNoteType(10L, "Vocabulary", listOf("Word", "English Definition"))
+        val customAnswer = AnkiNoteType(11L, "Custom answer", listOf("Word", "My Definition", "Source"))
         val custom = "{single-glossary-Custom}"
         try {
             runBlocking {
                 repository.update {
                     original.copy(
                         availableDecks = listOf(deck),
-                        availableNoteTypes = listOf(lapis, basic),
+                        availableNoteTypes = listOf(lapis, basic, vocabulary, customAnswer),
                         selectedDeckId = deck.id,
                         selectedDeckName = deck.name,
                         selectedNoteTypeId = lapis.id,
@@ -82,6 +84,13 @@ class AnkiFieldMappingsInstrumentedTest {
             }
             select(basic)
             assertEquals("{reading}<br>{glossary}", settings().fieldMappings["Back"])
+            select(vocabulary)
+            assertEquals("{glossary}", settings().fieldMappings["English Definition"])
+            select(customAnswer)
+            assertEquals(emptyMap<String, String>(), settings().fieldMappings)
+            val hint = context.getString(R.string.anki_answer_hint)
+            menu.performScrollToNode(hasText(hint))
+            compose.onNodeWithText(hint).assertExists()
             select(lapis)
             assertEquals(filled, settings().fieldMappings)
         } finally {

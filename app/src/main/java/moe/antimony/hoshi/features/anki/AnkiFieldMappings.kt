@@ -13,6 +13,14 @@ internal fun AnkiNoteType.fillEmptyMappings(current: Map<String, String>): Map<S
 internal fun AnkiSettings.missingFirstField(type: AnkiNoteType): Boolean =
     type.fields.firstOrNull()?.let { fieldMappings[it].isNullOrBlank() } ?: true
 
+// Keep saved word-only cards usable. Show a hint even if the first field is still a suggestion.
+internal fun AnkiSettings.shouldSuggestAnswer(type: AnkiNoteType): Boolean {
+    if (needsNoteTypeConfirmation || type.fields.size < 2) return false
+    val first = type.fields.first()
+    return (fieldMappings[first] ?: type.defaultMappings()[first]) == "{expression}" &&
+        type.fields.drop(1).none { AnkiFieldMapper.isAnswerTemplate(fieldMappings[it]) }
+}
+
 internal fun AnkiSettings.selectDeck(deck: AnkiDeck?): AnkiSettings {
     val updated = copy(
         selectedDeckId = deck?.id,

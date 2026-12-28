@@ -153,6 +153,35 @@ class AnkiFieldMappingsTest {
     }
 
     @Test
+    fun freshSetupRecognizesEnglishDefinitionAndWaitsForAManualChoiceOnUnknownAnswers() {
+        val known = AnkiNoteType(11L, "Vocabulary", listOf("Word", "English Definition"))
+        val unknown = AnkiNoteType(12L, "Custom", listOf("Word", "My answer"))
+        val freshSetup = AnkiSettings(availableNoteTypes = listOf(known, unknown))
+        val knownDeck = AnkiDeck(2L, known.name)
+        val mapped = freshSetup.selectDeck(knownDeck)
+        assertTrue(AnkiUiState(mapped).isConfigured)
+        assertFalse(mapped.shouldSuggestAnswer(known))
+        assertEquals(mapOf("Word" to "{expression}", "English Definition" to "{glossary}"), mapped.fieldMappings)
+
+        val pending = mapped.selectDeck(AnkiDeck(3L, unknown.name))
+        assertEquals(unknown.id, pending.selectedNoteTypeId)
+        assertFalse(AnkiUiState(pending).isConfigured)
+        assertTrue(pending.shouldSuggestAnswer(unknown))
+        val explicit = pending.editField("Word", "{expression}")
+        assertTrue(AnkiUiState(explicit).isConfigured)
+        assertTrue(explicit.shouldSuggestAnswer(unknown))
+        assertTrue(explicit.editField("My answer", "{document-title}").shouldSuggestAnswer(unknown))
+        assertFalse(explicit.editField("My answer", "{reading}").shouldSuggestAnswer(unknown))
+        val restored = Json.decodeFromString<AnkiSettings>(Json.encodeToString(explicit)).selectNoteType(unknown)
+        assertEquals(mapOf("Word" to "{expression}"), restored.fieldMappings)
+        assertTrue(AnkiUiState(restored).isConfigured)
+        val manual = mapped.editField("English Definition", "").selectNoteType(unknown).selectNoteType(known)
+        assertEquals(mapOf("Word" to "{expression}"), manual.fieldMappings)
+        assertTrue(manual.shouldSuggestAnswer(known))
+        assertEquals(mapped.fieldMappings, manual.fillEmptyFields().fieldMappings)
+    }
+
+    @Test
     fun genericModelsUseSharedAliasesAndKeepOriginalSpelling() {
         val custom = AnkiNoteType(11L, "Japanese Cards", listOf("見出し語", "Word_Reading", "mystery"))
         assertEquals(

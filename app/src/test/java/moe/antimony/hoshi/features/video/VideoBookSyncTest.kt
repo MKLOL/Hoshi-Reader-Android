@@ -12,7 +12,9 @@ import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.features.sync.http.ContentAddressedKv
 import moe.antimony.hoshi.features.sync.http.HttpSyncException
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvFileFetched
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvList
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
+import moe.sui.booksync.HttpSyncKvStorage
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,6 +34,98 @@ class VideoBookSyncTest {
             temp.newFile("lesson.ja.srt").apply { writeText(JAPANESE) },
             temp.newFile("lesson.translated.srt").apply { writeText(TRANSLATED) },
         )
+    }
+
+    /** One key per page, with the server's account totals only on page one. */
+    private fun limited(storage: HttpSyncKvStorage) = VideoBookSyncStore(object : HttpSyncKvTransport by server {
+        override suspend fun list(prefix: String?, since: String?, cursor: String?, limit: Int?): HttpSyncKvList {
+            assertEquals("videos/v1/files/$ID/", prefix)
+            val remaining = server.list(prefix, since, cursor, limit).keys.filter { cursor == null || it.key > cursor }
+            return HttpSyncKvList(
+                keys = remaining.take(1),
+                truncated = remaining.size > 1,
+                nextCursor = remaining.firstOrNull()?.key?.takeIf { remaining.size > 1 },
+                storage = storage.takeIf { cursor == null },
+            )
+        }
+    }, cache)
+
+    @Test fun listingWithNoQuotaIsCompatibleButMalformedAccountTotalsFailClosed() {
+        fun decode(storage: String) = Json.decodeFromString(HttpSyncKvList.serializer(),
+            """{"keys":[],"truncated":false$storage}""").storage
+        assertEquals(null, decode(""))
+        val fields = ""","storage":{"usedBytes":500,"limitBytes":1024,"usedFiles":4,"limitFiles":5}"""
+        assertEquals(HttpSyncKvStorage(500, 1024, 4, 5), decode(fields))
+        for (bad in listOf(
+            fields.replace("500", "-1"), fields.replace("1024", "-1"),
+            fields.replace(":4,", ":-1,"), fields.replace(":5}", ":-1}"),
+            fields.replace("usedFiles", "missing"), fields.replace("}", ""","entryBytes":-1}"""),
+        )) assertTrue(runCatching { decode(bad) }.isFailure)
+    }
+
+    @Test fun rejectsTheWholeUploadBeforeAnyPutIncludingBothSubtitlesAndTheExactEntry() = runBlocking {
+        store.upload(movie) {}
+        val bytes = server.listing().sumOf { it.size }
+        server.keys().forEach { server.delete(it) }
+        server.resetCounts()
+        for (quota in listOf(
+            HttpSyncKvStorage(0, movie.file.length() - 1, 0, 4),
+            HttpSyncKvStorage(100, 100 + bytes - 1, 1, 5),
+            HttpSyncKvStorage(0, bytes, 0, 3),
+            HttpSyncKvStorage(Long.MAX_VALUE, Long.MAX_VALUE, 1, 5),
+        )) {
+            val error = runCatching { limited(quota).upload(movie) {} }.exceptionOrNull()
+            assertTrue(error is VideoUploadQuotaExceeded)
+            assertEquals(0, server.puts)
+            assertTrue(cache.listFiles()!!.isEmpty())
+        }
+        limited(HttpSyncKvStorage(100, 100 + bytes, 1, 5)).upload(movie) {}
+        assertEquals(4, server.puts)
+        assertEquals(KEY, server.putKeys.last())
+    }
+
+    @Test fun resumedPartsAndReplacedIndexGetCreditWithoutSpendingFutureSavings() = runBlocking {
+        store.upload(movie) {}
+        val entryBytes = server.body(KEY).size.toLong()
+        val total = server.listing().sumOf { it.size }
+        server.delete(KEY)
+        server.resetCounts()
+        val missing = HttpSyncKvStorage(total - entryBytes, total, 3, 4)
+        val failure = runCatching { limited(missing.copy(limitBytes = total - 1)).upload(movie) {} }.exceptionOrNull()
+        assertTrue(failure is VideoUploadQuotaExceeded)
+        assertEquals(0, server.puts)
+        limited(missing).upload(movie) {}
+        assertEquals(listOf(KEY), server.putKeys)
+        val full = HttpSyncKvStorage(total, total, 4, 4, entryBytes)
+        limited(full).upload(movie) {}
+        val old = server.body(KEY)
+        server.resetCounts()
+        val longer = movie.copy(title = movie.title + "!")
+        assertTrue(runCatching { limited(full).upload(longer) {} }.exceptionOrNull() is VideoUploadQuotaExceeded)
+        // Shrinking the index at publication cannot pay for an earlier PUT.
+        movie.translation!!.writeText(TRANSLATED.replace("Eat", "To eat"))
+        val short = movie.copy(title = "A")
+        val newSubtitleBytes = movie.translation!!.length()
+        val almost = full.copy(limitFiles = 5, limitBytes = total + newSubtitleBytes - 1)
+        assertTrue(runCatching { limited(almost).upload(short) {} }.exceptionOrNull() is VideoUploadQuotaExceeded)
+        assertArrayEquals(old, server.body(KEY))
+        assertEquals(0, server.puts)
+        limited(almost.copy(limitBytes = total + newSubtitleBytes)).upload(short) {}
+        assertFalse(old.contentEquals(server.body(KEY)))
+    }
+
+    @Test fun inconsistentListingCannotClaimAnUnownedPartAsReplacementCredit() = runBlocking {
+        server.put("videos/v1/files/$ID/$VIDEO/0.part", "application/octet-stream", "movie".encodeToByteArray())
+        server.resetCounts()
+        for (quota in listOf(
+            HttpSyncKvStorage(4, 2048, 1, 10),
+            HttpSyncKvStorage(5, 2048, 0, 10),
+            HttpSyncKvStorage(5, 2048, 1, 10, entryBytes = 0),
+        )) {
+            val error = runCatching { limited(quota).upload(movie) {} }.exceptionOrNull()
+            assertTrue(error is IOException)
+            assertEquals(0, server.puts)
+        }
     }
 
     @Test fun firstTransferCleansOnlyAbandonedVideoFilesAndPreservesConcurrentStores() = runBlocking {
