@@ -115,16 +115,7 @@ class AnkiRepository(
         }
         settingsRepository.update { current ->
             val selectedDeck = selectDeckAfterFetch(decks, current)
-            val selectedNoteType = selectNoteTypeAfterFetch(noteTypes, current)
-            current.copy(
-                selectedDeckId = selectedDeck.id,
-                selectedDeckName = selectedDeck.name,
-                selectedNoteTypeId = selectedNoteType.id,
-                selectedNoteTypeName = selectedNoteType.name,
-                availableDecks = decks,
-                availableNoteTypes = noteTypes,
-                fieldMappings = fieldMappingsAfterFetch(selectedNoteType, current),
-            )
+            current.copy(availableDecks = decks, availableNoteTypes = noteTypes).selectDeck(selectedDeck)
         }
         AnkiFetchResult.Success(decks, noteTypes)
     }
@@ -152,11 +143,13 @@ class AnkiRepository(
         noteTypes: List<AnkiNoteType>,
     ): Boolean = withContext(Dispatchers.IO) {
         val settings = settings.first()
+        if (settings.needsNoteTypeConfirmation) return@withContext false
         val activeBackend = activeBackendOrError(settings).getOrElse { return@withContext false }
         val availableDecks = decks.ifEmpty { activeBackend.fetchDecks() }
         val availableNoteTypes = noteTypes.ifEmpty { activeBackend.fetchNoteTypes() }
         val deck = settings.findSelectedDeck(availableDecks) ?: return@withContext false
         val noteType = settings.findSelectedNoteType(availableNoteTypes) ?: return@withContext false
+        if (settings.missingFirstField(noteType)) return@withContext false
         val fieldMappings = settings.fieldMappings
         val payload = runCatching { AnkiMiningPayload.fromJson(rawPayload) }.getOrNull()
             ?: return@withContext false
@@ -223,7 +216,10 @@ class AnkiRepository(
                 !available && settings.backendKind == AnkiBackendKind.AnkiConnect -> R.string.anki_fetch_connect_ankiconnect_failed
                 !available -> AnkiFetchFailure.ApiUnavailable.userMessageRes
                 error is AnkiFetchException -> error.failure.userMessageRes
-                settings.selectedDeckId == null || settings.selectedNoteTypeId == null -> R.string.anki_not_set_up
+                settings.selectedDeckId == null || settings.selectedNoteTypeId == null ||
+                    settings.needsNoteTypeConfirmation -> R.string.anki_not_set_up
+                settings.findSelectedNoteType(settings.availableNoteTypes)?.let(settings::missingFirstField) == true ->
+                    R.string.anki_first_field_required
                 else -> R.string.anki_add_failed
             }
         }
@@ -236,6 +232,7 @@ class AnkiRepository(
         noteTypes: List<AnkiNoteType>,
     ): Boolean = withContext(Dispatchers.IO) {
         val settings = settings.first()
+        if (settings.needsNoteTypeConfirmation) return@withContext false
         val activeBackend = activeBackendOrError(settings).getOrElse { return@withContext false }
         val availableNoteTypes = noteTypes.ifEmpty { activeBackend.fetchNoteTypes() }
         val availableDecks = decks.ifEmpty { activeBackend.fetchDecks() }
@@ -399,21 +396,8 @@ internal fun selectNoteTypeAfterFetch(
     current: AnkiSettings,
 ): AnkiNoteType =
     current.findSelectedNoteType(noteTypes)
-        ?: noteTypes.firstOrNull { LapisPreset.matches(it) }
+        ?: noteTypes.firstOrNull { it.isLapis() }
         ?: noteTypes.first()
-
-internal fun fieldMappingsAfterFetch(
-    selectedNoteType: AnkiNoteType,
-    current: AnkiSettings,
-): Map<String, String> =
-    if (
-        selectedNoteType.id == current.selectedNoteTypeId ||
-        selectedNoteType.name == current.selectedNoteTypeName
-    ) {
-        current.fieldMappings.filterKeys { it in selectedNoteType.fields }
-    } else {
-        LapisPreset.applyDefaults(selectedNoteType, emptyMap())
-    }
 
 sealed interface AnkiFetchResult {
     data class Success(

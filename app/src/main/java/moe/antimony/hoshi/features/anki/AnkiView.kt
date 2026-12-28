@@ -212,15 +212,41 @@ fun AnkiView(
             val selectedNoteType = uiState.selectedNoteType
             if (selectedNoteType != null) {
                 item {
-                    Text(
-                        text = stringResource(R.string.anki_fields),
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(top = 18.dp, bottom = 8.dp),
-                    )
+                    val suggestions = remember(selectedNoteType) { selectedNoteType.defaultMappings() }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.anki_fields),
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = viewModel::fillEmptyFields,
+                            enabled = suggestions.keys.any { uiState.settings.fieldMappings[it].isNullOrBlank() },
+                        ) {
+                            Text(stringResource(R.string.anki_fill_empty_fields))
+                        }
+                    }
+                    if (uiState.settings.missingFirstField(selectedNoteType)) {
+                        Text(
+                            text = stringResource(
+                                if (uiState.settings.needsNoteTypeConfirmation) {
+                                    R.string.anki_confirm_replacement
+                                } else {
+                                    R.string.anki_first_field_required
+                                },
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
+                    }
                 }
                 items(
                     items = selectedNoteType.fields,
-                    key = { field -> field },
+                    key = { field -> "${selectedNoteType.id}:$field" },
                     contentType = { "anki-field-mapping" },
                 ) { field ->
                     AnkiFieldMappingRow(

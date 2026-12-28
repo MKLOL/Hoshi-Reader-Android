@@ -77,6 +77,7 @@ class AnkiConnectBackend(
                     "modelFieldNames",
                     buildJsonObject { put("modelName", model) },
                 ).strings()
+                if (fields.isEmpty()) throw invalidAnkiConnectResponse()
                 AnkiNoteType(
                     id = ankiConnectStableId("model", model),
                     name = model,
@@ -290,8 +291,14 @@ internal fun ankiConnectStableId(namespace: String, value: String): Long {
     return id and Long.MAX_VALUE
 }
 
-private fun JsonArray.strings(): List<String> =
-    map { it.jsonPrimitive.takeIf { value -> value.isString }?.contentOrNull ?: throw invalidAnkiConnectResponse() }
+private fun JsonArray.strings(): List<String> {
+    val names = map {
+        (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.contentOrNull
+            ?.takeIf { value -> value.isNotBlank() } ?: throw invalidAnkiConnectResponse()
+    }
+    if (names.distinct().size != names.size) throw invalidAnkiConnectResponse()
+    return names
+}
 
 private fun ankiConnectMediaFilename(preferredName: String): String =
     preferredName

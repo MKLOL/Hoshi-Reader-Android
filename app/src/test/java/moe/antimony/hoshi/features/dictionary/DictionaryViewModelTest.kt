@@ -14,6 +14,7 @@ import moe.antimony.hoshi.dictionary.DictionaryUpdateCandidate
 import moe.antimony.hoshi.dictionary.DictionaryUpdateProgress
 import moe.antimony.hoshi.dictionary.DictionaryUpdateStage
 import moe.antimony.hoshi.dictionary.DictionaryUpdateSummary
+import moe.antimony.hoshi.features.anki.AnkiNoteMappings
 import moe.antimony.hoshi.features.anki.AnkiSettings
 import moe.antimony.hoshi.ui.UiText
 import org.junit.Assert.assertEquals
@@ -269,6 +270,9 @@ class DictionaryViewModelTest {
                     "Sentence" to "{sentence} {single-glossary-Other}",
                     "Combined" to "{single-glossary-${old.index.title}} / {single-glossary-${old.index.title}}",
                 ),
+                inactiveNoteMappings = listOf(
+                    AnkiNoteMappings(5L, "Basic", mapOf("Back" to "{single-glossary-${old.index.title}}")),
+                ),
             ),
             updatableDictionaries = listOf(DictionaryUpdateCandidate(old, DictionaryType.Term)),
         )
@@ -312,6 +316,10 @@ class DictionaryViewModelTest {
                 "Combined" to "{single-glossary-${updated.index.title}} / {single-glossary-${updated.index.title}}",
             ),
             repository.savedAnkiSettings?.fieldMappings,
+        )
+        assertEquals(
+            mapOf("Back" to "{single-glossary-${updated.index.title}}"),
+            repository.savedAnkiSettings?.inactiveNoteMappings?.single()?.fields,
         )
         assertTrue(messages.contains("Downloading ${updated.index.title}"))
     }

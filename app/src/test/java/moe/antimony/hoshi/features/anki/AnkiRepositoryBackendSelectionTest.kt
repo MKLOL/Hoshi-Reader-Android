@@ -68,6 +68,65 @@ class AnkiRepositoryBackendSelectionTest {
     }
 
     @Test
+    fun brokenAnkiConnectFieldListsNeverReplaceAnExistingMapping() = runBlocking {
+        val selected = AnkiNoteType(7L, "Lapis", listOf("Expression", "Sentence"))
+        val saved = AnkiSettings(
+            backendKind = AnkiBackendKind.AnkiConnect,
+            ankiConnectUrl = "https://anki.example.com",
+            availableDecks = listOf(AnkiDeck(1L, "Mining")),
+        ).selectNoteType(selected).editField("Expression", "{reading}")
+        for (fields in listOf("[]", """["Expression"," "]""", """["Expression","Expression"]""", """["Expression",null]""")) {
+            val settings = InMemoryAnkiSettingsRepository(saved)
+            val responses = ArrayDeque(
+                listOf("6", """["Mining"]""", """["Basic","Lapis"]""", """["Front","Back"]""", fields),
+            )
+            val repository = repository(
+                settingsRepository = settings,
+                ankiConnectBackendFactory = { endpoint ->
+                    AnkiConnectBackend(endpoint, AnkiConnectTransport { _, _, _ ->
+                        """{"result":${responses.removeFirst()},"error":null}"""
+                    })
+                },
+            )
+            assertEquals(
+                AnkiFetchResult.Error(
+                    UiText.Resource(R.string.anki_fetch_ankiconnect_provider_failure),
+                    AnkiFetchFailure.ProviderFailure,
+                ),
+                repository.fetchConfiguration(),
+            )
+            assertEquals(saved, settings.current)
+        }
+    }
+
+    @Test
+    fun missingFirstFieldStopsMiningBeforeUploadingMedia() = runBlocking {
+        val deck = AnkiDeck(7L, "Mining")
+        val model = AnkiNoteType(5L, "Custom", listOf("Sort Key", "SentenceAudio"))
+        val backend = RecordingBackend(decks = listOf(deck), noteTypes = listOf(model))
+        val saved = AnkiSettings(
+            backendKind = AnkiBackendKind.AnkiConnect,
+            ankiConnectUrl = "https://anki.example.com",
+            availableNoteTypes = listOf(model),
+        ).selectDeck(deck).fillEmptyFields()
+        val repository = repository(
+            settingsRepository = InMemoryAnkiSettingsRepository(saved),
+            ankiConnectBackendFactory = { backend },
+        )
+        val sentence = appFiles.newFile("sample.m4a").apply { writeBytes(byteArrayOf(1)) }
+        assertFalse(
+            repository.mineEntry(
+                rawPayload = """{"expression":"食べる"}""",
+                context = AnkiMiningContext(sentence = "パンを食べる。", sasayakiAudioPath = sentence.path),
+                decks = emptyList(),
+                noteTypes = emptyList(),
+            ),
+        )
+        assertEquals(0, backend.addMediaFromBytesCalls)
+        assertFalse(backend.addNoteCalled)
+    }
+
+    @Test
     fun fetchConfigurationUsesAnkiConnectBackendWhenSelected() = runBlocking {
         val settingsRepository = InMemoryAnkiSettingsRepository(
             AnkiSettings(
@@ -550,6 +609,39 @@ class AnkiRepositoryBackendSelectionTest {
         } finally {
             Dispatchers.resetMain()
         }
+    }
+
+    @Test
+    fun initialMiningDeckFetchExportsSeparateWordAndSentenceAudioWithNoManualMapping() = runBlocking {
+        val deck = AnkiDeck(10L, "Mining ig")
+        val lapis = AnkiNoteType(
+            20L, "Mining ig Lapis",
+            listOf("Expression", "SentenceAudio", "ExpressionAudio", "MainDefinition", "IsWordAndSentenceCard"),
+        )
+        val backend = RecordingBackend(decks = listOf(deck), noteTypes = listOf(lapis))
+        val repository = repository(
+            settingsRepository = InMemoryAnkiSettingsRepository(
+                AnkiSettings(backendKind = AnkiBackendKind.AnkiConnect, ankiConnectUrl = "https://anki.example.com"),
+            ),
+            ankiConnectBackendFactory = { backend },
+        )
+        val sentence = appFiles.newFile("sentence.m4a").apply { writeBytes(byteArrayOf(1, 2)) }
+        val audio = trackUrl("word.mp3", byteArrayOf(3, 4))
+        assertTrue(repository.fetchConfiguration() is AnkiFetchResult.Success)
+        assertTrue(
+            repository.mineEntry(
+                rawPayload = """{"expression":"食べる","audio":"$audio","glossaryFirst":"eat"}""",
+                context = AnkiMiningContext(sentence = "パンを食べる。", sasayakiAudioPath = sentence.path),
+                decks = emptyList(),
+                noteTypes = emptyList(),
+            ),
+        )
+        assertEquals("食べる", backend.lastFields["Expression"])
+        assertEquals("eat", backend.lastFields["MainDefinition"])
+        assertEquals("x", backend.lastFields["IsWordAndSentenceCard"])
+        assertEquals(2, backend.addMediaFromBytesCalls)
+        assertTrue(backend.lastFields.getValue("ExpressionAudio").contains("hoshi_audio_"))
+        assertTrue(backend.lastFields.getValue("SentenceAudio").contains("hoshi_sasayaki_"))
     }
 
     @Test

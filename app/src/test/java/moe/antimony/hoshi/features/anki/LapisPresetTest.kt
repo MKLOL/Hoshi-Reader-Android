@@ -32,7 +32,7 @@ class LapisPresetTest {
             ),
         )
 
-        assertTrue(LapisPreset.matches(noteType))
+        assertTrue(noteType.isLapis())
         assertEquals(
             mapOf(
                 "Expression" to "{expression}",
@@ -52,7 +52,7 @@ class LapisPresetTest {
                 "MiscInfo" to "{document-title}",
                 "IsWordAndSentenceCard" to "x",
             ),
-            LapisPreset.defaultMappings(noteType),
+            noteType.defaultMappings(),
         )
     }
 
@@ -64,10 +64,7 @@ class LapisPresetTest {
             fields = listOf("Expression", "MainDefinition"),
         )
 
-        val merged = LapisPreset.applyDefaults(
-            noteType = noteType,
-            currentMappings = mapOf("MainDefinition" to "{single-glossary-JMdict}"),
-        )
+        val merged = noteType.fillEmptyMappings(mapOf("MainDefinition" to "{single-glossary-JMdict}"))
 
         assertEquals("{expression}", merged.getValue("Expression"))
         assertEquals("{single-glossary-JMdict}", merged.getValue("MainDefinition"))
@@ -81,10 +78,7 @@ class LapisPresetTest {
             fields = listOf("Expression", "MainDefinition"),
         )
 
-        val merged = LapisPreset.applyDefaults(
-            noteType = noteType,
-            currentMappings = mapOf("MainDefinition" to "{selected-glossary}"),
-        )
+        val merged = noteType.fillEmptyMappings(mapOf("MainDefinition" to "{selected-glossary}"))
 
         assertEquals("{selected-glossary}", merged.getValue("MainDefinition"))
     }
@@ -97,10 +91,7 @@ class LapisPresetTest {
             fields = listOf("Expression", "DefinitionPicture", "Picture"),
         )
 
-        val merged = LapisPreset.applyDefaults(
-            noteType = noteType,
-            currentMappings = mapOf("DefinitionPicture" to "{book-cover}"),
-        )
+        val merged = noteType.fillEmptyMappings(mapOf("DefinitionPicture" to "{book-cover}"))
 
         assertEquals("{book-cover}", merged.getValue("DefinitionPicture"))
         assertEquals("{book-cover}", merged.getValue("Picture"))
@@ -108,10 +99,6 @@ class LapisPresetTest {
 
     @Test
     fun doesNotMatchUnrelatedNoteTypes() {
-        assertFalse(
-            LapisPreset.matches(
-                AnkiNoteType(id = 11L, name = "Basic", fields = listOf("Front", "Back")),
-            ),
-        )
+        assertFalse(AnkiNoteType(id = 11L, name = "Basic", fields = listOf("Front", "Back")).isLapis())
     }
 }

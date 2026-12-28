@@ -78,6 +78,26 @@ class AnkiRepositoryFetchTest {
 
         assertEquals(2L, settingsRepository.current.selectedDeckId)
         assertEquals(7L, settingsRepository.current.selectedNoteTypeId)
+        assertEquals(emptyMap<String, String>(), settingsRepository.current.fieldMappings)
+    }
+
+    @Test
+    fun fetchUsesDeckAffinityThenKeepsManualMappingsWhenTheProviderChangesIds() = runBlocking {
+        val settings = InMemoryAnkiSettingsRepository()
+        val other = AnkiNoteType(8L, "Lapis", listOf("Expression", "Sentence"))
+        val target = AnkiNoteType(9L, "Mining ig Lapis", listOf("Expression", "Sentence", "Picture"))
+        fun backend(model: AnkiNoteType) = FakeAnkiBackend(
+            decks = listOf(AnkiDeck(4L, "Default"), AnkiDeck(5L, "Mining ig")),
+            noteTypes = listOf(other, model),
+        )
+        repository(backend(target), settings).fetchConfiguration()
+        assertEquals(target.id, settings.current.selectedNoteTypeId)
+        assertEquals("{expression}", settings.current.fieldMappings["Expression"])
+        settings.update { it.editField("Expression", "{reading}").editField("Sentence", "") }
+        val changed = target.copy(id = 19L, fields = listOf("Expression", "Sentence", "ExpressionAudio"))
+        repository(backend(changed), settings).fetchConfiguration()
+        assertEquals(changed.id, settings.current.selectedNoteTypeId)
+        assertEquals(mapOf("Expression" to "{reading}"), settings.current.fieldMappings)
     }
 
     private fun repository(
