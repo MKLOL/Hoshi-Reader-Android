@@ -484,6 +484,8 @@ class HttpSyncStatisticsLane(
 
         // 5. Every device's usage log: lookups, bubbles, translations and reading spans.
         if (deviceId != null && usageLane != null) {
+            // The first usage download can take minutes. Stopping it must not repeat the steps above.
+            saveIndex(index)
             try {
                 errors += usageLane.run(transport, listing, deviceId, flush = flush || !index.bootstrapped, retryFailed = retryFailed)
             } catch (cancelled: CancellationException) {

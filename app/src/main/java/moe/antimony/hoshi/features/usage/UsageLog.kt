@@ -164,6 +164,12 @@ class UsageLog(
         writes.update { it + 1 }
     }
 
+    /** What [storeDeviceDay] kept for that day, or null when nothing is stored. */
+    internal suspend fun readDeviceDay(deviceId: String, date: LocalDate): ByteArray? = withContext(io) {
+        File(File(File(directory, DEVICES_DIRECTORY), deviceId), DateTimeFormatter.ISO_LOCAL_DATE.format(date) + FILE_SUFFIX)
+            .takeIf(File::isFile)?.readBytes()
+    }
+
     /** Merge append-only logs without losing unknown events or repeated identical lines. */
     private fun missingEvents(file: File, text: String): String {
         val existing = if (file.isFile) file.useLines { it.groupingBy { line -> line }.eachCount().toMutableMap() }

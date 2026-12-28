@@ -31,6 +31,7 @@ class HttpSyncUsageLane(
     },
     now = now,
     today = today,
+    readDeviceDay = { id, date -> log.readDeviceDay(id, date) },
 ) {
     companion object {
         const val PUSH_INTERVAL_MS = UsageExchange.PUSH_INTERVAL_MS

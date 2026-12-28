@@ -264,6 +264,32 @@ class HttpSyncUsageLaneTest {
     }
 
     @Test
+    fun anEventKeptUnderTheDayBeforeCountsOnceEverywhere() = runBlocking {
+        val server = ContentAddressedKv()
+        val tablet = Device("tablet")
+        val phone = Device("phone")
+        // Written just before the tablet's clock changed zone: the file is the 9th, the event the 10th.
+        tablet.write("2026-09-09", lookup("2026-09-09T21:00", "雨"), lookup("2026-09-10T00:20", "雪"))
+        val september = { LocalDate.parse("2026-09-20") }
+        tablet.lane = HttpSyncUsageLane(tablet.log, now = { nowMs }, today = september)
+        tablet.lane.run(server, server.listing(), "tablet", flush = true, retryFailed = false)
+        phone.lane.run(server, server.listing(), "phone", flush = false, retryFailed = false)
+
+        tablet.lane = HttpSyncUsageLane(tablet.log, now = { nowMs }, today = { today })
+        tablet.lane.run(server, server.listing(), "tablet", flush = true, retryFailed = false)
+        assertTrue(usageMonthKey("tablet", YearMonth.of(2026, 9)) in server.keys())
+        phone.lane.run(server, server.listing(), "phone", flush = false, retryFailed = false)
+        val reinstalled = Device("tablet-reinstalled")
+        reinstalled.lane.run(server, server.listing(), "tablet", flush = true, retryFailed = false)
+
+        for (folder in listOf(File(phone.directory, "devices/tablet"), reinstalled.directory)) {
+            val lines = folder.listFiles { file -> file.name.endsWith(".ndjson") }.orEmpty().flatMap { it.readLines() }
+            assertEquals("$folder", 2, lines.size)
+            assertEquals("$folder", 2, lines.toSet().size)
+        }
+    }
+
+    @Test
     fun manualSyncForwardsTheCreationGuardAndTheWinningVersion() = runBlocking {
         val phone = Device("phone")
         val repository = BookRepository(temporaryFolder.newFolder(), deviceIdentity = DeviceIdentity(phone.id, "Phone"))
