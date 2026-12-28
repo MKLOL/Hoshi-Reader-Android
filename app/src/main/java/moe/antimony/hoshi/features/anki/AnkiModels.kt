@@ -229,7 +229,7 @@ object AnkiHandlebarRenderer {
             "{frequency-harmonic-rank}" -> payload.freqHarmonicRank
             "{pitch-accent-positions}" -> payload.pitchPositions
             "{pitch-accent-categories}" -> payload.pitchCategories
-            "{document-title}" -> context.documentTitle.orEmpty()
+            "{document-title}" -> context.documentTitle.orEmpty().let { if (context.videoFields == null) it.ankiText() else it }
             "{book-cover}" -> context.coverPath.orEmpty()
             "{sasayaki-audio}" -> context.sasayakiAudioPath.orEmpty()
             else -> ""
@@ -249,16 +249,14 @@ object AnkiHandlebarRenderer {
         trim().replace(Regex("""\s*\[[^]]+]\s*$"""), "")
 
     private fun sentenceValue(payload: AnkiMiningPayload, context: AnkiMiningContext): String {
-        val matched = payload.matched.takeIf { it.isNotBlank() } ?: return context.sentence
-        val offset = context.sentenceOffset
-        if (
-            offset != null &&
-            offset >= 0 &&
-            offset + matched.length <= context.sentence.length &&
-            context.sentence.regionMatches(offset, matched, 0, matched.length)
-        ) {
-            return context.sentence.replaceRange(offset, offset + matched.length, "<b>$matched</b>")
-        }
-        return context.sentence.replaceFirst(matched, "<b>$matched</b>")
+        val sentence = context.sentence
+        val matched = payload.matched.takeIf { it.isNotBlank() } ?: return sentence.ankiText()
+        val start = context.sentenceOffset?.takeIf { it >= 0 && sentence.startsWith(matched, it) } ?: sentence.indexOf(matched)
+        if (start < 0) return sentence.ankiText()
+        return sentence.take(start).ankiText() + "<b>${matched.ankiText()}</b>" + sentence.drop(start + matched.length).ankiText()
     }
+
+    /** Anki fields are HTML. In a book or on a page, `<` and `&` are only characters. */
+    private fun String.ankiText(): String =
+        replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 }

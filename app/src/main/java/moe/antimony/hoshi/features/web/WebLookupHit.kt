@@ -1,11 +1,9 @@
 package moe.antimony.hoshi.features.web
 
-import androidx.core.text.htmlEncode
 import android.webkit.WebView
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import moe.antimony.hoshi.features.anki.AnkiMiningContext
 import moe.antimony.hoshi.features.dictionary.DictionarySettings
 import moe.antimony.hoshi.features.reader.ReaderSelectionData
 import moe.antimony.hoshi.features.reader.ReaderSelectionRect
@@ -94,12 +92,3 @@ internal fun decodeWebLookupHit(
 private fun Int.isJapaneseCharacter(): Boolean =
     this in 0x3000..0x30ff || this in 0xff01..0xff9f || this in 0xffe0..0xffee ||
         Character.UnicodeScript.of(this) == Character.UnicodeScript.HAN
-
-// Anki fields are HTML. Keep plain site text inert and preserve the selected
-// occurrence when the encoded sentence contains repeated words.
-internal fun AnkiMiningContext.webNote(): AnkiMiningContext = copy(
-    sentence = sentence.htmlEncode(),
-    sentenceOffset = sentenceOffset?.takeIf { it in 0..sentence.length }
-        ?.let { sentence.substring(0, it).htmlEncode().length },
-    documentTitle = documentTitle?.htmlEncode(),
-)

@@ -34,6 +34,7 @@ Semantic Versioning.
 - EPUB and manga with very long titles, over about 85 Japanese characters, can be imported.
 - The Sasayaki switch in the EPUB settings works more than once without leaving the page.
 - Back in Dictionary leaves the page again after you followed a link inside an entry and then switched tabs, rotated the screen or changed the theme.
+- Anki cards from AnkiDroid keep their values in the right fields after you add or move fields there. Characters such as `<` and `&` in a book appear on the card as written.
 
 ## [v1.2.8] - 2026-12-24
 

@@ -25,7 +25,6 @@ import java.util.concurrent.atomic.AtomicReference
 import moe.antimony.hoshi.HoshiAppContainer
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
-import moe.antimony.hoshi.features.anki.AnkiMiningContext
 import moe.antimony.hoshi.features.dictionary.DictionarySettings
 import moe.antimony.hoshi.tapWindowAt
 import org.json.JSONArray
@@ -104,10 +103,6 @@ class WebLookupInstrumentedTest {
         evaluate(page, """document.getElementById('word').parentElement.insertAdjacentHTML('beforeend',
             '<ruby>本<rt>ほん</rt></ruby>'.repeat(400))""")
         assertEquals(word.selection.text, hit("#word")?.selection?.text)
-        val note = AnkiMiningContext("A&B<本", "<title>", sentenceOffset = 4).webNote()
-        assertEquals("A&amp;B&lt;本", note.sentence)
-        assertEquals("&lt;title&gt;", note.documentTitle)
-        assertEquals(note.sentence.indexOf('本'), note.sentenceOffset)
         val p = WebLookupPoint(5.0, 5.0, 100.0, 100.0)
         for (bad in listOf(
             """{"sentence":"本","offset":-1,"vertical":false,"boxes":[[2,2,9,9]]}""",

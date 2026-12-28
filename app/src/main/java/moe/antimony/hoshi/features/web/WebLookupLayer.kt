@@ -127,7 +127,7 @@ internal fun WebLookupLayer(
                     } else {
                         val (item, length) = result
                         highlights = hit.boxes.take(length)
-                        cards = listOf(item.withWebNote())
+                        cards = listOf(item)
                     }
                 }
             }
@@ -157,9 +157,7 @@ internal fun WebLookupLayer(
             popups = cards,
             onPopupsChange = { cards = it },
             lookupChildPopup = { selection ->
-                createLookupPopupItem(selection, childOptions, lookup = childQuery)?.let { (item, length) ->
-                    item.withWebNote() to length
-                }
+                createLookupPopupItem(selection, childOptions, lookup = childQuery)
             },
             rootHighlightRects = highlights,
             // Sites choose their own background, whatever the app's theme.
@@ -173,9 +171,6 @@ internal fun WebLookupLayer(
         )
     }
 }
-
-private fun LookupPopupItem.withWebNote(): LookupPopupItem =
-    copy(state = state.copy(ankiContext = state.ankiContext.webNote()))
 
 @Composable
 private fun webLookupOptions(title: String): LookupPopupOptions {

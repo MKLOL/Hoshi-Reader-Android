@@ -44,6 +44,27 @@ class AnkiBackendAdapterTest {
     }
 
     @Test
+    fun adapterFollowsFieldsMovedOrRenamedInAnkiDroid() {
+        fun added(vararg now: String): List<String> {
+            val api = FakeAnkiContentApi(fields = mapOf(7L to now.toList()))
+            assertTrue(AnkiDroidBackendAdapter(api).addNote(
+                deck = AnkiDeck(1L, "Default"),
+                noteType = AnkiNoteType(7L, "Lapis", listOf("Expression", "Reading", "Notes")),
+                fieldsByName = mapOf("Expression" to "読む", "Reading" to "よむ"),
+                tags = emptySet(),
+                allowDupes = true,
+                duplicateScope = AnkiDuplicateScope.Collection,
+                checkDuplicatesAcrossAllModels = false,
+            ))
+            return api.addedFields!!.toList()
+        }
+        assertEquals("a field was added in between", listOf("読む", "", "よむ", ""), added("Expression", "Picture", "Reading", "Notes"))
+        assertEquals("fields were moved", listOf("", "よむ", "読む"), added("Notes", "Reading", "Expression"))
+        assertEquals("a field was renamed", listOf("読む", "よむ", ""), added("Expression", "Kana", "Notes"))
+        assertEquals("the fields cannot be read", listOf("読む", "よむ", ""), added())
+    }
+
+    @Test
     fun adapterAllowsDuplicatesWhenConfigured() {
         val api = FakeAnkiContentApi(
             duplicateKeys = setOf("食べる"),

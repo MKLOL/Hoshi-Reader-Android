@@ -149,7 +149,8 @@ class AnkiDroidBackendAdapter(
         duplicateScope: AnkiDuplicateScope,
         checkDuplicatesAcrossAllModels: Boolean,
     ): Boolean {
-        val duplicateKey = noteType.fields.firstOrNull()?.let(fieldsByName::get).orEmpty()
+        val order = currentFieldOrder(noteType, fieldsByName.keys)
+        val duplicateKey = order.firstOrNull()?.let(fieldsByName::get).orEmpty()
         if (
             !allowDupes &&
             isDuplicate(
@@ -160,7 +161,7 @@ class AnkiDroidBackendAdapter(
                 checkDuplicatesAcrossAllModels = checkDuplicatesAcrossAllModels,
             )
         ) return false
-        val fields = noteType.fields.map { fieldsByName[it].orEmpty() }.toTypedArray()
+        val fields = order.map { fieldsByName[it].orEmpty() }.toTypedArray()
         return api.addNote(
             modelId = noteType.id,
             deckId = deck.id,
@@ -168,6 +169,13 @@ class AnkiDroidBackendAdapter(
             tags = tags,
         ) != null
     }
+
+    /**
+     * AnkiDroid takes the values by position. Fields added or moved there since the note types were
+     * fetched would put them into the wrong ones. A renamed field still has its old position.
+     */
+    private fun currentFieldOrder(noteType: AnkiNoteType, used: Set<String>): List<String> =
+        runCatching { api.fieldList(noteType.id) }.getOrNull()?.takeIf { it.containsAll(used) } ?: noteType.fields
 
     override fun addMediaFromUri(uriString: String, preferredName: String, mimeType: String): String? =
         api.addMediaFromUri(uriString, preferredName, mimeType)

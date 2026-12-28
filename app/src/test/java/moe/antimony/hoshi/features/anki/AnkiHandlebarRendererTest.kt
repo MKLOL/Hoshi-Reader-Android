@@ -112,6 +112,21 @@ class AnkiHandlebarRendererTest {
     }
 
     @Test
+    fun plainTextCannotBecomeMarkupAndTheSelectedOccurrenceStaysBold() {
+        fun render(matched: String, offset: Int?) = AnkiHandlebarRenderer.render(
+            template = "{sentence}|{document-title}",
+            payload = AnkiMiningPayload(expression = "本", matched = matched),
+            context = AnkiMiningContext("本&<b本", "Spice & <Wolf>", sentenceOffset = offset),
+        )
+        val title = "Spice &amp; &lt;Wolf&gt;"
+        assertEquals("本&amp;&lt;b<b>本</b>|$title", render("本", 4))
+        assertEquals("<b>本</b>&amp;&lt;b本|$title", render("本", null))
+        assertEquals("本<b>&amp;&lt;b</b>本|$title", render("&<b", 1))
+        assertEquals("本&amp;&lt;b本|$title", render("犬", 99))
+        assertEquals("本&amp;&lt;b本|$title", render("", null))
+    }
+
+    @Test
     fun selectedGlossaryReturnsEmptyWhenNoDictionaryIsSelected() {
         val rendered = AnkiHandlebarRenderer.render(
             template = "{selected-glossary}",
