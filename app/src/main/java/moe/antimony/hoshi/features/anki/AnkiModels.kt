@@ -41,6 +41,14 @@ enum class AnkiDuplicateScope {
 }
 
 @Serializable
+data class AnkiSavedCatalog(
+    // Null identifies AnkiDroid. Don't retain a previous server address after an edit.
+    val connectId: Long?,
+    val decks: List<AnkiDeck>,
+    val noteTypes: List<AnkiNoteType>,
+)
+
+@Serializable
 data class AnkiSettings(
     val backendKind: AnkiBackendKind = AnkiBackendKind.AnkiDroid,
     val selectedDeckId: Long? = null,
@@ -64,7 +72,29 @@ data class AnkiSettings(
     val automaticNoteType: Boolean = false,
     val needsNoteTypeConfirmation: Boolean = false,
     val needsDeckSelection: Boolean = false,
+    // Keep these out of exports and media requests until this note type exposes them again.
+    val unavailableFieldMappings: Map<String, String> = emptyMap(),
+    val catalogBeforeSwitch: AnkiSavedCatalog? = null,
 )
+
+internal fun AnkiSettings.sameProviderAs(other: AnkiSettings): Boolean =
+    backendKind == other.backendKind &&
+        (backendKind != AnkiBackendKind.AnkiConnect || ankiConnectUrl == other.ankiConnectUrl)
+
+private val AnkiSettings.connectId: Long?
+    get() = if (backendKind == AnkiBackendKind.AnkiConnect) ankiConnectStableId("provider", ankiConnectUrl) else null
+
+// Keep a provider change reversible until the user fetches from the new collection.
+internal fun AnkiSettings.withProvider(kind: AnkiBackendKind, url: String = ankiConnectUrl): AnkiSettings {
+    val next = copy(backendKind = kind, ankiConnectUrl = url)
+    if (sameProviderAs(next)) return next
+    val saved = catalogBeforeSwitch ?: AnkiSavedCatalog(connectId, availableDecks, availableNoteTypes)
+    return if (next.connectId == saved.connectId) {
+        next.copy(availableDecks = saved.decks, availableNoteTypes = saved.noteTypes, catalogBeforeSwitch = null)
+    } else {
+        next.copy(availableDecks = emptyList(), availableNoteTypes = emptyList(), catalogBeforeSwitch = saved)
+    }
+}
 
 internal fun AnkiSettings.findSelectedDeck(decks: List<AnkiDeck>): AnkiDeck? =
     decks.firstOrNull { it.id == selectedDeckId }

@@ -48,6 +48,34 @@ class AnkiFieldMappingsTest {
     }
 
     @Test
+    fun providerChangesInvalidateOnlyTheCatalogAndRecoverActiveAndInactiveMappings() {
+        val original = fresh.selectNoteType(basic).editField("Back", "mine")
+            .selectNoteType(lapis).selectDeck(deck).editField("SentenceAudio", "clip {sasayaki-audio}")
+        assertEquals(original, original.withProvider(AnkiBackendKind.AnkiDroid))
+        val changed = original.withProvider(AnkiBackendKind.AnkiConnect, "https://anki.example.com")
+        assertTrue(changed.availableDecks.isEmpty() && changed.availableNoteTypes.isEmpty())
+        assertFalse(AnkiUiState(changed).isConfigured)
+        assertEquals(original.selectedDeckName, changed.selectedDeckName)
+        assertEquals(original.fieldMappings, changed.fieldMappings)
+        val restarted = Json.decodeFromString<AnkiSettings>(Json.encodeToString(changed))
+        assertEquals(original.copy(ankiConnectUrl = changed.ankiConnectUrl), restarted.withProvider(AnkiBackendKind.AnkiDroid))
+        val reduced = lapis.copy(id = 99L, fields = listOf("Expression"))
+        val reloaded = changed.copy(availableNoteTypes = listOf(reduced, basic), catalogBeforeSwitch = null).selectDeck(deck)
+        assertEquals(reloaded, reloaded.withProvider(AnkiBackendKind.AnkiConnect))
+        val alternate = reloaded.selectNoteType(basic)
+        assertEquals("mine", alternate.fieldMappings["Back"])
+        assertTrue(alternate.unavailableFieldMappings.isEmpty())
+        val back = alternate.withProvider(AnkiBackendKind.AnkiConnect, "https://new.example.com")
+        assertTrue(back.availableNoteTypes.isEmpty())
+        val recovered = back.withProvider(AnkiBackendKind.AnkiConnect, changed.ankiConnectUrl)
+        assertEquals(alternate, recovered)
+        // A new fetch replaces the previous catalog. Never present two different IDs
+        // with the same name as if they were available on the same provider.
+        val refreshed = recovered.copy(availableNoteTypes = listOf(basic, lapis))
+        assertEquals(original.fieldMappings, refreshed.selectNoteType(lapis).fieldMappings)
+    }
+
+    @Test
     fun legacyEmptySettingsStayEmptyUntilExplicitFill() {
         val legacy = Json.decodeFromString<AnkiSettings>(oldBasic).copy(availableNoteTypes = listOf(basic, lapis))
         val selected = legacy.selectDeck(deck).selectNoteType(basic)

@@ -9,7 +9,8 @@ Semantic Versioning.
 
 ### Changed
 
-- Seiun suggests Anki fields when you first choose a deck or note type and remembers your edits for each note type. Use **Fill empty fields** to add suggestions without replacing your templates. If your deck or note type disappears, Seiun waits for you to choose a replacement before adding cards.
+- Seiun suggests Anki fields when you first choose a deck or note type. **Fill empty fields** keeps your custom templates. If a field temporarily disappears, its template returns with it. Seiun waits for you to choose a replacement if your deck or note type disappears.
+- After switching between AnkiDroid and AnkiConnect or changing the server address, tap **Fetch** in Anki settings before adding cards. Switching back before fetching restores the previous setup.
 
 ### Fixed
 
