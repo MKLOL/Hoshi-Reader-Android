@@ -147,7 +147,7 @@ class UpdateCheckServiceTest {
             scope = scope,
             produceFile = { tempFolder.newFile("update-downloads.preferences_pb") },
         )
-        return StoreHandle(UpdateDownloadStore(dataStore), scope)
+        return StoreHandle(UpdateDownloadStore(dataStore, installedEdition = AppEdition.WithVideo), scope)
     }
 
     private class StoreHandle(

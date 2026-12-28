@@ -28,7 +28,7 @@ class GitHubReleaseUpdateRepositoryTest {
             """.trimIndent(),
         )
 
-        val update = release.availableUpdateOrNull(currentVersionName = "0.3.4")
+        val update = release.availableUpdateOrNull("0.3.4", edition = AppEdition.WithVideo)
 
         requireNotNull(update)
         assertEquals("0.3.5", update.versionName)
@@ -66,7 +66,7 @@ class GitHubReleaseUpdateRepositoryTest {
         )
         val repository = GitHubReleaseUpdateRepository(httpClient = client)
 
-        val update = repository.latestRelease().availableUpdateOrNull(currentVersionName = "0.3.4")
+        val update = repository.latestRelease().availableUpdateOrNull("0.3.4", edition = AppEdition.WithVideo)
 
         requireNotNull(update)
         assertEquals(
@@ -115,7 +115,7 @@ class GitHubReleaseUpdateRepositoryTest {
             ),
         )
 
-        val update = release.availableUpdateOrNull(currentVersionName = "0.3.4")
+        val update = release.availableUpdateOrNull("0.3.4", edition = AppEdition.WithVideo)
 
         requireNotNull(update)
         assertEquals("hoshi-universal.apk", update.assetName)
@@ -127,6 +127,7 @@ class GitHubReleaseUpdateRepositoryTest {
 
         val update = release.availableUpdateOrNull(
             currentVersionName = "0.3.4",
+            edition = AppEdition.WithVideo,
             supportedAbis = listOf("arm64-v8a", "armeabi-v7a"),
         )
 
@@ -141,6 +142,7 @@ class GitHubReleaseUpdateRepositoryTest {
 
         val update = release.availableUpdateOrNull(
             currentVersionName = "0.3.4",
+            edition = AppEdition.WithVideo,
             supportedAbis = listOf("armeabi-v7a"),
         )
 
@@ -162,6 +164,7 @@ class GitHubReleaseUpdateRepositoryTest {
 
         val update = release.availableUpdateOrNull(
             currentVersionName = "0.3.4",
+            edition = AppEdition.WithVideo,
             supportedAbis = listOf("armeabi-v7a"),
         )
 
@@ -175,6 +178,7 @@ class GitHubReleaseUpdateRepositoryTest {
 
         val update = release.availableUpdateOrNull(
             currentVersionName = "0.3.4",
+            edition = AppEdition.WithVideo,
             supportedAbis = listOf("x86_64"),
         )
 
@@ -187,7 +191,7 @@ class GitHubReleaseUpdateRepositoryTest {
 
         assertEquals(
             null,
-            release.availableUpdateOrNull("0.3.4", supportedAbis = listOf("armeabi-v7a")),
+            release.availableUpdateOrNull("0.3.4", listOf("armeabi-v7a"), edition = AppEdition.WithVideo),
         )
     }
 
@@ -199,12 +203,12 @@ class GitHubReleaseUpdateRepositoryTest {
 
         assertEquals(
             "Hoshi-Manga-v0.3.5-armeabi-v7a.apk",
-            release.availableUpdateOrNull("0.3.4", supportedAbis = listOf("armeabi-v7a"))?.assetName,
+            release.availableUpdateOrNull("0.3.4", listOf("armeabi-v7a"), edition = AppEdition.WithVideo)?.assetName,
         )
         assertEquals(
             null,
             release.copy(assets = release.assets.take(1))
-                .availableUpdateOrNull("0.3.4", supportedAbis = listOf("armeabi-v7a")),
+                .availableUpdateOrNull("0.3.4", listOf("armeabi-v7a"), edition = AppEdition.WithVideo),
         )
     }
 
@@ -231,8 +235,8 @@ class GitHubReleaseUpdateRepositoryTest {
             ),
         )
 
-        assertEquals(null, invalidVersion.availableUpdateOrNull(currentVersionName = "0.3.4"))
-        assertEquals(null, ambiguousAssets.availableUpdateOrNull(currentVersionName = "0.3.4"))
+        assertEquals(null, invalidVersion.availableUpdateOrNull("0.3.4", edition = AppEdition.WithVideo))
+        assertEquals(null, ambiguousAssets.availableUpdateOrNull("0.3.4", edition = AppEdition.WithVideo))
     }
 
     @Test

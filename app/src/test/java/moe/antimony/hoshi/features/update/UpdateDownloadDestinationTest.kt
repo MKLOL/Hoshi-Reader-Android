@@ -22,7 +22,7 @@ class UpdateDownloadDestinationTest {
     private val update = AvailableUpdate(
         versionName = "0.11.8",
         releaseUrl = "https://github.com/example/app/releases/latest",
-        assetName = "update.apk",
+        assetName = AppEdition.installed.assetName("0.11.8"),
         downloadUrl = "https://github.com/example/app/update.apk",
         sha256 = MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { "%02x".format(it) },

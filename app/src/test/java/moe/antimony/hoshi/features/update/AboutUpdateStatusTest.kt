@@ -8,7 +8,7 @@ import org.junit.Test
 class AboutUpdateStatusTest {
     private val running = UpdateDownloadRecord(
         versionName = "0.11.8",
-        assetName = "Hoshi-Manga-v0.11.8.apk",
+        assetName = AppEdition.installed.assetName("0.11.8"),
         fileName = "update.apk",
         downloadId = 1,
         sha256 = null,

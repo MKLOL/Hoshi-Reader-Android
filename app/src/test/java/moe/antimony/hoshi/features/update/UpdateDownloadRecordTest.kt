@@ -56,7 +56,7 @@ class UpdateDownloadRecordTest {
         val record = UpdateDownloadRecord(
             versionName = "0.3.5",
             releaseUrl = "https://example.com/releases/tag/v0.3.5",
-            assetName = "Hoshi-Reader-v0.3.5.apk",
+            assetName = AppEdition.installed.assetName("0.3.5"),
             fileName = AndroidUpdateDownloadManager.UpdateFileName,
             downloadId = null,
             sha256 = null,
@@ -77,7 +77,7 @@ class UpdateDownloadRecordTest {
         val record = UpdateDownloadRecord(
             versionName = "0.3.5",
             releaseUrl = "https://example.com/releases/tag/v0.3.5",
-            assetName = "Hoshi-Reader-v0.3.5.apk",
+            assetName = AppEdition.installed.assetName("0.3.5"),
             fileName = AndroidUpdateDownloadManager.UpdateFileName,
             downloadId = null,
             sha256 = null,
@@ -114,7 +114,7 @@ class UpdateDownloadRecordTest {
         val record = UpdateDownloadRecord(
             versionName = "0.3.5",
             releaseUrl = "https://example.com/releases/tag/v0.3.5",
-            assetName = "Hoshi-Reader-v0.3.5.apk",
+            assetName = AppEdition.installed.assetName("0.3.5"),
             fileName = AndroidUpdateDownloadManager.UpdateFileName,
             downloadId = 42L,
             sha256 = null,
@@ -135,7 +135,7 @@ class UpdateDownloadRecordTest {
         val record = UpdateDownloadRecord(
             versionName = "0.3.5",
             releaseUrl = "https://example.com/releases/tag/v0.3.5",
-            assetName = "Hoshi-Reader-v0.3.5.apk",
+            assetName = AppEdition.installed.assetName("0.3.5"),
             fileName = AndroidUpdateDownloadManager.UpdateFileName,
             downloadId = 42L,
             sha256 = null,

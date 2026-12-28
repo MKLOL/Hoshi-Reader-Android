@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.bookshelf
 
 import kotlinx.coroutines.runBlocking
+import moe.antimony.hoshi.BuildConfig
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookEntry
@@ -20,16 +21,25 @@ import java.nio.file.Files
 class MainShellUiTest {
     @Test
     fun mainNavigationKeepsExtraNextToSettings() {
-        assertEquals(listOf(MainTab.Books, MainTab.Video, MainTab.Extra, MainTab.Settings), visibleMainTabs())
+        val tabs = visibleMainTabs(videoPlayer = true)
+        assertEquals(listOf(MainTab.Books, MainTab.Video, MainTab.Extra, MainTab.Settings), tabs)
         assertEquals(
             listOf(R.string.main_tab_books, R.string.main_tab_video, R.string.main_tab_extra, R.string.main_tab_settings),
-            visibleMainTabs().map { it.labelRes },
+            tabs.map { it.labelRes },
         )
     }
 
     @Test
     fun theEditionWithoutVideoHasNoVideoTab() {
-        assertEquals(listOf(MainTab.Books, MainTab.Extra, MainTab.Settings), visibleMainTabs(videoPlayer = false))
+        val tabs = visibleMainTabs(videoPlayer = false)
+        assertEquals(listOf(MainTab.Books, MainTab.Extra, MainTab.Settings), tabs)
+        assertEquals(listOf(R.string.main_tab_books, R.string.main_tab_extra, R.string.main_tab_settings),
+            tabs.map { it.labelRes })
+    }
+
+    @Test
+    fun defaultTabsFollowTheInstalledEdition() {
+        assertEquals(visibleMainTabs(videoPlayer = BuildConfig.VIDEO_PLAYER), visibleMainTabs())
     }
 
     @Test
@@ -39,7 +49,8 @@ class MainShellUiTest {
             listOf(R.string.main_tab_news, R.string.main_tab_podcasts, R.string.main_tab_dictionary, R.string.main_tab_web),
             extraTabs().map { it.labelRes },
         )
-        assertEquals(MainTab.entries.toSet(), (visibleMainTabs() + extraTabs()).toSet())
+        assertEquals(MainTab.entries.toSet(), (visibleMainTabs(videoPlayer = true) + extraTabs()).toSet())
+        assertEquals(MainTab.entries.toSet() - MainTab.Video, (visibleMainTabs(videoPlayer = false) + extraTabs()).toSet())
     }
 
     @Test
