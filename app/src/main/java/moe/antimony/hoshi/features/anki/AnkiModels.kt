@@ -63,6 +63,7 @@ data class AnkiSettings(
     val inactiveNoteMappings: List<AnkiNoteMappings> = emptyList(),
     val automaticNoteType: Boolean = false,
     val needsNoteTypeConfirmation: Boolean = false,
+    val needsDeckSelection: Boolean = false,
 )
 
 internal fun AnkiSettings.findSelectedDeck(decks: List<AnkiDeck>): AnkiDeck? =

@@ -302,7 +302,11 @@ private fun AnkiDeckRow(
 ) {
     AnkiDropdownRow(
         label = stringResource(R.string.anki_deck),
-        value = uiState.settings.selectedDeckName ?: stringResource(R.string.none),
+        value = if (uiState.settings.needsDeckSelection) {
+            stringResource(R.string.anki_choose_replacement_deck)
+        } else {
+            uiState.settings.selectedDeckName ?: stringResource(R.string.none)
+        },
         enabled = uiState.availableDecks.isNotEmpty(),
         items = uiState.availableDecks,
         itemLabel = { it.name },

@@ -5,10 +5,15 @@ import java.nio.file.Files
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.audio.LocalAudioRepository
 import moe.antimony.hoshi.ui.UiText
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AnkiRepositoryFetchTest {
@@ -79,6 +84,45 @@ class AnkiRepositoryFetchTest {
         assertEquals(2L, settingsRepository.current.selectedDeckId)
         assertEquals(7L, settingsRepository.current.selectedNoteTypeId)
         assertEquals(emptyMap<String, String>(), settingsRepository.current.fieldMappings)
+    }
+
+    @Test
+    fun missingDeckKeepsManualFieldsAndRequiresSelectionAfterRelaunch() = runBlocking {
+        val fields = mapOf("Front" to "custom {expression}")
+        val settings = InMemoryAnkiSettingsRepository(
+            AnkiSettings(
+                selectedDeckId = 8L,
+                selectedDeckName = "Removed",
+                selectedNoteTypeId = 5L,
+                selectedNoteTypeName = "Basic",
+                fieldMappings = fields,
+            ),
+        )
+        repository(settingsRepository = settings).fetchConfiguration()
+        assertNull(settings.current.selectedDeckId)
+        assertNull(settings.current.selectedDeckName)
+        assertTrue(settings.current.needsDeckSelection)
+        assertEquals(5L, settings.current.selectedNoteTypeId)
+        assertEquals(fields, settings.current.fieldMappings)
+
+        val restored = InMemoryAnkiSettingsRepository(Json.decodeFromString(Json.encodeToString(settings.current)))
+        val mining = AnkiDeck(2L, "Mining")
+        val backend = FakeAnkiBackend(decks = listOf(mining, AnkiDeck(8L, "Removed")))
+        val repo = repository(backend, restored)
+        repo.fetchConfiguration()
+        assertFalse(AnkiUiState(restored.current).isConfigured)
+        suspend fun mine() = repo.mineEntry(
+            """{"expression":"猫"}""", AnkiMiningContext("猫"), emptyList(), emptyList(),
+        )
+        assertFalse(mine())
+
+        restored.update { it.selectDeck(mining) }
+        assertFalse(restored.current.needsDeckSelection)
+        assertTrue(AnkiUiState(restored.current).isConfigured)
+        assertEquals(mining.id, restored.current.selectedDeckId)
+        assertEquals(5L, restored.current.selectedNoteTypeId)
+        assertEquals(fields, restored.current.fieldMappings)
+        assertTrue(mine())
     }
 
     @Test

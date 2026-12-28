@@ -386,10 +386,15 @@ private fun logAnkiFetchFailure(message: String, error: Throwable) {
 internal fun selectDeckAfterFetch(
     decks: List<AnkiDeck>,
     current: AnkiSettings,
-): AnkiDeck =
-    current.findSelectedDeck(decks)
-        ?: decks.firstOrNull { !it.name.equals("Default", ignoreCase = true) }
-        ?: decks.first()
+): AnkiDeck? {
+    // Only a first setup may choose a destination automatically. A missing deck
+    // stays unselected across refreshes, even if a later sync brings it back.
+    if (current.needsDeckSelection) return null
+    if (current.selectedDeckId != null || current.selectedDeckName != null) {
+        return current.findSelectedDeck(decks)
+    }
+    return decks.firstOrNull { !it.name.equals("Default", ignoreCase = true) } ?: decks.firstOrNull()
+}
 
 internal fun selectNoteTypeAfterFetch(
     noteTypes: List<AnkiNoteType>,

@@ -9,7 +9,7 @@ Semantic Versioning.
 
 ### Changed
 
-- Seiun suggests Anki fields when you first choose a deck or note type and remembers your edits for each note type. Use **Fill empty fields** to add suggestions without replacing your templates. If your note type disappears, Seiun waits for you to choose a replacement before adding cards.
+- Seiun suggests Anki fields when you first choose a deck or note type and remembers your edits for each note type. Use **Fill empty fields** to add suggestions without replacing your templates. If your deck or note type disappears, Seiun waits for you to choose a replacement before adding cards.
 - Seiun’s new launcher icon shows 星雲 and its reading, せいうん, against a blue and violet nebula.
 
 ### Fixed
