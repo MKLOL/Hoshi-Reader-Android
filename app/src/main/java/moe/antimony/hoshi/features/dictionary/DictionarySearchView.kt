@@ -259,6 +259,7 @@ fun DictionarySearchView(
                         searchViewModel.resultViewReplaced()
                         resultRenderer++
                     },
+                    onPageLoaded = searchViewModel::resultPageLoaded,
                     clearSelectionSignal = uiState.resultClearSelectionSignal,
                     backSignal = uiState.backSignal,
                     forwardSignal = uiState.forwardSignal,
@@ -508,6 +509,7 @@ private fun DictionaryResultWebView(
     actionButtonTintColor: Color,
     localAudioRepository: LocalAudioRepository,
     onRendererLost: () -> Unit,
+    onPageLoaded: () -> Unit,
     clearSelectionSignal: Int,
     backSignal: Int,
     forwardSignal: Int,
@@ -568,6 +570,7 @@ private fun DictionaryResultWebView(
                     "UTF-8",
                     null,
                 )
+                onPageLoaded()
             }
             webView.setActionButtonTint(actionButtonTintColor.toArgb())
             if (appliedPopupScale != popupScale) {

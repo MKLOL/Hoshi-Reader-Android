@@ -143,15 +143,10 @@ fun AppShell(
         }
     }
 
-    val renderedSasayakiSettings = sasayakiSettings
-    fun updateSasayakiSettings(settings: SasayakiSettings) {
-        sasayakiSettings = applySasayakiSettingsEdit(
-            sasayakiSettings, renderedSasayakiSettings, settings,
-        )
+    fun updateSasayakiSettings(rendered: SasayakiSettings, settings: SasayakiSettings) {
+        sasayakiSettings = applySasayakiSettingsEdit(sasayakiSettings, rendered, settings)
         scope.launch {
-            sasayakiSettingsRepository.update { current ->
-                applySasayakiSettingsEdit(current, renderedSasayakiSettings, settings)
-            }
+            sasayakiSettingsRepository.update { current -> applySasayakiSettingsEdit(current, rendered, settings) }
         }
     }
 
@@ -295,23 +290,27 @@ fun AppShell(
                             }
                         },
                     )
-                    is AppRoute.SettingsDetailRoute -> SettingsDetailDestination(
-                        route = route,
-                        onOpenCards = { openSettingsDetail(SettingsDetailSection.PopupCards) },
-                        onOpenSharedSettings = { openSettingsDetail(SettingsDetailSection.AppAndReading) },
-                        onOpenSasayaki = { openSettingsDetail(SettingsDetailSection.Sasayaki) },
-                        readerSettings = currentReaderSettings,
-                        onReaderSettingsChange = currentOnReaderSettingsChange,
-                        sasayakiSettings = sasayakiSettings,
-                        onSasayakiSettingsChange = ::updateSasayakiSettings,
-                        readerFontManager = readerFontManager,
-                        onClose = ::popRoute,
-                        onBooksRestored = {
-                            bookshelfRefreshKey += 1
-                            appContainer.bookRepository.notifyStatisticsChanged()
-                        },
-                        onSelectedTabChange = { selectTopLevelRoute(it.toRoute()) },
-                    )
+                    is AppRoute.SettingsDetailRoute -> {
+                        // An open entry keeps the functions it was created with, but reads the state anew.
+                        val rendered = sasayakiSettings
+                        SettingsDetailDestination(
+                            route = route,
+                            onOpenCards = { openSettingsDetail(SettingsDetailSection.PopupCards) },
+                            onOpenSharedSettings = { openSettingsDetail(SettingsDetailSection.AppAndReading) },
+                            onOpenSasayaki = { openSettingsDetail(SettingsDetailSection.Sasayaki) },
+                            readerSettings = currentReaderSettings,
+                            onReaderSettingsChange = currentOnReaderSettingsChange,
+                            sasayakiSettings = rendered,
+                            onSasayakiSettingsChange = { updateSasayakiSettings(rendered, it) },
+                            readerFontManager = readerFontManager,
+                            onClose = ::popRoute,
+                            onBooksRestored = {
+                                bookshelfRefreshKey += 1
+                                appContainer.bookRepository.notifyStatisticsChanged()
+                            },
+                            onSelectedTabChange = { selectTopLevelRoute(it.toRoute()) },
+                        )
+                    }
                     is AppRoute.ReaderRoute -> {
                         ReaderRouteDestination(
                             bookId = route.bookId,

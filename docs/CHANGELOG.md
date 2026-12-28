@@ -32,6 +32,8 @@ Semantic Versioning.
 - Manga statistics refresh when Book Sync brings in reading time, page turns or character counts from another device while the book is open.
 - Quickly flipping through pages no longer inflates time to finish. Going back to the cover keeps your reading pace available for the estimate, and duplicate copies of a synced volume count only once in your reading history for estimates.
 - EPUB and manga with very long titles, over about 85 Japanese characters, can be imported.
+- The Sasayaki switch in the EPUB settings works more than once without leaving the page.
+- Back in Dictionary leaves the page again after you followed a link inside an entry and then switched tabs, rotated the screen or changed the theme.
 
 ## [v1.2.8] - 2026-12-24
 

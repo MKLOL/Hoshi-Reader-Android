@@ -158,6 +158,13 @@ class DictionarySearchViewModelTest {
         assertEquals(1, viewModel.uiState.value.backCount)
         assertEquals(0, viewModel.uiState.value.forwardCount)
 
+        viewModel.navigateBack()
+        viewModel.recordLookupRedirected(2)
+        viewModel.resultPageLoaded()
+        assertEquals("a page loaded again has nothing to go back to", 0, viewModel.uiState.value.backCount)
+        assertEquals(0, viewModel.uiState.value.forwardCount)
+        assertEquals("the word card stays open", 1, viewModel.uiState.value.popups.size)
+
         viewModel.dismissRootPopup()
         assertEquals(emptyList<LookupPopupItem>(), viewModel.uiState.value.popups)
         assertEquals(1, viewModel.uiState.value.resultClearSelectionSignal)

@@ -269,6 +269,14 @@ internal class DictionarySearchViewModel(
         _uiState.update { it.copy(popups = emptyList(), backCount = 0, forwardCount = 0) }
     }
 
+    /**
+     * The page starts at the searched word again after a tab switch, a rotation or a change of
+     * theme. Without this, Back would go through steps that the page no longer knows.
+     */
+    fun resultPageLoaded() {
+        _uiState.update { it.copy(backCount = 0, forwardCount = 0) }
+    }
+
     override fun onCleared() {
         ownedScope?.cancel()
         super.onCleared()
