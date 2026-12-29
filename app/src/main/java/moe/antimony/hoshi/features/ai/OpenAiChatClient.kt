@@ -92,7 +92,8 @@ object OpenAiChatClient {
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 30_000
-            readTimeout = 90_000
+            // The reply arrives all at once, and a long one takes minutes to write.
+            readTimeout = 300_000
             setRequestProperty("Authorization", "Bearer $apiKey")
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Accept", "application/json")
