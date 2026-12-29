@@ -126,13 +126,14 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     var panel by rememberSaveable { mutableStateOf<VideoPanel?>(null) }
     var frozen by remember { mutableStateOf<VideoCaptionFrame?>(null) }
     var delaySettings by rememberSaveable { mutableStateOf(false) }
-    var lastReplay by remember { mutableStateOf<VideoCue?>(null) }
+    var subtitleTarget by remember { mutableStateOf<Long?>(null) }
     var completed by remember { mutableStateOf(false) }
     val lookup = frozen != null
     var prepared by remember { mutableStateOf(movie.source == null) }
     var picking by rememberSaveable { mutableStateOf(false) }
     var translatedFile by rememberSaveable { mutableStateOf(false) }
     var cues by remember { mutableStateOf(emptyList<VideoCue>()) }
+    LaunchedEffect(cues, session.delayMs) { subtitleTarget = null }
     var subtitleError by remember { mutableStateOf<Int?>(null) }
     var controls by remember { mutableStateOf(true) }
     var lastTouch by remember { mutableIntStateOf(0) }
@@ -264,9 +265,8 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
                         session.waiting || (session.playing && !advancing), visible?.lines.orEmpty(), session.delayMs)
                     if (ended && !completed) study.complete()
                     completed = ended
-                    lastReplay?.let {
-                        val delta = session.position - session.delayMs - it.startMs
-                        if (delta !in -700L..700L) lastReplay = null
+                    subtitleTarget?.let {
+                        if (subtitleCursor(session.position, it, session.playing) != it) subtitleTarget = null
                     }
                 }
                 delay(if (session.playing) 48L else 300L)
@@ -312,7 +312,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     ObserveVideoSettings(session, study)
 
     fun seek(ms: Long, source: String) {
-        lastReplay = null
+        subtitleTarget = null
         study.record(VideoStudyEvent.seek, source = source, value = ms.coerceIn(0L,
             session.duration.takeIf { it > 0 } ?: Long.MAX_VALUE) / 1000.0)
         study.resetCues()
@@ -343,14 +343,16 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
         val target = (ms + session.delayMs).coerceIn(0L, session.duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
         study.record(VideoStudyEvent.seek, cue, source, target / 1000.0)
         session.playFromPanel(target)
-        lastReplay = cue
+        subtitleTarget = target.takeIf { cue != null }
         panel = null
     }
     fun step(forward: Boolean) {
         discardLookup()
-        adjacentPosition(cues, session.position, session.delayMs, forward)?.let {
+        val cursor = subtitleCursor(session.position, subtitleTarget, session.playing)
+        adjacentPosition(cues, cursor, session.delayMs, forward)?.let {
             study.record(VideoStudyEvent.subtitleJump, source = if (forward) "next" else "previous")
             seek(it, "subtitle")
+            subtitleTarget = session.position
         }
         lastTouch++
     }
@@ -371,7 +373,8 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
         VideoPanel.Transcript -> VideoTranscript(cues, session.position - session.delayMs, session.delayMs, options.keep,
             { panel = null }) {
                 study.record(VideoStudyEvent.subtitleJump, it, "transcript")
-                seek(it.startMs + session.delayMs + 20, "transcript")
+                seek(it.playbackStart(session.delayMs), "transcript")
+                subtitleTarget = session.position
                 panel = null
             }
         VideoPanel.Recent -> if (recent == null) {
@@ -383,7 +386,8 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
             cues.getOrNull(index)?.let {
                 study.record(VideoStudyEvent.translationView, it, "history")
                 study.record(VideoStudyEvent.subtitleJump, it, "history")
-                seek(it.startMs + session.delayMs, "history")
+                seek(it.playbackStart(session.delayMs), "history")
+                subtitleTarget = session.position
                 panel = null
             }
         }
@@ -433,13 +437,12 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
             KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { toggle("key"); true }
             KeyEvent.KEYCODE_X -> if (event.hasNoModifiers()) { openRecent(); true } else false
             KeyEvent.KEYCODE_B -> if (!event.hasNoModifiers()) false else {
-                val time = session.position - session.delayMs
-                val cursor = lastReplay?.startMs?.takeIf { time in (it - 700)..it }
-                val index = VideoSubtitles.previousIndex(cues, cursor ?: (time + 1))
+                val cursor = subtitleCursor(session.position, subtitleTarget, session.playing)
+                val index = VideoSubtitles.previousIndex(cues, cursor - session.delayMs)
                 cues.getOrNull(index)?.let {
                     study.record(VideoStudyEvent.subtitleJump, it, "replay")
-                    seek(it.startMs + session.delayMs, "replay")
-                    lastReplay = it
+                    seek(it.playbackStart(session.delayMs), "replay")
+                    subtitleTarget = session.position
                     if (!session.playing) toggle("replay")
                 }
                 true

@@ -48,11 +48,17 @@ internal fun subtitleOffsetMs(text: String): Long? =
     text.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() }
         ?.let { Math.round(it.coerceIn(-600.0, 600.0) * 1000.0) }
 
+// A paused decoder can still report the preceding frame after a seek in either
+// direction. Use the requested cue until playback moves past it or the user seeks.
+internal fun subtitleCursor(position: Long, target: Long?, playing: Boolean): Long =
+    target?.takeIf { position - it in -700L..700L && (!playing || position <= it) } ?: position
+
+internal fun VideoCue.playbackStart(delay: Long): Long = (startMs + delay).coerceAtLeast(0)
+
 internal fun adjacentPosition(cues: List<VideoCue>, position: Long, delay: Long, forward: Boolean): Long? {
     val time = position - delay
-    val cue = if (forward) cues.firstOrNull { it.startMs > time + 100 }
-        else cues.lastOrNull { it.startMs < time - 400 }
-    return cue?.let { (it.startMs + delay + 20).coerceAtLeast(0) }
+    val index = if (forward) VideoSubtitles.nextIndex(cues, time) else VideoSubtitles.previousIndex(cues, time)
+    return cues.getOrNull(index)?.playbackStart(delay)
 }
 
 internal class VideoPreferences(context: Context, private val id: String) {

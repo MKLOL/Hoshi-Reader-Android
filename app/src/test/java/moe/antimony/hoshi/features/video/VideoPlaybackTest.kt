@@ -59,10 +59,52 @@ class VideoPlaybackTest {
         assertNull(subtitleOffsetMs("NaN"))
     }
 
+    @Test fun pausedStepsVisitEveryCueInBothDirectionsAtEitherDelay() {
+        val lines = listOf(
+            VideoCue(1000, 1240, "一"),
+            VideoCue(1250, 1800, "二"),
+            VideoCue(2000, 2400, "三"),
+        )
+        for (delay in listOf(250L, -250L)) {
+            var position = 600L + delay
+            for ((forward, start) in listOf(true to 1000L, true to 1250L, false to 1000L, true to 1250L, true to 2000L)) {
+                val target = requireNotNull(adjacentPosition(lines, position, delay, forward))
+                assertEquals(start + delay, target)
+                position = target
+            }
+            assertEquals(1250L + delay, adjacentPosition(lines, 1160L + delay, delay, true))
+        }
+    }
+
+    @Test fun nextAndPreviousStayInsideShortCuesAndGroupSimultaneousStarts() {
+        val lines = listOf(
+            VideoCue(1000, 1010, "一"),
+            VideoCue(1000, 1010, "同時"),
+            VideoCue(1010, 1020, "二"),
+        )
+        assertEquals(1000L, adjacentPosition(lines, 999, 0, true))
+        assertEquals(1010L, adjacentPosition(lines, 1000, 0, true))
+        assertEquals(1000L, adjacentPosition(lines, 1010, 0, false))
+        assertEquals(1010L, adjacentPosition(lines, 1020, 0, false))
+        assertNull(adjacentPosition(lines, 1000, 0, false))
+        assertNull(adjacentPosition(lines, 1010, 0, true))
+    }
+
+    @Test fun aPausedDecoderReportingThePreviousFrameCannotRepeatTheSameStep() {
+        val lines = listOf(VideoCue(1000, 1250, "一"), VideoCue(1250, 1500, "二"), VideoCue(1500, 1750, "三"))
+        val forward = subtitleCursor(position = 1000, target = 1250, playing = false)
+        val backward = subtitleCursor(position = 1500, target = 1250, playing = false)
+        assertEquals(1500L, adjacentPosition(lines, forward, 0, true))
+        assertEquals(1000L, adjacentPosition(lines, backward, 0, false))
+        assertEquals(1250L, subtitleCursor(position = 1246, target = 1250, playing = true))
+        assertEquals(1501L, subtitleCursor(position = 1501, target = 1250, playing = true))
+        assertEquals(5000L, subtitleCursor(position = 5000, target = 1250, playing = false))
+    }
+
     @Test fun steppingCountsDelayAndSkipsJustEnteredCue() {
-        assertEquals(1820L, adjacentPosition(cues, 750, 250, true))
-        assertEquals(770L, adjacentPosition(cues, 1820, 250, false))
-        assertEquals(0L, adjacentPosition(cues, 200, -800, false))
+        assertEquals(1800L, adjacentPosition(cues, 750, 250, true))
+        assertEquals(750L, adjacentPosition(cues, 1820, 250, false))
+        assertEquals(0L, adjacentPosition(cues, 750, -800, false))
         assertNull(adjacentPosition(cues, 2000, 0, true))
         assertEquals("1:00:05", videoTime(3605000))
     }
