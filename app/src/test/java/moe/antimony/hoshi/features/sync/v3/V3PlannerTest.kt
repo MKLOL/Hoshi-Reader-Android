@@ -766,6 +766,19 @@ class V3PlannerTest {
     }
 
     @Test
+    fun aBookIsNotInstalledWhileItsDeletionStateCannotBeRead() {
+        for (format in HttpSyncContentType.entries) {
+            val manifest = HttpSyncPayloadManifest("sha256:m", 1, "Book", format)
+            fun plan(malformed: Boolean) = planner.compute(
+                snapshot(local = emptyList()), remoteSnapshot(listOf(remoteBook("m", manifest = manifest, metadataMalformed = malformed))),
+            )
+            assertEquals(1, plan(malformed = false).actions.filterIsInstance<V3Action.ImportRemoteBook>().size)
+            assertTrue(plan(malformed = true).actions.none { it is V3Action.ImportRemoteBook })
+            assertEquals(setOf("m"), plan(malformed = true).pendingRemoteOnlyBooks)
+        }
+    }
+
+    @Test
     fun malformedRemoteBookmarkSkipsPushBookmarkAndApplyAndEmitsError() {
         val l = localBook(
             "bm",

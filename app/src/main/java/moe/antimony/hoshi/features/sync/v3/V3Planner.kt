@@ -121,6 +121,11 @@ class V3Planner {
             // Remote-only: needs an import (if a manifest is there) or marks the book as
             // pending-remote-only when no manifest is available.
             if (l == null && r != null) {
+                if (r.metadataMalformed) {
+                    // Only the metadata says whether another device deleted the book. Wait until it can be read.
+                    pendingRemoteOnly += syncId
+                    continue
+                }
                 if (r.manifest != null) {
                     // Manga are large: with the cloud catalogue on, sync only lists them, and
                     // only the ones the user tapped are downloaded (with everything below).

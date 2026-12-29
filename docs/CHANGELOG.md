@@ -41,6 +41,7 @@ Semantic Versioning.
 - A finished audiobook stays paused when you move back in it and starts over when you press play. Moving on from a line you replayed no longer takes you back to where you were before it.
 - Dictionaries can be deleted when the storage is full, and a change that cannot be saved is reported. The app used to close.
 - A long AI reply has five minutes to arrive instead of 90 seconds.
+- A book deleted on another device no longer returns when its record on the server cannot be read.
 - Anki cards from AnkiDroid keep their values in the right fields after you add or move fields there. Characters such as `<` and `&` in a book or in selected dictionary text appear on the card as written.
 
 ## [v1.2.8] - 2026-12-24
