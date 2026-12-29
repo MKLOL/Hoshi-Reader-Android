@@ -60,9 +60,27 @@ class AnkiBackendAdapterTest {
             return api.addedFields!!.toList()
         }
         assertEquals("a field was added in between", listOf("読む", "", "よむ", ""), added("Expression", "Picture", "Reading", "Notes"))
-        assertEquals("fields were moved", listOf("", "よむ", "読む"), added("Notes", "Reading", "Expression"))
+        assertEquals("fields were moved", listOf("よむ", "", "読む"), added("Reading", "Notes", "Expression"))
         assertEquals("a field was renamed", listOf("読む", "よむ", ""), added("Expression", "Kana", "Notes"))
         assertEquals("the fields cannot be read", listOf("読む", "よむ", ""), added())
+    }
+
+    @Test
+    fun adapterRejectsBlankCurrentFirstFieldAfterReordering() {
+        val cached = AnkiNoteType(7L, "Lapis", listOf("Expression", "Reading"))
+        for (allowDupes in listOf(true, false)) {
+            for (reading in listOf(null, "  ")) {
+                val api = FakeAnkiContentApi(fields = mapOf(7L to listOf("Reading", "Expression")))
+                val values = mutableMapOf("Expression" to "猫")
+                if (reading != null) values["Reading"] = reading
+                val added = AnkiDroidBackendAdapter(api).addNote(
+                    AnkiDeck(1L, "Default"), cached, values, emptySet(), allowDupes, AnkiDuplicateScope.Collection, false,
+                )
+                assertFalse(added)
+                assertNull(api.addedFields)
+                assertNull(api.lastDuplicateModelId)
+            }
+        }
     }
 
     @Test

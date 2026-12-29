@@ -43,7 +43,7 @@ Semantic Versioning.
 - Dictionaries can be deleted when the storage is full, and a change that cannot be saved is reported. The app used to close.
 - A long AI reply has five minutes to arrive instead of 90 seconds.
 - A book deleted on another device no longer returns when its record on the server cannot be read.
-- Seiun follows changes to the field order in AnkiDroid, including when you rename one field. If several changed names make the match unclear, Seiun stops the save so you can refresh the note type and check your mappings. Characters such as `<` and `&` in a book or in selected dictionary text appear on the card as written.
+- Seiun follows changes to the field order in AnkiDroid, including when you rename one field. If the new first field is blank or several changed names make the match unclear, Seiun stops the save so you can refresh the note type and check your mappings. Characters such as `<` and `&` in a book or in selected dictionary text appear on the card as written.
 - **Add to Anki** stays available when a word is already saved but your card starts with a reading, sentence or custom template. Anki checks the completed card for duplicates when you add it. Other AnkiConnect errors no longer mark words as saved.
 
 ## [v1.2.8] - 2026-12-24

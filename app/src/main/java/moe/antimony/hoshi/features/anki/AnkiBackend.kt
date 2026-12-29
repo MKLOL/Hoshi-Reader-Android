@@ -155,8 +155,11 @@ class AnkiDroidBackendAdapter(
     ): Boolean {
         val order = currentFieldOrder(noteType, fieldsByName.keys) ?: return false
         val duplicateKey = order.firstOrNull()?.let(fieldsByName::get).orEmpty()
+        // The repository validated the cached order. A reordered or newly
+        // added first field must also be populated, even if duplicates are allowed.
+        if (duplicateKey.isBlank()) return false
         if (
-            !allowDupes && duplicateKey.isNotBlank() &&
+            !allowDupes &&
             api.findDuplicateNotes(
                 deck = deck,
                 modelId = noteType.id,
