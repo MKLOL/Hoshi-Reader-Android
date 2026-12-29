@@ -1,6 +1,5 @@
 package moe.antimony.hoshi.navigation
 
-import moe.antimony.hoshi.features.dictionary.openPopupExternalLink
 import android.net.Uri
 import android.view.KeyEvent
 import androidx.compose.animation.AnimatedContentTransitionScope
@@ -27,7 +26,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.rememberNavBackStack
@@ -65,6 +63,7 @@ import moe.antimony.hoshi.features.reader.ReaderFontManager
 import moe.antimony.hoshi.features.reader.ReaderSettings
 import moe.antimony.hoshi.features.reader.applySasayakiSettingsEdit
 import moe.antimony.hoshi.features.reader.sentence.SentenceReaderScreen
+import moe.antimony.hoshi.features.report.BugReportDialog
 import moe.antimony.hoshi.features.sasayaki.SasayakiMatchView
 import moe.antimony.hoshi.features.sasayaki.SasayakiSettings
 import moe.antimony.hoshi.features.sasayaki.SasayakiSettingsView
@@ -74,8 +73,6 @@ import moe.antimony.hoshi.features.settings.AdvancedSettingsView
 import moe.antimony.hoshi.features.sync.http.HttpSyncSettingsView
 import moe.antimony.hoshi.features.update.AboutScreen
 import kotlinx.coroutines.launch
-
-private const val ReportIssueUrl = "https://github.com/MKLOL/Hoshi-Reader-Android/issues"
 
 private val NoNavContentTransition: AnimatedContentTransitionScope<Scene<NavKey>>.() -> ContentTransform = {
     EnterTransition.None togetherWith ExitTransition.None
@@ -101,7 +98,7 @@ fun AppShell(
     onReaderKeyEventHandlerChange: (((KeyEvent) -> Boolean)?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
+    var reporting by remember { mutableStateOf(false) }
     val appContainer = LocalHoshiAppContainer.current
     val dictionarySettingsRepository = appContainer.dictionarySettingsRepository
     val launchRouteStateHolder = rememberSaveable(saver = AppLaunchRouteStateHolder.Saver) { AppLaunchRouteStateHolder() }
@@ -285,7 +282,7 @@ fun AppShell(
                             when (destination) {
                                 SettingsDestination.Anki -> openSettingsDetail(destination.toSection())
                                 SettingsDestination.Statistics -> backStack.openStatisticsRoute()
-                                SettingsDestination.ReportIssue -> context.openPopupExternalLink(ReportIssueUrl)
+                                SettingsDestination.ReportIssue -> reporting = true
                                 else -> openSettingsDetail(destination.toSection())
                             }
                         },
@@ -394,6 +391,17 @@ fun AppShell(
             }
         },
     )
+    if (reporting) BugReportDialog(
+        close = { reporting = false },
+        canCapture = { (backStack.lastOrNull() as? AppRoute)?.allowsReportCapture() == true },
+    )
+}
+
+/** Advanced also hosts Book Sync and Google Drive credentials without pushing a new route. */
+internal fun AppRoute.allowsReportCapture(): Boolean = this !is AppRoute.SettingsDetailRoute || when (section) {
+    SettingsDetailSection.Advanced, SettingsDetailSection.HttpSync,
+    SettingsDetailSection.ChatGpt, SettingsDetailSection.Diagnostics -> false
+    else -> true
 }
 
 internal class ReaderBookmarkRefreshState {

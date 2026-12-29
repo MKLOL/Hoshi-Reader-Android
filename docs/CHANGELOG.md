@@ -15,7 +15,8 @@ Semantic Versioning.
 - Video statistics show viewing time, pauses, time to first finish and study activity per episode. You can export or clear detailed history and turn it off.
 - Import folders with matching subtitles, link videos on a drive without copying them, reconnect drives, choose show artwork and resume the most recently watched episode. Search by season and episode, such as S2 E4.
 - Book Sync can share artwork, sync playback positions and queue uploads while you watch. When the server reports a storage limit, Seiun checks that the video and subtitles fit before sending them. Retries reuse matching parts and subtitles. You can cancel individual transfers. Unfinished uploads stop if you close the app process or change accounts.
-- Open subtitle files from Files. Video settings also include a translation card preview and a bug report with an optional frame attachment.
+- Open subtitle files from Files and preview translation cards in Video settings.
+- In **Settings → Report an Issue**, capture a Seiun screen or choose a saved screenshot. In Video, you can attach a paused frame. Review the report, send it through Book Sync and copy the report ID for follow-up. Email and GitHub are also available.
 
 ### Changed
 

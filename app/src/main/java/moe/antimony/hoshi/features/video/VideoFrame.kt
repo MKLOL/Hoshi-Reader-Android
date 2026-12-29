@@ -5,9 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.ImageDecoder
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import android.os.Handler
 import android.os.Looper
 import android.view.PixelCopy
@@ -32,14 +29,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import kotlinx.coroutines.*
-import moe.antimony.hoshi.BuildConfig
 import moe.antimony.hoshi.R
-import java.io.File
+import moe.antimony.hoshi.features.report.BugReportDialog
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
@@ -198,80 +193,7 @@ internal fun VideoFrameReader(session: VideoPlayback, study: VideoStudy, close: 
     }
 }
 
-private suspend fun reportIntent(context: Context, details: String, frame: Bitmap?): Intent = withContext(Dispatchers.IO) {
-    val email = "ristachedragos@gmail.com"
-    val subject = context.getString(R.string.video_report_subject, BuildConfig.VERSION_NAME)
-    val draft = Intent(Intent.ACTION_SEND).setType(if (frame == null) "text/plain" else "image/jpeg")
-        .putExtra(Intent.EXTRA_EMAIL, arrayOf(email)).putExtra(Intent.EXTRA_SUBJECT, subject)
-        .putExtra(Intent.EXTRA_TEXT, details)
-    if (frame != null) {
-        val directory = File(context.cacheDir, "diagnostics-exports").apply { mkdirs() }
-        directory.listFiles()?.filter { it.name.startsWith("video-report-") && it.lastModified() < System.currentTimeMillis() - 86400000 }
-            ?.forEach { it.delete() }
-        val file = File.createTempFile("video-report-", ".jpg", directory)
-        file.outputStream().use { check(frame.compress(Bitmap.CompressFormat.JPEG, 90, it)) }
-        val uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
-        draft.putExtra(Intent.EXTRA_STREAM, uri)
-        draft.clipData = ClipData.newUri(context.contentResolver, "", uri)
-        draft.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    }
-    draft
-}
-
 @Composable
 internal fun VideoProblemReport(session: VideoPlayback, close: () -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var details by remember { mutableStateOf("") }
-    var frame by remember { mutableStateOf<Bitmap?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    fun runTask(action: suspend () -> Unit) {
-        if (busy) return
-        busy = true
-        failed = false
-        scope.launch {
-            try { action() } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (_: Exception) {
-                failed = true
-            } finally {
-                busy = false
-            }
-        }
-    }
-    val screenshot = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null && uri.scheme == "content") runTask {
-            frame = withContext(Dispatchers.IO) {
-                // Decode just the selected picture, show a preview and discard file metadata.
-                ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
-                    val size = info.size
-                    require(size.width.toLong() * size.height <= 64_000_000L)
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    val scale = 1920f / maxOf(size.width, size.height)
-                    if (scale < 1f) decoder.setTargetSize((size.width * scale).roundToInt().coerceAtLeast(1),
-                        (size.height * scale).roundToInt().coerceAtLeast(1))
-                }
-            }
-        }
-    }
-    VideoStudyPanel(R.string.video_report, close) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
-            Text(stringResource(R.string.video_report_hint))
-            OutlinedTextField(details, { details = it }, Modifier.fillMaxWidth(), minLines = 3,
-                label = { Text(stringResource(R.string.video_report_details)) })
-            val image = frame
-            if (image != null) Image(image.asImageBitmap(), null, Modifier.fillMaxWidth().heightIn(max = 200.dp))
-            TextButton({
-                if (image == null) runTask { frame = checkNotNull(session.captureFrame()) } else frame = null
-            }, enabled = !busy) { Text(stringResource(if (image == null) R.string.video_attach else R.string.video_detach)) }
-            if (image == null) TextButton({
-                try { screenshot.launch("image/*") } catch (_: android.content.ActivityNotFoundException) { failed = true }
-            }, enabled = !busy) { Text(stringResource(R.string.video_pick_screenshot)) }
-            if (failed) Text(stringResource(R.string.video_report_failed), color = MaterialTheme.colorScheme.error)
-            Button(onClick = { runTask {
-                context.startActivity(Intent.createChooser(reportIntent(context, details, image), null))
-            } }, enabled = !busy && details.isNotBlank()) { Text(stringResource(R.string.video_draft)) }
-        }
-    }
+    BugReportDialog(close, session::captureFrame)
 }

@@ -155,8 +155,11 @@ an internet connection. That needs a recent device and gives simpler results.
 
 ## Problems and ideas
 
-Found a bug or missing something? [Open an issue](https://github.com/MKLOL/Hoshi-Reader-Android/issues).
-In the app, **Settings → Report an Issue** takes you to the same page.
+Open **Settings → Report an Issue**. Describe the problem, choose a saved screenshot, or tap
+**Capture an app screen** and go to the screen you want to show. Tap **Capture** once. In Video,
+you can attach the paused frame instead. Check the preview for private information and remove the
+picture if needed. After sending with Book Sync, copy the report ID for follow-up.
+Without Book Sync, use email or [open a public issue](https://github.com/MKLOL/Hoshi-Reader-Android/issues).
 
 ## Privacy
 
@@ -170,6 +173,10 @@ device**. The app has no ads and no account of its own. It goes online for these
   `https://dragos.games/api/book_sync/v1/stats`. It never goes to your sync server and never
   includes your sync token, names, titles or account details. The first report waits about a day
   after you install or update. Turning it off deletes the install ID, which is never backed up.
+- **Problem reports** go to Seiun support at `dragos.games` only when you tap **Send with Book Sync**
+  with that server configured. Reports include the area, description, app version, device model,
+  Android version and optional picture shown in the form. Seiun strips photo metadata and adds no
+  logs or library files. Support keeps reports for 30 days.
 - **Update checks** read release information from `api.github.com`. Downloads can use a mirror.
   You can turn off automatic checks in **Settings → App & reading**.
 - **Pages, articles and downloads you ask for.** Web, News and dictionary downloads connect to the

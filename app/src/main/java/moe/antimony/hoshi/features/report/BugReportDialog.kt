@@ -1,0 +1,358 @@
+package moe.antimony.hoshi.features.report
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Build
+import android.view.KeyEvent
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.io.File
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import moe.antimony.hoshi.BuildConfig
+import moe.antimony.hoshi.LocalHoshiAppContainer
+import moe.antimony.hoshi.R
+import moe.antimony.hoshi.features.dictionary.openPopupExternalLink
+import moe.antimony.hoshi.features.update.UpdateConfig
+
+private const val SUPPORT_ADDRESS = "ristachedragos@gmail.com"
+
+@Composable
+internal fun BugReportDialog(
+    close: () -> Unit,
+    captureFrame: (suspend () -> Bitmap?)? = null,
+    canCapture: () -> Boolean = { false },
+) {
+    val settings = LocalHoshiAppContainer.current.httpSyncSettingsRepository.settings
+    val available by remember(settings) {
+        settings.map { it.acceptsReports }.catch { emit(false) }
+    }.collectAsStateWithLifecycle(initialValue = false)
+    val client = remember(settings) { BugReportClient(currentSettings = { settings.first() }) }
+    BugReportForm(available, client::send, close, captureFrame, canCapture)
+}
+
+@Composable
+internal fun BugReportForm(
+    available: Boolean,
+    send: suspend (BugReport) -> ReportResult,
+    close: () -> Unit,
+    captureFrame: (suspend () -> Bitmap?)? = null,
+    canCapture: () -> Boolean = { false },
+) {
+    val context = LocalContext.current
+    val activity = LocalActivity.current
+    val scope = rememberCoroutineScope()
+    // Keep screenshots and user input in this composition only, out of saved-state bundles.
+    var report by remember {
+        mutableStateOf(BugReport(
+            version = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})".take(80),
+            device = "${Build.MODEL} · Android ${Build.VERSION.RELEASE}".take(128),
+            area = if (captureFrame == null) ReportArea.General else ReportArea.Video,
+        ), referentialEqualityPolicy())
+    }
+    var armed by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var outcome by remember { mutableStateOf<ReportResult?>(null) }
+    var error by remember { mutableIntStateOf(0) }
+
+    fun edit(next: BugReport) {
+        if (next !== report) {
+            report = next
+            error = 0
+            outcome = null
+        }
+    }
+
+    fun perform(failure: Int, action: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        error = 0
+        scope.launch {
+            try {
+                action()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = failure
+            } finally {
+                busy = false
+                armed = false
+            }
+        }
+    }
+
+    val pick = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
+        if (uri != null) perform(R.string.report_image_failed) {
+            edit(report.edit(screenshot = selectedScreenshot(context.contentResolver, uri)))
+        }
+    }
+    if (armed) {
+        BackHandler { if (!busy) armed = false }
+        CaptureShortcut(busy, allowed = canCapture(), cancel = { armed = false }) {
+            perform(R.string.report_image_failed) {
+                check(canCapture())
+                val image = checkNotNull(captureAppWindow(checkNotNull(activity).window))
+                if (!canCapture()) {
+                    image.recycle()
+                    error = R.string.report_capture_blocked
+                    return@perform
+                }
+                edit(report.edit(screenshot = encodeScreenshot(image)))
+            }
+        }
+        return
+    }
+
+    val screenshot = report.screenshot
+    val preview by produceState<Bitmap?>(null, screenshot) {
+        value = null
+        if (screenshot != null) value = withContext(Dispatchers.Default) {
+            BitmapFactory.decodeByteArray(screenshot, 0, screenshot.size)
+        }
+    }
+    val ready = !busy && report.ready && (screenshot == null || preview != null)
+    val details = stringResource(R.string.report_details, report.version, report.area.value, report.device)
+    Dialog(onDismissRequest = { if (!busy) close() }, properties = DialogProperties(
+        dismissOnBackPress = !busy, dismissOnClickOutside = !busy, usePlatformDefaultWidth = false,
+    )) {
+        Surface(Modifier.padding(12.dp).widthIn(max = 620.dp).fillMaxWidth(),
+            shape = MaterialTheme.shapes.extraLarge) {
+            Column {
+                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(if (captureFrame == null) R.string.settings_report_issue else R.string.video_report),
+                        Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = close, enabled = !busy) { Text(stringResource(R.string.action_done)) }
+                }
+                HorizontalDivider()
+                if (outcome == ReportResult.Sent) {
+                    Receipt(report.id)
+                    return@Column
+                }
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AreaPicker(report.area, enabled = !busy) { edit(report.edit(area = it)) }
+                    OutlinedTextField(report.description, { edit(report.edit(description = it)) },
+                        Modifier.fillMaxWidth(), enabled = !busy, minLines = 3, maxLines = 6,
+                        label = { Text(stringResource(R.string.video_report_details)) },
+                        isError = report.characters > MAX_DESCRIPTION,
+                        supportingText = { Text(stringResource(R.string.report_count, report.characters, MAX_DESCRIPTION)) })
+                    if (screenshot == null) {
+                        if (captureFrame == null) {
+                            Text(stringResource(R.string.report_capture_help), style = MaterialTheme.typography.bodySmall)
+                            OutlinedButton({ armed = true }, enabled = !busy && activity != null) {
+                                Icon(Icons.Rounded.Screenshot, null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.report_capture))
+                            }
+                        } else {
+                            OutlinedButton({
+                                perform(R.string.report_image_failed) {
+                                    edit(report.edit(screenshot = encodeScreenshot(checkNotNull(captureFrame()))))
+                                }
+                            }, enabled = !busy) { Text(stringResource(R.string.video_attach)) }
+                        }
+                        TextButton({
+                            try {
+                                pick.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
+                            } catch (_: Exception) {
+                                error = R.string.report_image_failed
+                            }
+                        }, enabled = !busy) { Text(stringResource(R.string.video_pick_screenshot)) }
+                    } else {
+                        preview?.let { ScreenshotPreview(it) }
+                        TextButton({ edit(report.edit(screenshot = null)) }, enabled = !busy) {
+                            Text(stringResource(R.string.video_detach))
+                        }
+                    }
+                    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    SelectionContainer { Text(details, style = MaterialTheme.typography.bodyMedium) }
+                    Text(stringResource(R.string.report_privacy), style = MaterialTheme.typography.bodySmall)
+                    if (!available) Text(stringResource(R.string.report_setup))
+                    val problem = if (error != 0) error else outcome?.message
+                    if (problem != null) Text(stringResource(problem), color = MaterialTheme.colorScheme.error)
+                    if (outcome == ReportResult.Conflict) {
+                        OutlinedButton({ edit(report.copy()) }, enabled = !busy) {
+                            Text(stringResource(R.string.report_new_id))
+                        }
+                    } else {
+                        Button({
+                            perform(R.string.report_unconfirmed) { outcome = send(report) }
+                        }, Modifier.fillMaxWidth(), enabled = ready && available) {
+                            Text(stringResource(if (outcome != null) R.string.report_retry else R.string.report_send))
+                        }
+                    }
+                    HorizontalDivider()
+                    Text(stringResource(R.string.report_email_hint, SUPPORT_ADDRESS),
+                        style = MaterialTheme.typography.bodySmall)
+                    TextButton({
+                        perform(R.string.video_report_failed) {
+                            val intent = reportIntent(context, report, details)
+                            context.startActivity(Intent.createChooser(intent, null))
+                        }
+                    }, enabled = ready) { Text(stringResource(R.string.video_draft)) }
+                    TextButton({
+                        if (!context.openPopupExternalLink("${UpdateConfig.REPO_URL}/issues")) error = R.string.video_report_failed
+                    }, enabled = !busy) { Text(stringResource(R.string.report_github)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AreaPicker(area: ReportArea, enabled: Boolean, onChange: (ReportArea) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton({ open = true }, enabled = enabled) {
+            Text(stringResource(R.string.report_area, stringResource(area.label)))
+            Icon(Icons.Rounded.ArrowDropDown, null)
+        }
+        DropdownMenu(open, { open = false }) {
+            ReportArea.entries.forEach { item ->
+                DropdownMenuItem(text = { Text(stringResource(item.label)) }, onClick = {
+                    onChange(item)
+                    open = false
+                })
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScreenshotPreview(image: Bitmap) {
+    var expanded by remember { mutableStateOf(false) }
+    Image(image.asImageBitmap(), stringResource(R.string.report_preview),
+        Modifier.fillMaxWidth().heightIn(max = 180.dp).clickable { expanded = true })
+    if (expanded) Dialog({ expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Image(image.asImageBitmap(), null, Modifier.weight(1f).fillMaxWidth())
+                TextButton({ expanded = false }) { Text(stringResource(R.string.action_close)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Receipt(id: String) {
+    val context = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(stringResource(R.string.report_sent), style = MaterialTheme.typography.titleMedium)
+        SelectionContainer { Text(id) }
+        Button({
+            context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("", id))
+            copied = true
+        }) { Text(stringResource(if (copied) R.string.report_copied else R.string.report_copy)) }
+    }
+}
+
+/** Non-focusable so navigation keeps working. Only the button tap requests any pixels. */
+@Composable
+private fun CaptureShortcut(busy: Boolean, allowed: Boolean, cancel: () -> Unit, capture: () -> Unit) {
+    val host = LocalView.current
+    val onShortcut by rememberUpdatedState { if (allowed && !busy) capture() }
+    DisposableEffect(host) {
+        val listener = ViewCompat.OnUnhandledKeyEventListenerCompat { _, event ->
+            val shortcut = event.hasModifiers(KeyEvent.META_CTRL_ON) &&
+                (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
+            if (shortcut && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) onShortcut()
+            shortcut
+        }
+        ViewCompat.addOnUnhandledKeyEventListener(host, listener)
+        onDispose { ViewCompat.removeOnUnhandledKeyEventListener(host, listener) }
+    }
+    var offset by remember { mutableStateOf(IntOffset.Zero) }
+    var bounds by remember { mutableStateOf(IntSize.Zero) }
+    var button by remember { mutableStateOf(IntSize.Zero) }
+    fun clamped(value: IntOffset): IntOffset {
+        val vertical = ((bounds.height - button.height) / 2).coerceAtLeast(0)
+        return IntOffset(value.x.coerceIn(minOf(0, button.width - bounds.width), 0),
+            value.y.coerceIn(-vertical, vertical))
+    }
+    Box(Modifier.fillMaxSize().safeDrawingPadding().onSizeChanged { bounds = it }) {
+        Popup(alignment = Alignment.CenterEnd, offset = clamped(offset),
+            properties = PopupProperties(focusable = false, dismissOnClickOutside = false)) {
+            Surface(shape = MaterialTheme.shapes.large, tonalElevation = 8.dp, shadowElevation = 4.dp,
+                modifier = Modifier.onSizeChanged { button = it }.pointerInput(Unit) {
+                    detectDragGestures { change, delta ->
+                        change.consume()
+                        offset = clamped(clamped(offset) + IntOffset(delta.x.roundToInt(), delta.y.roundToInt()))
+                    }
+                }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(capture, enabled = allowed && !busy) {
+                        Text(stringResource(if (allowed) R.string.report_capture_now else R.string.report_capture_blocked))
+                    }
+                    IconButton(cancel, enabled = !busy) {
+                        Icon(Icons.Rounded.Close, stringResource(R.string.action_cancel))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Write a shareable file only when the user explicitly requests an email/share draft. */
+private suspend fun reportIntent(context: Context, report: BugReport, details: String): Intent = withContext(Dispatchers.IO) {
+    val subject = context.getString(R.string.video_report_subject, report.version)
+    val draft = Intent(Intent.ACTION_SEND).setType(if (report.screenshot == null) "text/plain" else "image/jpeg")
+        .putExtra(Intent.EXTRA_EMAIL, arrayOf(SUPPORT_ADDRESS)).putExtra(Intent.EXTRA_SUBJECT, subject)
+        .putExtra(Intent.EXTRA_TEXT, "${report.description}\n\n$details")
+    report.screenshot?.let { jpeg ->
+        val directory = File(context.cacheDir, "diagnostics-exports").apply { mkdirs() }
+        directory.listFiles()?.filter { it.name.startsWith("video-report-") && it.lastModified() < System.currentTimeMillis() - 86400000 }
+            ?.forEach { it.delete() }
+        val file = File.createTempFile("video-report-", ".jpg", directory)
+        file.writeBytes(jpeg)
+        val uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+        draft.putExtra(Intent.EXTRA_STREAM, uri)
+        draft.clipData = ClipData.newUri(context.contentResolver, "", uri)
+        draft.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    draft
+}

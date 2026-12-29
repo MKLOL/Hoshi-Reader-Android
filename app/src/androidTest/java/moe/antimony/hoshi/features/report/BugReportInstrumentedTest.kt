@@ -1,0 +1,158 @@
+package moe.antimony.hoshi.features.report
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.view.KeyEvent
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
+import moe.antimony.hoshi.R
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** The real app-window capture and form, with synthetic pixels and no service connection. */
+@RunWith(AndroidJUnit4::class)
+class BugReportInstrumentedTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private fun label(id: Int) = compose.onNodeWithText(compose.activity.getString(id))
+
+    private fun awaitPreview() {
+        val preview = compose.activity.getString(R.string.report_preview)
+        compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription(preview).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription(preview).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun captureAppScreenReviewRemoveAndSendOnlyAfterTap() {
+        val allowed = mutableStateOf(false)
+        val submitted = mutableListOf<BugReport>()
+        val receipt = CompletableDeferred<ReportResult>()
+        compose.setContent {
+            Box(Modifier.fillMaxSize().background(Color.Red))
+            BugReportForm(available = true, send = {
+                submitted.add(it)
+                receipt.await()
+            }, close = { error("Dismissed during upload") }, canCapture = { allowed.value })
+        }
+        label(R.string.report_send).assertIsNotEnabled()
+        label(R.string.report_capture).performScrollTo().performClick()
+        label(R.string.report_capture_blocked).assertIsNotEnabled()
+        compose.runOnIdle { allowed.value = true }
+        label(R.string.report_capture_now).performClick()
+        awaitPreview()
+        label(R.string.video_detach).performScrollTo().performClick()
+        label(R.string.report_send).assertIsNotEnabled()
+        label(R.string.report_capture).performScrollTo().performClick()
+        label(R.string.report_capture_now).performClick()
+        awaitPreview()
+        compose.runOnIdle { assertTrue(submitted.isEmpty()) }
+        label(R.string.report_send).performScrollTo().assertIsEnabled().performClick()
+        label(R.string.action_done).assertIsNotEnabled()
+        label(R.string.report_send).assertIsNotEnabled()
+        val report = compose.runOnIdle { submitted.single() }
+        val jpeg = requireNotNull(report.screenshot)
+        val pixels = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+        val center = pixels.getPixel(pixels.width / 2, pixels.height / 2)
+        assertTrue(android.graphics.Color.red(center) > 225 && android.graphics.Color.green(center) < 35)
+        receipt.complete(ReportResult.Sent)
+        compose.onNodeWithText(report.id).assertIsDisplayed()
+        label(R.string.report_copy).assertIsEnabled()
+        label(R.string.report_send).assertDoesNotExist()
+    }
+
+    @Test fun keyboardCaptureOnlyWorksWhileArmed() {
+        compose.setContent {
+            Box(Modifier.fillMaxSize().background(Color.Blue))
+            BugReportForm(true, { error("No upload requested") }, {}, canCapture = { true })
+        }
+        label(R.string.report_capture).performScrollTo().performClick()
+        label(R.string.report_capture_now).assertIsDisplayed()
+        compose.waitUntil(5_000) { compose.activity.hasWindowFocus() }
+        // Dispatch through the window. Calling Activity.dispatchKeyEvent directly
+        // skips ViewRoot's unhandled-key listeners.
+        val input = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val down = android.os.SystemClock.uptimeMillis()
+        for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+            val key = KeyEvent(down, android.os.SystemClock.uptimeMillis(), action,
+                KeyEvent.KEYCODE_ENTER, 0, KeyEvent.META_CTRL_ON, android.view.KeyCharacterMap.VIRTUAL_KEYBOARD,
+                0, 0, android.view.InputDevice.SOURCE_KEYBOARD)
+            assertTrue(input.injectInputEvent(key, true))
+        }
+        awaitPreview()
+        label(R.string.report_capture_now).assertDoesNotExist()
+        label(R.string.report_send).assertIsEnabled()
+    }
+
+    @Test fun pausedFrameIsOptInAndRetryKeepsIdUntilConflict() {
+        val requests = mutableListOf<BugReport>()
+        var captures = 0
+        compose.setContent {
+            BugReportForm(available = true, send = {
+                requests.add(it)
+                when (requests.size) {
+                    1 -> ReportResult.Unconfirmed
+                    2 -> ReportResult.Conflict
+                    else -> ReportResult.Sent
+                }
+            }, close = {}, captureFrame = {
+                captures++
+                Bitmap.createBitmap(100, 50, Bitmap.Config.ARGB_8888)
+            })
+        }
+        compose.runOnIdle { assertEquals(0, captures) }
+        label(R.string.video_attach).performScrollTo().performClick()
+        awaitPreview()
+        label(R.string.report_send).performScrollTo().performClick()
+        label(R.string.report_retry).performScrollTo().performClick()
+        label(R.string.report_new_id).performScrollTo().performClick()
+        label(R.string.report_send).performScrollTo().performClick()
+        label(R.string.report_copy).assertIsEnabled()
+        compose.runOnIdle {
+            assertEquals(1, captures)
+            assertEquals(3, requests.size)
+            assertEquals(ReportArea.Video, requests.first().area)
+            assertEquals(requests[0].id, requests[1].id)
+            assertNotEquals(requests[1].id, requests[2].id)
+            assertArrayEquals(requests[0].screenshot, requests[2].screenshot)
+        }
+    }
+
+    @Test fun noBookSyncShowsConnectionHelpAndFallbacks() {
+        compose.setContent { BugReportForm(false, { error("No connection") }, {}) }
+        compose.onNode(hasSetTextAction()).performTextInput("Test")
+        label(R.string.report_setup).performScrollTo().assertIsDisplayed()
+        label(R.string.report_send).assertIsNotEnabled()
+        label(R.string.video_draft).assertIsEnabled()
+        label(R.string.report_github).assertIsEnabled()
+    }
+
+    @Test fun selectedImageIsScaledFlattenedAndReencodedAsJpeg() = runBlocking {
+        val input = ByteArrayOutputStream()
+        val empty = Bitmap.createBitmap(3200, 200, Bitmap.Config.ARGB_8888)
+        empty.compress(Bitmap.CompressFormat.PNG, 100, input)
+        empty.recycle()
+        val bytes = prepareScreenshot(ImageDecoder.createSource(ByteBuffer.wrap(input.toByteArray())))
+        assertTrue(bytes.size <= MAX_SCREENSHOT_BYTES)
+        val info = BitmapFactory.Options()
+        val result = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, info)
+        assertEquals("image/jpeg", info.outMimeType)
+        assertEquals(2560, result.width)
+        assertEquals(160, result.height)
+        assertEquals(android.graphics.Color.WHITE, result.getPixel(0, 0))
+    }
+}
