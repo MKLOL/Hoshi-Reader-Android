@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.net.Uri
 import de.manhhao.hoshi.LookupResult
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 
 internal class DictionaryRepository(
@@ -54,7 +55,13 @@ internal class DictionaryRepository(
     fun deleteDictionary(type: DictionaryType, fileName: String): Unit = synchronized(lookupQueryLock) {
         // Drop native references to the files before unlinking them. JNI media reads and
         // rebuildQuery already use the same native-session monitor.
-        storage.saveConfig(storage.configWithDictionaryEnabled(type, fileName, false))
+        try {
+            storage.saveConfig(storage.configWithDictionaryEnabled(type, fileName, false))
+        } catch (_: IOException) {
+            // Full storage must not keep a dictionary from making room. Its files stay readable to
+            // the native session until the rebuild below, and nobody looks anything up before it.
+            storage.deleteDictionary(type, fileName)
+        }
         rebuildLookupQueryLocked()
         storage.deleteDictionary(type, fileName)
         storage.saveConfigFromStorage()

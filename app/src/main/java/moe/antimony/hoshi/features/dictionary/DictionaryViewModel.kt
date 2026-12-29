@@ -30,6 +30,7 @@ import moe.antimony.hoshi.dictionary.RecommendedDictionary
 import moe.antimony.hoshi.features.anki.AnkiSettings
 import moe.antimony.hoshi.features.anki.AnkiSettingsRepository
 import moe.antimony.hoshi.ui.UiText
+import java.io.IOException
 
 internal interface DictionaryViewModelRepository {
     suspend fun loadDictionaries(): Map<DictionaryType, List<DictionaryInfo>>
@@ -298,24 +299,16 @@ internal class DictionaryViewModel(
 
     fun setDictionaryEnabled(dictionary: DictionaryInfo, enabled: Boolean) {
         val type = _uiState.value.selectedType
-        scope.launch {
-            withContext(ioDispatcher) {
-                repository.setDictionaryEnabled(type, dictionary.path.name, enabled)
-            }
-            reloadDictionaries(clearError = false)
-        }
+        changeDictionaries { repository.setDictionaryEnabled(type, dictionary.path.name, enabled) }
     }
 
     fun deleteDictionary(dictionary: DictionaryInfo) {
         val type = _uiState.value.selectedType
-        scope.launch {
-            withContext(ioDispatcher) {
-                repository.deleteDictionary(type, dictionary.path.name)
-            }
+        changeDictionaries {
+            repository.deleteDictionary(type, dictionary.path.name)
             repository.updateSettings { current ->
                 current.copy(collapsedDictionaries = current.collapsedDictionaries - dictionary.index.title)
             }
-            reloadDictionaries(clearError = false)
         }
     }
 
@@ -330,20 +323,29 @@ internal class DictionaryViewModel(
                 state.copy(dictionaries = state.dictionaries + (type to reordered))
             }
         }
+        changeDictionaries { repository.moveDictionary(type, fromIndex, toIndex) }
+    }
+
+    /** Shows the dictionaries as they then are, with the reason when full storage refused the change. */
+    private fun changeDictionaries(change: suspend () -> Unit) {
         scope.launch {
-            withContext(ioDispatcher) {
-                repository.moveDictionary(type, fromIndex, toIndex)
-            }
+            saveOrExplain(change)
             reloadDictionaries(clearError = false)
+        }
+    }
+
+    private suspend fun saveOrExplain(change: suspend () -> Unit) {
+        try {
+            withContext(ioDispatcher) { change() }
+        } catch (_: IOException) {
+            _uiState.update { it.copy(errorMessage = UiText.Resource(R.string.bookshelf_change_failed)) }
         }
     }
 
     fun updateSettings(transform: (DictionarySettings) -> DictionarySettings) {
         val next = transform(_uiState.value.settings).normalized()
         _uiState.update { it.copy(settings = next) }
-        scope.launch {
-            repository.updateSettings { next }
-        }
+        scope.launch { saveOrExplain { repository.updateSettings { next } } }
     }
 
     fun consumeErrorMessage() {

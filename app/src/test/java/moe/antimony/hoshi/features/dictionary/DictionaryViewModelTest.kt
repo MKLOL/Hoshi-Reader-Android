@@ -423,6 +423,33 @@ class DictionaryViewModelTest {
     }
 
     @Test
+    fun aChangeThatFullStorageRefusesIsExplainedAndTheRealListComesBack() {
+        val first = dictionary("first", "First")
+        val second = dictionary("second", "Second")
+        val repository = FakeDictionaryRepository(dictionaries = mapOf(DictionaryType.Term to listOf(first, second)))
+        val failures = mutableListOf<Throwable>()
+        val scope = kotlinx.coroutines.CoroutineScope(
+            Dispatchers.Unconfined + kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.CoroutineExceptionHandler { _, error -> failures += error },
+        )
+        val viewModel = DictionaryViewModel(repository = repository, coroutineScope = scope, ioDispatcher = Dispatchers.Unconfined)
+        viewModel.reload()
+        repository.failure = java.io.IOException("No space left on device")
+
+        for (change in listOf<() -> Unit>(
+            { viewModel.moveDictionary(0, 1) },
+            { viewModel.setDictionaryEnabled(first, false) },
+            { viewModel.deleteDictionary(first) },
+            { viewModel.updateSettings { it.copy(maxResults = 3) } },
+        )) {
+            change()
+            assertEquals(emptyList<Throwable>(), failures)
+            assertEquals(UiText.Resource(R.string.bookshelf_change_failed), viewModel.uiState.value.errorMessage)
+            assertEquals(listOf(first, second), viewModel.uiState.value.currentDictionaries)
+            viewModel.consumeErrorMessage()
+        }
+    }
+
+    @Test
     fun deleteDictionaryRemovesCollapsedTitleFromSettings() {
         val dictionary = dictionary("term", "JMdict")
         val repository = FakeDictionaryRepository(
@@ -517,6 +544,7 @@ private class FakeDictionaryRepository(
     var loadDictionariesCount = 0
     var onImport: (() -> Unit)? = null
     var onMove: (suspend () -> Unit)? = null
+    var failure: java.io.IOException? = null
     var onUpdate: (suspend ((DictionaryUpdateProgress) -> Unit) -> DictionaryUpdateSummary)? = null
     val enabledCalls = mutableListOf<String>()
     val deleteCalls = mutableListOf<String>()
@@ -578,14 +606,17 @@ private class FakeDictionaryRepository(
         )
 
     override suspend fun setDictionaryEnabled(type: DictionaryType, fileName: String, enabled: Boolean) {
+        failure?.let { throw it }
         enabledCalls += "$fileName:$enabled"
     }
 
     override suspend fun deleteDictionary(type: DictionaryType, fileName: String) {
+        failure?.let { throw it }
         deleteCalls += fileName
     }
 
     override suspend fun moveDictionary(type: DictionaryType, fromIndex: Int, toIndex: Int) {
+        failure?.let { throw it }
         moveCalls += type to (fromIndex to toIndex)
         onMove?.invoke()
     }
@@ -595,6 +626,7 @@ private class FakeDictionaryRepository(
     }
 
     override suspend fun updateSettings(transform: (DictionarySettings) -> DictionarySettings) {
+        failure?.let { throw it }
         val next = transform(settingsFlow.value).normalized()
         settingsFlow.value = next
         savedSettings = next

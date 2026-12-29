@@ -39,6 +39,7 @@ Semantic Versioning.
 - A book whose file names no title keeps the one shown on the shelf.
 - A highlight that cannot be saved because the storage is full is reported and saved later. The app used to close, in sentence mode too.
 - A finished audiobook stays paused when you move back in it and starts over when you press play. Moving on from a line you replayed no longer takes you back to where you were before it.
+- Dictionaries can be deleted when the storage is full, and a change that cannot be saved is reported. The app used to close.
 - Anki cards from AnkiDroid keep their values in the right fields after you add or move fields there. Characters such as `<` and `&` in a book appear on the card as written.
 
 ## [v1.2.8] - 2026-12-24

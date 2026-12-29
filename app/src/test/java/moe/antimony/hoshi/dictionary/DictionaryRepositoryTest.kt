@@ -81,6 +81,23 @@ class DictionaryRepositoryTest {
     }
 
     @Test
+    fun aDictionaryIsDeletedEvenWhenTheListCannotBeSaved() {
+        val filesDir = temporaryFolder.newFolder("full-storage")
+        val storage = DictionaryStorageDataSource(filesDir)
+        val native = RecordingDictionaryNativeBridge()
+        val repository = DictionaryRepository(filesDir, storage, DictionaryImportDataSource(native), DictionaryLookupQueryService(native))
+        writeDictionary(storage.typeDirectory(DictionaryType.Term), "First", "First")
+        writeDictionary(storage.typeDirectory(DictionaryType.Term), "Second", "Second")
+        // Stands in for a full disk: a file cannot replace a folder that is not empty.
+        filesDir.resolve("Dictionaries/config.json/blocked").mkdirs()
+
+        assertTrue(runCatching { repository.deleteDictionary(DictionaryType.Term, "First") }.exceptionOrNull() is java.io.IOException)
+
+        assertEquals(listOf("Second"), repository.loadDictionaries(DictionaryType.Term).map { it.path.name })
+        assertFalse(storage.typeDirectory(DictionaryType.Term).resolve("First").exists())
+    }
+
+    @Test
     fun repositoryMoveRewritesIosOrderThroughStorage() {
         val filesDir = temporaryFolder.newFolder("move-files")
         val storage = DictionaryStorageDataSource(filesDir)
