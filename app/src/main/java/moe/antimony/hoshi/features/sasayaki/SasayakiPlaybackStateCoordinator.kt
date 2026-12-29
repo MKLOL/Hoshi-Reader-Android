@@ -46,10 +46,17 @@ class SasayakiPlaybackStateCoordinator(initialPosition: Double) {
 
     fun markCompleted() {
         isPlaying = false
+        stopPlaybackTime = null
     }
 
     fun clearStopPlaybackTime() {
         stopPlaybackTime = null
+    }
+
+    /** The listener moves on from a replayed line: it stops nowhere and leads back to nowhere. */
+    fun leaveReplayedCue() {
+        stopPlaybackTime = null
+        temporaryPlaybackReturnPosition = null
     }
 
     fun setStopPlaybackTime(value: Double?) {
@@ -113,7 +120,7 @@ class SasayakiPlaybackStateCoordinator(initialPosition: Double) {
 
     fun restoreTemporaryPlaybackPositionIfNeeded(): Double? {
         val returnPosition = temporaryPlaybackReturnPosition ?: return null
-        temporaryPlaybackReturnPosition = null
+        leaveReplayedCue()
         currentTime = returnPosition
         lastSavedSecond = returnPosition.toInt()
         return returnPosition

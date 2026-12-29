@@ -48,7 +48,7 @@ class SasayakiPlaybackCommandCoordinator(
             currentTime = currentTime,
             delay = delay,
         ) ?: return
-        playbackState.clearStopPlaybackTime()
+        playbackState.leaveReplayedCue()
         seek(next, startPlayback = isPlaying, revealCue = true)
     }
 
@@ -61,7 +61,7 @@ class SasayakiPlaybackCommandCoordinator(
             currentTime = currentTime,
             delay = delay,
         )
-        playbackState.clearStopPlaybackTime()
+        playbackState.leaveReplayedCue()
         seek(previous, startPlayback = isPlaying, revealCue = true)
     }
 
@@ -71,7 +71,7 @@ class SasayakiPlaybackCommandCoordinator(
         seconds: Int,
         isPlaying: Boolean,
     ) {
-        playbackState.clearStopPlaybackTime()
+        playbackState.leaveReplayedCue()
         val target = if (duration > 0.0) {
             (currentTime + seconds).coerceAtMost(duration)
         } else {
@@ -85,7 +85,7 @@ class SasayakiPlaybackCommandCoordinator(
         seconds: Int,
         isPlaying: Boolean,
     ) {
-        playbackState.clearStopPlaybackTime()
+        playbackState.leaveReplayedCue()
         seek((currentTime - seconds).coerceAtLeast(0.0), startPlayback = isPlaying, revealCue = true)
     }
 
@@ -114,7 +114,7 @@ class SasayakiPlaybackCommandCoordinator(
         positionMs: Long,
         isPlaying: Boolean,
     ) {
-        playbackState.clearStopPlaybackTime()
+        playbackState.leaveReplayedCue()
         seek(positionMs.toDouble() / 1000.0, startPlayback = isPlaying)
     }
 

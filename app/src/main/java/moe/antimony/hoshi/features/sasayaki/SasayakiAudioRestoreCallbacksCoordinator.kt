@@ -19,6 +19,8 @@ class SasayakiAudioRestoreCallbacksCoordinator(
             onPrepared = handlePrepared,
             onCompletion = {
                 playbackLifecycle.markCompleted(updateMediaSession = updateMediaSession)
+                // Replaying the last line reaches the end too. The listener's own place comes back.
+                pausePlayback()
             },
             onSeekComplete = handleSeekComplete,
             onError = handleError,

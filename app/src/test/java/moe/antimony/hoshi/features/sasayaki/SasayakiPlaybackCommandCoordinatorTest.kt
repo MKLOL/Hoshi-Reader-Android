@@ -31,6 +31,41 @@ class SasayakiPlaybackCommandCoordinatorTest {
         assertEquals(0.0, harness.state.completeSeek()?.seconds ?: -1.0, 0.0)
     }
 
+    @Test
+    fun movingOnFromAReplayedCueSavesThePlaceAgain() {
+        for (move in listOf<SasayakiPlaybackCommandCoordinator.() -> Unit>(
+            { previousCue(currentTime = 8.0, delay = 0.0, isPlaying = true) },
+            { skipForward(currentTime = 8.0, duration = 100.0, seconds = 10, isPlaying = true) },
+            { skipBackward(currentTime = 8.0, seconds = 5, isPlaying = true) },
+            { mediaSessionSeek(positionMs = 9_000, isPlaying = true) },
+        )) {
+            val harness = commandHarness()
+            harness.state.setTemporaryPlaybackReturnPosition(40.0)
+            harness.state.setStopPlaybackTime(9.0)
+
+            harness.commands.move()
+
+            harness.state.completeSeek()
+            harness.state.markPlaying()
+            val tick = harness.state.updateTick(currentPositionMs = 20_000, durationMs = 100_000)
+            assertEquals(true, tick.shouldSavePosition)
+            assertEquals(false, tick.shouldStopPlayback)
+            assertEquals(null, harness.state.restoreTemporaryPlaybackPositionIfNeeded())
+        }
+    }
+
+    @Test
+    fun pausingAReplayedCueForgetsWhereItWouldHaveStopped() {
+        val state = commandHarness().state
+        state.setTemporaryPlaybackReturnPosition(40.0)
+        state.setStopPlaybackTime(9.0)
+
+        assertEquals(40.0, state.restoreTemporaryPlaybackPositionIfNeeded())
+
+        state.markPlaying()
+        assertEquals(false, state.updateTick(currentPositionMs = 41_000, durationMs = 100_000).shouldStopPlayback)
+    }
+
     private fun commandHarness(): CommandHarness {
         val state = SasayakiPlaybackStateCoordinator(initialPosition = 0.0)
         val lifecycle = SasayakiPlaybackLifecycleController(

@@ -28,9 +28,11 @@ class SasayakiPlaybackLifecycleController(
     private val tickScheduler: SasayakiTickScheduler,
 ) {
     private var engine: SasayakiPlaybackEngine? = null
+    private var ended = false
 
     fun attachEngine(engine: SasayakiPlaybackEngine) {
         this.engine = engine
+        ended = false
     }
 
     fun setRateIfPlaying(rate: Float) {
@@ -45,6 +47,8 @@ class SasayakiPlaybackLifecycleController(
         afterMarkedPlaying: () -> Unit,
     ): Boolean {
         val engine = engine ?: return false
+        // Nothing is left to play after the end: a finished audiobook starts over.
+        if (ended) return beginSeek(0.0, startPlayback = true, updateCue = true, savePosition = true, displayCue = null)
         engine.start(rate)
         markPlayedOnce()
         playbackState.markPlaying()
@@ -89,11 +93,15 @@ class SasayakiPlaybackLifecycleController(
             engine.pause()
             playbackState.markPaused()
         }
+        ended = false
         engine.seekTo((seconds * 1000.0).toInt())
         return true
     }
 
     fun markCompleted(updateMediaSession: () -> Unit) {
+        // At its end the player still means to play, and any seek would start the sound by itself.
+        engine?.pause()
+        ended = true
         playbackState.markCompleted()
         stopTicking()
         updateMediaSession()
@@ -116,6 +124,7 @@ class SasayakiPlaybackLifecycleController(
     }
 
     fun seekTo(positionMs: Int) {
+        ended = false
         engine?.seekTo(positionMs)
     }
 

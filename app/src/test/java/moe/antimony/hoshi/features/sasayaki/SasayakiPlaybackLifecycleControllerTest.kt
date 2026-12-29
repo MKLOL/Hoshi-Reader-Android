@@ -85,6 +85,35 @@ class SasayakiPlaybackLifecycleControllerTest {
     }
 
     @Test
+    fun aFinishedAudiobookIsReallyPausedAndPlaysAgainFromTheStart() {
+        val harness = lifecycleHarness()
+        harness.controller.attachEngine(harness.engine)
+        harness.controller.start(rate = 1f, markPlayedOnce = {}, afterMarkedPlaying = {})
+        harness.events.clear()
+
+        harness.controller.markCompleted(updateMediaSession = {})
+
+        // Otherwise the player goes on by itself after the next seek, with the button showing Play.
+        assertEquals(listOf("engine-pause", "scheduler-stop"), harness.events)
+        assertFalse(harness.playbackState.isPlaying)
+        harness.events.clear()
+
+        assertTrue(harness.controller.start(rate = 1f, markPlayedOnce = {}, afterMarkedPlaying = {}))
+        assertEquals(listOf("scheduler-stop", "engine-seek:0"), harness.events)
+        assertTrue(harness.playbackState.completeSeek()?.startPlayback == true)
+        harness.controller.start(rate = 1f, markPlayedOnce = {}, afterMarkedPlaying = {})
+        assertTrue(harness.playbackState.isPlaying)
+        assertEquals("scheduler-post", harness.events.last())
+
+        // A seek back from the end plays on from there, not from the start.
+        harness.controller.markCompleted(updateMediaSession = {})
+        harness.controller.seekTo(5_000)
+        harness.events.clear()
+        harness.controller.start(rate = 1f, markPlayedOnce = {}, afterMarkedPlaying = {})
+        assertEquals(listOf("engine-start:1.0", "scheduler-post"), harness.events)
+    }
+
+    @Test
     fun seekDefersTickUntilEngineReportsCompletion() {
         val harness = lifecycleHarness()
         harness.controller.attachEngine(harness.engine)
