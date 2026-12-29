@@ -39,6 +39,23 @@ class RealServerKvClientTest {
         "sha256:" + MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     @Test
+    fun conditionalMetadataWritesKeepAConcurrentImport() = runBlocking {
+        val client = server.client()
+        val key = "books/conditional/metadata"
+        val contentType = "application/json"
+        val newer = """{"title":"reimported","rev":3}""".encodeToByteArray()
+        val first = client.putIfUnchanged(key, contentType, """{"rev":1}""".encodeToByteArray(), null)
+        client.putIfUnchanged(key, contentType, newer, first.etag)
+        for (expected in listOf(null, first.etag)) {
+            val failure = runCatching {
+                client.putIfUnchanged(key, contentType, """{"deletedAt":"2026-02-01T00:00:00Z"}""".encodeToByteArray(), expected)
+            }.exceptionOrNull()
+            assertEquals(412, (failure as? HttpSyncException)?.httpCode)
+            assertArrayEquals(newer, client.get(key)?.body)
+        }
+    }
+
+    @Test
     fun putGetListDeleteRoundTripOverHttp() = runBlocking {
         val client = server.client()
         val key = "books/zenitendou-01/epub.manifest"

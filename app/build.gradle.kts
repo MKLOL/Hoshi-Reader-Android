@@ -426,6 +426,13 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     val liveSyncOptIn = providers.environmentVariable("HOSHI_ENABLE_LIVE_SYNC_TESTS").orElse("0")
     inputs.property("liveSyncOptIn", liveSyncOptIn)
     environment("HOSHI_ENABLE_LIVE_SYNC_TESTS", liveSyncOptIn.get())
+    if (liveSyncOptIn.get() == "1") {
+        // The opted-in server and its temporary credentials belong to this invocation.
+        // A cached Test environment can point to the previous run's stopped server.
+        notCompatibleWithConfigurationCache("Live Book Sync tests require the current server environment")
+        outputs.upToDateWhen { false }
+        outputs.doNotCacheIf("The external server state can change independently of the test inputs") { true }
+    }
     // NewsPublisherInteropTest executes these Python sources and fixtures. A Python-only
     // edit must invalidate the JVM test result just like a Kotlin test-source edit does.
     inputs.files(rootProject.fileTree("tools") {

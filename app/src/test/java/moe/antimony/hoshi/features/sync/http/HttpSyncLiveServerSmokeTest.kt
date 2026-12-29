@@ -131,28 +131,6 @@ class HttpSyncLiveServerSmokeTest {
     }
 
     @Test
-    fun conditionalMetadataWritesKeepAConcurrentImport() = runBlocking {
-        assumeTrue("No test server configured", baseUrl != null && token != null)
-        val client = HttpSyncKvClient(baseUrl!!, token!!)
-        val key = "__smoke/${UUID.randomUUID()}/metadata"
-        val contentType = "application/json"
-        val newer = """{"title":"reimported","rev":3}""".encodeToByteArray()
-        try {
-            val first = client.putIfUnchanged(key, contentType, """{"rev":1}""".encodeToByteArray(), null)
-            client.putIfUnchanged(key, contentType, newer, first.etag)
-            for (expected in listOf(null, first.etag)) {
-                val failure = runCatching {
-                    client.putIfUnchanged(key, contentType, """{"deletedAt":"2026-02-01T00:00:00Z"}""".encodeToByteArray(), expected)
-                }.exceptionOrNull()
-                assertEquals(412, (failure as? HttpSyncException)?.httpCode)
-                assertTrue(newer.contentEquals(client.get(key)?.body))
-            }
-        } finally {
-            runCatching { client.delete(key) }
-        }
-    }
-
-    @Test
     fun missingKeyReturnsNullNotException() = runBlocking {
         assumeTrue("HOSHI_KV_BASE_URL not set — skipping live-server test", baseUrl != null)
         assumeTrue("HOSHI_KV_TOKEN not set — skipping live-server test", token != null)
