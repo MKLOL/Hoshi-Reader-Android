@@ -138,7 +138,7 @@ class ReaderPaginationScriptsTest {
 
         assertTrue(script.contains("restoreProgress:"))
         assertTrue(script.contains("function(progress)"))
-        assertTrue(script.contains("if (progress >= 0.99)"))
+        assertTrue(script.contains("if (progress >= 0.999999)"))
         assertTrue(script.contains("window.hoshiReader.restoreProgress(1.0)"))
     }
 

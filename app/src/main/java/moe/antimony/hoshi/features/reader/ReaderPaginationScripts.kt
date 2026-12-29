@@ -29,6 +29,10 @@ internal object ReaderPaginationScripts {
     fun didScroll(result: String?): Boolean =
         result?.trim()?.trim('"') == "scrolled"
 
+    /** The page stayed because text is being selected, not because the chapter ends here. */
+    fun keptForSelection(result: String?): Boolean =
+        result?.trim()?.trim('"') == "selecting"
+
     fun doubleResult(result: String?): Double? =
         result?.trim()?.trim('"')?.toDoubleOrNull()
 
@@ -799,7 +803,7 @@ internal object ReaderPaginationScripts {
               this.notifyRestoreComplete();
               return;
             }
-            if (progress >= 0.99) {
+            if (progress >= 0.999999) {
               var lastPage = this.contentLastPageScroll(context);
               lastPage = Math.max(0, lastPage);
               this.setPagePosition(context, lastPage);
@@ -877,7 +881,7 @@ internal object ReaderPaginationScripts {
             return true;
           },
           paginate: function(direction) {
-            if (this.nativeSelectionActive) return "limit";
+            if (this.nativeSelectionActive) return "selecting";
             var context = this.getScrollContext();
             if (context.pageSize <= 0) return "limit";
             var currentScroll = this.getPagePosition(context);
@@ -1802,12 +1806,35 @@ private fun readerHighlightsScript(): String = """
           this.pendingRange = null;
           return null;
         }
-        var startPrefix = range.startContainer.textContent.substring(0, range.startOffset);
-        var endPrefix = range.endContainer.textContent.substring(0, range.endOffset);
-        var start = (window.hoshiReader.nodeStartOffsets.get(range.startContainer) || 0) + window.hoshiReader.countChars(startPrefix);
-        var rawStart = (window.hoshiReader.nodeStartRawOffsets.get(range.startContainer) || 0) + window.hoshiReader.countRawChars(startPrefix);
-        var rawEnd = (window.hoshiReader.nodeStartRawOffsets.get(range.endContainer) || 0) + window.hoshiReader.countRawChars(endPrefix);
-        if (rawEnd <= rawStart) {
+        // A selection can start or end at a picture that stands for a character. Then the
+        // nearest text inside it counts.
+        var resolveEndpoint = function(container, offset, isEnd) {
+          if (container.nodeType === Node.TEXT_NODE && window.hoshiReader.nodeStartRawOffsets.has(container)) {
+            return { node: container, offset: offset };
+          }
+          var walker = window.hoshiReader.createWalker();
+          var inside = null;
+          var node;
+          while (node = walker.nextNode()) {
+            if (range.intersectsNode(node)) {
+              inside = node;
+              if (!isEnd) break;
+            }
+          }
+          return inside && { node: inside, offset: isEnd ? inside.textContent.length : 0 };
+        };
+        var startPos = resolveEndpoint(range.startContainer, range.startOffset, false);
+        var endPos = resolveEndpoint(range.endContainer, range.endOffset, true);
+        if (!startPos || !endPos) {
+          this.pendingRange = null;
+          return null;
+        }
+        var startPrefix = startPos.node.textContent.substring(0, startPos.offset);
+        var endPrefix = endPos.node.textContent.substring(0, endPos.offset);
+        var start = window.hoshiReader.nodeStartOffsets.get(startPos.node) + window.hoshiReader.countChars(startPrefix);
+        var rawStart = window.hoshiReader.nodeStartRawOffsets.get(startPos.node) + window.hoshiReader.countRawChars(startPrefix);
+        var rawEnd = window.hoshiReader.nodeStartRawOffsets.get(endPos.node) + window.hoshiReader.countRawChars(endPrefix);
+        if (!(rawEnd > rawStart)) {
           this.pendingRange = null;
           return null;
         }

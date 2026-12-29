@@ -34,6 +34,10 @@ Semantic Versioning.
 - EPUB and manga with very long titles, over about 85 Japanese characters, can be imported, and an iPhone backup that holds such a book can be restored.
 - The Sasayaki switch in the EPUB settings works more than once without leaving the page.
 - Back in Dictionary leaves the page again after you followed a link inside an entry and then switched tabs, rotated the screen or changed the theme.
+- Turning the page with a key or button while text is selected no longer jumps to the next chapter. A book left near the end of a chapter opens at your page instead of the chapter’s last one. A highlight can start or end at a character that the book shows as a picture.
+- Text skipped by a link or the table of contents no longer counts as read, and a character that a book writes as a code counts as one character.
+- A book whose file names no title keeps the one shown on the shelf.
+- A highlight that cannot be saved because the storage is full is reported and saved later. The app used to close, in sentence mode too.
 - Anki cards from AnkiDroid keep their values in the right fields after you add or move fields there. Characters such as `<` and `&` in a book appear on the card as written.
 
 ## [v1.2.8] - 2026-12-24

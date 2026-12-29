@@ -112,6 +112,7 @@ import moe.antimony.hoshi.features.sasayaki.launchSasayakiMining
 import moe.antimony.hoshi.features.statistics.legacyStatisticsZone
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import moe.antimony.hoshi.features.sasayaki.SasayakiSheet
+import moe.antimony.hoshi.navigation.ReaderSaveRecovery
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -572,7 +573,9 @@ fun ReaderWebView(
         highlights = nextHighlights
         val root = bookRoot ?: return
         scope.launch {
-            bookRepository.saveHighlights(root, nextHighlights)
+            appContainer.readerSaveRecovery.save(root, usageBookId ?: root.name, ReaderSaveRecovery.Kind.Highlights) {
+                bookRepository.saveHighlights(root, nextHighlights)
+            }
         }
     }
     fun addHighlight(color: HighlightColor, id: String, creation: ReaderHighlightCreationResult) {
@@ -853,6 +856,13 @@ fun ReaderWebView(
         val savedPosition = stateHolder.recordDisplayedProgress(progress)
         stateHolder.clearForwardHistoryAfterManualMovement()
         recordStatisticsAtDisplayedPosition()
+        saveReaderPosition(savedPosition)
+    }
+    /** The heading a link or the table of contents led to. The text it skipped was not read. */
+    fun saveReachedFragment(progress: Double) {
+        stateHolder.enterFocusModeForReaderInteraction()
+        val savedPosition = stateHolder.recordDisplayedProgress(progress)
+        resetStatisticsBaseline()
         saveReaderPosition(savedPosition)
     }
     fun displayPagedTurnProgress(progress: Double) {
@@ -1629,6 +1639,9 @@ fun ReaderWebView(
                         onSaveBookmark = { progress ->
                             saveDisplayedProgress(progress)
                         },
+                        onFragmentReached = ::saveReachedFragment,
+                        // The cards came back without the links followed inside them.
+                        onLookupCardsReloaded = { readerPopupHistories = emptyMap() },
                         onDisplayProgress = { progress ->
                             displayPagedTurnProgress(progress)
                         },

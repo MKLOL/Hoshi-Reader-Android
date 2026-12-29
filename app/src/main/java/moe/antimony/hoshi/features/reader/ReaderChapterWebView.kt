@@ -69,6 +69,7 @@ internal fun ChapterWebView(
     onNextChapter: () -> Boolean,
     onPreviousChapter: () -> Boolean,
     onSaveBookmark: (progress: Double) -> Unit,
+    onFragmentReached: (progress: Double) -> Unit,
     onDisplayProgress: (progress: Double) -> Unit,
     onContinuousScrollDisplayProgress: (progress: Double, restoreEpoch: Int) -> Unit,
     onContinuousScrollProgress: (progress: Double, restoreEpoch: Int) -> Unit,
@@ -96,6 +97,7 @@ internal fun ChapterWebView(
     systemDark: Boolean,
     modifier: Modifier = Modifier,
     onRendererLost: () -> Unit = {},
+    onLookupCardsReloaded: () -> Unit = {},
     readerRootHighlight: ReaderLookupPopupRootHighlightPayload? = null,
     readerIframeUrl: String? = null,
     resourceBridge: ReaderWebResourceBridge = remember(book, fontManager) { ReaderWebResourceBridge(book, fontManager) },
@@ -103,6 +105,8 @@ internal fun ChapterWebView(
     val currentOnTextSelected = rememberUpdatedState(onTextSelected)
     val currentScanLength = rememberUpdatedState(scanLength)
     val currentOnSaveBookmark = rememberUpdatedState(onSaveBookmark)
+    val currentOnFragmentReached = rememberUpdatedState(onFragmentReached)
+    val currentOnLookupCardsReloaded = rememberUpdatedState(onLookupCardsReloaded)
     val currentOnDisplayProgress = rememberUpdatedState(onDisplayProgress)
     val currentOnContinuousScrollDisplayProgress = rememberUpdatedState(onContinuousScrollDisplayProgress)
     val currentOnContinuousScrollProgress = rememberUpdatedState(onContinuousScrollProgress)
@@ -199,7 +203,10 @@ internal fun ChapterWebView(
     fun installChapter(view: WebView) {
         if (view !== readerWebView || view.tag != loadKey) return
         view.evaluateJavascript(readerSetupScript) {
-            if (view === readerWebView && view.tag == loadKey) readyChapter = ReadyReaderChapter(view, loadKey)
+            if (view === readerWebView && view.tag == loadKey) {
+                readyChapter = ReadyReaderChapter(view, loadKey)
+                currentOnLookupCardsReloaded.value()
+            }
         }
     }
     readyChapter?.takeIf { readerIframePopupSupported && it.webView === readerWebView && it.loadKey == loadKey }?.let {
@@ -210,7 +217,7 @@ internal fun ChapterWebView(
         if (chapterFragment != null) {
             restoredWebView.evaluateJavascript(ReaderPaginationScripts.progressInvocation()) { progressResult ->
                 if (restoredWebView.tag == restoreToken) {
-                    ReaderPaginationScripts.doubleResult(progressResult)?.let(currentOnSaveBookmark.value)
+                    ReaderPaginationScripts.doubleResult(progressResult)?.let(currentOnFragmentReached.value)
                     currentOnRestoreCompleted.value()
                 }
             }
@@ -947,7 +954,7 @@ internal fun WebView.navigatePage(
             )
         } else {
             readerPageTurnProgressRequestIds.remove(this)
-            onLimit()
+            if (!ReaderPaginationScripts.keptForSelection(result)) onLimit()
         }
     }
 }

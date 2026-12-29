@@ -9,7 +9,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.storage.writeSidecarAtomically
 import java.io.File
+import java.io.IOException
 
 /**
  * Remembers where sentence mode left off in each book. Lives in the app's files directory, not
@@ -41,11 +43,10 @@ class SentenceReaderPositionStore(
     suspend fun save(bookId: String, position: SentencePosition) = withContext(ioDispatcher + NonCancellable) {
         mutex.withLock {
             val next = readAll(file) + (bookId to position)
-            val temp = File(file.parentFile, "$FILE_NAME.tmp")
-            temp.writeText(json.encodeToString(serializer, next))
-            if (!temp.renameTo(file)) {
-                file.writeText(json.encodeToString(serializer, next))
-                temp.delete()
+            try {
+                writeSidecarAtomically(file, json.encodeToString(serializer, next))
+            } catch (_: IOException) {
+                // Full storage. The older places stay, and saving the bookmark itself reports it.
             }
         }
     }

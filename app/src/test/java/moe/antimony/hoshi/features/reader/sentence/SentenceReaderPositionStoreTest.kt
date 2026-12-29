@@ -40,6 +40,21 @@ class SentenceReaderPositionStoreTest {
     }
 
     @Test
+    fun aSaveThatFailsKeepsEveryPlaceAndDoesNotThrow() = runBlocking {
+        val dir = temp.newFolder("files")
+        val store = SentenceReaderPositionStore(dir, Dispatchers.Unconfined)
+        store.save("a", SentencePosition(1, 1))
+        org.junit.Assume.assumeTrue(dir.setWritable(false) && !dir.canWrite())
+        try {
+            store.save("b", SentencePosition(2, 2))
+        } finally {
+            dir.setWritable(true)
+        }
+        assertEquals(SentencePosition(1, 1), store.load("a"))
+        assertNull(store.load("b"))
+    }
+
+    @Test
     fun separateEraCursorsAreMarkedUntilSentenceModeSavesAgain() = runBlocking {
         val dir = temp.newFolder("files")
         dir.resolve("sentence_mode_positions.json").writeText(

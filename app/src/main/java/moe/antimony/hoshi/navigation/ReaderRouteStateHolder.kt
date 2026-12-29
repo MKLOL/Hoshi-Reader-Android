@@ -46,7 +46,7 @@ internal class ReaderRouteStateHolder(
             // parsing so the in-memory spine and the files underneath it are one version.
             beforeBookmarkLoad(entry)
             val cachedBookInfo = repository.loadReaderBookInfo(entry.root)
-            val parsedBook = parser.parse(entry.root, cachedBookInfo)
+            val parsedBook = parser.parse(entry.root, entry.metadata.title, cachedBookInfo)
             val metadata = entry.metadata.copy(
                 title = parsedBook.title,
                 cover = repository.syncedCoverPath(entry.root, parsedBook.coverHref),
@@ -125,12 +125,13 @@ internal class ReaderRouteStateHolder(
 }
 
 internal interface ReaderRouteEpubParser {
-    fun parse(root: File, cachedBookInfo: BookInfo? = null): EpubBook
+    /** [storedTitle] stays the title of a book whose package has none. */
+    fun parse(root: File, storedTitle: String? = null, cachedBookInfo: BookInfo? = null): EpubBook
 }
 
 private object DefaultReaderRouteEpubParser : ReaderRouteEpubParser {
-    override fun parse(root: File, cachedBookInfo: BookInfo?): EpubBook =
-        EpubBookParser().parse(root, cachedBookInfo = cachedBookInfo)
+    override fun parse(root: File, storedTitle: String?, cachedBookInfo: BookInfo?): EpubBook =
+        EpubBookParser().parse(root, fallbackTitle = storedTitle, cachedBookInfo = cachedBookInfo)
 }
 
 internal sealed interface ReaderRouteLoadState {

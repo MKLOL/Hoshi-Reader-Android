@@ -104,7 +104,7 @@ class ReaderPopupCardsWebViewTest {
                         onRestoreStarted = { restoring = true }, onRestoreCompleted = { restoring = false },
                         onNextChapter = { false }, onPreviousChapter = { false }, onSaveBookmark = {},
                         onDisplayProgress = {}, onContinuousScrollDisplayProgress = { _, _ -> },
-                        onContinuousScrollProgress = { _, _ -> }, onInternalLink = {}, scanNonJapaneseText = false,
+                        onContinuousScrollProgress = { _, _ -> }, onInternalLink = {}, onFragmentReached = {}, scanNonJapaneseText = false,
                         readerSettings = settings, chapterHighlightsJson = null, chapterSasayakiCuesJson = null,
                         chapterSentenceAnchorsJson = null, sasayakiTextColor = 0, sasayakiBackgroundColor = 0,
                         onTextSelected = { _, _ -> }, onClearLookupPopup = {}, onReaderTapOutside = {},

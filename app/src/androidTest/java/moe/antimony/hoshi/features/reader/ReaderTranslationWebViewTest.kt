@@ -156,7 +156,7 @@ class ReaderTranslationWebViewTest {
                 onDisplayProgress = {},
                 onContinuousScrollDisplayProgress = { _, _ -> },
                 onContinuousScrollProgress = { _, _ -> },
-                onInternalLink = {},
+                onInternalLink = {}, onFragmentReached = {},
                 scanNonJapaneseText = false,
                 readerSettings = ReaderSettings(),
                 chapterHighlightsJson = null,

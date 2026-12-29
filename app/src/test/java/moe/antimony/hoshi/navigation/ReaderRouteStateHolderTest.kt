@@ -106,6 +106,26 @@ class ReaderRouteStateHolderTest {
     }
 
     @Test
+    fun openingABookWhosePackageHasNoTitleKeepsTheStoredOne() = runBlocking {
+        val root = java.nio.file.Files.createTempDirectory("Vol_1_folder").toFile()
+        try {
+            moe.antimony.hoshi.features.sync.integration.SyncCorpus.writeEpub(root, "", "Text")
+            val repository = FakeReaderRouteBookRepository(
+                entry = BookEntry(root, BookMetadata(id = "a", title = "Vol: 1.5", cover = null, folder = root.name, lastAccess = 1.0)),
+                bookmark = null,
+                now = 42.0,
+            )
+
+            val state = ReaderRouteStateHolder(repository).load("a")
+
+            assertTrue(state is ReaderRouteLoadState.Ready)
+            assertEquals("Vol: 1.5", repository.savedMetadata?.title)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun loadRunsThePreOpenHookBeforeParsingAndSignalsRightBeforeTheBookmarkRead() = runBlocking {
         val root = File("book-a")
         val repository = FakeReaderRouteBookRepository(
@@ -334,7 +354,7 @@ class ReaderRouteStateHolderTest {
         var cachedBookInfo: BookInfo? = null
             private set
 
-        override fun parse(root: File, cachedBookInfo: BookInfo?): EpubBook {
+        override fun parse(root: File, storedTitle: String?, cachedBookInfo: BookInfo?): EpubBook {
             this.cachedBookInfo = cachedBookInfo
             return cachedBookInfo?.let { book.copy(bookInfo = it) } ?: book
         }

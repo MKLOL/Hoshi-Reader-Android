@@ -38,7 +38,7 @@ class SentenceReaderLoaderSyncTest {
             "chapter", "chapter.xhtml", "application/xhtml+xml", html = "<p>一つ。二つ。三つ。</p>",
         )))
         val parser = object : ReaderRouteEpubParser {
-            override fun parse(root: File, cachedBookInfo: BookInfo?): EpubBook {
+            override fun parse(root: File, storedTitle: String?, cachedBookInfo: BookInfo?): EpubBook {
                 assertTrue(HttpSyncActiveBooks.contains(syncId))
                 order += "parse"
                 assertFalse(gate.shouldReload(syncId))

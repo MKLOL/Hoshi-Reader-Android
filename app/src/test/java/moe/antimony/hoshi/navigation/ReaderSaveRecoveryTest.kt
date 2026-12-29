@@ -131,7 +131,7 @@ class ReaderSaveRecoveryTest {
         assertTrue(recovery.save(root, metadata.id, ReaderSaveRecovery.Kind.Position) { saved += "latest" })
         assertTrue(recovery.hasFailures.value)
         recovery.retry()
-        assertEquals(listOf("latest", "Statistics", "MangaText"), saved)
+        assertEquals(listOf("latest", "Statistics", "MangaText", "Highlights"), saved)
         assertFalse(recovery.hasFailures.value)
     }
 

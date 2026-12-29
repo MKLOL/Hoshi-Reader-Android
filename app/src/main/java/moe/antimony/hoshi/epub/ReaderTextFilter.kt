@@ -1,15 +1,14 @@
 package moe.antimony.hoshi.epub
 
+import moe.antimony.hoshi.features.reader.sentence.EpubSentenceSegmenter
+
 internal fun String.filteredReaderText(): String {
     var text = Regex("(?s)<body.*?</body>").find(this)?.value ?: this
     text = text.replace(Regex("(?s)<rt[^>]*>.*?</rt>"), "")
     text = text.replace(Regex("(?s)<(script|style)[^>]*>.*?</\\1>"), "")
     text = text.replace(Regex("<[^>]+>"), "")
-    text = text
-        .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
+    // The reader counts what the page shows, where `&#12354;` is one character.
+    text = EpubSentenceSegmenter.decodeEntities(text)
     return buildString {
         text.codePoints().forEach { codePoint ->
             if (codePoint.isReaderMatchableCodePoint()) {

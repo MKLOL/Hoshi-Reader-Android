@@ -36,7 +36,7 @@ import moe.antimony.hoshi.storage.BookCollectionAccess
  * to that same file supersedes it. Never replay across a restore or a reused book directory.
  */
 internal class ReaderSaveRecovery {
-    enum class Kind { Position, Statistics, MangaText }
+    enum class Kind { Position, Statistics, MangaText, Highlights }
     private data class Key(val root: File, val kind: Kind)
     private class Failed(val bookId: String, val generation: Long, val write: suspend () -> Unit)
 
