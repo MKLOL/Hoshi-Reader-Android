@@ -44,6 +44,7 @@ Semantic Versioning.
 - A long AI reply has five minutes to arrive instead of 90 seconds.
 - A book deleted on another device no longer returns when its record on the server cannot be read.
 - Anki cards from AnkiDroid keep their values in the right fields after you add or move fields there. Characters such as `<` and `&` in a book or in selected dictionary text appear on the card as written.
+- **Add to Anki** stays available when a word is already saved but your card starts with a reading, sentence or custom template. Anki checks the completed card for duplicates when you add it. Other AnkiConnect errors no longer mark words as saved.
 
 ## [v1.2.8] - 2026-12-24
 

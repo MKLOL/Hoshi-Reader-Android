@@ -102,6 +102,27 @@ class AnkiConnectBackendTest {
     }
 
     @Test
+    fun onlyAnExplicitDuplicateRejectionMarksTheWordAsSaved() {
+        fun check(result: String): Boolean {
+            val transport = FakeAnkiConnectTransport("""{"result":[$result],"error":null}""")
+            return AnkiConnectBackend("https://anki.example.com", transport).isDuplicate(
+                deck = AnkiDeck(1L, "Mining"),
+                noteType = AnkiNoteType(2L, "Basic", listOf("Front", "Back")),
+                key = "生",
+                duplicateScope = AnkiDuplicateScope.Collection,
+                checkDuplicatesAcrossAllModels = false,
+            )
+        }
+
+        assertTrue(check("""{"canAdd":false,"error":"Duplicate note"}"""))
+        assertFalse(check("""{"canAdd":false,"error":"model was not found"}"""))
+        assertFalse(check("""{"canAdd":false,"error":null}"""))
+        assertFalse(check("""{"canAdd":true,"error":"duplicate"}"""))
+        assertFalse(check("""{"canAdd":"false","error":"duplicate"}"""))
+        assertFalse(check("""{"canAdd":false,"error":"duplicate"},{"canAdd":true}"""))
+    }
+
+    @Test
     fun addNoteStoresMediaAndCanSync() {
         val transport = FakeAnkiConnectTransport(
             """{"result":"hoshi_dict_image.png","error":null}""",

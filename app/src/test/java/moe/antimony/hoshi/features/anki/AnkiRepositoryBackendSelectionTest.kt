@@ -402,6 +402,7 @@ class AnkiRepositoryBackendSelectionTest {
                     selectedNoteTypeName = noteType.name,
                     availableDecks = listOf(deck),
                     availableNoteTypes = listOf(noteType),
+                    fieldMappings = mapOf("Expression" to "{expression}"),
                 ),
             ),
             ankiConnectBackendFactory = { ankiConnect },
@@ -430,12 +431,61 @@ class AnkiRepositoryBackendSelectionTest {
                     selectedDeckName = deck.name,
                     selectedNoteTypeId = 99L,
                     selectedNoteTypeName = noteType.name,
+                    fieldMappings = mapOf("Expression" to "{expression}"),
                 ),
             ),
         )
 
         assertTrue(repository.isDuplicate("食べる", decks = emptyList(), noteTypes = emptyList()))
         assertEquals(1, backend.duplicateCalls)
+    }
+
+    @Test
+    fun duplicateCheckUsesAppliedDefaultsButNeverAssumesAClearedFieldIsMapped() = runBlocking {
+        val deck = AnkiDeck(1L, "Mining")
+        val type = AnkiNoteType(2L, "Basic", listOf("Front", "Back"))
+        val defaults = AnkiSettings(availableNoteTypes = listOf(type)).selectDeck(deck)
+        val settings = InMemoryAnkiSettingsRepository(defaults)
+        val backend = RecordingBackend(duplicate = true)
+        val repo = repository(backend, settings)
+        suspend fun check(model: AnkiNoteType) = repo.isDuplicate("生", listOf(deck), listOf(model))
+
+        assertTrue(check(type))
+        assertFalse(check(type.copy(fields = listOf("Back", "Front"))))
+        assertFalse(check(type.copy(fields = emptyList())))
+        val cleared = defaults.editField("Front", "")
+        settings.update { cleared }
+        assertFalse(check(type))
+        assertEquals(cleared, settings.current)
+        assertEquals(1, backend.duplicateCalls)
+        settings.update { it.fillEmptyFields() }
+        assertTrue(check(type))
+        assertEquals(2, backend.duplicateCalls)
+    }
+
+    @Test
+    fun restoredCustomFirstFieldDefersDuplicateCheckToTheRenderedCard() = runBlocking {
+        val deck = AnkiDeck(1L, "Mining")
+        val type = AnkiNoteType(2L, "Basic", listOf("Front", "Back"))
+        val other = AnkiNoteType(3L, "Lapis", listOf("Expression", "MainDefinition"))
+        val configured = AnkiSettings(
+            backendKind = AnkiBackendKind.AnkiConnect,
+            ankiConnectUrl = "https://anki.example.com",
+        ).selectDeck(deck).selectNoteType(type).editField("Back", "{expression}")
+        val settings = InMemoryAnkiSettingsRepository(configured)
+        val backend = RecordingBackend(duplicate = true)
+        val repo = repository(settingsRepository = settings, ankiConnectBackendFactory = { backend })
+        for (template in listOf("{sentence}", "{expression} [{reading}]", "<b>{expression}</b>", "{reading}")) {
+            val saved = configured.editField("Front", template).selectNoteType(other).selectNoteType(type)
+            settings.update { saved }
+            assertFalse(template, repo.isDuplicate("生", listOf(deck), listOf(type)))
+            assertEquals(saved, settings.current)
+        }
+        assertEquals(0, backend.duplicateCalls)
+        assertTrue(repo.mineEntry(
+            """{"expression":"生","reading":"せい"}""", AnkiMiningContext("生"), listOf(deck), listOf(type),
+        ))
+        assertEquals(mapOf("Front" to "せい", "Back" to "生"), backend.lastFields)
     }
 
     @Test

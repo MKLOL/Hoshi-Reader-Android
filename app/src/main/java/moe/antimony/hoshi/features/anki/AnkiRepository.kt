@@ -279,9 +279,12 @@ class AnkiRepository(
         if (settings.needsNoteTypeConfirmation || settings.catalogBeforeSwitch != null) return@withContext false
         val activeBackend = activeBackendOrError(settings).getOrElse { return@withContext false }
         val availableNoteTypes = noteTypes.ifEmpty { activeBackend.fetchNoteTypes() }
+        val noteType = settings.findSelectedNoteType(availableNoteTypes) ?: return@withContext false
+        // The popup knows only the expression. Other templates need the rendered card on Add.
+        val firstField = noteType.fields.firstOrNull() ?: return@withContext false
+        if (settings.fieldMappings[firstField] != "{expression}") return@withContext false
         val availableDecks = decks.ifEmpty { activeBackend.fetchDecks() }
         val deck = settings.findSelectedDeck(availableDecks) ?: return@withContext false
-        val noteType = settings.findSelectedNoteType(availableNoteTypes) ?: return@withContext false
         activeBackend.isDuplicate(
             deck = deck,
             noteType = noteType,
