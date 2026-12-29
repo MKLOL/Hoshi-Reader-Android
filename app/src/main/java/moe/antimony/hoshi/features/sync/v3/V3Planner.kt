@@ -90,7 +90,7 @@ class V3Planner {
                 pushTombstones += V3Action.PushTombstone(syncId = syncId, record = pending)
                 // Also delete the live local copy if any exists alongside the staged tombstone.
                 if (l.bookId.isNotEmpty() && l.root.exists()) {
-                    deleteLocalBooks += V3Action.DeleteLocalBook(root = l.root, syncId = syncId)
+                    deleteLocalBooks += V3Action.DeleteLocalBook(l.root, syncId, l.bookId, l.importedAt)
                 }
                 continue
             }
@@ -113,7 +113,7 @@ class V3Planner {
                     blob = r.metadata,
                 )
                 if (l != null) {
-                    deleteLocalBooks += V3Action.DeleteLocalBook(root = l.root, syncId = syncId)
+                    deleteLocalBooks += V3Action.DeleteLocalBook(l.root, syncId, l.bookId, l.importedAt)
                 }
                 continue
             }
@@ -393,6 +393,7 @@ class V3Planner {
                             rev = uploadRev,
                         ),
                         expectedRemote = r?.metadata,
+                        expectedEtag = r?.metadataEtag,
                     )
                 }
 
@@ -461,7 +462,9 @@ class V3Planner {
                 }
                 if (l.contentType == moe.antimony.hoshi.epub.ContentType.Epub) {
                     val sentencesKey = r?.sentencesKey
-                    if (sentencesKey != null && (r.sentencesEtag == null || r.sentencesEtag != l.sentencesEtag)) {
+                    if (sentencesKey != null && r.sentencesEtag != null && r.sentencesEtag == l.sentencesEtag) {
+                        l.installedSentencesError?.let { plannerErrors += V3Error(syncId, "ImportSentences", it) }
+                    } else if (sentencesKey != null) {
                         if ((r.sentencesSize ?: 0) > MAX_EPUB_SENTENCES_BLOB_BYTES) {
                             plannerErrors += V3Error(
                                 syncId,

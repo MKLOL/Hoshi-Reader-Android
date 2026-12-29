@@ -22,6 +22,7 @@ import moe.antimony.hoshi.epub.BookUnavailableException
 import moe.antimony.hoshi.epub.Bookmark
 import moe.antimony.hoshi.epub.ContentType
 import moe.antimony.hoshi.epub.EpubBookParser
+import moe.antimony.hoshi.epub.LibraryPublication
 import moe.antimony.hoshi.epub.MOKURO_SIDECAR_FILE
 import moe.antimony.hoshi.epub.bookContentType
 import moe.antimony.hoshi.epub.isUuidString
@@ -310,28 +311,31 @@ internal suspend fun BookRepository.deleteBookFromShelf(
 ) {
     val title = entry.metadata.title?.takeIf { it.isNotBlank() }
     val syncId = syncIdForMetadata(entry.metadata)
-    // Another copy with the same identity is still the synced book: publishing a deletion would
-    // remove it here and on every other device.
-    val anotherCopy = loadAllBooks().any { root ->
-        root.canonicalPath != entry.root.canonicalPath && loadMetadata(root)?.let(::syncIdForMetadata) == syncId
-    }
-    val contentType = HttpSyncContentType.fromLocal(bookContentType(entry.root))
-    suspend fun stage() = if (title == null || syncId == null || anotherCopy) null else {
-        autoPush?.stageBookDeletion(syncId, title, contentType, entry.metadata.importedAt)
-    }
-    // Staged before the files go, so an interrupted delete still reaches the other devices. On a
-    // full disk that fails, but deleting is how the user makes room, so it goes on.
-    val early = try {
-        Result.success(stage())
-    } catch (error: IOException) {
-        Result.failure(error)
-    }
-    deleteBook(entry.root, releasePersistedSasayakiAudioUri)
-    val staged = early.getOrElse {
-        try {
-            stage()
-        } catch (_: IOException) {
-            null // The other devices keep the book, and the next sync brings it back.
+    // Sync must never see the staged record while the original folder still looks like a reimport.
+    val staged = LibraryPublication.withLock {
+        // Another copy with the same identity is still the synced book: publishing a deletion would
+        // remove it here and on every other device.
+        val anotherCopy = loadAllBooks().any { root ->
+            root.canonicalPath != entry.root.canonicalPath && loadMetadata(root)?.let(::syncIdForMetadata) == syncId
+        }
+        val contentType = HttpSyncContentType.fromLocal(bookContentType(entry.root))
+        suspend fun stage() = if (title == null || syncId == null || anotherCopy) null else {
+            autoPush?.stageBookDeletion(syncId, title, contentType, entry.metadata.importedAt)
+        }
+        // Staged before the files go, so an interrupted delete still reaches the other devices. On a
+        // full disk that fails, but deleting is how the user makes room, so it goes on.
+        val early = try {
+            Result.success(stage())
+        } catch (error: IOException) {
+            Result.failure(error)
+        }
+        deleteBook(entry.root, releasePersistedSasayakiAudioUri)
+        early.getOrElse {
+            try {
+                stage()
+            } catch (_: IOException) {
+                null // The other devices keep the book, and the next sync brings it back.
+            }
         }
     }
     // Published now; the staged record stays as the retry path for the next sync.

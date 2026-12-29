@@ -24,6 +24,7 @@ import moe.antimony.hoshi.features.sync.http.bookmarkKey
 import moe.antimony.hoshi.features.sync.http.compareRevisioned
 import moe.antimony.hoshi.features.sync.http.compareRfc3339
 import moe.antimony.hoshi.features.sync.http.metadataKey
+import moe.antimony.hoshi.features.sync.http.publishDeletion
 import moe.antimony.hoshi.features.sync.http.rfc3339ToAppleSeconds
 import moe.antimony.hoshi.features.sync.http.toBlob
 import java.io.File
@@ -165,6 +166,7 @@ class V3PushOps(
         syncId: String,
         blob: HttpSyncMetadataBlob,
         expectedRemote: HttpSyncMetadataBlob? = null,
+        expectedEtag: String? = null,
     ): PushMetadataOutcome {
         val key = metadataKey(syncId)
         return bookLocks.withKeyLock(key) {
@@ -180,10 +182,11 @@ class V3PushOps(
                 // plan) carries the deeper rev; pushing now would regress it.
                 return@withKeyLock PushMetadataOutcome.SkippedStale
             }
-            val response = transport.put(
+            val response = transport.putIfUnchanged(
                 key = key,
                 contentType = JSON_CONTENT_TYPE,
                 body = json.encodeToString(HttpSyncMetadataBlob.serializer(), blob).toByteArray(),
+                expectedEtag = expectedEtag,
             )
             revisionStore.noteRemote(booksRoot, key, blob.rev, appliedLocally = true)
             PushMetadataOutcome.Pushed(response)
@@ -220,33 +223,13 @@ class V3PushOps(
         )
     }
 
-    /** Tombstone push: writes a revisioned metadata blob with `deletedAt` set. */
+    /** Null if the staged deletion was superseded or already reached the server. */
     suspend fun pushTombstone(
         transport: HttpSyncKvTransport,
+        account: String,
         syncId: String,
         record: HttpSyncDeletedBookRecord,
-    ): HttpSyncKvWriteResponse {
-        val key = metadataKey(syncId)
-        return bookLocks.withKeyLock(key) {
-            val booksRoot = bookRepository.booksDirectory
-            val localRev = revisionStore.current(booksRoot, key).localRev
-            val response = transport.put(
-                key = key,
-                contentType = JSON_CONTENT_TYPE,
-                body = json.encodeToString(
-                    HttpSyncMetadataBlob.serializer(),
-                    HttpSyncMetadataBlob(
-                        title = record.title,
-                        contentType = record.contentType,
-                        deletedAt = record.deletedAt,
-                        rev = localRev,
-                    ),
-                ).toByteArray(),
-            )
-            revisionStore.noteRemote(booksRoot, key, localRev, appliedLocally = true)
-            response
-        }
-    }
+    ): HttpSyncKvWriteResponse? = bookLocks.publishDeletion(bookRepository, transport, account, syncId, record)
 
     /** Global ChatGPT settings PUT. */
     suspend fun pushAiSettings(

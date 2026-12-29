@@ -12,8 +12,8 @@ import java.time.Instant
 
 /**
  * Reader-hot, fire-and-forget single-PUT hooks. One class with one job: push the local
- * state for **one** book up to the server. Nothing reads from the server here; nothing
- * paginates; nothing reconciles. Cursor advancement is the [HttpSyncReconciler]'s job.
+ * state for **one** book up to the server after checking its current server version.
+ * Cursor advancement is the [HttpSyncReconciler]'s job.
  *
  * Both methods throw [HttpSyncException] on failure. Callers (the reader hooks) wrap
  * each call in `runCatching { }` so a 401 / offline / 5xx never affects the reader UI.
@@ -149,21 +149,24 @@ class HttpSyncPusher(
         val key = metadataKey(upload.syncId)
         val booksRoot = bookRepository.booksDirectory
         withContext(ioDispatcher) {
+            if (upload.deletedAt != null) {
+                val deletion = HttpSyncDeletedBookStateStore(json).load(booksRoot, settings.account)[upload.syncId]
+                    ?.takeIf { it.deletedAt == upload.deletedAt } ?: return@withContext
+                bookLocks.publishDeletion(
+                    bookRepository, transport, settings.account, upload.syncId, deletion, queuedRevision = upload.localRev,
+                )
+                return@withContext
+            }
             bookLocks.withKeyLock(key) {
                 val remote = transport.get(key)
-                val remoteBlob: HttpSyncMetadataBlob? = remote?.let { fetched ->
-                    runCatching {
-                        json.decodeFromString(
-                            HttpSyncMetadataBlob.serializer(),
-                            fetched.body.toString(Charsets.UTF_8),
-                        )
-                    }.getOrNull()
+                val remoteBlob = remote?.let {
+                    json.decodeFromString(HttpSyncMetadataBlob.serializer(), it.body.decodeToString())
                 }
                 if (remoteBlob != null) {
                     val comparison = compareRevisioned(
                         localRev = upload.localRev,
                         remoteRev = remoteBlob.rev,
-                        localStamp = upload.shelfUpdatedAt ?: upload.deletedAt,
+                        localStamp = upload.shelfUpdatedAt,
                         remoteStamp = remoteBlob.shelfUpdatedAt ?: remoteBlob.deletedAt,
                     )
                     if (comparison == SyncComparison.REMOTE_WINS) {
@@ -175,7 +178,7 @@ class HttpSyncPusher(
                 // Merge: keep the fresher shelf placement, advance importedAt, honour tombstones.
                 var shelfName = upload.shelfName
                 var shelfUpdatedAt = upload.shelfUpdatedAt
-                if (remoteBlob != null && upload.deletedAt == null &&
+                if (remoteBlob != null &&
                     shouldApplyRemoteShelfPlacement(
                         remoteShelfUpdatedAt = remoteBlob.shelfUpdatedAt,
                         localShelvesUpdatedAt = shelfUpdatedAt,
@@ -187,9 +190,8 @@ class HttpSyncPusher(
                 // A remote tombstone the local re-import has overridden must NOT be carried —
                 // re-publishing it at a deeper rev would delete the book on peers. Mirrors iOS
                 // HttpSyncManager.pushMetadata's `carriedDeletedAt`.
-                var carriedDeletedAt = upload.deletedAt ?: remoteBlob?.deletedAt
-                if (upload.deletedAt == null &&
-                    ImportDates(Instant.now(), listOf(remote?.lastModified))
+                var carriedDeletedAt = remoteBlob?.deletedAt
+                if (ImportDates(Instant.now(), listOf(remote?.lastModified))
                         .importedSince(upload.importedAt, remoteBlob?.deletedAt)
                 ) {
                     carriedDeletedAt = null
@@ -214,10 +216,11 @@ class HttpSyncPusher(
                 if (current.localRev != upload.localRev || current.baseRev > upload.localRev) {
                     return@withKeyLock
                 }
-                transport.put(
+                transport.putIfUnchanged(
                     key = key,
                     contentType = JSON_CONTENT_TYPE,
                     body = json.encodeToString(HttpSyncMetadataBlob.serializer(), blob).toByteArray(),
+                    expectedEtag = remote?.etag,
                 )
                 revisionStore.noteRemote(booksRoot, key, upload.localRev, appliedLocally = true)
             }

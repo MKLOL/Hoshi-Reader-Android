@@ -1431,16 +1431,21 @@ class BookImportDataSource(
     private fun nfc(name: String): String = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFC)
 
     /** Null when sync deleted the book meanwhile: the copy just imported takes its place. */
-    private suspend fun keepInstalled(book: Pair<File, BookMetadata?>): BookImport? {
+    private suspend fun keepInstalled(book: Pair<File, BookMetadata?>): BookImport? = LibraryPublication.withLock {
         val (root, metadata) = book
+        if (!root.isDirectory) return@withLock null
         // Choosing the file again also says the user wants the book, whatever another device
         // deleted before now.
         try {
-            metadata?.let { sidecarDataSource.saveMetadata(root, it.importedAgain()) }
+            if (metadata != null) {
+                val current = sidecarDataSource.loadMetadata(root)
+                if (current == null || current.id != metadata.id) throw IOException("Book changed during import.")
+                sidecarDataSource.saveMetadata(root, current.importedAgain())
+            }
         } catch (error: IOException) {
             if (root.isDirectory) throw error
         }
-        return BookImport(root, alreadyInstalled = true).takeIf { root.isDirectory }
+        BookImport(root, alreadyInstalled = true).takeIf { root.isDirectory }
     }
 
     /** Completes [staged] with its sidecars and adds it to the shelf in one rename. */
@@ -1509,19 +1514,20 @@ class BookImportDataSource(
                 // immediately after the directory swap.
                 codec.markPayloadContentDirty(tempRoot)
                 codec.installReplacement(targetRoot, tempRoot, contentSha)
+                // A queued sync deletion must see the new stamp with the new bytes.
+                val metadata = existingMetadata
+                    ?: BookMetadata(id = UUID.randomUUID().toString(), lastAccess = clock.currentAppleReferenceDateSeconds())
+                sidecarDataSource.saveMetadata(targetRoot, metadata.importedAgain().copy(
+                    title = title,
+                    cover = cover?.inFolder(targetRoot.name),
+                    folder = targetRoot.name,
+                    syncId = existingMetadata?.syncId ?: syncId,
+                ))
             }
         }
         if (!replaced) {
             error("Cannot replace an EPUB while it is open in the reader.")
         }
-        val metadata = existingMetadata
-            ?: BookMetadata(id = UUID.randomUUID().toString(), lastAccess = clock.currentAppleReferenceDateSeconds())
-        sidecarDataSource.saveMetadata(targetRoot, metadata.importedAgain().copy(
-            title = title,
-            cover = cover?.inFolder(targetRoot.name),
-            folder = targetRoot.name,
-            syncId = existingMetadata?.syncId ?: syncId,
-        ))
         return targetRoot
     }
 }

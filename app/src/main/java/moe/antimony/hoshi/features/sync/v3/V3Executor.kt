@@ -13,6 +13,7 @@ import moe.antimony.hoshi.features.ai.AiChatHistoryStore
 import moe.antimony.hoshi.features.sync.http.HttpSyncStatisticsSync
 import moe.sui.booksync.StatisticsRemoteListing
 import moe.antimony.hoshi.features.sync.http.HttpSyncActiveBooks
+import moe.antimony.hoshi.features.sync.http.deleteSyncedCopy
 import moe.antimony.hoshi.features.sync.http.HttpSyncBookLocks
 import moe.antimony.hoshi.features.sync.http.HttpSyncBookmarkBlob
 import moe.antimony.hoshi.features.sync.http.FailedCloudRequest
@@ -233,15 +234,11 @@ class V3Executor(
     ) {
         when (action) {
             is V3Action.PushTombstone -> {
-                pushOps.pushTombstone(transport, action.syncId, action.record)
-                state.pushedTombstones += 1
-                // Atomic per-key clear: re-reads disk under the store's
-                // lock so a concurrent recordDeletedBook for a different
-                // key (Bug 3) survives.
+                if (pushOps.pushTombstone(transport, state.account, action.syncId, action.record) != null) {
+                    state.pushedTombstones += 1
+                }
                 deletedBookStateStore.removeDeletedBook(
-                    bookRepository.booksDirectory,
-                    state.account,
-                    action.syncId,
+                    bookRepository.booksDirectory, state.account, action.syncId, judged = action.record,
                 )
                 state.existingShelfState.remove(action.syncId)
                 state.shelfStateDirty = true
@@ -249,15 +246,9 @@ class V3Executor(
             is V3Action.ApplyRemoteMetadata -> {
                 val targetRoot = action.root ?: state.rootBySyncId[action.syncId]
                 if (action.blob.deletedAt != null) {
-                    if (targetRoot != null) {
-                        val removed = HttpSyncActiveBooks.runIfInactive(action.syncId) {
-                            bookRepository.deleteBook(targetRoot)
-                        }
-                        if (!removed) {
-                            throw IllegalStateException("Deletion deferred while this book is open.")
-                        }
-                        state.rootBySyncId.remove(action.syncId)
-                    }
+                    // A local copy has a separate DeleteLocalBook action carrying its
+                    // original id and import time. Never delete it twice by folder name.
+                    if (targetRoot != null) return
                     state.existingShelfState.remove(action.syncId)
                     state.shelfStateDirty = true
                     state.appliedMetadataDeletes += 1
@@ -274,19 +265,11 @@ class V3Executor(
                 }
             }
             is V3Action.DeleteLocalBook -> {
-                val targetRoot = if (action.root.exists()) action.root else state.rootBySyncId[action.syncId]
-                if (targetRoot != null && targetRoot.exists()) {
-                    val removed = HttpSyncActiveBooks.runIfInactive(action.syncId) {
-                        bookRepository.deleteBook(targetRoot)
-                    }
-                    if (!removed) {
-                        throw IllegalStateException("Deletion deferred while this book is open.")
-                    }
-                    state.rootBySyncId.remove(action.syncId)
-                    state.existingShelfState.remove(action.syncId)
-                    state.shelfStateDirty = true
-                    state.appliedMetadataDeletes += 1
-                }
+                bookRepository.deleteSyncedCopy(action.root, action.syncId, action.bookId, action.importedAt)
+                state.rootBySyncId.remove(action.syncId)
+                state.existingShelfState.remove(action.syncId)
+                state.shelfStateDirty = true
+                state.appliedMetadataDeletes += 1
             }
             is V3Action.ImportRemoteBook -> {
                 val cloudDownload = cloudBooks?.takeIf { action.syncId in state.cloudRequests }
@@ -476,7 +459,7 @@ class V3Executor(
                 // (revision store still advanced); SkippedStale = a deliberate local
                 // edit / deeper remote write superseded the plan-time blob mid-sync.
                 val outcome = pushOps.pushMetadata(
-                    transport, action.syncId, action.blob, action.expectedRemote,
+                    transport, action.syncId, action.blob, action.expectedRemote, action.expectedEtag,
                 )
                 if (outcome is PushMetadataOutcome.Pushed) state.pushedMetadata += 1
                 if (action.blob.shelfUpdatedAt != null) {

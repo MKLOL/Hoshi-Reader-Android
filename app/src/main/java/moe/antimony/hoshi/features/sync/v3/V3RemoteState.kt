@@ -106,6 +106,7 @@ class V3RemoteState(cacheDirectory: File? = null) {
             )
             var metadata: HttpSyncMetadataBlob? = null
             var metadataLastModified: String? = null
+            var metadataEtag: String? = null
             var metadataMalformed = false
             var legacyManifestKey: RemoteKey? = null
             var epubManifestKey: RemoteKey? = null
@@ -140,6 +141,7 @@ class V3RemoteState(cacheDirectory: File? = null) {
                                     fetched.body.toString(Charsets.UTF_8),
                                 )
                                 metadataLastModified = fetched.lastModified
+                                metadataEtag = fetched.etag
                             }
                         } catch (e: CancellationException) {
                             throw e
@@ -279,6 +281,7 @@ class V3RemoteState(cacheDirectory: File? = null) {
                 syncId = syncId,
                 metadata = metadata,
                 metadataLastModified = metadataLastModified,
+                metadataEtag = metadataEtag,
                 manifest = manifest,
                 manifestLastModified = manifestLastModified,
                 payloadKeys = payloadKeys,

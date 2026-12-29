@@ -393,15 +393,14 @@ class V3PushOpsTest {
         val pushOps = newPushOps(repo)
         HttpSyncRevisionStore(json).bumpForLocalEdit(repo.booksDirectory, metadataKey("tombed"))
 
-        pushOps.pushTombstone(
-            transport = transport,
-            syncId = "tombed",
-            record = HttpSyncDeletedBookRecord(
-                title = "Tombed",
-                contentType = HttpSyncContentType.Mokuro,
-                deletedAt = "2030-06-01T00:00:00Z",
-            ),
+        val record = HttpSyncDeletedBookRecord(
+            title = "Tombed",
+            contentType = HttpSyncContentType.Mokuro,
+            deletedAt = "2030-06-01T00:00:00Z",
         )
+        moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookStateStore(json)
+            .recordDeletedBook(repo.booksDirectory, "account", "tombed", record)
+        pushOps.pushTombstone(transport, "account", "tombed", record)
 
         val stored = transport.kv[metadataKey("tombed")]!!
         val blob = json.decodeFromString(

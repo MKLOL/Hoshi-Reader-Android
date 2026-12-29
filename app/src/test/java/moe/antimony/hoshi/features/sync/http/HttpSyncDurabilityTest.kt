@@ -290,7 +290,9 @@ class HttpSyncDurabilityTest {
                 return storage.withLock { request() }.also { running.decrementAndGet() }
             }
             override suspend fun get(key: String) = counted { server.get(key) }
-            override suspend fun put(key: String, contentType: String, body: ByteArray) = counted { server.put(key, contentType, body) }
+            override suspend fun putIfUnchanged(
+                key: String, contentType: String, body: ByteArray, expectedEtag: String?,
+            ) = counted { server.putIfUnchanged(key, contentType, body, expectedEtag) }
         }
         val repo = BookRepository(tmp.newFolder())
         val books = List(60) { "book_$it" }
@@ -315,9 +317,11 @@ class HttpSyncDurabilityTest {
                 open.await()
                 return storage.withLock { server.get(key) }
             }
-            override suspend fun put(key: String, contentType: String, body: ByteArray): HttpSyncKvWriteResponse = storage.withLock {
+            override suspend fun putIfUnchanged(
+                key: String, contentType: String, body: ByteArray, expectedEtag: String?,
+            ): HttpSyncKvWriteResponse = storage.withLock {
                 sent += key
-                server.put(key, contentType, body)
+                server.putIfUnchanged(key, contentType, body, expectedEtag)
             }
         }
         val repo = BookRepository(tmp.newFolder())
@@ -327,6 +331,11 @@ class HttpSyncDurabilityTest {
             val hooks = HttpSyncAutoPush(repo, HttpSyncPusher(repo, transportFactory = { held }), HttpSyncReconciler(repo), { settings }, this)
             repeat(20) { hooks.onShelfPlacementChanged("other_$it", ContentType.Epub, null, "Reading", "other_$it") }
             // Deleted and imported again; the other one moved, then deleted.
+            val store = HttpSyncDeletedBookStateStore(json)
+            for (id in listOf("book", "gone")) {
+                store.recordDeletedBook(repo.booksDirectory, settings.account, id,
+                    HttpSyncDeletedBookRecord(id.replaceFirstChar { it.uppercaseChar() }, HttpSyncContentType.Epub, past))
+            }
             hooks.onBookDeleted("book", "Book", HttpSyncContentType.Epub, past)
             hooks.onBookImported(root, "Book", ContentType.Epub, "2026-12-21T00:00:00Z", "book")
             hooks.onShelfPlacementChanged("Gone", ContentType.Epub, null, "Reading", "gone")

@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.sync.http
 
+import moe.antimony.hoshi.epub.LibraryPublication
 import moe.antimony.hoshi.storage.writeSidecarAtomically
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
@@ -132,6 +133,14 @@ class HttpSyncDeletedBookStateStore(
     /** The deletions staged under [account] (see [HttpSyncSettings.account]). */
     fun load(booksRoot: File?, account: String): Map<String, HttpSyncDeletedBookRecord> =
         synchronized(lock) { loadLocked(booksRoot)[account].orEmpty() }
+
+    /**
+     * Take this snapshot before scanning for reimports. A shelf deletion holds the same lock
+     * from staging through removal, so its original folder cannot invalidate its own record.
+     * A later deletion is absent from this snapshot and keeps its own retry record.
+     */
+    internal suspend fun snapshotBeforeBookScan(booksRoot: File?, account: String) =
+        LibraryPublication.withLock { load(booksRoot, account) }
 
     /** Atomically adds (or replaces) [account]'s tombstone for [syncId]. */
     fun recordDeletedBook(booksRoot: File?, account: String, syncId: String, record: HttpSyncDeletedBookRecord) {

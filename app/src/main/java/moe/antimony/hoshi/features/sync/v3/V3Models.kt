@@ -84,6 +84,7 @@ data class V3LocalBook(
     /** Content hashes of installed translation sidecars, matching the KV server ETag format. */
     val pretranslationsEtag: String? = null,
     val sentencesEtag: String? = null,
+    val installedSentencesError: String? = null,
     /** False for a record without its files: never uploaded, but filled from the server's archive. */
     val hasContent: Boolean = true,
 )
@@ -107,6 +108,7 @@ data class V3RemoteBook(
     val syncId: String,
     val metadata: HttpSyncMetadataBlob? = null,
     val metadataLastModified: String? = null,
+    val metadataEtag: String? = null,
     val manifest: HttpSyncPayloadManifest? = null,
     val manifestLastModified: String? = null,
     /** Exact remote key pair backing [manifest], including legacy Android EPUB payload.*. */
@@ -151,7 +153,9 @@ data class V3RemoteBook(
 sealed interface V3Action {
     val syncId: String?
 
-    data class DeleteLocalBook(val root: File, override val syncId: String) : V3Action
+    data class DeleteLocalBook(
+        val root: File, override val syncId: String, val bookId: String, val importedAt: String?,
+    ) : V3Action
 
     /**
      * Bug 2: when a remote-only book carries shelf placement in its metadata blob, the
@@ -209,6 +213,7 @@ sealed interface V3Action {
         val title: String,
         val blob: HttpSyncMetadataBlob,
         val expectedRemote: HttpSyncMetadataBlob? = null,
+        val expectedEtag: String? = null,
     ) : V3Action
     data class PushChat(val root: File, override val syncId: String, val entry: AiChatEntry, val key: String) : V3Action
     /**

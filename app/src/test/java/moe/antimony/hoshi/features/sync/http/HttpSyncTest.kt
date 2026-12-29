@@ -755,6 +755,10 @@ class HttpSyncTest {
             transportFactory = {
                 // Wrap to make PUTs no-op so the outbound push doesn't fail the test.
                 object : HttpSyncKvTransport by transport {
+                    override suspend fun putIfUnchanged(
+                        key: String, contentType: String, body: ByteArray, expectedEtag: String?,
+                    ) = put(key, contentType, body)
+
                     override suspend fun put(key: String, contentType: String, body: ByteArray) =
                         HttpSyncKvWriteResponse(key, "2030-01-01T00:00:00Z", "etag", body.size.toLong(), contentType)
 
@@ -917,30 +921,11 @@ class HttpSyncTest {
     }
 
     /** FakeKvTransport plus a record of every `since` value the reconciler passed to `list`. */
-    private class StaleCursorTransport : HttpSyncKvTransport {
-        private val inner = FakeKvTransport()
+    private class StaleCursorTransport(
+        private val inner: FakeKvTransport = FakeKvTransport(),
+    ) : HttpSyncKvTransport by inner {
         val kv: MutableMap<String, FakeKvTransport.Stored> get() = inner.kv
         val listsObserved: MutableList<String?> = mutableListOf()
-
-        override suspend fun put(key: String, contentType: String, body: ByteArray): HttpSyncKvWriteResponse =
-            inner.put(key, contentType, body)
-
-        override suspend fun putFile(
-            key: String,
-            contentType: String,
-            file: File,
-            onByteProgress: ((bytesTransferred: Long, totalBytes: Long) -> Unit)?,
-        ): HttpSyncKvWriteResponse =
-            inner.putFile(key, contentType, file, onByteProgress)
-
-        override suspend fun get(key: String): HttpSyncKvFetched? = inner.get(key)
-
-        override suspend fun downloadToFile(
-            key: String,
-            targetFile: File,
-            onByteProgress: ((bytesTransferred: Long, totalBytes: Long) -> Unit)?,
-        ): HttpSyncKvFileFetched? =
-            inner.downloadToFile(key, targetFile, onByteProgress)
 
         override suspend fun list(
             prefix: String?,
@@ -954,7 +939,6 @@ class HttpSyncTest {
             return inner.list(prefix, since, cursor, limit)
         }
 
-        override suspend fun delete(key: String) = inner.delete(key)
     }
 
     @Test
@@ -1228,23 +1212,13 @@ class HttpSyncTest {
             json = json,
             lastModified = "2099-01-01T00:00:00Z",
         )
-        val transport = object : HttpSyncKvTransport {
-            override suspend fun put(key: String, contentType: String, body: ByteArray): HttpSyncKvWriteResponse =
-                base.put(key, contentType, body)
-
-            override suspend fun get(key: String): HttpSyncKvFetched? =
-                base.get(key)
-
+        val transport = object : HttpSyncKvTransport by base {
             override suspend fun list(prefix: String?, since: String?, cursor: String?, limit: Int?): HttpSyncKvList =
                 if (prefix == ALL_BOOKS_PREFIX) {
                     HttpSyncKvList()
                 } else {
                     base.list(prefix, since, cursor, limit)
                 }
-
-            override suspend fun delete(key: String) {
-                base.delete(key)
-            }
         }
 
         val manager = managerFor(repo, transport)
@@ -1675,8 +1649,13 @@ class HttpSyncTest {
             HttpSyncActiveBooks.close("active_tombstone")
         }
 
-        assertTrue(result.errors.any { it.contains("deletion deferred while this book is open") })
+        assertTrue(result.errors.toString(), result.errors.any {
+            it.contains("deletion deferred while this book is open", ignoreCase = true)
+        })
         assertTrue(repo.loadBookEntries().any { it.metadata.title == "Active Tombstone" })
+        val retry = managerFor(repo, transport).syncOnce(configured)
+        assertEquals(emptyList<String>(), retry.errors)
+        assertFalse(repo.loadBookEntries().any { it.metadata.title == "Active Tombstone" })
     }
 
     /**
@@ -1884,6 +1863,12 @@ class HttpSyncTest {
         // Server has entries a + b on different pages; c is missing.
         val pagedTransport = object : HttpSyncKvTransport {
             val seeded: MutableMap<String, FakeKvTransport.Stored> = mutableMapOf()
+            override suspend fun putIfUnchanged(
+                key: String, contentType: String, body: ByteArray, expectedEtag: String?,
+            ): HttpSyncKvWriteResponse {
+                if (seeded[key]?.etag != expectedEtag) throw HttpSyncException("Precondition failed", 412)
+                return put(key, contentType, body)
+            }
             override suspend fun put(key: String, contentType: String, body: ByteArray): HttpSyncKvWriteResponse {
                 seeded[key] = FakeKvTransport.Stored(body, contentType, "2026-01-01T00:00:00Z")
                 return HttpSyncKvWriteResponse(key, "2026-01-01T00:00:00Z", "etag", body.size.toLong(), contentType)
@@ -2422,9 +2407,18 @@ private fun sampleChatDictionaryLookup(): AiChatDictionaryLookup = AiChatDiction
  * Public so [HttpSyncReaderHooksTest] (and any future sync test) can share it.
  */
 internal class FakeKvTransport : HttpSyncKvTransport {
-    data class Stored(val body: ByteArray, val contentType: String, val lastModified: String)
+    data class Stored(val body: ByteArray, val contentType: String, val lastModified: String) {
+        val etag by lazy { "sha256:" + body.digest() }
+    }
 
     val kv: MutableMap<String, Stored> = linkedMapOf()
+
+    override suspend fun putIfUnchanged(
+        key: String, contentType: String, body: ByteArray, expectedEtag: String?,
+    ): HttpSyncKvWriteResponse {
+        if (kv[key]?.etag != expectedEtag) throw HttpSyncException("Precondition failed", 412)
+        return put(key, contentType, body)
+    }
     private var clock: Long = 0L
 
     override suspend fun put(key: String, contentType: String, body: ByteArray): HttpSyncKvWriteResponse {
@@ -2433,7 +2427,7 @@ internal class FakeKvTransport : HttpSyncKvTransport {
         return HttpSyncKvWriteResponse(
             key = key,
             lastModified = ts,
-            etag = "sha256:fake",
+            etag = kv.getValue(key).etag,
             size = body.size.toLong(),
             contentType = contentType,
         )
@@ -2445,7 +2439,7 @@ internal class FakeKvTransport : HttpSyncKvTransport {
             body = stored.body,
             contentType = stored.contentType,
             lastModified = stored.lastModified,
-            etag = "sha256:fake",
+            etag = stored.etag,
         )
     }
 
@@ -2462,7 +2456,7 @@ internal class FakeKvTransport : HttpSyncKvTransport {
                 HttpSyncKvKeyMeta(
                     key = key,
                     lastModified = stored.lastModified,
-                    etag = "sha256:fake",
+                    etag = stored.etag,
                     size = stored.body.size.toLong(),
                     contentType = stored.contentType,
                 )

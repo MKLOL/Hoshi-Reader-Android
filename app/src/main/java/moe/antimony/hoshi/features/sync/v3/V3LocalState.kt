@@ -10,6 +10,7 @@ import moe.antimony.hoshi.features.ai.AiChatSettingsRepository
 import moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookStateStore
 import moe.antimony.hoshi.features.sync.http.HttpSyncRevisionStore
 import moe.antimony.hoshi.features.sync.http.HttpSyncShelfStateStore
+import moe.antimony.hoshi.features.sync.http.MAX_EPUB_SENTENCES_BLOB_BYTES
 import moe.antimony.hoshi.features.sync.http.bookmarkKey
 import moe.antimony.hoshi.features.sync.http.holdsBook
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
@@ -21,6 +22,8 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import moe.antimony.hoshi.features.ai.PRETRANSLATIONS_FILENAME
 import moe.antimony.hoshi.features.ai.EPUB_TRANSLATIONS_FILENAME
+import moe.antimony.hoshi.features.ai.EpubTranslationStore
+import uniffi.hoshiepub.parseExtractedEpub
 
 /**
  * Step 1 of the v3 algorithm. Reads everything an immediate sync would need to know
@@ -48,7 +51,13 @@ class V3LocalState(
     private val shelfStateStore = HttpSyncShelfStateStore(json)
     private val deletedBookStateStore = HttpSyncDeletedBookStateStore(json)
     private val revisionStore = HttpSyncRevisionStore(json)
-    private data class CachedHash(val modified: java.nio.file.attribute.FileTime, val size: Long, val fileKey: Any?, val etag: String)
+    private data class CachedHash(
+        val modified: java.nio.file.attribute.FileTime,
+        val size: Long,
+        val fileKey: Any?,
+        val etag: String,
+        var validatedFor: Pair<String, String>? = null,
+    )
     private val translationHashes = mutableMapOf<String, CachedHash>()
 
     private fun translationEtag(file: File): String? = runCatching {
@@ -72,8 +81,30 @@ class V3LocalState(
         etag
     }.getOrNull()
 
+    /**
+     * Equal hashes prove only that both copies contain the same bytes. A restore
+     * may supply those bytes without ever validating them against this EPUB.
+     * Check once per file and book identity, without reading chapter text.
+     */
+    fun checkInstalledSentences(book: V3LocalBook): String? {
+        val file = book.root.resolve(EPUB_TRANSLATIONS_FILENAME)
+        val stamp = translationHashes[file.path] ?: return null
+        val identity = book.bookId to book.syncId
+        if (stamp.validatedFor == identity) return null
+        return try {
+            require(stamp.size <= MAX_EPUB_SENTENCES_BLOB_BYTES) { "Sentence translations exceed the size limit." }
+            val count = parseExtractedEpub(book.root.absolutePath).use { it.spine().size }
+            EpubTranslationStore.decodeAndValidate(file.readText(), book.syncId, count)
+            stamp.validatedFor = identity
+            null
+        } catch (error: Exception) {
+            error.message ?: error.javaClass.simpleName
+        }
+    }
+
     /** [account] selects the staged deletions to publish; another account's are left alone. */
     suspend fun read(account: String): V3LocalSnapshot {
+        val pending = deletedBookStateStore.snapshotBeforeBookScan(bookRepository.booksDirectory, account)
         val entries = bookRepository.loadBookEntries()
         for (entry in entries) {
             val resolved = syncIdForMetadata(entry.metadata) ?: continue
@@ -85,7 +116,7 @@ class V3LocalState(
         // Edit-depth revisions for every key this device has revisioned. Read once per
         // snapshot (the store re-reads the sidecar file on each call).
         val revisionRecords = revisionStore.load(bookRepository.booksDirectory)
-        val deletedRecords = deletedBookStateStore.load(bookRepository.booksDirectory, account)
+        val deletedRecords = pending
             .let { records ->
                 // Bug 1: a live local book with the same syncId as a recorded
                 // tombstone means the user re-imported the title after deleting
@@ -111,6 +142,7 @@ class V3LocalState(
                                 bookRepository.booksDirectory,
                                 account,
                                 syncId,
+                                judged = records.getValue(syncId),
                             )
                         }
                     }

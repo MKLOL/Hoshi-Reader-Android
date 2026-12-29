@@ -20,7 +20,7 @@ Semantic Versioning.
 
 ### Changed
 
-- Captions sit lower by default and use more of the screen. Seiun adjusts line breaks and fits short overflows on one line. The timing shortcut opens directly at subtitle delay.
+- Captions sit lower by default and use more of the screen. Seiun adjusts line breaks and fits short overflows on one line. The timing shortcut opens directly at subtitle delay. Next, Previous and the transcript jump to the exact subtitle start, including very short lines.
 
 - Seiun suggests Anki fields when you first choose a deck or note type. It recognizes English definition fields and asks you to check the answer when it can only identify the word or metadata. **Fill empty fields** keeps your custom templates. If a field temporarily disappears, its template returns with it. Seiun waits for you to choose a replacement if your deck or note type disappears.
 - After switching between AnkiDroid and AnkiConnect or changing the server address, tap **Fetch** in Anki settings before adding cards. Switching back before fetching restores the previous setup.
@@ -42,7 +42,8 @@ Semantic Versioning.
 - A finished audiobook stays paused when you move back in it and starts over when you press play. Moving on from a line you replayed no longer takes you back to where you were before it.
 - Dictionaries can be deleted when the storage is full, and a change that cannot be saved is reported. The app used to close.
 - A long AI reply has five minutes to arrive instead of 90 seconds.
-- A book deleted on another device no longer returns when its record on the server cannot be read.
+- A shelf move can no longer restore a book deleted on another device. Book Sync retries interrupted deletions and protects a newer import of the same book, even when it reuses the folder.
+- Book Sync reports invalid EPUB sentence translations even when the same damaged file is already on the device.
 - Seiun follows changes to the field order in AnkiDroid, including when you rename one field. If the new first field is blank or several changed names make the match unclear, Seiun stops the save so you can refresh the note type and check your mappings. Characters such as `<` and `&` in a book or in selected dictionary text appear on the card as written.
 - **Add to Anki** stays available when a word is already saved but your card starts with a reading, sentence or custom template. Anki checks the completed card for duplicates when you add it. Other AnkiConnect errors no longer mark words as saved.
 

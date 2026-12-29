@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import moe.antimony.hoshi.epub.BookEntry
+import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.Bookmark
 import moe.antimony.hoshi.epub.ContentType
@@ -145,6 +146,7 @@ class HttpSyncReconciler(
         val blob: HttpSyncMetadataBlob,
         val hasShelfName: Boolean,
         val lastModified: String,
+        val etag: String,
     )
 
     private data class ShelfSnapshot(
@@ -155,7 +157,7 @@ class HttpSyncReconciler(
         val readable: Boolean,
     )
 
-    private enum class MetadataApplyResult { Applied, Deleted, MissingLocal, Noop }
+    private enum class MetadataApplyResult { Applied, MissingLocal, Noop }
 
     /**
      * Bidirectional LWW sync of the cross-device ChatGPT settings (`model` + prompts).
@@ -433,10 +435,10 @@ class HttpSyncReconciler(
         // local import stamps against remote `deletedAt`. A strictly-newer local stamp means
         // the user re-imported the book after the tombstone was published — we keep the
         // local copy and let the outbound pass push fresh `deletedAt = null` metadata.
-        val localImportedAtBySyncId = mutableMapOf<String, String?>().apply {
+        val localMetadataBySyncId = mutableMapOf<String, BookMetadata>().apply {
             for (entry in syncedEntries) {
                 val syncId = syncIdForMetadata(entry.metadata) ?: continue
-                put(syncId, entry.metadata.importedAt)
+                put(syncId, entry.metadata)
             }
         }
         // Snapshot pending tombstones up front so Pass 3 (remote-only import) can refuse to
@@ -570,7 +572,7 @@ class HttpSyncReconciler(
         for ((old, current) in aliases) {
             rootsBySyncId.remove(old)?.let {
                 rootsBySyncId[current] = it
-                localImportedAtBySyncId[current] = localImportedAtBySyncId.remove(old)
+                localMetadataBySyncId.remove(old)?.let { metadata -> localMetadataBySyncId[current] = metadata }
             }
         }
         val importDates = ImportDates(Instant.now(), metadataKeys.map { it.second.lastModified })
@@ -585,8 +587,8 @@ class HttpSyncReconciler(
             runCatching {
                 val remoteDeletedAt = blob.deletedAt
                 if (remoteDeletedAt != null) {
-                    val localImportedAt = localImportedAtBySyncId[parsed.syncId]
-                    if (importDates.importedSince(localImportedAt, remoteDeletedAt)) {
+                    val local = localMetadataBySyncId[parsed.syncId]
+                    if (importDates.importedSince(local?.importedAt, remoteDeletedAt)) {
                         // Re-import after tombstone: the user imported this book AFTER the
                         // remote `deletedAt` was published, so the live local copy wins.
                         // Keep the book, leave it as an outbound-pass candidate that will
@@ -596,18 +598,16 @@ class HttpSyncReconciler(
                         markUnhandled(meta)
                     } else {
                         val targetRoot = rootsBySyncId[parsed.syncId]
-                        val removed = targetRoot == null || HttpSyncActiveBooks.runIfInactive(parsed.syncId) {
-                            bookRepository.deleteBook(targetRoot)
+                        // Skip the remaining payload and reading data for this stale
+                        // snapshot even if a concurrent re-import defers removal.
+                        deletedSyncIds += parsed.syncId
+                        if (targetRoot != null) {
+                            checkNotNull(local)
+                            bookRepository.deleteSyncedCopy(targetRoot, parsed.syncId, local.id, local.importedAt)
                         }
-                        if (!removed) {
-                            errors += "metadata ${parsed.syncId}: deletion deferred while this book is open"
-                            markUnhandled(meta)
-                        } else {
-                            rootsBySyncId.remove(parsed.syncId)
-                            updatedShelfState.remove(parsed.syncId)
-                            deletedSyncIds += parsed.syncId
-                            markHandled(meta)
-                        }
+                        rootsBySyncId.remove(parsed.syncId)
+                        updatedShelfState.remove(parsed.syncId)
+                        markHandled(meta)
                     }
                 } else {
                     placementMetadataKeys += parsed to meta
@@ -1069,14 +1069,9 @@ class HttpSyncReconciler(
         val remote = fetchRemoteMetadata(transport, meta.key)
             ?: throw HttpSyncException("Metadata at ${meta.key}: missing.")
         if (remote.blob.deletedAt != null) {
-            if (bookRoot != null) {
-                val removed = HttpSyncActiveBooks.runIfInactive(syncId) {
-                    bookRepository.deleteBook(bookRoot)
-                }
-                if (!removed) throw HttpSyncException("Deletion deferred while this book is open.")
-            }
-            updatedShelfState.remove(syncId)
-            return MetadataApplyResult.Deleted
+            // This was a live shelf edit in the listing. Deletions require the
+            // import-date check in the outbound pass, or the next inbound pass.
+            return MetadataApplyResult.MissingLocal
         }
         if (bookRoot == null) return MetadataApplyResult.MissingLocal
         if (remote.hasShelfName) {
@@ -1205,6 +1200,7 @@ class HttpSyncReconciler(
                 blob = json.decodeFromString(HttpSyncMetadataBlob.serializer(), body),
                 hasShelfName = json.parseToJsonElement(body).jsonObject.containsKey("shelfName"),
                 lastModified = fetched.lastModified,
+                etag = fetched.etag,
             )
         }.getOrElse { error ->
             throw HttpSyncException("metadata decode: ${error.message ?: error.javaClass.simpleName}")
@@ -1266,15 +1262,15 @@ class HttpSyncReconciler(
         var maxLastModified: String? = null
         val errors = mutableListOf<String>()
 
-        val entries = oneCopyEach(transport, bookRepository.loadBookEntries())
-        val shelfSnapshot = loadShelfSnapshot()
-        val updatedShelfState = shelfSnapshot.recordsBySyncId.toMutableMap()
         // Snapshot the deleted-book sidecar ONLY to drive iteration. Every
         // mutation of the sidecar below goes through the store's atomic per-key
         // helpers (`recordDeletedBook` / `removeDeletedBook`) so a concurrent
         // `HttpSyncAutoPush.stageBookDeletion` mid-sync survives —
         // same Bug 3 fix the v3 executor applies.
-        val pendingDeletedBooks = deletedBookStateStore.load(bookRepository.booksDirectory, account)
+        val pendingDeletedBooks = deletedBookStateStore.snapshotBeforeBookScan(bookRepository.booksDirectory, account)
+        val entries = oneCopyEach(transport, bookRepository.loadBookEntries())
+        val shelfSnapshot = loadShelfSnapshot()
+        val updatedShelfState = shelfSnapshot.recordsBySyncId.toMutableMap()
         val localBooks = entries.mapNotNull { entry ->
             val title = entry.metadata.title.orEmpty().ifBlank { return@mapNotNull null }
             val syncId = syncIdForMetadata(entry.metadata) ?: return@mapNotNull null
@@ -1292,9 +1288,9 @@ class HttpSyncReconciler(
         // local book) one key at a time through the atomic remove helper.
         val liveLocalSyncIds = localBooks.map { it.syncId }.toSet()
         val tombstonesToPush = pendingDeletedBooks.filterKeys { it !in liveLocalSyncIds }
-        for (syncId in pendingDeletedBooks.keys) {
+        for ((syncId, deleted) in pendingDeletedBooks) {
             if (syncId in liveLocalSyncIds) {
-                deletedBookStateStore.removeDeletedBook(bookRepository.booksDirectory, account, syncId)
+                deletedBookStateStore.removeDeletedBook(bookRepository.booksDirectory, account, syncId, judged = deleted)
             }
         }
         val payloadBookCount = localBooks.size
@@ -1307,34 +1303,12 @@ class HttpSyncReconciler(
                         detail = deleted.title,
                     ),
                 )
-                val mKey = metadataKey(syncId)
-                val response = bookLocks.withKeyLock(mKey) {
-                    val localRev = revisionStore.current(bookRepository.booksDirectory, mKey).localRev
-                    val written = transport.put(
-                        key = mKey,
-                        contentType = HttpSyncPusher.JSON_CONTENT_TYPE,
-                        body = json.encodeToString(
-                            HttpSyncMetadataBlob.serializer(),
-                            HttpSyncMetadataBlob(
-                                title = deleted.title,
-                                contentType = deleted.contentType,
-                                deletedAt = deleted.deletedAt,
-                                rev = localRev,
-                            ),
-                        ).toByteArray(),
-                    )
-                    revisionStore.noteRemote(bookRepository.booksDirectory, mKey, localRev, appliedLocally = true)
-                    written
+                val response = bookLocks.publishDeletion(bookRepository, transport, account, syncId, deleted)
+                if (response != null) {
+                    uploadedMetadata += 1
+                    maxLastModified = maxRfc(maxLastModified, response.lastModified)
                 }
-                uploadedMetadata += 1
-                maxLastModified = maxRfc(maxLastModified, response.lastModified)
-                // Atomic per-key clear: re-reads disk under the store's lock so
-                // a concurrent recordDeletedBook for a different syncId during
-                // sync (Bug 3) survives. Critically, we ONLY remove the
-                // tombstone after the remote PUT succeeded — matching the
-                // previous behavior where `pendingDeletedBooks.remove(syncId)`
-                // sat inside the same try block.
-                deletedBookStateStore.removeDeletedBook(bookRepository.booksDirectory, account, syncId)
+                deletedBookStateStore.removeDeletedBook(bookRepository.booksDirectory, account, syncId, judged = deleted)
                 updatedShelfState.remove(syncId)
             } catch (e: HttpSyncException) {
                 errors += "${deleted.title}: ${e.message}"
@@ -1362,13 +1336,7 @@ class HttpSyncReconciler(
                 val tombstoneOverridden = remoteDeletedAt != null &&
                     ImportDates(Instant.now(), listOf(remoteMetadata.lastModified)).importedSince(book.importedAt, remoteDeletedAt)
                 if (remoteDeletedAt != null && !tombstoneOverridden) {
-                    val removed = HttpSyncActiveBooks.runIfInactive(syncId) {
-                        bookRepository.deleteBook(root)
-                    }
-                    if (!removed) {
-                        errors += "$title: deletion deferred while this book is open"
-                        continue
-                    }
+                    bookRepository.deleteSyncedCopy(root, syncId, book.bookId, book.importedAt)
                     updatedShelfState.remove(syncId)
                     continue
                 }
@@ -1438,10 +1406,11 @@ class HttpSyncReconciler(
                         if (current.localRev > uploadRev || current.baseRev > uploadRev) {
                             null
                         } else {
-                            val written = transport.put(
+                            val written = transport.putIfUnchanged(
                                 key = mKey,
                                 contentType = HttpSyncPusher.JSON_CONTENT_TYPE,
                                 body = json.encodeToString(HttpSyncMetadataBlob.serializer(), metaBlob).toByteArray(),
+                                expectedEtag = remoteMetadata?.etag,
                             )
                             revisionStore.noteRemote(bookRepository.booksDirectory, mKey, uploadRev, appliedLocally = true)
                             written

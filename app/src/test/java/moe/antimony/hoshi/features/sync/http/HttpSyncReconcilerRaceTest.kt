@@ -109,17 +109,18 @@ class HttpSyncReconcilerRaceTest {
         val gate = CompletableDeferred<Unit>()
         var putCallCount = 0
         val suspendingTransport = object : HttpSyncKvTransport by transport {
-            override suspend fun put(
+            override suspend fun putIfUnchanged(
                 key: String,
                 contentType: String,
                 body: ByteArray,
+                expectedEtag: String?,
             ): HttpSyncKvWriteResponse {
                 val mine = ++putCallCount
                 if (mine == 1) {
                     entered.complete(Unit)
                     gate.await()
                 }
-                return transport.put(key, contentType, body)
+                return transport.putIfUnchanged(key, contentType, body, expectedEtag)
             }
         }
 

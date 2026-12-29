@@ -117,7 +117,15 @@ class V3SyncEngine(
             ) { remote.books[it]?.manifest }
             val updated = if (aliases.keys.any { it in roots }) localState.read(settings.account) else local
             val filtered = if (aliases.isEmpty()) remote else remote.copy(books = remote.books - aliases.keys)
-            val planned = updated.withOneCopyEach(filtered).copy(cloudDownloadRequests = cloudBooks?.takeRequestsForPlan())
+            val selected = updated.withOneCopyEach(filtered)
+            val planned = selected.copy(
+                books = selected.books.map { book ->
+                    if (book.sentencesEtag != null && book.sentencesEtag == filtered.books[book.syncId]?.sentencesEtag) {
+                        book.copy(installedSentencesError = localState.checkInstalledSentences(book))
+                    } else book
+                },
+                cloudDownloadRequests = cloudBooks?.takeRequestsForPlan(),
+            )
             val plan = planner.compute(planned, filtered, legacyBookmarks = settings.exchangeLegacyBookmarks)
 
             // Per-key remote-listing errors (decoding failures, etc) and planner-level
