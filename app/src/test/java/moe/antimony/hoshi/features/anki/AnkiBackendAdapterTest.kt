@@ -12,6 +12,7 @@ class AnkiBackendAdapterTest {
     @Test
     fun adapterBuildsFieldsInNoteTypeOrderAndBlocksDuplicatesByDefault() {
         val api = FakeAnkiContentApi(
+            fields = mapOf(7L to listOf("Expression", "Sentence", "Frequency")),
             duplicateKeys = setOf("食べる"),
         )
         val backend = AnkiDroidBackendAdapter(api)
@@ -65,8 +66,76 @@ class AnkiBackendAdapterTest {
     }
 
     @Test
+    fun adapterMatchesExactNamesBeforeResolvingOneRenameAcrossPositions() {
+        val current = listOf("Notes", "Kana", "Expression")
+        val api = FakeAnkiContentApi(fields = mapOf(7L to current))
+        val cached = AnkiNoteType(7L, "Lapis", listOf("Expression", "Reading", "Notes"))
+        val values = mapOf("Expression" to "読む", "Reading" to "よむ", "Notes" to "read")
+        assertTrue(AnkiDroidBackendAdapter(api).addNote(
+            AnkiDeck(1L, "Default"), cached, values, emptySet(), false, AnkiDuplicateScope.Collection, false,
+        ))
+        assertArrayEquals(arrayOf("read", "よむ", "読む"), api.addedFields)
+        assertEquals(listOf("Expression", "Reading", "Notes"), cached.fields)
+        assertEquals("よむ", values["Reading"])
+    }
+
+    @Test
+    fun adapterDeclinesAmbiguousOrDeletedMappedFieldsWithoutSaving() {
+        val cached = AnkiNoteType(7L, "Lapis", listOf("Expression", "Reading", "Notes"))
+        for (current in listOf(
+            listOf("Expression", "Kana", "Definition"),
+            listOf("Expression", "Notes"),
+            listOf("Expression", "Kana", "Pitch", "Notes"),
+            listOf("Expression", "Reading", "Reading"),
+        )) {
+            val api = FakeAnkiContentApi(fields = mapOf(7L to current))
+            assertFalse(current.toString(), AnkiDroidBackendAdapter(api).addNote(
+                AnkiDeck(1L, "Default"), cached, mapOf("Expression" to "読む", "Reading" to "よむ"),
+                emptySet(), true, AnkiDuplicateScope.Collection, false,
+            ))
+            assertNull(api.addedFields)
+        }
+    }
+
+    @Test
+    fun adapterDefersAChangedFirstFieldToTheRenderedCard() {
+        val deck = AnkiDeck(1L, "Default")
+        val cached = AnkiNoteType(7L, "Lapis", listOf("Expression", "Reading"))
+        val api = FakeAnkiContentApi(
+            fields = mapOf(7L to listOf("Kana", "Expression")),
+            duplicateKeys = setOf("生", "せい"),
+        )
+        val backend = AnkiDroidBackendAdapter(api)
+        assertFalse(backend.isDuplicate(deck, cached, "生", AnkiDuplicateScope.Collection, false))
+        assertNull(api.lastDuplicateModelId)
+        fun add(reading: String) = backend.addNote(
+            deck, cached, mapOf("Expression" to "生", "Reading" to reading),
+            emptySet(), false, AnkiDuplicateScope.Collection, false,
+        )
+        assertFalse(add("せい"))
+        assertNull(api.addedFields)
+        assertTrue(add("なま"))
+        assertArrayEquals(arrayOf("なま", "生"), api.addedFields)
+    }
+
+    @Test
+    fun adapterKeepsTheLastKnownOrderWhenTheFieldQueryThrows() {
+        val api = FakeAnkiContentApi(nullFieldModelIds = setOf(7L), duplicateKeys = setOf("生"))
+        val backend = AnkiDroidBackendAdapter(api)
+        val deck = AnkiDeck(1L, "Default")
+        val cached = AnkiNoteType(7L, "Lapis", listOf("Expression", "Reading"))
+        assertTrue(backend.isDuplicate(deck, cached, "生", AnkiDuplicateScope.Collection, false))
+        assertTrue(backend.addNote(
+            deck, cached, mapOf("Reading" to "よむ", "Expression" to "読む"),
+            emptySet(), false, AnkiDuplicateScope.Collection, false,
+        ))
+        assertArrayEquals(arrayOf("読む", "よむ"), api.addedFields)
+    }
+
+    @Test
     fun adapterAllowsDuplicatesWhenConfigured() {
         val api = FakeAnkiContentApi(
+            fields = mapOf(7L to listOf("Expression", "Sentence", "Frequency")),
             duplicateKeys = setOf("食べる"),
         )
         val backend = AnkiDroidBackendAdapter(api)

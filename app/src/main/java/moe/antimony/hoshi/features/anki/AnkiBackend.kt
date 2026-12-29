@@ -131,14 +131,18 @@ class AnkiDroidBackendAdapter(
         key: String,
         duplicateScope: AnkiDuplicateScope,
         checkDuplicatesAcrossAllModels: Boolean,
-    ): Boolean =
-        key.isNotBlank() && api.findDuplicateNotes(
+    ): Boolean {
+        // The popup only knows the expression mapped to the cached first field.
+        // If that field moved, wait for Add to check the actual rendered value.
+        if (key.isBlank() || currentFields(noteType).firstOrNull() != noteType.fields.firstOrNull()) return false
+        return api.findDuplicateNotes(
             deck = deck,
             modelId = noteType.id,
             key = key,
             duplicateScope = duplicateScope,
             checkAllModels = checkDuplicatesAcrossAllModels,
         )
+    }
 
     override fun addNote(
         deck: AnkiDeck,
@@ -149,16 +153,16 @@ class AnkiDroidBackendAdapter(
         duplicateScope: AnkiDuplicateScope,
         checkDuplicatesAcrossAllModels: Boolean,
     ): Boolean {
-        val order = currentFieldOrder(noteType, fieldsByName.keys)
+        val order = currentFieldOrder(noteType, fieldsByName.keys) ?: return false
         val duplicateKey = order.firstOrNull()?.let(fieldsByName::get).orEmpty()
         if (
-            !allowDupes &&
-            isDuplicate(
+            !allowDupes && duplicateKey.isNotBlank() &&
+            api.findDuplicateNotes(
                 deck = deck,
-                noteType = noteType,
+                modelId = noteType.id,
                 key = duplicateKey,
                 duplicateScope = duplicateScope,
-                checkDuplicatesAcrossAllModels = checkDuplicatesAcrossAllModels,
+                checkAllModels = checkDuplicatesAcrossAllModels,
             )
         ) return false
         val fields = order.map { fieldsByName[it].orEmpty() }.toTypedArray()
@@ -170,12 +174,20 @@ class AnkiDroidBackendAdapter(
         ) != null
     }
 
-    /**
-     * AnkiDroid takes the values by position. Fields added or moved there since the note types were
-     * fetched would put them into the wrong ones. A renamed field still has its old position.
-     */
-    private fun currentFieldOrder(noteType: AnkiNoteType, used: Set<String>): List<String> =
-        runCatching { api.fieldList(noteType.id) }.getOrNull()?.takeIf { it.containsAll(used) } ?: noteType.fields
+    private fun currentFields(noteType: AnkiNoteType): List<String> =
+        runCatching { api.fieldList(noteType.id) }.getOrNull()?.takeIf { it.isNotEmpty() } ?: noteType.fields
+
+    /** AnkiDroid takes positional values. Keep exact name matches, even across moves.
+     * Only a single unmatched pair can safely be treated as a rename. */
+    private fun currentFieldOrder(noteType: AnkiNoteType, used: Set<String>): List<String>? {
+        val current = currentFields(noteType)
+        if (current.hasInvalidNames()) return null
+        if (current.containsAll(used)) return current
+        val oldName = (noteType.fields - current.toSet()).singleOrNull() ?: return null
+        val newName = (current - noteType.fields.toSet()).singleOrNull() ?: return null
+        if (oldName !in used) return null
+        return current.map { if (it == newName) oldName else it }
+    }
 
     override fun addMediaFromUri(uriString: String, preferredName: String, mimeType: String): String? =
         api.addMediaFromUri(uriString, preferredName, mimeType)
