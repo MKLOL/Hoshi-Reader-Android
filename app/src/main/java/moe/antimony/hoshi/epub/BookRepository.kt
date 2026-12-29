@@ -1365,7 +1365,8 @@ class BookImportDataSource(
     /** The book the user imported under this title before, which importing the title again replaces. */
     private suspend fun importedEpub(safeTitle: String, title: String): File? {
         val books = fileDataSource.booksDirectory.canonicalFile
-        val names = Regex("${Regex.escape(safeTitle)}(?:-[1-9][0-9]*)?")
+        // Up to 1.2.8 a folder had the whole title, however long.
+        val names = Regex("(?:${Regex.escape(safeTitle)}|${Regex.escape(title.importedTitleName())})(?:-[1-9][0-9]*)?")
         val candidates = books.listFiles { _, name -> names.matches(name) }.orEmpty()
             .sortedWith(compareBy<File> { it.name.length }.thenBy { it.name })
         for (root in candidates) {
@@ -1732,6 +1733,9 @@ internal fun wholeImportFolderName(title: String, folder: String): String {
     val suffix = folder.removePrefix(short)
     return if (short != whole && folder.startsWith(short) && suffix.matches(Regex("(?:-[1-9][0-9]*)?"))) whole + suffix else folder
 }
+
+/** A folder name from an iPhone, whose storage takes longer names than Android's 255 bytes. */
+internal fun storableFolderName(name: String): String = if (name.toByteArray().size <= 255) name else name.shortenedToFileName()
 
 private fun String.importedTitleName(): String =
     split(Regex("[\\\\/:*?\"<>|\\n\\r\\u0000-\\u001F]"))

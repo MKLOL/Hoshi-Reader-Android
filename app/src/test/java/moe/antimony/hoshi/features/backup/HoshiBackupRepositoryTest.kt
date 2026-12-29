@@ -171,6 +171,34 @@ class HoshiBackupRepositoryTest {
         assertEquals("the shelf still knows it was opened", 800000000.0, restored.getValue("lastOpenedAt").jsonPrimitive.content.toDouble(), 0.0)
     }
 
+    @Test
+    fun aFolderNameOnlyAnIphoneCanStoreIsShortenedAndTheBookKeepsItsIdentity() = runBlocking {
+        val filesDir = Files.createTempDirectory("hoshi-books-backup-long-name").toFile()
+        val title = "転".repeat(100)
+        fun record(id: String, folder: String) =
+            """{"id":"$id","title":"$title","folder":"$folder","cover":"Books/$folder/cover.jpg","lastAccess":1.0}""".toByteArray()
+
+        HoshiBackupRepository(filesDir).restoreBooks(zipBytes(
+            "$title/metadata.json" to record("first", title),
+            "$title/cover.jpg" to byteArrayOf(1),
+            "$title-1/metadata.json" to record("second", "$title-1"),
+            "short/metadata.json" to """{"id":"short","title":"short","folder":"short","lastAccess":1.0}""".toByteArray(),
+        ).inputStream())
+
+        val folders = filesDir.resolve("Books").listFiles().orEmpty().filter { it.isDirectory }
+        assertTrue(folders.joinToString { it.name }, folders.all { it.name.toByteArray().size <= 255 })
+        val books = folders.associateBy { Json.parseToJsonElement(it.resolve("metadata.json").readText()).jsonObject.getValue("id").jsonPrimitive.content }
+        assertEquals(setOf("first", "second", "short"), books.keys)
+        for ((id, original) in listOf("first" to title, "second" to "$title-1")) {
+            val folder = books.getValue(id)
+            val restored = Json.parseToJsonElement(folder.resolve("metadata.json").readText()).jsonObject
+            assertEquals(folder.name, restored.getValue("folder").jsonPrimitive.content)
+            assertEquals("Books/${folder.name}/cover.jpg", restored.getValue("cover").jsonPrimitive.content)
+            assertEquals(moe.antimony.hoshi.features.sync.http.deriveSyncId(title, original), restored.getValue("syncId").jsonPrimitive.content)
+        }
+        assertTrue(books.getValue("first").resolve("cover.jpg").isFile)
+    }
+
     /** [actual] is [archived] with only the import date (and the open it used to imply) changed. */
     private fun assertRestoredNow(archived: String, actual: String) {
         val restored = Json.parseToJsonElement(actual).jsonObject

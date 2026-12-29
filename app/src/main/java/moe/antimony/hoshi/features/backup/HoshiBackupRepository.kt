@@ -21,6 +21,7 @@ import moe.antimony.hoshi.epub.MOKURO_SIDECAR_FILE
 import moe.antimony.hoshi.epub.RESTORED_POSITION_STORE
 import moe.antimony.hoshi.epub.bookContentType
 import moe.antimony.hoshi.epub.recordedOpen
+import moe.antimony.hoshi.epub.storableFolderName
 import moe.antimony.hoshi.features.sync.http.HttpSyncCloudBooks
 import moe.antimony.hoshi.features.sync.http.HttpSyncUploadSpool
 import moe.antimony.hoshi.features.sync.http.holdsBook
@@ -343,14 +344,15 @@ class HoshiBackupRepository(
                 val job = currentCoroutineContext()
                 val budget = ArchiveBudget(1, Long.MAX_VALUE, (filesDir.usableSpace - STORAGE_RESERVE_BYTES).coerceIn(0, 256L shl 30)) { job.ensureActive() }
                 archiveFile.outputStream().use { output -> budget.copy(input, output) }
-                try {
-                    unzipInto(archiveFile, tempRoot)
+                val shortened = try {
+                    unzipInto(archiveFile, tempRoot) { if (target == BackupTarget.Books) storableFolderName(it) else it }
                 } catch (_: ZipException) {
                     // Cut off, empty or not a ZIP at all. The library's own wording is for developers.
                     throw CorruptBackupException()
                 } catch (_: EOFException) {
                     throw CorruptBackupException()
                 }
+                shortened.forEach { (name, original) -> renameBookRecord(tempRoot.resolve(name), original) }
                 val report = when (target) {
                     BackupTarget.Books -> prepareBooks(tempRoot, destination)
                     BackupTarget.Dictionaries -> prepareDictionaries(tempRoot, destination)
@@ -372,6 +374,20 @@ class HoshiBackupRepository(
                 cleanupLease.close()
             }
         }
+
+    /** [folder] was called [original] on the iPhone. Its record says so, and the book's sync identity may come from it. */
+    private fun renameBookRecord(folder: File, original: String) {
+        val book = bookRecord(folder) ?: return
+        val file = folder.resolve(BOOK_RECORD)
+        val record = records.parseToJsonElement(file.readText()).jsonObject.toMutableMap()
+        record["folder"] = JsonPrimitive(folder.name)
+        book.cover?.let { cover ->
+            val inside = cover.removePrefix("Books/$original/")
+            if (inside != cover) record["cover"] = JsonPrimitive("Books/${folder.name}/$inside")
+        }
+        syncIdForMetadata(book.copy(folder = original))?.let { record["syncId"] = JsonPrimitive(it) }
+        writeSidecarAtomically(file, records.encodeToString(JsonObject.serializer(), JsonObject(record)))
+    }
 
     /**
      * Restoring a book is importing it again. With its old date, sync would apply a deletion made
@@ -432,7 +448,9 @@ class HoshiBackupRepository(
         }
     }
 
-    private suspend fun unzipInto(archiveFile: File, destinationRoot: File) {
+    /** Returns the top folders that [folderName] renamed, by their new names. */
+    private suspend fun unzipInto(archiveFile: File, destinationRoot: File, folderName: (String) -> String): Map<String, String> {
+        val renamed = mutableMapOf<String, String>()
         val destinationCanonical = destinationRoot.canonicalFile
         val coroutineContext = currentCoroutineContext()
         val budget = ArchiveBudget.forDirectory(destinationRoot, backup = true) { coroutineContext.ensureActive() }
@@ -442,7 +460,10 @@ class HoshiBackupRepository(
                 coroutineContext.ensureActive()
                 val entry = entries.nextElement()
                 budget.begin(entry)
-                val target = destinationCanonical.resolve(entry.name).canonicalFile
+                val folder = entry.name.substringBefore('/')
+                val name = folderName(folder)
+                if (name != folder) renamed[name] = folder
+                val target = destinationCanonical.resolve(name + entry.name.removePrefix(folder)).canonicalFile
                 require(target.path == destinationCanonical.path || target.path.startsWith(destinationCanonical.path + File.separator)) {
                     "Unsafe backup entry: ${entry.name}"
                 }
@@ -460,6 +481,7 @@ class HoshiBackupRepository(
                 }
             }
         }
+        return renamed
     }
 
     private companion object {

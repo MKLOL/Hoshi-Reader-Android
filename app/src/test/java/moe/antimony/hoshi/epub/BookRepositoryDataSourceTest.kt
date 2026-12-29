@@ -114,6 +114,30 @@ class BookRepositoryDataSourceTest {
     }
 
     @Test
+    fun aBookWhoseFolderStillHasTheWholeLongTitleIsReplacedToo() = runBlocking {
+        val files = Files.createTempDirectory("epub-long-folder").toFile()
+        try {
+            val disk = BookFileDataSource(files)
+            val source = BookImportDataSource(files, disk)
+            // 240 bytes: too long for a folder made now, and installed under its whole name before.
+            val title = "転".repeat(80)
+            val installed = disk.createBookDirectory(title)
+            SyncCorpus.writeEpub(installed, title, "First edition")
+            val sidecars = BookSidecarDataSource()
+            val metadata = BookMetadata("book-id", title, null, title, 0.0)
+            sidecars.saveMetadata(installed, metadata)
+            val staged = files.resolve("staged")
+            SyncCorpus.writeEpub(staged, title, "Second edition")
+
+            assertEquals(installed, source.installImportedEpub(staged, title).root)
+            assertEquals("book-id", sidecars.loadMetadata(installed)?.id)
+            assertEquals(listOf(title), files.resolve("Books").list().orEmpty().filterNot { it.startsWith(".") })
+        } finally {
+            files.deleteRecursively()
+        }
+    }
+
+    @Test
     fun titlelessEpubUsesItsStoredImportTitleEvenAfterTheUserRenamesIt() = runBlocking {
         val files = Files.createTempDirectory("titleless-reimport").toFile()
         try {
