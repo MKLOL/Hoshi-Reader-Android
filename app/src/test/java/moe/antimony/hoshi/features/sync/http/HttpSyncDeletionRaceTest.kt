@@ -9,9 +9,11 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
+import moe.antimony.hoshi.epub.BookUnavailableException
 import moe.antimony.hoshi.epub.ContentType
 import moe.antimony.hoshi.epub.SasayakiPlaybackData
 import moe.antimony.hoshi.features.bookshelf.deleteBookFromShelf
+import moe.antimony.hoshi.features.bookshelf.deleteBooksFromShelf
 import moe.antimony.hoshi.features.sync.integration.SyncCorpus
 import moe.antimony.hoshi.features.sync.v3.V3SyncEngine
 import org.junit.Assert.assertEquals
@@ -141,6 +143,177 @@ class HttpSyncDeletionRaceTest {
                 assertNull(server.metadata().deletedAt)
                 assertNull(repo.pending())
             }
+        }
+    }
+
+    @Test
+    fun staleShelfConfirmationDoesNotDeleteOrStageAReplacement() = runBlocking {
+        val repo = BookRepository(tmp.newFolder())
+        val root = repo.createBookDirectory("Book")
+        val original = BookMetadata(
+            id = UUID.randomUUID().toString(), title = "Book", cover = null,
+            folder = root.name, lastAccess = 0.0, syncId = "book", importedAt = deleted.importedAt,
+        )
+        repo.saveMetadata(root, original)
+        SyncCorpus.writeContainer(root)
+        val selected = repo.loadBookEntries().single()
+        val server = ContentAddressedKv()
+        server.save(restored.copy(importedAt = deleted.importedAt))
+        server.resetCounts()
+        for (replacement in listOf(
+            original.copy(importedAt = restored.importedAt),
+            original.copy(id = UUID.randomUUID().toString()),
+            original.copy(syncId = "another"),
+        )) {
+            repo.saveMetadata(root, replacement)
+            coroutineScope {
+                val hooks = HttpSyncAutoPush(
+                    repo, HttpSyncPusher(repo, transportFactory = { server }),
+                    HttpSyncReconciler(repo), { settings }, this,
+                )
+                val error = runCatching { repo.deleteBookFromShelf(selected, hooks) }.exceptionOrNull()
+                assertTrue(error is BookUnavailableException)
+            }
+            assertEquals(replacement, repo.loadMetadata(root))
+            assertTrue(root.resolve("META-INF/container.xml").isFile)
+            assertNull(repo.pending())
+            assertFalse(key in server.putKeys)
+        }
+    }
+
+    @Test
+    fun staleMiddleEntryInBulkConfirmationProtectsOnlyItsReplacement() = runBlocking {
+        val repo = BookRepository(tmp.newFolder())
+        for (id in listOf("a", "b", "c")) {
+            val folder = repo.createBookDirectory(id)
+            SyncCorpus.writeContainer(folder)
+            repo.saveMetadata(folder, BookMetadata(id, id, null, folder.name, 0.0,
+                syncId = id, importedAt = deleted.importedAt))
+        }
+        val selected = repo.loadBookEntries().sortedBy { it.metadata.id }
+        val middle = selected[1]
+        repo.saveMetadata(middle.root, middle.metadata.copy(importedAt = restored.importedAt))
+        val failure = runCatching { repo.deleteBooksFromShelf(selected, null) }.exceptionOrNull()
+        assertTrue(failure is BookUnavailableException)
+        assertEquals(middle.root, repo.loadBookEntries().single().root)
+        assertEquals(restored.importedAt, repo.loadMetadata(middle.root)?.importedAt)
+    }
+
+    @Test
+    fun immediateImportRestoresADeletedBookWithoutRegressingItsRevision() = runBlocking {
+        val repo = BookRepository(tmp.newFolder())
+        val root = repo.createBookDirectory("Book")
+        SyncCorpus.writeContainer(root)
+        repo.saveMetadata(root, BookMetadata(
+            id = UUID.randomUUID().toString(), title = "Book", cover = null,
+            folder = root.name, lastAccess = 0.0, syncId = "book", importedAt = restored.importedAt,
+        ))
+        val server = ContentAddressedKv()
+        val previous = restored.copy(importedAt = "2099-01-01T00:00:00Z", deletedAt = deleted.deletedAt, rev = 9)
+        server.save(previous)
+        coroutineScope {
+            val hooks = HttpSyncAutoPush(
+                repo, HttpSyncPusher(repo, transportFactory = { server }),
+                HttpSyncReconciler(repo), { settings }, this,
+            )
+            hooks.onBookImported(root, "Book", ContentType.Epub, restored.importedAt, "book")
+        }
+        assertEquals(restored.copy(rev = 9), server.metadata())
+        assertEquals(9, HttpSyncRevisionStore(json).current(repo.booksDirectory, key).baseRev)
+    }
+
+    @Test
+    fun selectingTheSameBytesPublishesTheImportWithoutOverwritingThePayloadOrShelf() = runBlocking {
+        val repo = BookRepository(tmp.newFolder())
+        val root = repo.createBookDirectory("Book")
+        SyncCorpus.writeContainer(root)
+        val server = ContentAddressedKv()
+        val previous = restored.copy(importedAt = deleted.importedAt, rev = 9,
+            shelfName = "Reading", shelfUpdatedAt = "2025-01-04T00:00:00Z")
+        server.save(previous)
+        coroutineScope {
+            val hooks = HttpSyncAutoPush(repo, HttpSyncPusher(repo, transportFactory = { server }),
+                HttpSyncReconciler(repo), { settings }, this)
+            hooks.onBookImported(root, "Book", ContentType.Epub, restored.importedAt, "book", payloadChanged = false)
+        }
+        assertEquals(previous.copy(importedAt = restored.importedAt), server.metadata())
+        assertFalse(HttpSyncPayloadCodec().hasPayloadContentDirty(root))
+    }
+
+    @Test
+    fun reselectingAFileCarriesThePendingShelfMove() = runBlocking {
+        val repo = BookRepository(tmp.newFolder())
+        val root = repo.createBookDirectory("Book")
+        SyncCorpus.writeContainer(root)
+        val server = ContentAddressedKv()
+        server.save(restored.copy(importedAt = deleted.importedAt, shelfName = "Old", shelfUpdatedAt = deleted.importedAt))
+        val placement = HttpSyncShelfPlacementRecord("Reading", "2025-01-04T00:00:00Z")
+        HttpSyncShelfStateStore(json).recordPlacement(repo.booksDirectory, "book", placement)
+        coroutineScope {
+            val hooks = HttpSyncAutoPush(repo, HttpSyncPusher(repo, transportFactory = { server }),
+                HttpSyncReconciler(repo), { settings }, this)
+            hooks.onBookImported(root, "Book", ContentType.Epub, restored.importedAt, "book", payloadChanged = false)
+        }
+        assertEquals("Reading", server.metadata().shelfName)
+        assertEquals(placement.updatedAt, server.metadata().shelfUpdatedAt)
+        assertEquals(restored.importedAt, server.metadata().importedAt)
+    }
+
+    @Test
+    fun aShelfMoveOfTheDeletedEditionDoesNotRewriteTheTombstone() = runBlocking {
+        val repo = BookRepository(tmp.newFolder())
+        val server = ContentAddressedKv()
+        val previous = restored.copy(importedAt = null, deletedAt = deleted.deletedAt, rev = 9)
+        server.save(previous)
+        server.resetCounts()
+        coroutineScope {
+            val hooks = HttpSyncAutoPush(
+                repo, HttpSyncPusher(repo, transportFactory = { server }),
+                HttpSyncReconciler(repo), { settings }, this,
+            )
+            hooks.onShelfPlacementChanged("Book", ContentType.Epub, deleted.importedAt, "Reading", "book")
+        }
+        assertEquals(previous, server.metadata())
+        assertFalse(key in server.putKeys)
+    }
+
+    @Test
+    fun localReimportDuringTheDeletionGetCancelsPublication() = runBlocking {
+        for (v3 in listOf(true, false, null)) {
+            val repo = BookRepository(tmp.newFolder())
+            val server = ContentAddressedKv()
+            repo.stage(deleted)
+            var installed = false
+            // Legacy sync checks outdated deletions before listing. Target the later
+            // publication GET, when both engines have already scanned the library.
+            var listed = v3 == null
+            val delayed = object : HttpSyncKvTransport by server {
+                override suspend fun list(prefix: String?, since: String?, cursor: String?, limit: Int?): HttpSyncKvList {
+                    listed = true
+                    return server.list(prefix, since, cursor, limit)
+                }
+                override suspend fun get(key: String): HttpSyncKvFetched? {
+                    val previous = server.get(key)
+                    if (listed && key == this@HttpSyncDeletionRaceTest.key && !installed) {
+                        installed = true
+                        val root = repo.createBookDirectory("Book")
+                        SyncCorpus.writeContainer(root)
+                        repo.saveMetadata(root, BookMetadata(
+                            id = UUID.randomUUID().toString(), title = "Book", cover = null,
+                            folder = root.name, lastAccess = 0.0, syncId = "book", importedAt = restored.importedAt,
+                        ))
+                    }
+                    return previous
+                }
+            }
+            if (v3 == null) repo.push(delayed) else {
+                val result = repo.retry(v3, delayed)
+                assertTrue(result.errors.toString(), result.errors.isEmpty())
+                assertNull(repo.pending())
+            }
+            assertTrue("v3=$v3", installed)
+            assertFalse("v3=$v3", key in server.putKeys)
+            assertEquals(restored.importedAt, repo.loadBookEntries().single().metadata.importedAt)
         }
     }
 

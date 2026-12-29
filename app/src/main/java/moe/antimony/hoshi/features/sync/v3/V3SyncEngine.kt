@@ -118,14 +118,7 @@ class V3SyncEngine(
             val updated = if (aliases.keys.any { it in roots }) localState.read(settings.account) else local
             val filtered = if (aliases.isEmpty()) remote else remote.copy(books = remote.books - aliases.keys)
             val selected = updated.withOneCopyEach(filtered)
-            val planned = selected.copy(
-                books = selected.books.map { book ->
-                    if (book.sentencesEtag != null && book.sentencesEtag == filtered.books[book.syncId]?.sentencesEtag) {
-                        book.copy(installedSentencesError = localState.checkInstalledSentences(book))
-                    } else book
-                },
-                cloudDownloadRequests = cloudBooks?.takeRequestsForPlan(),
-            )
+            val planned = selected.copy(cloudDownloadRequests = cloudBooks?.takeRequestsForPlan())
             val plan = planner.compute(planned, filtered, legacyBookmarks = settings.exchangeLegacyBookmarks)
 
             // Per-key remote-listing errors (decoding failures, etc) and planner-level
@@ -133,7 +126,13 @@ class V3SyncEngine(
             // alongside any per-action executor errors so the UI surfaces them in one
             // place.
             val executed = executor.run(plan.copy(updates = remoteResult.updates), transport, settings.account, onProgress)
-            executed.copy(errors = remoteResult.errors + plan.errors + executed.errors)
+            // A remote payload swap can change the spine while preserving the translation file.
+            val sentenceErrors = plan.checkInstalledSentences.mapNotNull { book ->
+                bookLocks.withBookLock(book.root) {
+                    localState.checkInstalledSentences(book)?.let { V3Error(book.syncId, "ImportSentences", it) }
+                }
+            }
+            executed.copy(errors = remoteResult.errors + plan.errors + executed.errors + sentenceErrors)
         }
     }
     /** The planner decides per identity, so it gets one of the books that share one (see [syncedCopy]). */

@@ -51,12 +51,16 @@ class V3LocalState(
     private val shelfStateStore = HttpSyncShelfStateStore(json)
     private val deletedBookStateStore = HttpSyncDeletedBookStateStore(json)
     private val revisionStore = HttpSyncRevisionStore(json)
+    private data class ValidatedBook(
+        val bookId: String, val syncId: String, val payloadSha: String?, val directoryKey: Any,
+    )
+
     private data class CachedHash(
         val modified: java.nio.file.attribute.FileTime,
         val size: Long,
         val fileKey: Any?,
         val etag: String,
-        var validatedFor: Pair<String, String>? = null,
+        var validatedFor: ValidatedBook? = null,
     )
     private val translationHashes = mutableMapOf<String, CachedHash>()
 
@@ -88,10 +92,17 @@ class V3LocalState(
      */
     fun checkInstalledSentences(book: V3LocalBook): String? {
         val file = book.root.resolve(EPUB_TRANSLATIONS_FILENAME)
+        // An edit or removal since the initial scan is a new version for the next sync.
+        if (translationEtag(file) != book.sentencesEtag) return null
         val stamp = translationHashes[file.path] ?: return null
-        val identity = book.bookId to book.syncId
-        if (stamp.validatedFor == identity) return null
         return try {
+            // A replacement moves the same translation file to a new EPUB directory.
+            // Its inode and both book IDs can survive the swap. Never reuse validation
+            // when the filesystem cannot identify the directory.
+            val rootKey = Files.readAttributes(book.root.toPath(), BasicFileAttributes::class.java).fileKey()
+            val identity = rootKey?.let { ValidatedBook(book.bookId, book.syncId, book.payloadSha, it) }
+            if (identity != null && stamp.validatedFor == identity) return null
+            stamp.validatedFor = null
             require(stamp.size <= MAX_EPUB_SENTENCES_BLOB_BYTES) { "Sentence translations exceed the size limit." }
             val count = parseExtractedEpub(book.root.absolutePath).use { it.spine().size }
             EpubTranslationStore.decodeAndValidate(file.readText(), book.syncId, count)

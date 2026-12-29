@@ -75,8 +75,16 @@ internal suspend fun HttpSyncBookLocks.publishDeletion(
     return withKeyLock(key) {
         val remote = transport.get(key)
         val blob = remote?.decode()
-        // The account may have changed or a second deletion may have been staged.
-        if (pending.load(root, account)[syncId] != deletion) return@withKeyLock null
+        // An import on this device can finish after the local scan, even while this GET
+        // waits. Its immediate push may itself be waiting for this metadata key. Match the
+        // scan's rule that a live copy cancels an old deletion, without locking across I/O
+        // to the server.
+        val stillDeleted = LibraryPublication.withLock {
+            pending.load(root, account)[syncId] == deletion && books.loadAllBooks().none { folder ->
+                books.loadMetadata(folder)?.let(::syncIdForMetadata) == syncId
+            }
+        }
+        if (!stillDeleted) return@withKeyLock null
         if (blob != null && resolved(blob, remote.lastModified)) return@withKeyLock null
         val current = revisions.current(root, key)
         if (queuedRevision != null) {

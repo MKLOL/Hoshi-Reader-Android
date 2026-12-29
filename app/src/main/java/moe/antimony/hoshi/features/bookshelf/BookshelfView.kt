@@ -246,7 +246,7 @@ fun BookshelfView(
     var renameCandidate by remember { mutableStateOf<BookEntry?>(null) }
     val renameTextState = rememberTextFieldState()
     val renameScrollState = rememberScrollState()
-    var showBulkDeleteConfirmation by remember { mutableStateOf(false) }
+    var bulkDeleteCandidates by remember { mutableStateOf<List<BookEntry>?>(null) }
     var showShelfManagement by remember { mutableStateOf(false) }
 
     val importer = rememberLauncherForActivityResult(MultipleFileImportContent()) { uris: List<Uri> ->
@@ -417,7 +417,9 @@ fun BookshelfView(
         onToggleSelectedBook = booksViewModel::toggleSelectedBook,
         onShelfExpandedChange = booksViewModel::setShelfExpanded,
         onMoveSelectedBooks = booksViewModel::moveSelectedBooks,
-        onDeleteSelectedBooks = { showBulkDeleteConfirmation = true },
+        onDeleteSelectedBooks = {
+            bulkDeleteCandidates = booksViewModel.selectedBooksForDeletion().takeIf { it.isNotEmpty() }
+        },
         onManageShelves = { showShelfManagement = true },
         onImport = ::launchBookImporter,
         onImportEpubFolder = ::launchEpubFolderImporter,
@@ -585,30 +587,30 @@ fun BookshelfView(
         )
     }
 
-    if (showBulkDeleteConfirmation) {
+    bulkDeleteCandidates?.let { candidates ->
         AlertDialog(
-            onDismissRequest = { showBulkDeleteConfirmation = false },
+            onDismissRequest = { bulkDeleteCandidates = null },
             title = {
                 Text(
                     pluralStringResource(
                         R.plurals.bookshelf_bulk_delete_title,
-                        uiState.selectedBookIds.size,
-                        uiState.selectedBookIds.size,
+                        candidates.size,
+                        candidates.size,
                     ),
                 )
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        booksViewModel.deleteSelectedBooks()
-                        showBulkDeleteConfirmation = false
+                        booksViewModel.deleteSelectedBooks(candidates)
+                        bulkDeleteCandidates = null
                     },
                 ) {
                     Text(stringResource(R.string.action_delete))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showBulkDeleteConfirmation = false }) {
+                TextButton(onClick = { bulkDeleteCandidates = null }) {
                     Text(stringResource(R.string.action_cancel))
                 }
             },

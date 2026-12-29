@@ -42,8 +42,8 @@ Semantic Versioning.
 - A finished audiobook stays paused when you move back in it and starts over when you press play. Moving on from a line you replayed no longer takes you back to where you were before it.
 - Dictionaries can be deleted when the storage is full, and a change that cannot be saved is reported. The app used to close.
 - A long AI reply has five minutes to arrive instead of 90 seconds.
-- A shelf move can no longer restore a book deleted on another device. Book Sync retries interrupted deletions and protects a newer import of the same book, even when it reuses the folder.
-- Book Sync reports invalid EPUB sentence translations even when the same damaged file is already on the device.
+- A shelf move can no longer restore a book deleted on another device. Book Sync retries interrupted deletions and shares the new import date immediately, even if you pick the same file. An open delete dialog can no longer remove a replacement book.
+- Book Sync checks saved translations against the current EPUB, including when a new edition arrives during sync.
 - Seiun follows changes to the field order in AnkiDroid, including when you rename one field. If the new first field is blank or several changed names make the match unclear, Seiun stops the save so you can refresh the note type and check your mappings. Characters such as `<` and `&` in a book or in selected dictionary text appear on the card as written.
 - **Add to Anki** stays available when a word is already saved but your card starts with a reading, sentence or custom template. Anki checks the completed card for duplicates when you add it. Other AnkiConnect errors no longer mark words as saved.
 

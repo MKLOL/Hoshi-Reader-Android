@@ -118,25 +118,33 @@ class HttpSyncAutoPush(
         contentType: ContentType,
         importedAt: String?,
         persistedSyncId: String? = null,
+        payloadChanged: Boolean = true,
     ) {
         val syncId = persistedSyncId ?: deriveSyncId(title) ?: return
-        payloadCodec.ensurePayloadContentSha(bookRoot)
-        payloadCodec.markPayloadContentDirty(bookRoot)
+        // Selecting identical bytes still advances importedAt. Only a new payload
+        // should take precedence over a newer edition on the server.
+        if (payloadChanged) {
+            payloadCodec.ensurePayloadContentSha(bookRoot)
+            payloadCodec.markPayloadContentDirty(bookRoot)
+        }
         val localRev = revisionStore.bumpForLocalEdit(booksRoot, metadataKey(syncId))
         LocalReconcileEdits.mark(booksRoot)
         onBooksChanged()
         val settings = activeSettings() ?: return
         launchPush("metadata", syncId) {
+            // Reselecting the same bytes may supersede a shelf move still in flight.
+            val placement = if (payloadChanged) null else shelfStateStore.load(booksRoot)[syncId]
             pusher.pushMetadata(
                 HttpSyncMetadataUpload(
                     syncId = syncId,
                     title = title ?: syncId,
                     contentType = HttpSyncContentType.fromLocal(contentType),
-                    shelfName = null,
-                    shelfUpdatedAt = null,
+                    shelfName = placement?.shelfName,
+                    shelfUpdatedAt = placement?.updatedAt,
                     importedAt = importedAt,
                     deletedAt = null,
                     localRev = localRev,
+                    isImport = true,
                 ),
                 settings,
             )

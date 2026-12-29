@@ -48,6 +48,7 @@ class V3Planner {
         val importChats = mutableListOf<V3Action.ImportChat>()
         val importPretranslations = mutableListOf<V3Action.ImportPretranslations>()
         val importSentences = mutableListOf<V3Action.ImportSentences>()
+        val checkInstalledSentences = mutableListOf<V3LocalBook>()
         val syncStatistics = mutableListOf<V3Action.SyncStatistics>()
         val applyAiSettings = mutableListOf<V3Action.ApplyAiSettings>()
         val pushBookmarks = mutableListOf<V3Action.PushBookmark>()
@@ -463,7 +464,7 @@ class V3Planner {
                 if (l.contentType == moe.antimony.hoshi.epub.ContentType.Epub) {
                     val sentencesKey = r?.sentencesKey
                     if (sentencesKey != null && r.sentencesEtag != null && r.sentencesEtag == l.sentencesEtag) {
-                        l.installedSentencesError?.let { plannerErrors += V3Error(syncId, "ImportSentences", it) }
+                        checkInstalledSentences += l
                     } else if (sentencesKey != null) {
                         if ((r.sentencesSize ?: 0) > MAX_EPUB_SENTENCES_BLOB_BYTES) {
                             plannerErrors += V3Error(
@@ -584,6 +585,7 @@ class V3Planner {
             unavailableBooks = unavailable,
             outdatedDeletions = outdatedDeletions,
             errors = plannerErrors.toList(),
+            checkInstalledSentences = checkInstalledSentences,
             cloudBooks = cloudRequests?.let { cloudBooks.toList() },
         )
     }

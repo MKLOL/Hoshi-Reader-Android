@@ -309,8 +309,13 @@ internal class BookshelfViewModel(
 
     fun deleteBook(entry: BookEntry) = shelfAction { repository.deleteBook(entry) }
 
-    fun deleteSelectedBooks() {
-        val selectedEntries = _uiState.value.bookEntries.filter { it.metadata.id in _uiState.value.selectedBookIds }
+    /** Capture the entries when the dialog opens. A reimport can keep the same ID while it is open. */
+    fun selectedBooksForDeletion(): List<BookEntry> {
+        val state = _uiState.value
+        return state.bookEntries.filter { it.metadata.id in state.selectedBookIds }
+    }
+
+    fun deleteSelectedBooks(selectedEntries: List<BookEntry>) {
         if (selectedEntries.isEmpty()) return
         shelfAction {
             repository.deleteBooks(selectedEntries)

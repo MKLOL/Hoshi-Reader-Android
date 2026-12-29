@@ -84,7 +84,6 @@ data class V3LocalBook(
     /** Content hashes of installed translation sidecars, matching the KV server ETag format. */
     val pretranslationsEtag: String? = null,
     val sentencesEtag: String? = null,
-    val installedSentencesError: String? = null,
     /** False for a record without its files: never uploaded, but filled from the server's archive. */
     val hasContent: Boolean = true,
 )
@@ -259,6 +258,8 @@ data class V3Plan(
      * catalogue match this list.
      */
     val cloudBooks: List<V3CloudBook>? = null,
+    /** Equal translation hashes still need checking against the final EPUB after payload updates. */
+    val checkInstalledSentences: List<V3LocalBook> = emptyList(),
     val updates: List<HttpSyncKvKeyMeta> = emptyList(),
 )
 

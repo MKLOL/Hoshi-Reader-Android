@@ -133,8 +133,7 @@ class HttpSyncPusher(
     /**
      * Fire-and-forget metadata PUT with the same merge rules as the reconciler's outbound
      * pass: honour a winning remote tombstone, keep a fresher remote shelf placement,
-     * advance importedAt — then push only if the local edit out-revisions the remote blob.
-     * Mirrors iOS `HttpSyncManager.pushMetadata` exactly.
+     * advance importedAt. A newer import can undo a deletion even without a shelf edit.
      *
      * The hook that constructs [upload] has already bumped the key's local rev; the changed
      * field's freshness (e.g. shelfUpdatedAt = now) makes the shelf-LWW merge below keep the
@@ -163,14 +162,28 @@ class HttpSyncPusher(
                     json.decodeFromString(HttpSyncMetadataBlob.serializer(), it.body.decodeToString())
                 }
                 if (remoteBlob != null) {
-                    val comparison = compareRevisioned(
-                        localRev = upload.localRev,
-                        remoteRev = remoteBlob.rev,
-                        localStamp = upload.shelfUpdatedAt,
-                        remoteStamp = remoteBlob.shelfUpdatedAt ?: remoteBlob.deletedAt,
-                    )
-                    if (comparison == SyncComparison.REMOTE_WINS) {
-                        // Deeper remote edit chain: do not clobber. The next manual sync applies it.
+                    if (remoteBlob.contentType != upload.contentType) {
+                        throw HttpSyncException("Metadata at $key: book format differs from the local copy.")
+                    }
+                    // Imports can lack a shelf timestamp. Compare a tombstone to the import stamp
+                    // itself: a later shelf move alone cannot bring back a deleted copy.
+                    val dates = ImportDates(Instant.now(), listOf(remote?.lastModified))
+                    val remoteWins = if (remoteBlob.deletedAt != null) {
+                        !dates.importedSince(upload.importedAt, remoteBlob.deletedAt)
+                    } else if (upload.isImport &&
+                        dates.importedSince(upload.importedAt, remoteBlob.importedAt ?: Instant.EPOCH.toString())
+                    ) {
+                        // A remote shelf edit and a newer import can both be kept.
+                        false
+                    } else {
+                        compareRevisioned(
+                            localRev = upload.localRev,
+                            remoteRev = remoteBlob.rev,
+                            localStamp = upload.shelfUpdatedAt,
+                            remoteStamp = remoteBlob.shelfUpdatedAt,
+                        ) == SyncComparison.REMOTE_WINS
+                    }
+                    if (remoteWins) {
                         revisionStore.noteRemote(booksRoot, key, remoteBlob.rev, appliedLocally = false)
                         return@withKeyLock
                     }
@@ -187,23 +200,15 @@ class HttpSyncPusher(
                     shelfName = remoteBlob.shelfName
                     shelfUpdatedAt = remoteBlob.shelfUpdatedAt
                 }
-                // A remote tombstone the local re-import has overridden must NOT be carried —
-                // re-publishing it at a deeper rev would delete the book on peers. Mirrors iOS
-                // HttpSyncManager.pushMetadata's `carriedDeletedAt`.
-                var carriedDeletedAt = remoteBlob?.deletedAt
-                if (ImportDates(Instant.now(), listOf(remote?.lastModified))
-                        .importedSince(upload.importedAt, remoteBlob?.deletedAt)
-                ) {
-                    carriedDeletedAt = null
-                }
                 val blob = HttpSyncMetadataBlob(
                     title = upload.title,
                     contentType = upload.contentType,
                     shelfName = shelfName,
                     shelfUpdatedAt = shelfUpdatedAt,
-                    importedAt = maxRfc(remoteBlob?.importedAt, upload.importedAt),
-                    deletedAt = carriedDeletedAt,
-                    rev = upload.localRev,
+                    importedAt = if (remoteBlob?.deletedAt != null) upload.importedAt
+                        else maxRfc(remoteBlob?.importedAt, upload.importedAt),
+                    deletedAt = null,
+                    rev = maxOf(upload.localRev, remoteBlob?.rev ?: 0),
                 )
                 if (remoteBlob != null && remoteBlob.copy(rev = blob.rev) == blob) {
                     // Content identical — skip the PUT (and the rev-inflation it would cause).
@@ -213,16 +218,17 @@ class HttpSyncPusher(
                 // A newer local edit or observed remote write may have superseded this push
                 // while the GET was in flight; skip so the newer push/sync delivers it.
                 val current = revisionStore.current(booksRoot, key)
-                if (current.localRev != upload.localRev || current.baseRev > upload.localRev) {
+                if (current.localRev != upload.localRev || current.baseRev > (blob.rev ?: 0)) {
                     return@withKeyLock
                 }
+                revisionStore.noteRemote(booksRoot, key, remoteBlob?.rev, appliedLocally = false)
                 transport.putIfUnchanged(
                     key = key,
                     contentType = JSON_CONTENT_TYPE,
                     body = json.encodeToString(HttpSyncMetadataBlob.serializer(), blob).toByteArray(),
                     expectedEtag = remote?.etag,
                 )
-                revisionStore.noteRemote(booksRoot, key, upload.localRev, appliedLocally = true)
+                revisionStore.noteRemote(booksRoot, key, blob.rev, appliedLocally = true)
             }
         }
     }
@@ -273,4 +279,5 @@ data class HttpSyncMetadataUpload(
     val importedAt: String?,
     val deletedAt: String?,
     val localRev: Int,
+    val isImport: Boolean = false,
 )

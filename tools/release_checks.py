@@ -22,6 +22,8 @@ REQUIRED_JVM_CLASSES = {
         "features.sync.http.HttpSyncBatchExchangeTest",
         "features.sync.http.HttpSyncDownloadTest",
         "features.sync.http.HttpSyncDeletionRaceTest",
+        "features.bookshelf.BookshelfViewModelTest",
+        "features.sync.v3.V3LocalTranslationHashTest",
         "features.sync.http.MangaUpdatesTest",
         "features.sync.http.HttpEpubSyncInteropTest",
         "features.sync.http.HttpSyncFullCycleRunnerTest",

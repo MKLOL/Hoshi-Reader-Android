@@ -541,6 +541,47 @@ class BookshelfViewModelTest {
     }
 
     @Test
+    fun bulkDeletePassesTheOriginalEntriesForVerificationAfterARefresh() {
+        val first = bookEntry("first")
+        val second = bookEntry("second")
+        val repository = FakeBookshelfRepository(entries = listOf(first, second, bookEntry("other")))
+        val viewModel = BookshelfViewModel(repository, testScope())
+        viewModel.reloadBookEntries()
+        viewModel.startSelecting()
+        viewModel.toggleSelectedBook(first)
+        viewModel.toggleSelectedBook(second)
+        val candidates = viewModel.selectedBooksForDeletion()
+
+        val replacement = first.copy(metadata = first.metadata.copy(importedAt = "2026-01-02T00:00:00Z"))
+        repository.entries = listOf(replacement, second)
+        viewModel.reloadBookEntries()
+        assertEquals(replacement, viewModel.uiState.value.bookEntries.first())
+        viewModel.deleteSelectedBooks(candidates)
+
+        // The repository compares these stamps with the installed copies before removal.
+        assertEquals(listOf(first, second), repository.deletedEntries)
+    }
+
+    @Test
+    fun reopeningBulkDeleteUsesTheLatestCopiesOfTheSelectedBooks() {
+        val first = bookEntry("first")
+        val repository = FakeBookshelfRepository(entries = listOf(first))
+        val viewModel = BookshelfViewModel(repository, testScope())
+        viewModel.reloadBookEntries()
+        viewModel.startSelecting()
+        viewModel.toggleSelectedBook(first)
+        assertEquals(listOf(first), viewModel.selectedBooksForDeletion())
+
+        val replacement = first.copy(metadata = first.metadata.copy(importedAt = "2026-01-02T00:00:00Z"))
+        repository.entries = listOf(replacement)
+        viewModel.reloadBookEntries()
+        viewModel.deleteSelectedBooks(viewModel.selectedBooksForDeletion())
+
+        assertEquals(listOf(replacement), repository.deletedEntries)
+        assertFalse(viewModel.uiState.value.isSelecting)
+    }
+
+    @Test
     fun selectionModeTogglesBooksAndBatchMovesSelectionToShelf() {
         val first = bookEntry("book-a")
         val second = bookEntry("book-b")
@@ -682,7 +723,8 @@ class BookshelfViewModelTest {
         viewModel.reloadBookEntries()
         repository.fullDisk = true
         val changes = listOf<BookshelfViewModel.() -> Unit>(
-            { deleteBook(entry) }, { startSelecting(); toggleSelectedBook(entry); deleteSelectedBooks() },
+            { deleteBook(entry) },
+            { startSelecting(); toggleSelectedBook(entry); deleteSelectedBooks(selectedBooksForDeletion()) },
             { moveBook(entry, "Shelf") }, { moveSelectedBooks("Shelf") }, { createShelf("Shelf") }, { deleteShelf("Shelf") },
             { moveShelf(0, 1) }, { markRead(entry) }, { renameBook(entry, "New") }, { changeSort(BookSortOption.Title) },
             { changeShowReading(true) },
@@ -697,7 +739,7 @@ class BookshelfViewModelTest {
         assertEquals(emptyList<Throwable>(), crashes)
 
         repository.fullDisk = false
-        viewModel.deleteSelectedBooks()
+        viewModel.deleteSelectedBooks(viewModel.selectedBooksForDeletion())
         assertNull(viewModel.uiState.value.errorMessage)
         assertEquals(listOf(entry), repository.deletedEntries)
     }

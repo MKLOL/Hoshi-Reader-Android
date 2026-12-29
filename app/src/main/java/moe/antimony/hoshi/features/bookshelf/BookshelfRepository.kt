@@ -31,7 +31,9 @@ import moe.antimony.hoshi.features.sync.StatisticsSyncMode
 import moe.antimony.hoshi.features.sync.SyncDirection
 import moe.antimony.hoshi.features.sync.SyncManager
 import moe.antimony.hoshi.features.sync.SyncResult
+import moe.antimony.hoshi.features.sync.http.HttpSyncActiveBooks
 import moe.antimony.hoshi.features.sync.http.HttpSyncAutoPush
+import moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookRecord
 import moe.antimony.hoshi.features.sync.http.HttpSyncContentType
 import moe.antimony.hoshi.features.sync.http.deriveSyncId
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
@@ -136,14 +138,14 @@ internal class AndroidBookshelfRepository(
 
     /** Publishes a new book's metadata immediately; its payload uploads with the next full sync. */
     private suspend fun announce(book: BookImport): String {
-        if (!book.alreadyInstalled) notifyBookImported(book.root)
+        notifyBookImported(book.root, payloadChanged = !book.alreadyInstalled)
         return readerBookId(book.root)
     }
 
     override suspend fun deleteBook(entry: BookEntry) = deleteBooks(listOf(entry))
 
     override suspend fun deleteBooks(entries: Collection<BookEntry>) = BookCollectionAccess.use(ioDispatcher) {
-        entries.forEach { bookRepository.deleteBookFromShelf(it, httpSyncAutoPush, ::releasePersistedSasayakiAudioUri) }
+        bookRepository.deleteBooksFromShelf(entries, httpSyncAutoPush, ::releasePersistedSasayakiAudioUri)
     }
 
     override suspend fun moveBooks(bookIds: Set<String>, shelfName: String?) = withContext(ioDispatcher) {
@@ -259,7 +261,7 @@ internal class AndroidBookshelfRepository(
 
     // ----- Fire-and-forget HTTP-sync notifications (mirror iOS BookshelfViewModel hooks) ---
 
-    private suspend fun notifyBookImported(root: File) {
+    private suspend fun notifyBookImported(root: File, payloadChanged: Boolean) {
         val autoPush = httpSyncAutoPush ?: return
         val metadata = bookRepository.loadMetadata(root) ?: return
         autoPush.onBookImported(
@@ -268,6 +270,7 @@ internal class AndroidBookshelfRepository(
             contentType = bookContentType(root),
             importedAt = metadata.importedAt,
             persistedSyncId = syncIdForMetadata(metadata),
+            payloadChanged = payloadChanged,
         )
     }
 
@@ -303,16 +306,46 @@ internal class AndroidBookshelfRepository(
     }
 }
 
+/** A stale confirmation for one entry does not cancel the user's other selections. */
+internal suspend fun BookRepository.deleteBooksFromShelf(
+    entries: Collection<BookEntry>,
+    autoPush: HttpSyncAutoPush?,
+    releasePersistedSasayakiAudioUri: (String) -> Unit = {},
+) {
+    var stale: BookUnavailableException? = null
+    for (entry in entries) {
+        try {
+            deleteBookFromShelf(entry, autoPush, releasePersistedSasayakiAudioUri)
+        } catch (error: BookUnavailableException) {
+            stale = error
+        }
+    }
+    stale?.let { throw it }
+}
+
 /** The user deleted [entry]: it leaves this device, and the connected sync account hears of it. */
 internal suspend fun BookRepository.deleteBookFromShelf(
     entry: BookEntry,
     autoPush: HttpSyncAutoPush?,
     releasePersistedSasayakiAudioUri: (String) -> Unit = {},
 ) {
-    val title = entry.metadata.title?.takeIf { it.isNotBlank() }
     val syncId = syncIdForMetadata(entry.metadata)
-    // Sync must never see the staged record while the original folder still looks like a reimport.
-    val staged = LibraryPublication.withLock {
+    // A confirmation can outlive the original import. Check the owner before staging anything,
+    // under the same gates (and in the same order) as an incoming sync deletion.
+    suspend fun removeCurrentCopy(): HttpSyncDeletedBookRecord? = LibraryPublication.withLock {
+        val current = loadMetadata(entry.root)
+        if (current == null) {
+            // The fallback entry for an unreadable record has only the folder name as its id.
+            if (syncId != null || entry.metadata.id != entry.root.name || !entry.root.isDirectory) {
+                throw BookUnavailableException()
+            }
+            deleteBook(entry.root, releasePersistedSasayakiAudioUri)
+            return@withLock null
+        }
+        if (current.id != entry.metadata.id || syncIdForMetadata(current) != syncId ||
+            current.importedAt != entry.metadata.importedAt
+        ) throw BookUnavailableException()
+        val title = current.title?.takeIf { it.isNotBlank() }
         // Another copy with the same identity is still the synced book: publishing a deletion would
         // remove it here and on every other device.
         val anotherCopy = loadAllBooks().any { root ->
@@ -338,10 +371,15 @@ internal suspend fun BookRepository.deleteBookFromShelf(
             }
         }
     }
-    // Published now; the staged record stays as the retry path for the next sync.
-    if (staged != null && syncId != null) {
-        autoPush?.onBookDeleted(syncId, staged.title, staged.contentType, staged.deletedAt)
+    if (syncId == null) {
+        removeCurrentCopy()
+        return
     }
+    var staged: HttpSyncDeletedBookRecord? = null
+    val removed = HttpSyncActiveBooks.runIfInactive(syncId) { staged = removeCurrentCopy() }
+    if (!removed) throw BookUnavailableException()
+    // Publish outside both gates. The staged record remains the retry path for the next sync.
+    staged?.let { autoPush?.onBookDeleted(syncId, it.title, it.contentType, it.deletedAt) }
 }
 
 /** Repairing book info on first open must not turn a passive download into a new import. */

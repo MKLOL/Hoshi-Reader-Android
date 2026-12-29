@@ -4,6 +4,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.features.sync.integration.SyncCorpus
+import moe.antimony.hoshi.epub.BookFileDataSource
+import moe.antimony.hoshi.epub.BookImportDataSource
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.Bookmark
@@ -357,6 +359,61 @@ class HttpEpubSyncInteropTest {
             shown.onPacksShown!!.invoke()
             assertTrue(restarted.collect(account, manual).mangaPacks.epubTranslations.isEmpty())
         }
+    }
+
+    @Test
+    fun sameEngineRechecksThePreservedTranslationAfterReplacingAnEpub() = runBlocking {
+        checkPreservedTranslation(remote = false)
+    }
+
+    @Test
+    fun remoteReplacementChecksThePreservedTranslationDuringTheSameSync() = runBlocking {
+        checkPreservedTranslation(remote = true)
+    }
+
+    private suspend fun checkPreservedTranslation(remote: Boolean) {
+        val files = temp.newFolder()
+        val repo = BookRepository(files)
+        val source = BookImportDataSource(files, BookFileDataSource(files))
+        val title = "Interop EPUB"
+        val root = source.installImportedEpub(temp.newFolder().also(::writeMinimalEpub), title).root
+        val original = repo.loadBookEntries().single().metadata
+        val syncId = requireNotNull(original.syncId)
+        val account = settings.copy(useV3Sync = true)
+        val server = ContentAddressedKv(httpSyncCacheIdentity(account.baseUrl, account.bearerToken))
+        val engine = V3SyncEngine(repo)
+        val hash = "食べる".toByteArray().digest().take(16)
+        val pack = json.encodeToString(HttpSyncSentencesBlob.serializer(),
+            HttpSyncSentencesBlob(kind = "epub", syncId = syncId, spineCount = 1, entries = mapOf(
+                "c0s0" to HttpSyncSentenceEntry(0, 0, 3, "食べる。", hash, "To eat."),
+            ))).toByteArray()
+        root.resolve(EPUB_TRANSLATIONS_FILENAME).writeBytes(pack)
+        server.put(sentencesKey(syncId), "application/json", pack)
+        repeat(2) {
+            val result = engine.syncOnce(account, server)
+            assertTrue(result.errors.toString(), result.errors.isEmpty())
+        }
+
+        val revised = temp.newFolder().also(::writeMinimalEpub)
+        val opf = revised.resolve("OEBPS/content.opf")
+        opf.writeText(opf.readText()
+            .replace("</manifest>", """<item id="second" href="second.xhtml" media-type="application/xhtml+xml"/></manifest>""")
+            .replace("</spine>", """<itemref idref="second"/></spine>"""))
+        revised.resolve("OEBPS/chapter.xhtml").copyTo(revised.resolve("OEBPS/second.xhtml"))
+        if (remote) {
+            val sender = HttpSyncPayloadCodec()
+            sender.markPayloadContentDirty(revised)
+            assertTrue(sender.uploadIfChanged(server, syncId, revised, title, HttpSyncContentType.Epub))
+        } else {
+            assertEquals(root, source.installImportedEpub(revised, title).root)
+        }
+        val result = engine.syncOnce(account, server)
+        assertTrue(root.resolve("OEBPS/second.xhtml").isFile)
+        assertEquals(original.id, repo.loadBookEntries().single().metadata.id)
+        assertTrue(root.resolve(EPUB_TRANSLATIONS_FILENAME).readBytes().contentEquals(pack))
+        assertTrue(result.errors.toString(), result.errors.any {
+            it.syncId == syncId && it.action == "ImportSentences" && "spine count 2" in it.message
+        })
     }
 
     @Test
