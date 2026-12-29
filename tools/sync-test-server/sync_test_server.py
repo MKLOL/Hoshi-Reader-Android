@@ -55,6 +55,12 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 KEY_SEGMENT = r"[A-Za-z0-9_\-.]{1,64}"
 KEY_RE = re.compile(rf"^{KEY_SEGMENT}(/{KEY_SEGMENT})*$")
+# Keep the same asset namespace as Book Sync's video_store.is_asset. Other KV
+# values, including recordings/<digest>/transcript.json, support conditional writes.
+VIDEO_ASSET_RE = re.compile(
+    r"videos/v1/files/[0-9a-f]{64}/[0-9a-f]{64}/"
+    r"(?:(?:0|[1-9][0-9]*)\.part|source\.ja\.srt|translation\.translated\.srt)"
+)
 MAX_KEY_BYTES = 512
 DEFAULT_MAX_BODY = 200 * 1024 * 1024
 DEFAULT_LIST_LIMIT = 500
@@ -110,8 +116,14 @@ class Store:
 
     # -- kv ------------------------------------------------------------------------------
 
-    def put(self, key: str, body: bytes, content_type: str) -> dict:
+    def put(self, key: str, body: bytes, content_type: str, *, expected: str | None = None) -> dict | None:
         with self.lock:
+            current = self.entries.get(key)
+            if expected == "*":
+                if current is not None:
+                    return None
+            elif expected is not None and (current is None or current["etag"] != expected):
+                return None
             entry = {
                 "key": key,
                 "body": body,
@@ -556,7 +568,27 @@ class Handler(BaseHTTPRequestHandler):
         if body is None:
             return
         content_type = self.headers.get("Content-Type") or "application/octet-stream"
-        self._send_json(HTTPStatus.OK, self.store.put(key, body, content_type))
+        matches = self.headers.get_all("If-Match", [])
+        absent = self.headers.get_all("If-None-Match", [])
+        expected = None
+        if matches or absent:
+            if len(matches) + len(absent) != 1 or VIDEO_ASSET_RE.fullmatch(key):
+                return self._error(HTTPStatus.BAD_REQUEST, "expected one condition for an inline value")
+            if absent:
+                if absent[0].strip() != "*":
+                    return self._error(HTTPStatus.BAD_REQUEST, "expected If-None-Match: *")
+                expected = "*"
+            else:
+                tag = matches[0].strip()
+                if tag.startswith('"') and tag.endswith('"'):
+                    tag = tag[1:-1]
+                if not re.fullmatch(r"sha256:[0-9a-f]{64}", tag):
+                    return self._error(HTTPStatus.BAD_REQUEST, "expected one strong ETag")
+                expected = tag
+        entry = self.store.put(key, body, content_type, expected=expected)
+        if entry is None:
+            return self._error(HTTPStatus.PRECONDITION_FAILED, "value changed")
+        self._send_json(HTTPStatus.OK, entry)
 
     def _get(self, key: str) -> None:
         if not self._valid_key(key):

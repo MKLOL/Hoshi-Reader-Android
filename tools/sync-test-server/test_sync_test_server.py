@@ -225,6 +225,20 @@ class SyncTestServerContract(unittest.TestCase):
         self.assertIsNone(headers.get("Content-Type"), "a 204 carries no body and no Content-Type")
         self.assertEqual(404, call(self.base, "GET", "/v1/kv/books/some/bookmark")[0])
 
+    def test_conditional_put_preserves_concurrent_import(self):
+        path = "/v1/kv/books/conditional/metadata"
+        create = {"If-None-Match": "*"}
+        self.assertEqual(200, call(self.base, "PUT", path, b"old", headers=create)[0])
+        self.assertEqual(412, call(self.base, "PUT", path, b"late", headers=create)[0])
+        tag = call(self.base, "GET", path)[1]["ETag"]
+        replace = {"If-Match": f'"{tag}"'}
+        self.assertEqual(200, call(self.base, "PUT", path, b"new", headers=replace)[0])
+        for headers, status in ((replace, 412), ({"If-Match": tag}, 412), (create | replace, 400),
+                                ({"If-Match": "*"}, 400), ({"If-None-Match": tag}, 400)):
+            with self.subTest(headers=headers):
+                self.assertEqual(status, call(self.base, "PUT", path, b"late", headers=headers)[0])
+                self.assertEqual(b"new", call(self.base, "GET", path)[2])
+
     def test_body_cap_returns_413(self):
         server = ServerProcess(["--max-body", "16"])
         try:
