@@ -78,6 +78,7 @@ internal fun videoMiningSource(
     onMined: () -> Unit = {},
     onAttempt: () -> Unit = {},
     onFailed: () -> Unit = {},
+    onFinished: () -> Unit = {},
     onPronunciation: (String) -> Unit = {},
     isPinned: () -> Boolean,
 ): AnkiVideoSource? {
@@ -94,6 +95,7 @@ internal fun videoMiningSource(
     return object : AnkiVideoSource {
         override fun attempted() = onAttempt()
         override fun failed() = onFailed()
+        override fun finished() = onFinished()
         override fun pronounced(automatic: Boolean) {
             if (current()) onPronunciation(if (automatic) "automatic" else "button")
         }

@@ -255,15 +255,19 @@ class AnkiViewModel(
         viewModelScope.launch {
             context.videoMining?.attempted()
             // Closing the screen must not drop a note the user already asked for.
-            val attempt = withContext(NonCancellable) {
-                runCatching {
-                    repository.mineEntry(
-                        rawPayload = rawPayload,
-                        context = context,
-                        decks = _uiState.value.decks,
-                        noteTypes = _uiState.value.noteTypes,
-                    )
+            val attempt = try {
+                withContext(NonCancellable) {
+                    runCatching {
+                        repository.mineEntry(
+                            rawPayload = rawPayload,
+                            context = context,
+                            decks = _uiState.value.decks,
+                            noteTypes = _uiState.value.noteTypes,
+                        )
+                    }
                 }
+            } finally {
+                context.videoMining?.finished()
             }
             val mined = attempt.getOrDefault(false)
             if (!mined) context.videoMining?.failed()

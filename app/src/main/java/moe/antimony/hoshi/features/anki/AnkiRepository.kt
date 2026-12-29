@@ -179,7 +179,7 @@ class AnkiRepository(
         if (!stillCurrent()) return@withContext false
         val picture = frame?.let {
             addMediaBytes(it, "seiun_frame_${sha1Hex(it)}.jpg", "image/jpeg", activeBackend, settings.backendKind)
-                ?.takeIf(String::isNotBlank) ?: throw AnkiVideoFrameFailure()
+                ?.takeIf(String::isNotBlank) ?: return@withContext false // Anki refused it. Another frame would not help.
         }
         val sentenceAudio = clip?.let {
             addMediaBytes(it, "seiun_sentence_${sha1Hex(it)}.m4a", "audio/mp4", activeBackend, settings.backendKind)

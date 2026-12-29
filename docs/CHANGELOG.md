@@ -11,7 +11,7 @@ Semantic Versioning.
 
 - In Video, open Recent subtitles or press X to review up to 36 lines without losing your place. Move with the arrow keys and press Enter to replay a line. Search imported translations across your library, export them as JSON or save the Japanese SRT.
 - Read Japanese text from a paused frame. Drag to select an area, then copy or share the recognized text.
-- Save a video frame, dialogue from your selected audio track, readings, translation and timestamp to Anki. When no pronunciation recording is available, Seiun can use an installed Japanese voice. Existing field mappings are preserved.
+- Save a video frame, dialogue from your selected audio track, readings, translation and timestamp to Anki. The lookup stays open until the card is saved, for ten seconds at most. When no pronunciation recording is available, Seiun can use an installed Japanese voice. Existing field mappings are preserved.
 - Video statistics show viewing time, pauses, time to first finish and study activity per episode. You can export or clear detailed history and turn it off.
 - Import folders with matching subtitles, link videos on a drive without copying them, reconnect drives, choose show artwork and resume the most recently watched episode. Search by season and episode, such as S2 E4.
 - Book Sync can share artwork, sync playback positions and queue uploads while you watch. When the server reports a storage limit, Seiun checks that the video and subtitles fit before sending them. Retries reuse matching parts and subtitles. You can cancel individual transfers. Unfinished uploads stop if you close the app process or change accounts.
@@ -40,7 +40,7 @@ Semantic Versioning.
 - A highlight that cannot be saved because the storage is full is reported and saved later. The app used to close, in sentence mode too.
 - A finished audiobook stays paused when you move back in it and starts over when you press play. Moving on from a line you replayed no longer takes you back to where you were before it.
 - Dictionaries can be deleted when the storage is full, and a change that cannot be saved is reported. The app used to close.
-- Anki cards from AnkiDroid keep their values in the right fields after you add or move fields there. Characters such as `<` and `&` in a book appear on the card as written.
+- Anki cards from AnkiDroid keep their values in the right fields after you add or move fields there. Characters such as `<` and `&` in a book or in selected dictionary text appear on the card as written.
 
 ## [v1.2.8] - 2026-12-24
 

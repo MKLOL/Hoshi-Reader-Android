@@ -7,6 +7,8 @@ import moe.sui.anki.AnkiFieldMapper
 interface AnkiVideoSource {
     fun attempted() {}
     fun failed() {}
+    /** Every [attempted] card ends here, whether it was added or not. */
+    fun finished() {}
     fun pronounced(automatic: Boolean) {}
     suspend fun isCurrent(): Boolean
     fun fields(): AnkiVideoFields

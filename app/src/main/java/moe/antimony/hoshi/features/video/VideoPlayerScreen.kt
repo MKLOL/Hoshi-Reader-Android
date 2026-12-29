@@ -40,6 +40,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -65,6 +66,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.mangareader.MangaFurigana
+import moe.antimony.hoshi.features.reader.ReaderSelectionRect
+import moe.antimony.hoshi.ui.theme.LocalPlatformDensity
 
 @Composable
 internal fun VideoPlayerScreen(movieId: String, exit: () -> Unit, model: VideoLibraryModel = viewModel(), onCards: () -> Unit = {}) {
@@ -134,6 +137,9 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     var controls by remember { mutableStateOf(true) }
     var lastTouch by remember { mutableIntStateOf(0) }
     var captionEpoch by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    val card = remember { CardInProgress(scope) }
+    var cardBounds by remember { mutableStateOf(emptyList<ReaderSelectionRect>()) }
     fun clearSelection() {
         if (frozen == null) return
         frozen = null
@@ -164,7 +170,6 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
         picker.launch(arrayOf("*/*"))
     }
 
-    val scope = rememberCoroutineScope()
     DisposableEffect(session, context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
@@ -406,7 +411,12 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     var focused by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(blocked) { if (!blocked) focus.requestFocus() }
-    BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().pointerInput(study) {
+    val density = LocalPlatformDensity.current ?: LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().consumeTouchesOutsideCard({ card.holdsLookup }) { touch ->
+        val x = touch.x / density.density
+        val y = touch.y / density.density
+        cardBounds.any { x >= it.x && x <= it.x + it.width && y >= it.y && y <= it.y + it.height }
+    }.pointerInput(study) {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             study.record(VideoStudyEvent.input, source = "touch")
@@ -417,7 +427,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
             study.record(VideoStudyEvent.input, source = "keyboard")
         if (lookup && panel == null && event.action == KeyEvent.ACTION_DOWN && event.hasNoModifiers() &&
             (event.keyCode == KeyEvent.KEYCODE_X || event.keyCode == KeyEvent.KEYCODE_ESCAPE)) {
-            if (event.keyCode == KeyEvent.KEYCODE_X) openRecent(frozen) else clearSelection()
+            if (!card.holdsLookup) if (event.keyCode == KeyEvent.KEYCODE_X) openRecent(frozen) else clearSelection()
             true
         } else if (blocked || !focused || event.action != KeyEvent.ACTION_DOWN) false else when (event.keyCode) {
             KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { toggle("key"); true }
@@ -505,7 +515,8 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
                     .padding(top = top, bottom = bottom + inset)
                     .heightIn(max = maxHeight * 0.6f),
                     onLookupResize = ::discardLookup,
-                    playback = session, study = study, onRecent = ::openRecent,
+                    playback = session, study = study, onRecent = ::openRecent, card = card,
+                    onPopupBoundsChanged = { cardBounds = it },
                     headerBottomPx = if (controls) headerHeight else 0,
                     fontSize = options.size, showFurigana = options.furigana, boxOpacity = options.opacity, title = movie.title)
             }

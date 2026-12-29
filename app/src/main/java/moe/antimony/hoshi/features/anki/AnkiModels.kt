@@ -220,9 +220,9 @@ object AnkiHandlebarRenderer {
             "{glossary}" -> payload.glossary
             "{glossary-first}" -> payload.glossaryFirst
             "{selected-glossary}" -> payload.singleGlossaryForDictionary(payload.selectedDictionary)
-            "{popup-selection-text}" -> payload.popupSelectionText
+            "{popup-selection-text}" -> payload.popupSelectionText.ankiText()
             "{sentence}" -> context.videoFields?.highlight(payload.matched, context.sentenceOffset) ?: sentenceValue(payload, context)
-            "{sentence-furigana}" -> context.videoFields?.readings.orEmpty()
+            "{sentence-furigana}" -> context.videoFields?.readings ?: context.sentence.ankiText()
             "{sentence-translation}" -> context.videoFields?.translation.orEmpty()
             "{video-screenshot}" -> context.videoFields?.picture.orEmpty()
             "{frequencies}" -> payload.frequenciesHtml

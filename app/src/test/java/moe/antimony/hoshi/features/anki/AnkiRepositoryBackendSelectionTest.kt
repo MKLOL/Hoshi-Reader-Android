@@ -606,11 +606,24 @@ class AnkiRepositoryBackendSelectionTest {
                 val (name, settings, ankiBackend) = case
                 val messages = java.util.concurrent.LinkedBlockingQueue<UiText>()
                 val replies = java.util.concurrent.LinkedBlockingQueue<Boolean>()
+                var open = 0 // the video's lookup waits while a card is being made
+                val video = object : AnkiVideoSource {
+                    override fun attempted() { open++ }
+                    override fun finished() { open-- }
+                    override suspend fun isCurrent() = true
+                    override fun fields() = AnkiVideoFields("", "", "", "")
+                    override suspend fun frameJpeg(): ByteArray? = null
+                    override suspend fun sentenceAudio(context: android.content.Context): ByteArray? = null
+                    override suspend fun didMine() = Unit
+                }
                 val viewModel = AnkiViewModel(repository(
                     backend = ankiBackend, settingsRepository = InMemoryAnkiSettingsRepository(settings),
                     ankiConnectBackendFactory = { ankiBackend }, showMessage = messages::add,
                 ))
-                viewModel.mineEntryAsync("""{"expression":"食べる"}""", AnkiMiningContext(sentence = "")) { replies.add(it) }
+                viewModel.mineEntryAsync("""{"expression":"食べる"}""", AnkiMiningContext(sentence = "", videoMining = video)) {
+                    assertEquals(name, 0, open)
+                    replies.add(it)
+                }
                 assertEquals(name, expected == null, replies.poll(10, TimeUnit.SECONDS))
                 if (expected == null) assertNull(name, messages.poll(200, TimeUnit.MILLISECONDS))
                 else assertEquals(name, UiText.Resource(expected), messages.poll(10, TimeUnit.SECONDS))
@@ -945,6 +958,16 @@ class AnkiRepositoryBackendSelectionTest {
         assertEquals(0, source.sent)
     }
 
+    @Test fun aPictureThatAnkiRefusesIsNotReportedAsAFailedFrame() = runBlocking {
+        val source = TestVideoSource()
+        val backend = RecordingBackend(refusesMedia = true)
+        val repo = repository(settingsRepository = videoSettings(), ankiConnectBackendFactory = { backend })
+        assertFalse(repo.mineTestVideo(source))
+        assertEquals(1, source.frames)
+        assertFalse(backend.addNoteCalled)
+        assertEquals(0, source.sent)
+    }
+
     @Test fun videoSpeechFallbackDoesNotChangeBookCardsOrRequestVideoMedia() = runBlocking {
         val backend = RecordingBackend()
         val repo = repository(
@@ -1021,6 +1044,7 @@ class AnkiRepositoryBackendSelectionTest {
         private val noteTypes: List<AnkiNoteType> = listOf(AnkiNoteType(2L, "Basic", listOf("Front"))),
         private val duplicate: Boolean = false,
         private val addNoteResult: Boolean = true,
+        private val refusesMedia: Boolean = false,
     ) : AnkiBackend {
         var fetchDecksCalls = 0
             private set
@@ -1082,6 +1106,7 @@ class AnkiRepositoryBackendSelectionTest {
             lastMediaBytes = bytes
             lastMediaName = preferredName
             lastMediaMimeType = mimeType
+            if (refusesMedia) return null
             return if (mimeType.startsWith("image/")) {
                 """<img src="$preferredName">"""
             } else {

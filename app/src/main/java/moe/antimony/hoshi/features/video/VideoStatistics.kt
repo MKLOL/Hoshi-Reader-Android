@@ -36,7 +36,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.reader.DailyReading
 import moe.antimony.hoshi.features.reader.formatDurationSeconds
@@ -95,7 +97,8 @@ internal fun VideoStatistics(currentMovieId: String?, onDismiss: () -> Unit) {
     }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-ndjson")) { uri ->
         if (uri != null) refresh(R.string.video_stats_export_error) {
-            store.export(uri)
+            // Done closes this screen. The file must not end in the middle.
+            withContext(NonCancellable) { store.export(uri) }
             message = R.string.video_stats_exported
         }
     }

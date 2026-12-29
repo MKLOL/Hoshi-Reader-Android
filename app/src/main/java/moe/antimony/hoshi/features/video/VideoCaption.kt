@@ -111,6 +111,7 @@ internal fun VideoCaption(
     playback: VideoPlayback? = null,
     study: VideoStudy? = null,
     onRecent: ((VideoCaptionFrame) -> Unit)? = null,
+    card: CardInProgress? = null,
 ) {
     val dictionary = LocalHoshiAppContainer.current.dictionaryRepository
     // The caption keeps its first tap callback, so read what can change later through state.
@@ -153,7 +154,7 @@ internal fun VideoCaption(
     }
 
     fun dismiss() {
-        if (pinned == null) return
+        if (pinned == null || card?.holdsLookup == true) return
         study?.record(VideoStudyEvent.popupDismiss)
         clear()
         pinned = null
@@ -169,6 +170,7 @@ internal fun VideoCaption(
     }
 
     fun select(word: ReaderSelectionData) {
+        if (card?.holdsLookup == true) return
         inspect()
         val revision = lookupRevision
         val cue = miningCue(shown, word.sentenceOffset)
@@ -176,7 +178,11 @@ internal fun VideoCaption(
         val mining = playback?.let { session ->
             videoMiningSource(session, shown, word, { session.captureFrame() },
                 onMined = { study?.record(VideoStudyEvent.cardSent, cue) },
-                onAttempt = { study?.record(VideoStudyEvent.cardAttempt, cue) },
+                onAttempt = {
+                    study?.record(VideoStudyEvent.cardAttempt, cue)
+                    card?.begin()
+                },
+                onFinished = { card?.end() },
                 onFailed = { study?.record(VideoStudyEvent.cardFailure, cue) },
                 onPronunciation = { study?.record(VideoStudyEvent.pronunciation, cue, it) }) {
                 pinned === snapshot && lookupRevision == revision
@@ -307,6 +313,8 @@ internal fun VideoCaption(
                 dismissOnOutsideStylusTouch = false,
                 modifier = Modifier.fillMaxSize(),
             )
+            // After the stack, so that it comes before the stack's own handler.
+            if (card?.holdsLookup == true) BackHandler {}
         }
     }
 

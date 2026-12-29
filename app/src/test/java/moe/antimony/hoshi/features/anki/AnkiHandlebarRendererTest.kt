@@ -5,6 +5,16 @@ import org.junit.Test
 
 class AnkiHandlebarRendererTest {
     @Test
+    fun textSelectedInACardIsWrittenAsText() {
+        val rendered = AnkiHandlebarRenderer.render(
+            template = "{popup-selection-text}",
+            payload = AnkiMiningPayload(expression = "x", popupSelectionText = "a < b & c"),
+            context = AnkiMiningContext(sentence = ""),
+        )
+        assertEquals("a &lt; b &amp; c", rendered)
+    }
+
+    @Test
     fun rendersAllIosCoreHandlebars() {
         val payload = AnkiMiningPayload(
             expression = "食べる",
@@ -114,11 +124,12 @@ class AnkiHandlebarRendererTest {
     @Test
     fun plainTextCannotBecomeMarkupAndTheSelectedOccurrenceStaysBold() {
         fun render(matched: String, offset: Int?) = AnkiHandlebarRenderer.render(
-            template = "{sentence}|{document-title}",
+            template = "{sentence}|{document-title}|{sentence-furigana}{sentence-translation}{video-screenshot}",
             payload = AnkiMiningPayload(expression = "本", matched = matched),
             context = AnkiMiningContext("本&<b本", "Spice & <Wolf>", sentenceOffset = offset),
         )
-        val title = "Spice &amp; &lt;Wolf&gt;"
+        // Without a video there are no readings, only the sentence as it stands.
+        val title = "Spice &amp; &lt;Wolf&gt;|本&amp;&lt;b本"
         assertEquals("本&amp;&lt;b<b>本</b>|$title", render("本", 4))
         assertEquals("<b>本</b>&amp;&lt;b本|$title", render("本", null))
         assertEquals("本<b>&amp;&lt;b</b>本|$title", render("&<b", 1))
