@@ -234,10 +234,14 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
         snapshotFlow { session.duration > 0L && session.position > session.duration / 2 }.first { it }
         session.contentEndsAt(withContext(Dispatchers.IO) { videoContentEnd(movie.file) })
     }
+    // Keep caption display, study panels and stepping on the same cue even if the
+    // decoder settles on a neighbouring frame. Playback progress uses the real clock.
+    fun subtitlePosition() = subtitleCursor(session.position, subtitleTarget, session.playing)
+
     // Read ahead, so the next lines and the ones the step buttons reach show furigana at once.
     LaunchedEffect(cues, options.furigana) {
         val track = cues
-        if (options.furigana) snapshotFlow { VideoSubtitles.nearby(track, session.position - session.delayMs) }.collectLatest { near ->
+        if (options.furigana) snapshotFlow { VideoSubtitles.nearby(track, subtitlePosition() - session.delayMs) }.collectLatest { near ->
             withContext(Dispatchers.Default) {
                 for (index in near) {
                     ensureActive()
@@ -246,8 +250,8 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
             }
         }
     }
-    val indices by remember(cues) {
-        derivedStateOf { VideoSubtitles.activeIndices(cues, session.position - session.delayMs, options.keep,
+    val indices by remember(cues, session) {
+        derivedStateOf { VideoSubtitles.activeIndices(cues, subtitlePosition() - session.delayMs, options.keep,
             limit = VideoSubtitles.DISPLAY_LIMIT) }
     }
     val visible by rememberUpdatedState(remember(cues, indices) { captionFor(cues, indices) })
@@ -330,7 +334,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
         feedback = amount
     }
     fun openRecent(frame: VideoCaptionFrame? = visible) {
-        val page = VideoRecent.snapshot(cues, frame?.lines.orEmpty(), session.position, session.delayMs) ?: return
+        val page = VideoRecent.snapshot(cues, frame?.lines.orEmpty(), subtitlePosition(), session.delayMs) ?: return
         study.record(VideoStudyEvent.translationOpen, page.opened.last())
         recent = page
         pauseForStudy()
@@ -348,8 +352,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     }
     fun step(forward: Boolean) {
         discardLookup()
-        val cursor = subtitleCursor(session.position, subtitleTarget, session.playing)
-        adjacentPosition(cues, cursor, session.delayMs, forward)?.let {
+        adjacentPosition(cues, subtitlePosition(), session.delayMs, forward)?.let {
             study.record(VideoStudyEvent.subtitleJump, source = if (forward) "next" else "previous")
             seek(it, "subtitle")
             subtitleTarget = session.position
@@ -358,7 +361,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     }
     // Keep launchers registered while DocumentsUI stops and restarts the decoder.
     when (panel) {
-        VideoPanel.Options -> VideoOptions(session, movie, cues, ::choose, focusDelay = delaySettings, open = {
+        VideoPanel.Options -> VideoOptions(session, movie, cues, ::choose, subtitlePosition(), focusDelay = delaySettings, open = {
             if (it == VideoPanel.Recent) openRecent() else panel = it
         }, cards = {
             session.panel(true)
@@ -370,7 +373,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
             session.save(true)
             panel = null
         }
-        VideoPanel.Transcript -> VideoTranscript(cues, session.position - session.delayMs, session.delayMs, options.keep,
+        VideoPanel.Transcript -> VideoTranscript(cues, subtitlePosition() - session.delayMs, session.delayMs, options.keep,
             { panel = null }) {
                 study.record(VideoStudyEvent.subtitleJump, it, "transcript")
                 seek(it.playbackStart(session.delayMs), "transcript")
@@ -437,8 +440,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
             KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { toggle("key"); true }
             KeyEvent.KEYCODE_X -> if (event.hasNoModifiers()) { openRecent(); true } else false
             KeyEvent.KEYCODE_B -> if (!event.hasNoModifiers()) false else {
-                val cursor = subtitleCursor(session.position, subtitleTarget, session.playing)
-                val index = VideoSubtitles.previousIndex(cues, cursor - session.delayMs)
+                val index = VideoSubtitles.previousIndex(cues, subtitlePosition() - session.delayMs)
                 cues.getOrNull(index)?.let {
                     study.record(VideoStudyEvent.subtitleJump, it, "replay")
                     seek(it.playbackStart(session.delayMs), "replay")

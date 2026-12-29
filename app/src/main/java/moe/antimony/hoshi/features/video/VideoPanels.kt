@@ -105,6 +105,7 @@ private fun Section(@StringRes title: Int) {
 
 @Composable
 internal fun VideoOptions(session: VideoPlayback, movie: VideoMovie, cues: List<VideoCue>, choose: (Boolean) -> Unit,
+    subtitlePosition: Long,
     focusDelay: Boolean = false, open: (VideoPanel) -> Unit = {}, cards: () -> Unit = {}, done: () -> Unit) {
     val prefs = session.options
     VideoStudyPanel(R.string.video_options, done) {
@@ -114,7 +115,7 @@ internal fun VideoOptions(session: VideoPlayback, movie: VideoMovie, cues: List<
         Column(Modifier.verticalScroll(scroll).padding(horizontal = 20.dp).padding(bottom = 22.dp)) {
             Section(R.string.video_study_actions)
             if (cues.isNotEmpty()) {
-                TextButton({ open(VideoPanel.Recent) }, enabled = session.position - session.delayMs >= cues.first().startMs) {
+                TextButton({ open(VideoPanel.Recent) }, enabled = subtitlePosition - session.delayMs >= cues.first().startMs) {
                     Text(stringResource(R.string.video_recent))
                 }
                 TextButton({ open(VideoPanel.History) }) { Text(stringResource(R.string.video_translations_archive)) }

@@ -36,6 +36,66 @@ class VideoPlayerStudyFlowTest {
         compose.waitUntil(15000) { compose.onAllNodesWithContentDescription(name).fetchSemanticsNodes().isNotEmpty() }
     }
 
+    @Test fun shortPausedStepsKeepTheCurrentTranslationInBothDirections() = runBlocking<Unit> {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("disposableVideoGate") == "true")
+        val app = compose.activity.application as HoshiApplication
+        val container = app.appContainer
+        val area = File(app.cacheDir, "qa")
+        val file = File(area, "01-h264.mp4")
+        check(file.length() > 0)
+        val repo = container.videoProgress.repository
+        check(repo.list().isEmpty())
+        val source = File(area, "01-h264.ja.srt")
+        val notes = File(area, "01-h264.translated.srt")
+        fun srt(a: String, b: String, c: String) =
+            "1\n00:00:02,000 --> 00:00:02,250\n$a\n\n" +
+            "2\n00:00:02,250 --> 00:00:02,500\n$b\n\n" +
+            "3\n00:00:02,500 --> 00:00:02,750\n$c\n"
+        source.writeText(srt("春", "夏", "秋"))
+        notes.writeText(srt("Spring", "Summer", "Autumn"))
+        val movie = repo.add(Pick(file), Pick(source), Pick(notes))
+        val show = mutableStateOf(true)
+        try {
+            compose.setContent {
+                CompositionLocalProvider(LocalHoshiAppContainer provides container) {
+                    if (show.value) VideoPlayerScreen(movie.id, { show.value = false })
+                }
+            }
+            waitForControl(R.string.video_pause)
+            control(R.string.video_pause).performClick()
+            waitForControl(R.string.video_play)
+            control(R.string.video_back).performClick()
+            val next = R.string.video_next
+            val previous = R.string.video_previous
+            for ((direction, expected) in listOf(next to "Spring", next to "Summer", next to "Autumn",
+                previous to "Summer", previous to "Spring")) {
+                waitForControl(direction)
+                control(direction).performClick()
+                // Wait for at least two paused decoder polls before checking the selected cue.
+                android.os.SystemClock.sleep(700)
+                control(R.string.video_play).assertIsDisplayed()
+                if (expected == "Spring") {
+                    control(R.string.video_options).performClick()
+                    label(R.string.video_recent).assertIsEnabled().performClick()
+                } else {
+                    compose.onNodeWithTag("video-translate").performClick()
+                }
+                compose.onNodeWithTag("video-recent").assertIsDisplayed()
+                compose.waitUntil(5000) {
+                    compose.onAllNodesWithText(expected, substring = true).fetchSemanticsNodes().isNotEmpty()
+                }
+                label(R.string.action_done).performClick()
+            }
+            control(R.string.video_play).assertIsDisplayed()
+        } finally {
+            compose.runOnIdle { show.value = false }
+            compose.waitForIdle()
+            repo.remove(movie.id)
+            source.delete()
+            notes.delete()
+        }
+    }
+
     @Test fun pausedLookupsAndExportsSurviveActivityStops() = runBlocking<Unit> {
         assumeTrue(InstrumentationRegistry.getArguments().getString("disposableVideoGate") == "true")
         val app = compose.activity.application as HoshiApplication

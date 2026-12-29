@@ -101,6 +101,26 @@ class VideoPlaybackTest {
         assertEquals(5000L, subtitleCursor(position = 5000, target = 1250, playing = false))
     }
 
+    @Test fun pausedCaptionsAndRecentLinesAgreeWithTheNextStepAcrossDecoderDrift() {
+        val lines = listOf(VideoCue(1000, 1250, "一"), VideoCue(1250, 1500, "二"), VideoCue(1500, 1750, "三"))
+        for (delay in listOf(-350L, 0L, 250L)) {
+            val target = lines[1].playbackStart(delay)
+            for (reported in listOf(1000L, 1246L, 1250L, 1500L)) {
+                val cursor = subtitleCursor(reported + delay, target, playing = false)
+                val indices = VideoSubtitles.activeIndices(lines, cursor - delay, keepLast = false)
+                val frame = requireNotNull(captionFor(lines, indices))
+                assertEquals(listOf(lines[1]), frame.lines)
+                val page = requireNotNull(VideoRecent.snapshot(lines, frame.lines, cursor, delay))
+                assertEquals(lines.take(2), page.recent)
+                assertEquals(lines[1], page.selected(page.origin))
+                assertEquals(1500L + delay, adjacentPosition(lines, cursor, delay, true))
+                assertEquals(1000L + delay, adjacentPosition(lines, cursor, delay, false))
+            }
+            val resumed = subtitleCursor(1501L + delay, target, playing = true)
+            assertEquals(listOf(2), VideoSubtitles.activeIndices(lines, resumed - delay, keepLast = false))
+        }
+    }
+
     @Test fun steppingCountsDelayAndSkipsJustEnteredCue() {
         assertEquals(1800L, adjacentPosition(cues, 750, 250, true))
         assertEquals(750L, adjacentPosition(cues, 1820, 250, false))
