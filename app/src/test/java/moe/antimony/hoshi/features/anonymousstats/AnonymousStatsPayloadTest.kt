@@ -61,7 +61,7 @@ class AnonymousStatsPayloadTest {
         assertNull(halfScreen.screenWidthPx)
         assertNull(halfScreen.screenHeightPx)
         // Only the required fields: an unreadable app language is not reported as "system".
-        assertEquals(setOf("installId", "platform"), json.keys)
+        assertEquals(setOf("installId", "platform", "usageConsent"), json.keys)
     }
 
     @Test

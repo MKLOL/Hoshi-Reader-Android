@@ -166,13 +166,16 @@ Without Book Sync, use email or [open a public issue](https://github.com/MKLOL/H
 Your books, manga, videos, dictionaries, reading history and settings are stored **on your
 device**. The app has no ads and no account of its own. It goes online for these things:
 
-- **Anonymous usage report.** This is on by default. Turn it off in **Settings → Advanced → Share
-  anonymous usage statistics**. At most once a day the app sends a random install ID, the app and
-  Android version, device model, screen size, language, the number of books, manga and
-  dictionaries, and a few settings (sync on or off, reader layout) to
-  `https://dragos.games/api/book_sync/v1/stats`. It never goes to your sync server and never
-  includes your sync token, names, titles or account details. The first report waits about a day
-  after you install or update. Turning it off deletes the install ID, which is never backed up.
+- **Optional usage statistics** are off by default, including after an upgrade from the old
+  default-on version or a device transfer. To help improve Seiun, turn on **Settings → Advanced →
+  Share usage statistics**. After 20 hours, then at most once every 20 hours, Seiun can send a
+  random installation ID, app and Android versions, device and screen details, language, library
+  and dictionary counts, sync switches and reader layout to
+  `https://dragos.games/api/book_sync/v1/stats`. The ID links reports from the same installation.
+  Reports are separate from your account and omit sync tokens, names, titles and reading history.
+  The server keeps 90 days of activity and expires installation records after 90 days of inactivity.
+  Turning sharing off stops reports and deletes the local ID. If you opt in again, Seiun uses a
+  new ID. Neither the ID nor your opt-in is backed up.
 - **Problem reports** go to Seiun support at `dragos.games` only when you tap **Send with Book Sync**
   with that server configured. Reports include the area, description, app version, device model,
   Android version and optional picture shown in the form. Seiun strips photo metadata and adds no

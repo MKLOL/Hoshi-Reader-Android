@@ -1,6 +1,8 @@
 package moe.antimony.hoshi.features.anonymousstats
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -10,7 +12,7 @@ import java.io.File
 
 /** Every key the server accepts. `audiobookCount` is left out: counting it means reading every book's playback file. */
 internal val CONTRACT_KEYS = setOf(
-    "installId", "platform",
+    "installId", "platform", "usageConsent",
     "appVersion", "versionCode", "buildType",
     "osVersion", "sdkInt", "manufacturer", "model", "emulator",
     "screenWidthPx", "screenHeightPx", "densityDpi", "smallestWidthDp",
@@ -43,9 +45,8 @@ internal fun fullLibrary() = AnonymousStatsLibrary(epubCount = 4, mangaCount = 1
 internal fun fullFlags() = AnonymousStatsFlags(httpSyncEnabled = true, driveSyncEnabled = false, readerContinuous = false, readerVertical = true)
 
 /**
- * One installation's private storage as the reporter sees it: `files/` (backed up, holds the
- * on/off setting) and `no_backup/` (never backed up, holds the ID and times), with its own clock
- * and package install time.
+ * Simulates one install. The versioned consent preference is excluded from backup by XML,
+ * and the ID and timestamps are stored separately in no_backup/.
  */
 internal class StatsInstall(val dataDir: File, var installedAt: Long? = INSTALLED_AT) : AutoCloseable {
     val filesDir: File = dataDir.resolve("files").apply { mkdirs() }
@@ -55,13 +56,16 @@ internal class StatsInstall(val dataDir: File, var installedAt: Long? = INSTALLE
     var collected = 0
         private set
     private val dataStoreScope = CoroutineScope(Dispatchers.IO + Job())
-    val settings: AnonymousStatsSettingsRepository by lazy {
-        AnonymousStatsSettingsRepository(
-            PreferenceDataStoreFactory.create(
-                scope = dataStoreScope,
-                produceFile = { filesDir.resolve("datastore/anonymous-stats-settings.preferences_pb") },
-            ),
+    private val dataStore by lazy {
+        PreferenceDataStoreFactory.create(
+            scope = dataStoreScope,
+            produceFile = { filesDir.resolve("datastore/anonymous-stats-settings.preferences_pb") },
         )
+    }
+    val settings by lazy { AnonymousStatsSettingsRepository(dataStore) { installedAt } }
+
+    suspend fun seedLegacyPreference(enabled: Boolean) {
+        dataStore.edit { it[booleanPreferencesKey("shareAnonymousUsageStatistics")] = enabled }
     }
 
     fun reporter(
@@ -76,20 +80,20 @@ internal class StatsInstall(val dataDir: File, var installedAt: Long? = INSTALLE
         collect = { id -> collected += 1; collect(id) },
         transport = transport,
         isAutomatedRun = { automated },
-        installedAt = { installedAt },
         scope = scope,
         waitBeforeReport = waitBeforeReport,
         now = { clock },
         ioDispatcher = Dispatchers.Unconfined,
     )
 
-    /** The feature's first check only starts the wait for the first report; this lets that day pass. */
+    /** Opt in and let the initial wait pass. */
     suspend fun passFirstDay(reporter: AnonymousStatsReporter) {
+        reporter.setEnabled(true)
         assertEquals(AnonymousStatsOutcome.NotDue, reporter.reportIfDue())
         clock += AnonymousStatsReporter.FIRST_REPORT_DELAY_MILLIS
     }
 
-    /** What a backup or device transfer carries to another device: everything but `no_backup/`. */
+    /** Even a restore that ignores the preference exclusion must not enable reporting. */
     fun restoreOnto(target: File, installedAt: Long): StatsInstall {
         filesDir.copyRecursively(target.resolve("files"), overwrite = true)
         return StatsInstall(target, installedAt).also { it.clock = clock }

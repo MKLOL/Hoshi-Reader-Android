@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.UUID
 import kotlin.random.Random
 
 internal enum class AnonymousStatsOutcome {
@@ -32,12 +33,9 @@ internal enum class AnonymousStatsOutcome {
 }
 
 /**
- * The anonymous usage report. Each time the app comes to the foreground, [onForeground] waits a
- * random 60–300 s (so the report cannot be matched to the sync pull that starts at the same
- * moment) and then sends at most one report per [SEND_INTERVAL_MILLIS]. An install's first report
- * waits [FIRST_REPORT_DELAY_MILLIS], so people who update can read the release notes and opt out
- * first. Nothing is recorded until a report is handled, so a process that dies first tries again
- * on the next launch. Nothing here throws.
+ * Only after an explicit opt-in, wait [FIRST_REPORT_DELAY_MILLIS] for the first report.
+ * Each foreground check adds a random 60–300 s delay to separate it from any sync request.
+ * A process that dies while waiting tries again on the next launch.
  */
 internal class AnonymousStatsReporter(
     private val settingsRepository: AnonymousStatsSettingsRepository,
@@ -45,8 +43,6 @@ internal class AnonymousStatsReporter(
     private val collect: suspend (installId: String) -> AnonymousStatsPayload,
     private val transport: AnonymousStatsTransport,
     private val isAutomatedRun: () -> Boolean,
-    /** The package's `firstInstallTime`, or null when it cannot be read. */
-    private val installedAt: () -> Long?,
     private val scope: CoroutineScope,
     private val waitBeforeReport: suspend () -> Unit = { delay(randomStartDelayMillis()) },
     private val now: () -> Long = System::currentTimeMillis,
@@ -61,14 +57,18 @@ internal class AnonymousStatsReporter(
     fun onForeground(): Job = synchronized(this) {
         pending?.takeIf { it.isActive }?.let { return it }
         scope.launch(ioDispatcher) {
-            waitBeforeReport()
-            reportIfDue()
+            reportIfDue(waitForForegroundDelay = true)
         }.also { pending = it }
     }
 
-    suspend fun reportIfDue(): AnonymousStatsOutcome = withContext(ioDispatcher) {
+    suspend fun reportIfDue(waitForForegroundDelay: Boolean = false): AnonymousStatsOutcome = withContext(ioDispatcher) {
         try {
             if (isAutomatedRun()) return@withContext AnonymousStatsOutcome.AutomatedRun
+            if (waitForForegroundDelay) {
+                // Remove legacy state immediately. Do not schedule work while sharing is off.
+                if (lock.withLock { consentedState() } == null) return@withContext AnonymousStatsOutcome.Disabled
+                waitBeforeReport()
+            }
             val installId = when (val gate = lock.withLock { admit() }) {
                 is Gate.Closed -> return@withContext gate.outcome
                 is Gate.Open -> gate.installId
@@ -77,58 +77,53 @@ internal class AnonymousStatsReporter(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            Log.w(TAG, "Anonymous usage statistics were not sent", error)
+            Log.w(TAG, "Usage statistics were not sent", error)
             AnonymousStatsOutcome.Failed
         }
     }
 
-    /**
-     * The Settings switch. The stored setting decides inside the lock, so a quick on/off/on
-     * ends in the state that was saved last: off cancels a waiting or running report and
-     * deletes this install's ID, on starts a new one.
-     */
+    /** Serialize the switch, consent and state so rapid toggles cannot reuse a withdrawn ID. */
     suspend fun setEnabled(enabled: Boolean) {
         try {
-            settingsRepository.update { it.copy(enabled = enabled) }
             withContext(ioDispatcher) {
                 lock.withLock {
-                    if (isEnabled()) {
-                        val state = currentState()
-                        if (state?.installId == null) {
-                            install.write(
-                                (state ?: AnonymousStatsState(installedAt = installedAt())).copy(installId = install.newInstallId()),
-                            )
-                        }
+                    if (enabled) {
+                        val installedAt = settingsRepository.installedAt ?: return@withLock
+                        if (consentedState() != null) return@withLock
+                        // Replace even a valid old ID before recording consent. A crash between
+                        // writes leaves reporting off. Generate the new ID only when it is due.
+                        val nonce = UUID.randomUUID().toString()
+                        install.write(
+                            AnonymousStatsState(
+                                installedAt = installedAt,
+                                consentNonce = nonce,
+                                notBefore = now() + FIRST_REPORT_DELAY_MILLIS,
+                            ),
+                        )
+                        settingsRepository.setConsent(nonce)
                     } else {
                         synchronized(this@AnonymousStatsReporter) { pending?.cancel() }
-                        install.clear()
+                        try {
+                            settingsRepository.setConsent(null)
+                        } finally {
+                            install.clear()
+                        }
                     }
                 }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            // The next report creates a missing ID, or deletes one left behind while off.
-            Log.w(TAG, "Could not change anonymous usage statistics", error)
+            Log.w(TAG, "Could not change usage statistics", error)
         }
     }
 
     /** Under [lock]: the ID to report under now, or why not. */
     private suspend fun admit(): Gate {
-        if (!isEnabled()) {
-            // Off means no ID on this device, even one an interrupted opt-out left behind.
-            install.clear()
-            return Gate.Closed(AnonymousStatsOutcome.Disabled)
-        }
+        val state = consentedState() ?: return Gate.Closed(AnonymousStatsOutcome.Disabled)
         val now = now()
-        val state = currentState()
-        if (state == null) {
-            // The feature's first run on this install (new, updated, restored or cloned).
-            install.write(AnonymousStatsState(installedAt = installedAt(), notBefore = now + FIRST_REPORT_DELAY_MILLIS))
-            return Gate.Closed(AnonymousStatsOutcome.NotDue)
-        }
         // Restart a pending interval after a backwards clock change. An inaccurate clock
-        // must never shorten the opt-out grace period or trigger a burst of reports.
+        // must never shorten the initial delay or trigger a burst of reports.
         val adjusted = state.copy(
             notBefore = state.notBefore?.coerceAtMost(now + FIRST_REPORT_DELAY_MILLIS),
             lastSentAt = state.lastSentAt?.coerceAtMost(now),
@@ -147,12 +142,12 @@ internal class AnonymousStatsReporter(
         val status = try {
             val body = collect(installId).toJson()
             // Turning statistics off while the report was built withdraws it.
-            if (!lock.withLock { isEnabled() && install.installId() == installId }) return AnonymousStatsOutcome.Disabled
+            if (!lock.withLock { consentedState()?.installId == installId }) return AnonymousStatsOutcome.Disabled
             transport.post(ENDPOINT, body)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            Log.w(TAG, "Anonymous usage statistics were not sent", error)
+            Log.w(TAG, "Usage statistics were not sent", error)
             null
         }
         // 2xx, and 3xx/4xx a retry would only repeat, count as handled; the rest backs off.
@@ -174,17 +169,18 @@ internal class AnonymousStatsReporter(
         }
     }
 
-    private suspend fun isEnabled(): Boolean = settingsRepository.settings.first().enabled
-
-    /** The stored state, unless a phone-clone tool copied it from another install. */
-    private fun currentState(): AnonymousStatsState? {
-        val state = install.state() ?: return null
-        val installedAt = installedAt()
-        if (installedAt != null && state.installedAt != installedAt) {
+    /** Both this install's opt-in and its non-backed-up state must be present. */
+    private suspend fun consentedState(): AnonymousStatsState? {
+        val nonce = settingsRepository.consentNonce.first()
+        if (nonce == null) {
             install.clear()
             return null
         }
-        return state
+        val state = install.state()
+        if (state?.consentNonce == nonce && state.installedAt == settingsRepository.installedAt) return state
+        settingsRepository.setConsent(null)
+        install.clear()
+        return null
     }
 
     private sealed interface Gate {

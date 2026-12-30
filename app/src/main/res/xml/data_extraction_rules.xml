@@ -5,6 +5,7 @@
         <include domain="file" path="datastore/" />
         <include domain="sharedpref" path="." />
         <exclude domain="file" path="datastore/update-downloads.preferences_pb" />
+        <exclude domain="file" path="datastore/anonymous-stats-settings.preferences_pb" />
         <exclude domain="sharedpref" path="google-drive-sync-cache.xml" />
         <exclude domain="file" path="datastore/ai-chat-settings.preferences_pb" />
         <exclude domain="file" path="datastore/http-sync-settings.preferences_pb" />
@@ -20,6 +21,7 @@
         <exclude domain="file" path="verified-updates/" />
         <exclude domain="file" path="diagnostics/" />
         <exclude domain="file" path="datastore/update-downloads.preferences_pb" />
+        <exclude domain="file" path="datastore/anonymous-stats-settings.preferences_pb" />
         <exclude domain="sharedpref" path="google-drive-sync-cache.xml" />
         <exclude domain="external" path="Download/" />
         <exclude domain="file" path="datastore/ai-chat-settings.preferences_pb" />

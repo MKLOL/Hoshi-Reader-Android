@@ -28,7 +28,6 @@ import moe.antimony.hoshi.features.anonymousstats.AnonymousStatsSettingsReposito
 import moe.antimony.hoshi.features.anonymousstats.OkHttpAnonymousStatsTransport
 import moe.antimony.hoshi.features.anonymousstats.anonymousStatsSettingsRepository
 import moe.antimony.hoshi.features.anonymousstats.isTestAutomationRun
-import moe.antimony.hoshi.features.anonymousstats.packageFirstInstallTime
 import moe.antimony.hoshi.features.anonymousstats.readAnonymousStatsDevice
 import moe.antimony.hoshi.features.audio.AudioSettingsRepository
 import moe.antimony.hoshi.features.audio.LocalAudioRepository
@@ -473,7 +472,7 @@ internal class HoshiAppContainer(context: Context) {
 
     val anonymousStatsSettingsRepository: AnonymousStatsSettingsRepository =
         appContext.anonymousStatsSettingsRepository()
-    /** The opt-out usage report: counts and device facts only, to a fixed endpoint (not the sync server). */
+    /** The opt-in usage report: counts and device facts only, to a fixed endpoint (not the sync server). */
     val anonymousStatsReporter: AnonymousStatsReporter by lazy {
         val collector = AnonymousStatsCollector(
             bookRepository = bookRepository,
@@ -490,7 +489,6 @@ internal class HoshiAppContainer(context: Context) {
             collect = collector::collect,
             transport = OkHttpAnonymousStatsTransport(),
             isAutomatedRun = { isTestAutomationRun(appContext) },
-            installedAt = { packageFirstInstallTime(appContext) },
             scope = appScope,
         )
     }

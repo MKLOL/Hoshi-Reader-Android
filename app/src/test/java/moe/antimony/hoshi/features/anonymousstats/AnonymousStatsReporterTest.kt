@@ -46,6 +46,7 @@ class AnonymousStatsReporterTest {
         val app = install()
         val transport = ScriptedTransport()
         val reporter = app.reporter(transport)
+        reporter.setEnabled(true)
         assertEquals(NotDue, reporter.reportIfDue())
         app.clock -= 1
         assertEquals(NotDue, reporter.reportIfDue())
@@ -57,10 +58,11 @@ class AnonymousStatsReporterTest {
     }
 
     @Test
-    fun theFirstReportWaitsADayAfterTheFeatureFirstRuns() = runBlocking {
+    fun theFirstReportWaitsTwentyHoursAfterExplicitConsent() = runBlocking {
         val app = install()
         val transport = ScriptedTransport()
         val reporter = app.reporter(transport)
+        reporter.setEnabled(true)
         val firstRun = app.clock
 
         assertEquals(NotDue, reporter.reportIfDue())
@@ -167,7 +169,7 @@ class AnonymousStatsReporterTest {
         val transport = ScriptedTransport()
         val reporter = app.reporter(transport)
         app.passFirstDay(reporter)
-        app.settings.update { it.copy(enabled = false) }
+        app.settings.setConsent(null)
 
         assertEquals(Disabled, reporter.reportIfDue())
         assertTrue(transport.bodies.isEmpty())
@@ -244,6 +246,7 @@ class AnonymousStatsReporterTest {
         assertEquals("https://dragos.games/api/book_sync/v1/stats", transport.urls.single())
         val json = Json.parseToJsonElement(transport.bodies.single()).jsonObject
         assertEquals(CONTRACT_KEYS, json.keys)
+        assertEquals(JsonPrimitive(1), json.getValue("usageConsent"))
         assertTrue(json.getValue("installId").jsonPrimitive.content.matches(UUID_V4))
         assertEquals(app.install.installId(), json.getValue("installId").jsonPrimitive.content)
         assertEquals("android", json.getValue("platform").jsonPrimitive.content)

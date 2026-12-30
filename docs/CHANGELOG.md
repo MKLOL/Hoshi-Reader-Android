@@ -11,6 +11,10 @@ Semantic Versioning.
 
 - Tap a grammar lesson below a translated video subtitle or a saved manga bubble translation to see how it applies to that line. The article opens over the translation so you can close it and return to the same line. Seiun downloads matching notes from Book Sync for new and existing episodes and volumes, then shares the offline lesson library across them.
 
+### Changed
+
+- Usage statistics are off by default, including when updating from a version that shared them by default. You can opt in under **Settings → Advanced → Share usage statistics**. Turning it off stops reporting and deletes the installation ID on this device. Sharing stays off on a new device until you opt in there.
+
 ## [v1.2.9] - 2026-12-29
 
 ### Added
@@ -344,7 +348,7 @@ Semantic Versioning.
 ### Added
 - **Set up reading on first launch.** Enter a shared sync token to start syncing without creating an account, and download the default JMdict and Jiten dictionaries for word lookup. Both steps can be skipped, with directions to finish setup in Settings later. The dictionary download keeps going if you leave setup, and an app restored from a backup or moved to a new phone offers whichever step did not come back with it.
 - **Choose a sentence reading layout.** Put Japanese and its translation above and below each other or side by side, with separate scrolling for long text. Sentence mode remembers the layout on this device.
-- **Anonymous usage statistics.** At most once a day the app sends a random install ID, the app and Android version, your device model, screen size and language, how many books and dictionaries you have, and a few settings (whether sync is on, the reader layout). Nothing personal is sent: no names, book titles, sync token or server address. The first report waits a day after you install or update, so you can turn it off first in **Settings → Advanced → Share anonymous usage statistics**; turning it off deletes the install ID.
+- **Anonymous usage statistics.** At most once a day the app sends a random install ID, the app and Android version, your device model, screen size and language, how many books and dictionaries you have, and a few settings (whether sync is on, the reader layout). Reports omit names, book titles, sync tokens and server addresses. The first report waits a day after you install or update, so you can turn it off first in **Settings → Advanced → Share anonymous usage statistics**; turning it off deletes the install ID.
 
 ### Changed
 - **Reading positions remember which device actually moved.** Each book keeps a timestamped position and recent navigation history from every device. Page turns are saved and queued for sync immediately; reopening an old position does not make it newer than your reading on another device. Deliberate backward movement is preserved, unsent changes survive restarts, and older app versions keep exchanging bookmarks through the existing formats.

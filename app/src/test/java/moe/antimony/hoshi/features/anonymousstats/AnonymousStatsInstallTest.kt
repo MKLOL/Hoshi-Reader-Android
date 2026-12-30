@@ -30,6 +30,125 @@ class AnonymousStatsInstallTest {
 
     private val installs = mutableListOf<StatsInstall>()
 
+    @Test
+    fun freshInstallNeverCollectsSchedulesOrSendsWithoutConsent() = runBlocking {
+        val app = install("fresh")
+        val transport = ScriptedTransport()
+        var waits = 0
+        val reporter = app.reporter(transport, waitBeforeReport = { waits++ })
+
+        repeat(3) {
+            reporter.onForeground().join()
+            assertEquals(Disabled, reporter.reportIfDue())
+            app.clock += SEND_INTERVAL_MILLIS
+        }
+        assertFalse(app.settings.settings.first().enabled)
+        assertEquals(0, waits)
+        assertEquals(0, app.collected)
+        assertTrue(app.storedFiles().isEmpty())
+        assertTrue(transport.bodies.isEmpty())
+    }
+
+    @Test
+    fun upgradesIgnoreLegacyDefaultsAndExplicitBooleansAndNeverReuseAnId() = runBlocking {
+        for (legacy in listOf(null, true, false)) {
+            val app = install("previous-$legacy")
+            if (legacy != null) app.seedLegacyPreference(legacy)
+            val oldId = app.install.newInstallId()
+            app.install.write(AnonymousStatsState(installId = oldId, installedAt = app.installedAt))
+            val transport = ScriptedTransport()
+            val reporter = app.reporter(transport)
+
+            assertFalse(app.settings.settings.first().enabled)
+            assertEquals(Disabled, reporter.reportIfDue())
+            assertEquals(0, app.collected)
+            assertTrue(app.storedFiles().isEmpty())
+            assertTrue(transport.bodies.isEmpty())
+
+            // A user can also opt in before the first foreground check has cleared old state.
+            app.install.write(AnonymousStatsState(installId = oldId, installedAt = app.installedAt))
+            app.passFirstDay(reporter)
+            assertNull(app.install.installId())
+            assertEquals(Sent, reporter.reportIfDue())
+            assertFalse(transport.bodies.single().contains(oldId))
+            assertNotEquals(oldId, app.install.installId())
+        }
+    }
+
+    @Test
+    fun unknownInstallationCannotOptIn() = runBlocking {
+        val app = install("unknown")
+        app.installedAt = null
+        val reporter = app.reporter(ScriptedTransport())
+        reporter.setEnabled(true)
+        assertFalse(app.settings.settings.first().enabled)
+        assertEquals(Disabled, reporter.reportIfDue())
+        assertTrue(app.storedFiles().isEmpty())
+    }
+
+    @Test
+    fun missingPrivateStateDoesNotRestoreConsentFromPreferencesAlone() = runBlocking {
+        val app = install("incomplete")
+        val reporter = app.reporter(ScriptedTransport())
+        app.passFirstDay(reporter)
+        app.install.clear()
+        assertEquals(Disabled, reporter.reportIfDue())
+        assertFalse(app.settings.settings.first().enabled)
+        assertEquals(0, app.collected)
+    }
+
+    @Test
+    fun oldStateReturningAfterReconsentCannotReviveThePreviousId() = runBlocking {
+        val app = install("stale")
+        val transport = ScriptedTransport()
+        val reporter = app.reporter(transport)
+        app.passFirstDay(reporter)
+        assertEquals(Sent, reporter.reportIfDue())
+        val old = checkNotNull(app.install.state())
+        val oldNonce = checkNotNull(old.consentNonce)
+        assertFalse(transport.bodies.single().contains(oldNonce))
+        reporter.setEnabled(false)
+        app.passFirstDay(reporter)
+        val fresh = checkNotNull(app.install.state())
+        assertNotEquals(oldNonce, checkNotNull(fresh.consentNonce))
+
+        // Same package install time. A restored pre-withdrawal file is otherwise due.
+        app.install.write(old)
+        assertEquals(Disabled, reporter.reportIfDue())
+        assertFalse(app.settings.settings.first().enabled)
+        assertTrue(app.storedFiles().isEmpty())
+        assertEquals(1, app.collected)
+        assertEquals(1, transport.bodies.size)
+
+        // Returning the newer file alone cannot bring the revoked consent back either.
+        app.install.write(fresh)
+        assertEquals(Disabled, reporter.reportIfDue())
+        app.passFirstDay(reporter)
+        assertEquals(Sent, reporter.reportIfDue())
+        assertNotEquals(old.installId, app.install.installId())
+    }
+
+    @Test
+    fun withdrawalCancelsAPendingWaitAndPreventsLaterReports() = runBlocking {
+        val app = install("waiting")
+        val started = CompletableDeferred<Unit>()
+        val transport = ScriptedTransport()
+        val reporter = app.reporter(transport, waitBeforeReport = {
+            started.complete(Unit)
+            CompletableDeferred<Unit>().await()
+        })
+        app.passFirstDay(reporter)
+        val task = reporter.onForeground()
+        withTimeout(10_000) { started.await() }
+        reporter.setEnabled(false)
+        withTimeout(10_000) { task.join() }
+        assertTrue(task.isCancelled)
+        assertEquals(Disabled, reporter.reportIfDue())
+        assertEquals(0, app.collected)
+        assertTrue(transport.bodies.isEmpty())
+        assertTrue(app.storedFiles().isEmpty())
+    }
+
     @After
     fun closeInstalls() {
         installs.forEach(StatsInstall::close)
@@ -66,12 +185,14 @@ class AnonymousStatsInstallTest {
 
         reporter.setEnabled(true)
 
+        assertNull(app.install.installId())
+        assertEquals(NotDue, reporter.reportIfDue())
+        app.clock += FIRST_REPORT_DELAY_MILLIS
+        assertEquals(Sent, reporter.reportIfDue())
         val second = app.install.installId()!!
         assertTrue(app.settings.settings.first().enabled)
         assertNotEquals(first, second)
         assertTrue(second.matches(UUID_V4))
-        // Turned on deliberately: the new ID reports at the next check, without another day's wait.
-        assertEquals(Sent, reporter.reportIfDue())
     }
 
     @Test
@@ -133,19 +254,19 @@ class AnonymousStatsInstallTest {
             }.joinAll()
 
             val enabled = app.settings.settings.first().enabled
-            assertEquals("round $round", enabled, app.install.installId() != null)
+            assertEquals("round $round", enabled, app.install.state()?.notBefore != null)
         }
     }
 
     @Test
-    fun theIdStaysOutOfBackupsSoARestoredInstallMakesItsOwn() = runBlocking {
+    fun restoredPreferencesCannotRestoreConsentOrTheId() = runBlocking {
         val original = install("original")
         val reporter = original.reporter(ScriptedTransport())
-        reporter.setEnabled(true)
+        original.passFirstDay(reporter)
         reporter.reportIfDue()
         val originalId = original.install.installId()!!
 
-        // Only noBackupFilesDir, which Auto Backup and device transfer skip, holds the ID.
+        // Even a non-standard transfer copying excluded settings has no ID in the file.
         val backedUp = original.dataDir.walk().filter { it.isFile && !it.startsWith(original.noBackup) }.toList()
         assertTrue(backedUp.any { it.name == "anonymous-stats-settings.preferences_pb" })
         assertTrue(backedUp.none { it.readBytes().toString(Charsets.ISO_8859_1).contains(originalId) })
@@ -155,8 +276,9 @@ class AnonymousStatsInstallTest {
         val restoredReporter = restored.reporter(ScriptedTransport())
 
         assertNull(restored.install.installId())
-        assertEquals(NotDue, restoredReporter.reportIfDue())
-        restored.clock += FIRST_REPORT_DELAY_MILLIS
+        assertFalse(restored.settings.settings.first().enabled)
+        assertEquals(Disabled, restoredReporter.reportIfDue())
+        restored.passFirstDay(restoredReporter)
         assertEquals(Sent, restoredReporter.reportIfDue())
         assertNotEquals(originalId, restored.install.installId())
     }
@@ -173,7 +295,7 @@ class AnonymousStatsInstallTest {
     }
 
     @Test
-    fun aPhoneCloneThatCopiesNoBackupFilesStillGetsItsOwnId() = runBlocking {
+    fun aCloneThatCopiesNoBackupFilesStillRequiresFreshConsent() = runBlocking {
         val original = install("original")
         val reporter = original.reporter(ScriptedTransport())
         original.passFirstDay(reporter)
@@ -189,9 +311,11 @@ class AnonymousStatsInstallTest {
         val cloneReporter = clone.reporter(transport)
 
         assertEquals(originalId, clone.install.installId())
-        assertEquals(NotDue, cloneReporter.reportIfDue())
+        assertFalse(clone.settings.settings.first().enabled)
+        assertEquals(Disabled, cloneReporter.reportIfDue())
         assertNull(clone.install.installId())
-        clone.clock += FIRST_REPORT_DELAY_MILLIS
+        assertEquals(0, clone.collected)
+        clone.passFirstDay(cloneReporter)
         assertEquals(Sent, cloneReporter.reportIfDue())
         assertNotEquals(originalId, clone.install.installId())
         assertFalse(transport.bodies.single().contains(originalId))

@@ -13,7 +13,9 @@ internal data class AnonymousStatsState(
     val installId: String? = null,
     /** The package's `firstInstallTime` this state belongs to; another value means a copied install. */
     val installedAt: Long? = null,
-    /** No report before this: set when the feature first runs on an install, so people can opt out first. */
+    /** Local to this opt-in. A stale state file from a previous opt-in must not revive its ID. */
+    val consentNonce: String? = null,
+    /** No report before this: set on each new opt-in. */
     val notBefore: Long? = null,
     /** The last report the server handled (accepted, or refused in a way a retry cannot fix). */
     val lastSentAt: Long? = null,

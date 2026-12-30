@@ -5,8 +5,8 @@ import kotlinx.serialization.json.Json
 import java.util.Locale
 
 /**
- * The whole report, one flat JSON object (`POST /api/book_sync/v1/stats`). Only [installId] and
- * [platform] are required; a fact that could not be read is left out. Nothing else is ever sent:
+ * The whole report, one flat JSON object (`POST /api/book_sync/v1/stats`). Only [installId],
+ * [platform] and [usageConsent] are required; a fact that could not be read is left out. Nothing else is ever sent:
  * no device name, sync identity, token, account, server URL, book title or file name.
  */
 @Serializable
@@ -36,6 +36,9 @@ internal data class AnonymousStatsPayload(
     val readerContinuous: Boolean? = null,
     val readerVertical: Boolean? = null,
 ) {
+    // Older default-on clients omit this marker. The server accepts only the opt-in format.
+    private val usageConsent: Int = 1
+
     fun toJson(): String = PayloadJson.encodeToString(serializer(), this)
 
     companion object {
