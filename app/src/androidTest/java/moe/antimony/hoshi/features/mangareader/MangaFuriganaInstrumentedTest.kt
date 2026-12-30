@@ -261,6 +261,81 @@ class MangaFuriganaInstrumentedTest {
         assertEquals("学校", state.getString("selected"))
     }
 
+    @Test fun verticalRubyDoesNotStealTheSecondKanjisOuterStroke() {
+        val text = "学校\n予測\n新聞"
+        val state = evaluate(
+            vertical = true, enlarge = false, boxes = listOf(box(text, vertical = true).copy(width = 300)),
+            furigana = mapOf(5 to listOf(
+                MangaFuriganaSpan(0, 2, "がっこう"), MangaFuriganaSpan(3, 2, "よそく"),
+                MangaFuriganaSpan(6, 2, "しんぶん"),
+            )),
+            script = """
+                var box = document.querySelector('.ocr-box');
+                box.style.fontSize = '16.5px';
+                var em = parseFloat(getComputedStyle(box).fontSize);
+                var ruby = box.querySelectorAll('ruby')[1], range = document.createRange();
+                tapCharacter(ruby.firstChild, 0);
+                range.setStart(ruby.firstChild, 1);
+                range.setEnd(ruby.firstChild, 2);
+                var c = range.getBoundingClientRect(), rt = ruby.querySelector('rt');
+                function tap(dx) {
+                  window.hoshiSelection.clearSelection();
+                  return window.hoshiManga.handleTap(c.left + c.width/2 + dx * em, c.top + c.height/2, 16);
+                }
+                var left = tap(-0.48), right = tap(0.48);
+                window.hoshiSelection.clearSelection();
+                var kana = rt.getBoundingClientRect();
+                return {left:left, right:right, kana:tapElement(rt),
+                  c:[c.left,c.width,c.top,c.height],rt:[kana.left,kana.width]};
+            """,
+        )
+        assertEquals(state.toString(), "測", state.optString("right"))
+        assertEquals(state.toString(), "測", state.optString("left"))
+        assertEquals(state.toString(), "予測", state.getString("kana"))
+    }
+
+    @Test fun tappingTheVisibleReadingOfAClippedWordRevealsItsBase() {
+        val text = List(40) { "学校だ" }.joinToString("\n")
+        val state = evaluate(
+            vertical = true, enlarge = false,
+            boxes = listOf(box(text, vertical = true).copy(originalFontSize = 46)),
+            furigana = mapOf(5 to (text.indices step 4).map { MangaFuriganaSpan(it, 2, "がっこう") }),
+            script = """
+                var box = document.querySelector('.ocr-box');
+                box.style.fontSize = '18.5px';
+                var p = box.querySelector('p'), rt = Array.from(p.querySelectorAll('rt'));
+                tapCharacter(rt[0].parentNode.firstChild, 0);
+                var clip = p.getBoundingClientRect(), range = document.createRange();
+                var margin = clip.right - rt[0].getBoundingClientRect().right;
+                var first = tapElement(rt[0]);
+                window.hoshiSelection.clearSelection();
+                for (var offset = 0; offset < 42; offset++) {
+                  p.scrollLeft = -offset;
+                  for (var reading of rt) {
+                    var r = reading.getBoundingClientRect();
+                    // Keep the center of the reading visible. Its outside edge can
+                    // legitimately belong to the stroke in the neighboring column.
+                    var x = r.left + r.width / 2;
+                    if (x <= clip.left || x >= clip.right) continue;
+                    var node = reading.parentNode.firstChild;
+                    range.selectNodeContents(node);
+                    if (range.getBoundingClientRect().right > clip.left) continue;
+                    var result = window.hoshiManga.handleTap(x, r.top + r.height / 2, 16);
+                    var base = range.getBoundingClientRect();
+                    return {selected:result, same: window.hoshiSelection.selection?.startNode === node,
+                      visible:base.left >= clip.left - 0.5, distance:base.left-clip.left, margin:margin, first:first};
+                  }
+                }
+                return {error:'no clipped base', margin:margin, first:first};
+            """,
+        )
+        assertEquals(state.toString(), "学校だ", state.optString("selected"))
+        assertTrue(state.toString(), state.getBoolean("same"))
+        assertTrue(state.toString(), state.getBoolean("visible"))
+        assertTrue(state.toString(), state.getDouble("margin") >= -0.1)
+        assertEquals("学校だ", state.getString("first"))
+    }
+
     @Test fun missingReadingsRetainThePlainOcrAndTapBehavior() {
         val state = evaluate(furigana = emptyMap(), script = """
             var box = document.querySelector('.ocr-box');

@@ -432,10 +432,10 @@ internal object MangaPageHtml {
            the paragraph so it also survives when a large bubble scrolls. */
         .ocr-box.has-furigana.vertical {
           line-height: 1.35;
-          padding: 0.08em;
+          padding: 0.08em 0 0.08em 0.08em;
           text-shadow: none;
         }
-        .ocr-box.has-furigana.vertical p { padding-right: 0.24em; }
+        .ocr-box.has-furigana.vertical p { padding-right: 0.32em; }
         /* Hidden OCR remains hit-testable only in its original mokuro rectangle. Ruby
            and long base text must not create invisible targets over nearby artwork. */
         .ocr-box.has-furigana:not(.revealed) { overflow: hidden; }
@@ -907,15 +907,42 @@ internal object MangaPageHtml {
                 text.scrollTop = 0;
               }
             },
-            // A reading belongs to its base word. Keep rt out of sentence scanning and
-            // forward annotation taps to the first base character of that same ruby.
+            characterRange: function(hit) {
+              var range = document.createRange();
+              range.setStart(hit.node, hit.offset);
+              range.setEnd(hit.node, hit.offset + String.fromCodePoint(hit.node.textContent.codePointAt(hit.offset)).length);
+              return range;
+            },
+            // Chromium's rt bounds include side bearings that can cover a stroke in
+            // either neighboring column. Probe toward the column center at the same
+            // height, then accept only a base cell that contains the original tap.
+            verticalBaseAtReadingEdge: function(box, reading, x, y) {
+              var center = reading.left + reading.width / 2;
+              // Keep the central two thirds of the kana available for whole-word taps.
+              if (Math.abs(x - center) < reading.width / 3) return null;
+              var half = parseFloat(getComputedStyle(box).fontSize) / 2;
+              var probeX = x < center ? x - half : x + half;
+              var hit = window.hoshiSelection.getCharacterAtPoint(probeX, y);
+              if (!hit || !box.contains(hit.node)) return null;
+              return window.hoshiSelection.inCharRange(this.characterRange(hit), x, y) ? hit : null;
+            },
             annotationBaseHit: function(box, x, y) {
+              var clip = box.querySelector('.furigana-scroll p')?.getBoundingClientRect();
+              if (clip && (x < clip.left || x > clip.right || y < clip.top || y > clip.bottom)) return null;
               var annotations = box.querySelectorAll('rt');
+              var vertical = box.classList.contains('vertical');
               for (var i = 0; i < annotations.length; i++) {
                 var rects = annotations[i].getClientRects();
                 for (var j = 0; j < rects.length; j++) {
                   var r = rects[j];
-                  if (x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
+                  if (y < r.top || y > r.bottom) continue;
+                  // Caret hit testing rounds fractional bounds at the reading edge.
+                  if (vertical && x >= r.left - 0.5 && x <= r.right + 0.5) {
+                    var hit = this.verticalBaseAtReadingEdge(box, r, x, y);
+                    if (hit) return hit;
+                  }
+                  if (x < r.left || x > r.right) continue;
+                  // A tap on the reading itself starts lookup at the whole word.
                   var ruby = annotations[i].closest('ruby');
                   var walker = window.hoshiSelection.createWalker(ruby);
                   var node = walker.nextNode();
@@ -925,16 +952,22 @@ internal object MangaPageHtml {
               }
               return null;
             },
-            selectBubbleText: function(box, x, y, maxLength) {
-              var hit = this.annotationBaseHit(box, x, y);
-              if (hit) {
-                var range = document.createRange();
-                range.setStart(hit.node, hit.offset);
-                range.setEnd(hit.node, hit.offset + String.fromCodePoint(hit.node.textContent.codePointAt(hit.offset)).length);
-                var base = range.getBoundingClientRect();
-                return window.hoshiSelection.selectText(base.left + base.width / 2, base.top + base.height / 2, maxLength);
+            selectBaseHit: function(hit, maxLength) {
+              var range = this.characterRange(hit);
+              var rect = range.getBoundingClientRect();
+              // At a scroll boundary the reading can be visible without its kanji.
+              // Reveal the character inside this paragraph without moving the page.
+              var p = hit.node.parentElement.closest('.furigana-scroll p');
+              if (p) {
+                var clip = p.getBoundingClientRect();
+                var dx = rect.left < clip.left ? rect.left - clip.left : Math.max(0, rect.right - clip.right);
+                var dy = rect.top < clip.top ? rect.top - clip.top : Math.max(0, rect.bottom - clip.bottom);
+                if (dx || dy) {
+                  p.scrollBy(dx, dy);
+                  rect = range.getBoundingClientRect();
+                }
               }
-              return window.hoshiSelection.selectText(x, y, maxLength);
+              return window.hoshiSelection.selectText(rect.left + rect.width / 2, rect.top + rect.height / 2, maxLength);
             },
             dictionaryOnLeft: function(bubble) {
               var viewport = window.visualViewport;
@@ -1119,14 +1152,8 @@ internal object MangaPageHtml {
                 if (alreadyRevealed || window.hoshiManga.singleTapLookupValue) {
                   // Fitting ruby can move a vertical column or an edge bubble. Keep the
                   // original tapped base character when reveal and lookup share one tap.
-                  if (initialHit) {
-                    var range = document.createRange();
-                    range.setStart(initialHit.node, initialHit.offset);
-                    range.setEnd(initialHit.node, initialHit.offset + String.fromCodePoint(initialHit.node.textContent.codePointAt(initialHit.offset)).length);
-                    var rect = range.getBoundingClientRect();
-                    return window.hoshiSelection.selectText(rect.left + rect.width / 2, rect.top + rect.height / 2, maxLength);
-                  }
-                  return window.hoshiManga.selectBubbleText(box, x, y, maxLength);
+                  var hit = initialHit || this.annotationBaseHit(box, x, y);
+                  return hit ? this.selectBaseHit(hit, maxLength) : window.hoshiSelection.selectText(x, y, maxLength);
                 }
                 window.hoshiSelection?.clearSelection();
                 return '__revealed__';
