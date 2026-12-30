@@ -109,8 +109,8 @@ android {
         applicationId = "moe.antimony.hoshi"
         minSdk = 28
         targetSdk = 36
-        versionCode = 10309
-        versionName = "1.2.8"
+        versionCode = 10310
+        versionName = "1.2.9"
         releaseVersionCode?.let { versionCode = it }
         releaseVersionName?.let { versionName = it }
 

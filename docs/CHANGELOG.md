@@ -7,6 +7,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [v1.2.9] - 2026-12-29
+
 ### Added
 
 - In Video, open Recent subtitles or press X to review up to 36 lines without losing your place. Move with the arrow keys and press Enter to replay a line. Search imported translations across your library, export them as JSON or save the Japanese SRT.
