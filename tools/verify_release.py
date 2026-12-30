@@ -4,6 +4,7 @@
 Runs all JVM tests against the local HTTP KV simulator, lint/build checks, then the
 critical Android regressions on a newly created disposable emulator. Never installs
 on an existing device. Logs and the summary are in build/reports/release-gate/.
+Supply a moving H.264 clip (at least 15 seconds) at testdata/01-h264.mp4 or via HOSHI_TEST_VIDEO.
 Set HOSHI_TEST_SYSTEM_IMAGE to choose another installed system image if necessary.
 
     python3 tools/verify_release.py                   the full gate
@@ -153,8 +154,18 @@ def run_android(env: dict[str, str]) -> int:
         ):
             run([adb, "-s", serial, "install", str(REPO / apk)], env=env,
                 log=REPORTS / f"install-{label}.log", timeout=120)
+        # Exercise actual playback, seeking and frame capture. Stream the local test clip
+        # into this disposable debug install only, never into a packaged APK.
+        clip = Path(env.get("HOSHI_TEST_VIDEO") or REPO / "testdata/01-h264.mp4")
+        if not clip.is_file() or not clip.stat().st_size:
+            raise ValueError("Set HOSHI_TEST_VIDEO or supply testdata/01-h264.mp4 (moving H.264, 15s or longer)")
+        with clip.open("rb") as source:
+            subprocess.run([adb, "-s", serial, "shell", "-T",
+                            "run-as moe.antimony.hoshi.debug sh -c 'mkdir -p cache/qa && cat > cache/qa/01-h264.mp4'"],
+                           env=env, stdin=source, check=True, timeout=120)
         result = run(
-            [adb, "-s", serial, "shell", "am", "instrument", "-w", "-r", "-e", "disposableVideoGate", "true", "-e", "class",
+            [adb, "-s", serial, "shell", "am", "instrument", "-w", "-r", "-e", "disposableVideoGate", "true",
+             "-e", "videoFixture", "01-h264.mp4", "-e", "class",
              ",".join(ANDROID_CLASSES), "moe.antimony.hoshi.debug.test/androidx.test.runner.AndroidJUnitRunner"],
             env=env, log=REPORTS / "android-tests.log", timeout=1200,
         )

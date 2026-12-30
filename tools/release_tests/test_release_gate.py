@@ -512,6 +512,34 @@ class GateExecutionTest(unittest.TestCase):
                         verify_release.verify()
                     device.assert_not_called()
 
+    def test_video_regression_uses_the_staged_clip_on_the_disposable_device(self):
+        with tempfile.TemporaryDirectory() as directory:
+            clip = Path(directory) / "camera sample.mp4"
+            env = {"HOSHI_TEST_VIDEO": str(clip)}
+            with patch.object(verify_release, "disposable_emulator") as emulator, \
+                    patch.object(verify_release, "run") as run, \
+                    patch.object(verify_release.subprocess, "run") as transfer, \
+                    patch.object(verify_release, "check_instrumentation") as check:
+                emulator.return_value.__enter__.return_value = "adb", "emulator-5570"
+                clip.write_bytes(b"\x00\xfftest")
+                transfer.side_effect = lambda *args, **kw: self.assertEqual(clip.read_bytes(), kw["stdin"].read())
+                verify_release.run_android(env)
+                self.assertEqual(["adb", "-s", "emulator-5570"], transfer.call_args.args[0][:3])
+                self.assertIn("cache/qa/01-h264.mp4", transfer.call_args.args[0][-1])
+                command = run.call_args.args[0]
+                self.assertEqual(["adb", "-s", "emulator-5570"], command[:3])
+                self.assertEqual("01-h264.mp4", command[command.index("videoFixture") + 1])
+                check.assert_called_once_with(run.return_value)
+
+    def test_missing_video_fixture_blocks_instrumentation(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(verify_release, "disposable_emulator") as emulator, \
+                patch.object(verify_release, "run") as run:
+            emulator.return_value.__enter__.return_value = "adb", "emulator-5570"
+            with self.assertRaisesRegex(ValueError, "HOSHI_TEST_VIDEO"):
+                verify_release.run_android({"HOSHI_TEST_VIDEO": str(Path(directory) / "missing.mp4")})
+            self.assertFalse(any("instrument" in call.args[0] for call in run.call_args_list))
+
     def test_device_identity_mismatch_never_installs_or_kills_an_existing_device(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

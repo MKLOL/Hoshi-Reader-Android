@@ -18,6 +18,10 @@ in its own temporary directory, checks its identity before installation, and rem
 it afterward. It never selects an existing connected phone, tablet, or emulator.
 `HOSHI_TEST_SYSTEM_IMAGE` can select another installed, compatible system image.
 
+For the real playback test, put a local H.264 MP4 with at least 15 seconds of moving
+footage at `testdata/01-h264.mp4` (ignored), or set `HOSHI_TEST_VIDEO` to its path.
+The runner streams it to the disposable emulator. It stays out of both APKs.
+
 ## What blocks a release
 
 1. Python tests verify the KV simulator contract and the release gate/publisher itself.
