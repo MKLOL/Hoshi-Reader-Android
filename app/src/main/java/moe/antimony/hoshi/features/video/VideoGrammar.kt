@@ -10,6 +10,7 @@ import org.commonmark.node.Link
 import org.commonmark.node.LinkReferenceDefinition
 import org.commonmark.node.Node
 
+internal const val MANGA_GRAMMAR_PREFIX = "study/grammar/manga/v1/"
 internal const val VIDEO_GRAMMAR_PREFIX = "study/grammar/video/v1/"
 internal const val VIDEO_NOTES_LIMIT = 2 * 1024 * 1024
 internal const val VIDEO_LESSONS_LIMIT = 8 * 1024 * 1024
@@ -35,6 +36,14 @@ private class Reference(val id: Int, val note: String)
 
 @Serializable
 private class LessonsFile(val version: Int, val lessons: List<VideoLesson>)
+
+@Serializable
+private class MangaNotesFile(
+    val version: Int,
+    val syncId: String,
+    val library: String,
+    val lines: Map<String, List<Reference>>,
+)
 
 @Serializable
 private class NotesFile(
@@ -77,30 +86,48 @@ internal class VideoLessonLibrary(val hash: String, bytes: ByteArray) {
     }
 }
 
-internal class VideoGrammarIndex(bytes: ByteArray, japanese: String, translated: String) {
-    private val file: NotesFile
-    val library get() = file.library
+/** Both formats use the exact same digest of the full, unrendered study response. */
+internal class VideoGrammarIndex private constructor(
+    val library: String,
+    private val lines: Map<String, List<Reference>>,
+) {
+    companion object {
+        private inline fun <reified T> read(bytes: ByteArray): T {
+            require(bytes.size in 1..VIDEO_NOTES_LIMIT)
+            return Json.decodeFromString<T>(bytes.decodeToString(throwOnInvalidSequence = true))
+        }
+
+        operator fun invoke(bytes: ByteArray, japanese: String, translated: String): VideoGrammarIndex {
+            val file = read<NotesFile>(bytes)
+            require(file.version == 1 && file.japanese == japanese && file.translated == translated)
+            return VideoGrammarIndex(file.library, file.lines)
+        }
+
+        fun manga(bytes: ByteArray, syncId: String): VideoGrammarIndex {
+            val file = read<MangaNotesFile>(bytes)
+            require(file.version == 1 && file.syncId == syncId)
+            return VideoGrammarIndex(file.library, file.lines)
+        }
+    }
 
     init {
-        require(bytes.size in 1..VIDEO_NOTES_LIMIT)
-        file = Json.decodeFromString<NotesFile>(bytes.decodeToString(throwOnInvalidSequence = true))
-        require(file.version == 1 && digest.matches(library) && file.lines.size <= 5000)
-        require(file.japanese == japanese && file.translated == translated)
-        for ((key, refs) in file.lines) {
+        require(digest.matches(library) && lines.size <= 5000)
+        for ((key, refs) in lines) {
             require(digest.matches(key) && refs.size <= 3)
+            require(refs.distinctBy { it.id }.size == refs.size)
             require(refs.all { it.id in 1..9999 && valid(it.note, 500) })
         }
     }
 
-    fun bind(articles: VideoLessonLibrary): VideoGrammar {
+    fun bind(articles: VideoLessonLibrary, scope: String = ""): VideoGrammar {
         require(library == articles.hash)
-        return VideoGrammar(file.lines.mapValues { (_, refs) ->
+        return VideoGrammar(lines.mapValues { (_, refs) ->
             refs.map { VideoLessonLink(articles.lessons.getValue(it.id), it.note) }
-        })
+        }, scope)
     }
 }
 
-/** A resolved episode retains only the lessons that appear in its notes. */
-internal class VideoGrammar(private val lines: Map<String, List<VideoLessonLink>>) {
+/** A resolved volume or episode retains only the lessons that appear in its notes. */
+internal class VideoGrammar(private val lines: Map<String, List<VideoLessonLink>>, val scope: String = "") {
     fun links(translation: String) = lines[videoGrammarLine(translation)].orEmpty()
 }

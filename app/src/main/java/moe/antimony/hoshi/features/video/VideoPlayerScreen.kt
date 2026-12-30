@@ -121,7 +121,6 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     val options = remember { VideoPreferences(context.applicationContext, movie.id) }
     val session = rememberVideoPlayback(movie, options, model.continuation, model::save)
     val study = rememberVideoStudy(movie)
-    val grammar = rememberVideoGrammar(movie, state.owner)
     var tracking by remember { mutableStateOf(false) }
     var recent by remember { mutableStateOf<VideoRecent?>(null) }
     var panel by rememberSaveable { mutableStateOf<VideoPanel?>(null) }
@@ -130,6 +129,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     var subtitleTarget by remember { mutableStateOf<Long?>(null) }
     var completed by remember { mutableStateOf(false) }
     val lookup = frozen != null
+    val grammar = rememberVideoGrammar(movie, state.owner, lookup || panel == VideoPanel.Recent || panel == VideoPanel.History)
     var prepared by remember { mutableStateOf(movie.source == null) }
     var picking by rememberSaveable { mutableStateOf(false) }
     var translatedFile by rememberSaveable { mutableStateOf(false) }

@@ -122,6 +122,7 @@ fun AiChatPopupView(
     onAskLive: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     cardStyle: PopupCardStyle = PopupCardStyle(),
+    lessons: (@Composable (AiChatEntry) -> Unit)? = null,
 ) = AdaptiveUi {
     val readability = currentPopupReadability()
     BoxWithConstraints(
@@ -147,7 +148,7 @@ fun AiChatPopupView(
         val style = cardStyle.resolveTranslation(readability, maxWidth.value.toDouble(), maxHeight.value.toDouble())
         val cardHeight = minOf(availableHeight, style.height.dp)
         AiChatCard(
-            state = state, onDismiss = onDismiss, onRetry = onRetry, onAskLive = onAskLive, style = style,
+            state = state, onDismiss = onDismiss, onRetry = onRetry, onAskLive = onAskLive, style = style, lessons = lessons,
             // Swallow taps on the card so they do not fall through to the dismiss layer.
             modifier = Modifier
                 .padding(top = topInset, bottom = bottomInset)
@@ -173,6 +174,7 @@ internal fun AiChatCard(
     onRetry: () -> Unit,
     onAskLive: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    lessons: (@Composable (AiChatEntry) -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     Surface(
@@ -234,8 +236,8 @@ internal fun AiChatCard(
                     when (state) {
                         is AiChatUiState.Loading -> LoadingBody(onDevice = state.onDevice)
                         is AiChatUiState.Loaded -> ResponseBody(
-                            response = state.entry.response,
-                            debugInfo = state.entry.debugInfo,
+                            entry = state.entry,
+                            lessons = if (state.pretranslated) lessons else null,
                             onAskLive = onAskLive,
                         )
                         is AiChatUiState.Failed -> FailedBody(
@@ -288,13 +290,19 @@ private fun LoadingBody(onDevice: Boolean) {
 }
 
 @Composable
-private fun ResponseBody(response: String, debugInfo: String?, onAskLive: (() -> Unit)? = null) {
+private fun ResponseBody(
+    entry: AiChatEntry,
+    lessons: (@Composable (AiChatEntry) -> Unit)?,
+    onAskLive: (() -> Unit)? = null,
+) {
+    val debugInfo = entry.debugInfo
     Column {
         SelectionContainer {
             // The card body owns the scrolling; the reply just lays out at full width so a
             // breakdown table can size its columns to the card.
-            MarkdownText(markdown = response, modifier = Modifier.fillMaxWidth())
+            MarkdownText(markdown = entry.response, modifier = Modifier.fillMaxWidth())
         }
+        lessons?.invoke(entry)
         if (onAskLive != null) {
             Spacer(Modifier.size(8.dp))
             // A pre-translated reply is instant and free, so it is what a tap shows. Offer the

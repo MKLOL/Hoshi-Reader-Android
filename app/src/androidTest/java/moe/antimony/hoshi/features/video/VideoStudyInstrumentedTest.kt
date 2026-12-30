@@ -8,6 +8,7 @@ import android.graphics.Typeface
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.*
@@ -18,6 +19,9 @@ import kotlinx.coroutines.withTimeout
 import moe.antimony.hoshi.HoshiApplication
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.features.ai.AiChatEntry
+import moe.antimony.hoshi.features.ai.AiChatPopupView
+import moe.antimony.hoshi.features.ai.AiChatUiState
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -60,11 +64,12 @@ class VideoStudyInstrumentedTest {
         val container = (compose.activity.application as HoshiApplication).appContainer
         val study = VideoStudy(VideoMovie("sample", "Sample", File("movie")), {})
         val lesson = VideoLesson(1, "Example link", "**Sample article**")
-        val grammar = VideoGrammar(mapOf(videoGrammarLine(cue.translation!!) to listOf(VideoLessonLink(lesson, "Sample note"))))
+        val digest = videoGrammarLine(cue.translation!!)
+        val grammar = mutableStateOf(VideoGrammar(mapOf(digest to listOf(VideoLessonLink(lesson, "Sample note"))), "episode"))
         var closed = false
         compose.setContent {
             CompositionLocalProvider(LocalHoshiAppContainer provides container) {
-                MaterialTheme { VideoRecentPanel(page, false, { closed = true }, { closed = true }, study, grammar) }
+                MaterialTheme { VideoRecentPanel(page, false, { closed = true }, { closed = true }, study, grammar.value) }
             }
         }
         compose.waitUntil(10_000) {
@@ -76,11 +81,53 @@ class VideoStudyInstrumentedTest {
         compose.onNodeWithTag("video-lesson").assertIsDisplayed()
         compose.onNodeWithText(compose.activity.getString(R.string.video_grammar_here)).assertExists()
         compose.onNodeWithText("Sample article").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle {
+            grammar.value = VideoGrammar(mapOf(digest to listOf(VideoLessonLink(lesson, "Revised note"))), "episode")
+        }
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Revised note").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("video-lesson").assertIsDisplayed()
+        compose.onNodeWithText("Sample article").assertIsDisplayed()
         androidx.test.espresso.Espresso.pressBack()
         compose.onNodeWithTag("video-lesson").assertDoesNotExist()
         compose.onNodeWithTag("video-recent").assertIsDisplayed()
         compose.onNodeWithText("Sample subtitle").assertExists()
         compose.runOnIdle { assertFalse(closed) }
+    }
+
+    @Test fun mangaLessonOpensAboveCachedTranslationAndClearsForAccountOrLiveReply() {
+        compose.waitUntil(10_000) { compose.activity.hasWindowFocus() }
+        val entry = AiChatEntry("駅", "", "offline", "Example response", 0.0)
+        val lesson = VideoLesson(1, "Example link", "Sample article")
+        val links = mapOf(videoGrammarLine(entry.response) to listOf(VideoLessonLink(lesson, "Bubble note")))
+        val grammar = mutableStateOf(VideoGrammar(links, "accountA/book"))
+        val cached = mutableStateOf(true)
+        var closed = false
+        compose.setContent {
+            MaterialTheme {
+                AiChatPopupView(
+                    state = AiChatUiState.Loaded(entry, pretranslated = cached.value),
+                    onDismiss = { closed = true },
+                    onRetry = {},
+                    lessons = { VideoGrammarLinks(grammar.value, it.bubbleText, it.response) },
+                )
+            }
+        }
+        fun open() {
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("Example link").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Example link").performScrollTo().performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("Sample article").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("video-lesson").assertIsDisplayed()
+        }
+        open()
+        androidx.test.espresso.Espresso.pressBack()
+        compose.onNodeWithText("Example response").assertExists()
+        compose.runOnIdle { assertFalse(closed) }
+        open()
+        compose.runOnIdle { grammar.value = VideoGrammar(links, "accountB/book") }
+        compose.onNodeWithTag("video-lesson").assertDoesNotExist()
+        compose.runOnIdle { cached.value = false }
+        compose.onNodeWithText("Example link").assertDoesNotExist()
+        compose.onNodeWithText("Example response").assertExists()
     }
 
     @Test fun japaneseRecognitionCanReadOnlyTheSelectedPartOfTheFrame() = runBlocking<Unit> {

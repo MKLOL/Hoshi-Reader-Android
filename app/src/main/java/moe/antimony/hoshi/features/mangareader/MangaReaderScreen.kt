@@ -130,6 +130,8 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import moe.antimony.hoshi.LocalHoshiAppContainer
+import moe.antimony.hoshi.features.video.VideoGrammarLinks
+import moe.antimony.hoshi.features.video.rememberMangaGrammar
 import moe.antimony.hoshi.features.usage.ReaderUsageSession
 import moe.antimony.hoshi.features.usage.UsageContentType
 import moe.antimony.hoshi.features.usage.UsageLookupSource
@@ -283,6 +285,7 @@ internal fun MangaReaderScreen(
     // The ChatGPT popup state (null = no popup), the in-flight request, this manga's chat
     // history, and whether the history / settings overlays are open.
     var aiChatState by remember(book) { mutableStateOf<AiChatUiState?>(null) }
+    val grammar = rememberMangaGrammar(bookSyncId, (aiChatState as? AiChatUiState.Loaded)?.pretranslated == true)
     // Requests outlive the popup (see AiChatRequests); this is the one the popup shows.
     val aiRequests = LocalHoshiAppContainer.current.aiChatRequests
     val aiRequestList by aiRequests.requests.collectAsStateWithLifecycle()
@@ -1381,6 +1384,7 @@ internal fun MangaReaderScreen(
                 AiChatPopupView(
                     cardStyle = readerSettings.translationCard,
                     state = activeAiChat,
+                    lessons = { entry -> VideoGrammarLinks(grammar, entry.bubbleText, entry.response) },
                     onDismiss = { dismissAiChat() },
                     onRetry = { aiRetryAction?.invoke() },
                     onAskLive = if (aiShowingPretranslation) ({ aiAskLiveAction?.invoke() }) else null,

@@ -22,41 +22,76 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.ai.MarkdownText
 import moe.antimony.hoshi.features.ai.parseMarkdown
 import moe.antimony.hoshi.features.reader.sentence.withJapaneseGlyphs
+import moe.antimony.hoshi.features.sync.http.httpSyncCacheIdentity
 import org.commonmark.node.Document
 
 @Composable
-internal fun rememberVideoGrammar(movie: VideoMovie, owner: String?): VideoGrammar? {
+internal fun rememberVideoGrammar(movie: VideoMovie, owner: String?, showingStudy: Boolean): VideoGrammar? {
     if (owner == null || movie.source == null || movie.translation == null) return null
     val repository = LocalHoshiAppContainer.current.videoGrammar
     // Changing tracks or accounts must also clear the old dialog before the next file is read.
     return key(owner, movie.source, movie.translation) {
-        produceState<VideoGrammar?>(null) {
-            repository.notes(owner, movie).collect { value = it }
-        }.value
+        rememberGrammar(showingStudy, prefetch = true) { repository.notes(owner, movie, watching = true) }
     }
+}
+
+@Composable
+internal fun rememberMangaGrammar(syncId: String?, showingTranslation: Boolean): VideoGrammar? {
+    if (syncId == null) return null
+    val container = LocalHoshiAppContainer.current
+    val owner by remember(container) {
+        container.httpSyncSettingsRepository.settings.map {
+            if (it.isConfigured) httpSyncCacheIdentity(it.baseUrl, it.bearerToken) else null
+        }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val account = owner ?: return null
+    return key(account, syncId) {
+        rememberGrammar(showingTranslation, prefetch = false) {
+            container.videoGrammar.manga(account, syncId, watching = true)
+        }
+    }
+}
+
+/** Keep the resolved volume/episode across taps. Opening Study after a miss retries in place. */
+@Composable
+private fun rememberGrammar(showing: Boolean, prefetch: Boolean, load: () -> Flow<VideoGrammar>): VideoGrammar? {
+    val open by rememberUpdatedState(showing)
+    return produceState<VideoGrammar?>(null) {
+        if (prefetch) load().collect { value = it }
+        if (value == null) snapshotFlow { open }.filter { it }.collect {
+            if (value == null) load().collect { value = it }
+        }
+    }.value
 }
 
 @Composable
 internal fun VideoGrammarLinks(grammar: VideoGrammar?, japanese: String, translation: String) {
     if (grammar == null || translation.isBlank()) return
-    key(grammar, japanese, translation) {
-        val links by produceState(emptyList<VideoLessonLink>()) {
+    key(grammar.scope, japanese, translation) {
+        val links by produceState(emptyList<VideoLessonLink>(), grammar) {
             value = withContext(Dispatchers.Default) { grammar.links(translation) }
         }
-        if (links.isNotEmpty()) LessonLinks(japanese, links)
+        LessonLinks(japanese, links)
     }
 }
 
@@ -65,7 +100,7 @@ private fun LessonLinks(japanese: String, links: List<VideoLessonLink>) {
     var selected by remember { mutableStateOf<VideoLessonLink?>(null) }
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography.withJapaneseGlyphs()
-    Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    if (links.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(stringResource(R.string.video_grammar_lessons), style = MaterialTheme.typography.titleSmall)
         for (link in links) {
             Surface(

@@ -1,35 +1,40 @@
 package moe.antimony.hoshi.features.video
 
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import moe.antimony.hoshi.features.sync.http.HttpSyncException
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
+import moe.antimony.hoshi.features.sync.http.isValidSyncId
 import moe.antimony.hoshi.features.sync.http.listReaderKeys
 import moe.antimony.hoshi.storage.writeSidecarAtomically
 
 /**
- * The optional notes live beside the private subtitle pair and disappear when the movie does.
- * Only the content-addressed lesson library is shared between episodes, within one account.
- * Reader jobs never hold the movie repository lock or delay a download, playback or Study.
+ * Video notes live beside the subtitle pair. Manga notes and the shared content-addressed
+ * library live in noBackupFilesDir outside the synced book, always scoped to one account.
+ * Only writers take updateLock, so a network request cannot block an offline lesson.
  */
 internal class VideoGrammarRepository(
     private val directory: File,
     private val connection: suspend () -> HttpSyncKvTransport?,
 ) {
-    private val libraryLock = Mutex()
-    private var loaded: Pair<File, VideoLessonLibrary>? = null
+    @Volatile private var loaded: Pair<File, VideoLessonLibrary>? = null
     private val updateLock = Mutex()
     private class Inventory(val account: String, val fetched: Long, val etags: Map<String, String>)
-    private var inventory: Inventory? = null
+    private val inventories = mutableMapOf<String, Inventory>()
 
     private suspend fun client(owner: String): HttpSyncKvTransport =
         checkNotNull(connection()?.takeIf { it.cacheIdentity == owner })
@@ -49,85 +54,114 @@ internal class VideoGrammarRepository(
         return hash.digest().toHexString()
     }
 
-    /** Never send a server the hashes of private local tracks to find out whether it knows them. */
-    private suspend fun published(owner: String): Map<String, String> {
+    /** Never send a server a private local track digest or volume ID to see if it knows it. */
+    private suspend fun published(owner: String, prefix: String): Map<String, String> {
         val now = System.nanoTime()
-        inventory?.takeIf { it.account == owner && now - it.fetched < 600_000_000_000L }?.let { return it.etags }
-        val etags = client(owner).listReaderKeys(VIDEO_GRAMMAR_PREFIX)
+        inventories[prefix]?.takeIf { it.account == owner && now - it.fetched < 600_000_000_000L }?.let { return it.etags }
+        val etags = client(owner).listReaderKeys(prefix)
             .filter { it.size in 1..VIDEO_NOTES_LIMIT.toLong() }
             .associate { it.key to it.etag }
-        inventory = Inventory(owner, now, etags)
+        inventories[prefix] = Inventory(owner, now, etags)
         return etags
     }
 
-    private suspend fun library(owner: String, account: String, hash: String, online: Boolean): VideoLessonLibrary? =
-        libraryLock.withLock {
-            val file = directory.resolve(account).resolve("$hash.json")
-            loaded?.takeIf { it.first == file }?.let { return it.second }
-            val local = optional {
-                require(file.length() in 1..VIDEO_LESSONS_LIMIT.toLong())
-                VideoLessonLibrary(hash, file.readBytes())
-            }
-            val articles = local ?: if (online) {
-                val key = "study/grammar/libraries/v1/$hash/lessons.json"
-                val body = client(owner).getBounded(key, VIDEO_LESSONS_LIMIT)?.body ?: return null
-                val parsed = VideoLessonLibrary(hash, body)
-                currentCoroutineContext().ensureActive()
-                client(owner)
-                file.parentFile?.mkdirs()
-                writeSidecarAtomically(file, body.decodeToString(throwOnInvalidSequence = true))
-                parsed
-            } else return null
-            loaded = file to articles
-            articles
+    private fun cachedLibrary(account: File, hash: String): VideoLessonLibrary? {
+        val file = account.resolve("$hash.json")
+        loaded?.takeIf { it.first == file }?.let { return it.second }
+        return optional {
+            require(file.length() in 1..VIDEO_LESSONS_LIMIT.toLong())
+            VideoLessonLibrary(hash, file.readBytes()).also { loaded = file to it }
         }
+    }
 
-    /**
-     * Emit the offline copy first. A fresh download already identified its exact private key.
-     * Older installations consult only the published inventory and refresh changed notes by ETag.
-     */
-    fun notes(owner: String, movie: VideoMovie, downloaded: CloudVideo? = null): Flow<VideoGrammar> = flow {
-        val source = movie.source ?: return@flow
-        val translation = movie.translation ?: return@flow
+    /** Called under updateLock. All readers can use the last complete on-disk library concurrently. */
+    private suspend fun library(owner: String, account: File, hash: String): VideoLessonLibrary? {
+        cachedLibrary(account, hash)?.let { return it }
+        val key = "study/grammar/libraries/v1/$hash/lessons.json"
+        val body = client(owner).getBounded(key, VIDEO_LESSONS_LIMIT)?.body ?: return null
+        val parsed = VideoLessonLibrary(hash, body)
+        currentCoroutineContext().ensureActive()
+        client(owner)
+        account.mkdirs()
+        val file = account.resolve("$hash.json")
+        writeSidecarAtomically(file, body.decodeToString(throwOnInvalidSequence = true))
+        loaded = file to parsed
+        return parsed
+    }
+
+    fun notes(owner: String, movie: VideoMovie, downloaded: CloudVideo? = null, watching: Boolean = false) = notesFlow(watching) {
+        val source = movie.source ?: return@notesFlow
+        val translation = movie.translation ?: return@notesFlow
         val japanese = source.subtitleHash()
         val translated = translation.subtitleHash()
         if (downloaded != null && (downloaded.account != owner || downloaded.japanese != japanese ||
-                downloaded.translated != translated)) return@flow
+                downloaded.translated != translated)) return@notesFlow
         val account = grammarDigest(owner.encodeToByteArray())
         val file = File(translation.parentFile, ".grammar-$account-$translated.json")
-        val key = "$VIDEO_GRAMMAR_PREFIX$translated/notes.json"
-        val cached = optional {
+        resolve(owner, directory.resolve(account), file, VIDEO_GRAMMAR_PREFIX, translated,
+            scope = "${file.path}:$japanese", downloaded = downloaded != null,
+            stillPresent = { translation.isFile && source.isFile }) { VideoGrammarIndex(it, japanese, translated) }
+    }
+
+    fun manga(owner: String, syncId: String, watching: Boolean = false) = notesFlow(watching) {
+        if (!isValidSyncId(syncId)) return@notesFlow
+        val account = directory.resolve(grammarDigest(owner.encodeToByteArray()))
+        val file = account.resolve("manga-${grammarDigest(syncId.encodeToByteArray())}.json")
+        resolve(owner, account, file, MANGA_GRAMMAR_PREFIX, syncId, scope = file.path) {
+            VideoGrammarIndex.manga(it, syncId)
+        }
+    }
+
+    private suspend fun FlowCollector<VideoGrammar>.resolve(
+        owner: String, account: File, file: File, prefix: String, id: String, scope: String,
+        downloaded: Boolean = false, stillPresent: () -> Boolean = { true },
+        decode: (ByteArray) -> VideoGrammarIndex,
+    ) {
+        val key = "$prefix$id/notes.json"
+        fun readCache() = optional {
             require(file.length() in 1..VIDEO_NOTES_LIMIT.toLong())
             val bytes = file.readBytes()
-            val index = VideoGrammarIndex(bytes, japanese, translated)
-            val local = checkNotNull(library(owner, account, index.library, online = false))
-            "sha256:" + grammarDigest(bytes) to index.bind(local)
+            val index = decode(bytes)
+            val local = checkNotNull(cachedLibrary(account, index.library))
+            "sha256:" + grammarDigest(bytes) to index.bind(local, scope)
         }
+        val cached = readCache()
         if (cached != null) emit(cached.second)
         val next = updateLock.withLock {
-            val listed = if (downloaded != null) null else published(owner)[key] ?: return@flow
-            if (cached != null && (listed == null || cached.first == listed)) return@flow
-            val response = client(owner).getBounded(key, VIDEO_NOTES_LIMIT) ?: return@flow
+            // A prefetch may have installed the pair since our first read, even if we went
+            // offline while waiting. Use it without issuing another request.
+            if (cached == null) readCache()?.let { return@withLock it.second }
+            val listed = if (downloaded) null else published(owner, prefix)[key] ?: return
+            if (cached != null && (listed == null || cached.first == listed)) return
+            val response = client(owner).getBounded(key, VIDEO_NOTES_LIMIT) ?: return
             val bytes = response.body
             val etag = "sha256:" + grammarDigest(bytes)
             if (response.etag.startsWith("sha256:")) require(response.etag == etag)
             else if (listed?.startsWith("sha256:") == true) require(listed == etag)
-            if (etag == cached?.first) return@flow
-            val index = VideoGrammarIndex(bytes, japanese, translated)
-            val articles = library(owner, account, index.library, online = true) ?: return@flow
-            val resolved = index.bind(articles)
+            if (etag == cached?.first) return
+            val index = decode(bytes)
+            val articles = library(owner, account, index.library) ?: return
+            val resolved = index.bind(articles, scope)
             currentCoroutineContext().ensureActive()
             client(owner)
-            // Do not recreate a movie directory after its removal during a request.
-            if (!translation.isFile || !source.isFile) return@flow
+            if (!stillPresent()) return
             writeSidecarAtomically(file, bytes.decodeToString(throwOnInvalidSequence = true))
             resolved
         }
         emit(next)
-    }.catch { failure ->
-        if (failure !is Exception || failure is CancellationException) throw failure
-        // Optional and private. A missing, malformed or unreachable file must not disturb Study.
-    }.flowOn(Dispatchers.IO)
+    }
+
+    private fun notesFlow(watching: Boolean, load: suspend FlowCollector<VideoGrammar>.() -> Unit): Flow<VideoGrammar> =
+        flow(load).retryWhen { error, attempt ->
+            // Downloads are one-shot. A reader opened offline can recover in place.
+            val disconnected = error is IOException || error is HttpSyncException && error.connectionLost
+            if (!watching || !disconnected || attempt >= 3) return@retryWhen false
+            delay(3000L shl attempt.toInt())
+            true
+        }.catch { failure ->
+            if (failure !is Exception || failure is CancellationException) throw failure
+            // Optional and private. A missing, malformed or unreachable file must not disturb Study.
+        }.flowOn(Dispatchers.IO)
 
     private inline fun <T> optional(read: () -> T): T? = try {
         read()

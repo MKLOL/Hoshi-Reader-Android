@@ -2,7 +2,10 @@ package moe.antimony.hoshi.features.video
 
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.single
@@ -12,7 +15,12 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import moe.antimony.hoshi.features.ai.PRETRANSLATIONS_FILENAME
+import moe.antimony.hoshi.features.ai.Pretranslation
+import moe.antimony.hoshi.features.ai.PretranslationStore
 import moe.antimony.hoshi.features.sync.http.ContentAddressedKv
+import moe.antimony.hoshi.features.sync.http.HttpSyncException
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvFetched
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
 import org.junit.Assert.*
 import org.junit.Assume.assumeNotNull
@@ -142,6 +150,170 @@ class VideoGrammarTest {
                 VideoGrammarIndex(invalid.encodeToByteArray(), m.sourceDigest(), m.translationDigest()).bind(lib)
             }.isFailure)
         }
+    }
+
+    @Test fun rejectsDuplicateReferencesOnOneCue() {
+        val episode = movie("duplicate")
+        val bytes = episode.index().replace("]}", """,{"id":7,"note":"Duplicate"}]}""").encodeToByteArray()
+        assertThrows(IllegalArgumentException::class.java) {
+            VideoGrammarIndex(bytes, episode.sourceDigest(), episode.translationDigest())
+        }
+    }
+
+    @Test fun playerOpeningDuringDownloadUsesTheFinishedCacheEvenIfTheNetworkDrops() = runBlocking<Unit> {
+        val episode = movie("race")
+        publish(episode)
+        val started = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val network = object : HttpSyncKvTransport by server {
+            override suspend fun getBounded(key: String, maxBytes: Int): HttpSyncKvFetched? {
+                if (key == episode.key()) {
+                    if (!started.complete(Unit)) throw IOException("Disconnected")
+                    resume.await()
+                }
+                return server.getBounded(key, maxBytes)
+            }
+        }
+        val repo = store { network }
+        val prefetch = async { repo.notes("test", episode, episode.entry()).single() }
+        withTimeout(5000) { started.await() }
+        val player = async { repo.notes("test", episode).toList() }
+        delay(200)
+        resume.complete(Unit)
+        prefetch.await()
+        assertEquals(1, player.await().size)
+        assertEquals(2, server.gets)
+    }
+
+    @Test fun cachedLessonDoesNotWaitForANewLibraryToDownload() = runBlocking<Unit> {
+        val cached = movie("cached")
+        val remote = movie("remote")
+        publish(cached)
+        publish(remote)
+        val other = library.replace("Example", "Another").encodeToByteArray()
+        val hash = grammarDigest(other)
+        server.put(libraryKey.replace(libraryHash, hash), "application/json", other)
+        server.put(remote.key(), "application/json", remote.index().replace(libraryHash, hash).encodeToByteArray())
+        val started = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val network = object : HttpSyncKvTransport by server {
+            override suspend fun getBounded(key: String, maxBytes: Int): HttpSyncKvFetched? {
+                if (key.endsWith("/lessons.json") && hash in key) {
+                    started.complete(Unit)
+                    resume.await()
+                }
+                return server.getBounded(key, maxBytes)
+            }
+        }
+        val repo = store { network }
+        repo.notes("test", cached, cached.entry()).single()
+        val prefetch = async { repo.notes("test", remote, remote.entry()).single() }
+        withTimeout(5000) { started.await() }
+        try {
+            val first = withTimeout(1500) { repo.notes("test", cached).firstOrNull() }
+            assertEquals("Example", first!!.links(body).single().lesson.title)
+        } finally {
+            resume.complete(Unit)
+        }
+        prefetch.await()
+    }
+
+    private val mangaId = "001_synthetic"
+    private val mangaKey = "study/grammar/manga/v1/$mangaId/notes.json"
+    private val mangaIndex =
+        """{"version":1,"syncId":"$mangaId","library":"$libraryHash","lines":{"$line":[{"id":7,"note":"Bubble note"}]}}"""
+
+    @Test fun mangaUsesFullBubbleTextSharesTheVideoLibraryAndRestartsOfflineOnlyForItsOwner() = runBlocking {
+        val episode = movie("shared")
+        publish(episode)
+        server.put(mangaKey, "application/json", mangaIndex.encodeToByteArray())
+        server.resetCounts()
+        val repo = store()
+        val subtitle = repo.notes("test", episode, episode.entry()).single().links(body).single()
+        val response = Pretranslation("駅", "abが", "|a|b|\nDetails", "Test")
+        assertNull(repo.manga("test", "private").firstOrNull())
+        val volume = repo.manga("test", mangaId).single()
+        val bubble = volume.links(response.markdownResponse).single()
+        assertSame(subtitle.lesson, bubble.lesson)
+        assertEquals("Bubble note", bubble.note)
+        assertTrue(volume.links(response.translation).isEmpty())
+        assertTrue(volume.links(response.markdownResponse + "!").isEmpty())
+        assertEquals(3, server.gets)
+        assertEquals(1, server.lists)
+        assertEquals(2, directory.walk().count { it.isFile })
+        val offline = store { null }
+        assertEquals(7, offline.manga("test", mangaId).single().links(body).single().lesson.id)
+        assertNull(offline.manga("wrong", mangaId).firstOrNull())
+        assertEquals(0, server.puts)
+    }
+
+    @Test fun mangaRejectsMalformedIndicesAndWrongVolume() = runBlocking {
+        val bad = listOf(mangaIndex.replace(mangaId, "other"), mangaIndex.replace(":1,", ":2,"),
+            mangaIndex.replace("]}", """,{"id":7,"note":"duplicate"}]}"""),
+            mangaIndex.replace("Bubble note", "<html>"), mangaIndex.replace(line, "bad"),
+            mangaIndex.replace("Bubble note", "a".repeat(501)), "a".repeat(VIDEO_NOTES_LIMIT + 1))
+        bad.forEach {
+            assertThrows(IllegalArgumentException::class.java) { VideoGrammarIndex.manga(it.encodeToByteArray(), mangaId) }
+        }
+        assertNull(store().manga("test", "../outside").firstOrNull())
+        assertEquals(0, server.lists)
+    }
+
+    @Test fun disconnectedReaderRetriesTheCurrentVolumeInPlace() = runBlocking {
+        server.put(mangaKey, "application/json", mangaIndex.encodeToByteArray())
+        server.put(libraryKey, "application/json", library.encodeToByteArray())
+        var disconnected = true
+        val repo = store {
+            if (disconnected) {
+                disconnected = false
+                throw HttpSyncException("offline").also { it.connectionLost = true }
+            }
+            server
+        }
+        val recovered = withTimeout(8000) { repo.manga("test", mangaId, watching = true).single() }
+        assertEquals("Bubble note", recovered.links(body).single().note)
+        assertEquals(2, server.gets)
+    }
+
+    @Test fun externalMangaSidecarsMatchTheNativeBubbleReader() {
+        val path = System.getenv("SEIUN_MANGA_GRAMMAR_ROOT")
+        assumeNotNull(path)
+        val root = File(checkNotNull(path))
+        val lessons = root.resolve("lessons.json").readBytes()
+        val library = VideoLessonLibrary(grammarDigest(lessons), lessons)
+        val volumes = root.resolve("manga").listFiles().orEmpty().filter { it.extension == "json" }
+        assertTrue(volumes.isNotEmpty())
+        val book = temp.newFolder("manga")
+        var total = 0
+        var linked = 0
+        var references = 0
+        for (volume in volumes) {
+            val sidecar = root.resolve("manga-indices/${volume.name}")
+            val id = volume.nameWithoutExtension
+            val index = VideoGrammarIndex.manga(sidecar.readBytes(), id)
+            val resolved = index.bind(library)
+            val lines = Json.parseToJsonElement(sidecar.readText()).jsonObject.getValue("lines").jsonObject
+            val expected = lines.filterValues { it.jsonArray.isNotEmpty() }.keys
+            val matched = mutableSetOf<String>()
+            val entries = Json.parseToJsonElement(volume.readText()).jsonObject.getValue("entries").jsonObject
+            volume.copyTo(File(book, PRETRANSLATIONS_FILENAME), overwrite = true)
+            try {
+                for ((blockId, entry) in entries) {
+                    total++
+                    val text = entry.jsonObject.getValue("text").jsonPrimitive.content
+                    val response = PretranslationStore.lookup(book, blockId, text)?.markdownResponse ?: continue
+                    val links = resolved.links(response)
+                    if (links.isEmpty()) continue
+                    matched += videoGrammarLine(response)
+                    linked++
+                    references += links.size
+                }
+                assertEquals(volume.name, expected, matched)
+            } finally {
+                PretranslationStore.invalidate(book)
+            }
+        }
+        println("Volumes ${volumes.size}, bubbles $total, matched bubbles $linked, references $references")
     }
 
     /** Optional private data lives outside the source tree and never becomes an APK or test asset. */

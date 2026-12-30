@@ -12,6 +12,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import moe.antimony.hoshi.features.sync.http.MangaPackChanges
 import moe.antimony.hoshi.features.sync.http.MangaUpdateNotices
 import moe.antimony.hoshi.dictionary.DictionaryLookupQueryService
 import moe.antimony.hoshi.dictionary.DictionaryRepository
@@ -224,8 +225,16 @@ internal class HoshiAppContainer(context: Context) {
         bookLocks = httpSyncBookLocks,
     )
     private val mangaNotices = MangaUpdateNotices(appContext.noBackupFilesDir)
+    private fun mangaPackInstalled(account: String?, changes: MangaPackChanges) {
+        mangaNotices.record(account, changes)
+        if (account == null || changes.translations.isEmpty()) return
+        // The optional lessons never hold a book lock or delay a sync.
+        appScope.launch(Dispatchers.IO) {
+            changes.translations.keys.forEach { id -> videoGrammar.manga(account, id).collect {} }
+        }
+    }
     val httpSyncReconciler: HttpSyncReconciler = HttpSyncReconciler(
-        onMangaPack = mangaNotices::record,
+        onMangaPack = ::mangaPackInstalled,
         transportFactory = httpSyncSettingsRepository::transportFor,
         bookRepository = bookRepository,
         aiSettingsRepository = aiChatSettingsRepository,
@@ -295,7 +304,7 @@ internal class HoshiAppContainer(context: Context) {
     // Both write the same on-disk + remote state, so flipping mid-life is safe. See
     // HttpSyncEngineDispatcher for the call-site branch.
     val v3SyncEngine: V3SyncEngine = V3SyncEngine(
-        onMangaPack = mangaNotices::record,
+        onMangaPack = ::mangaPackInstalled,
         transportFactory = httpSyncSettingsRepository::transportFor,
         bookRepository = bookRepository,
         aiSettingsRepository = aiChatSettingsRepository,

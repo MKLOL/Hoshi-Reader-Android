@@ -182,7 +182,7 @@ internal fun VideoTranslationHistory(movies: List<VideoMovie>, close: () -> Unit
                 val episodes = remember {
                     val ids = data.lines.mapTo(mutableSetOf()) { it.movieID }
                     if (owner == null) emptyMap() else library.filter { it.id in ids }.associate { movie ->
-                        movie.id to store.notes(owner, movie).stateIn(scope, SharingStarted.WhileSubscribed(5000, 0), null)
+                        movie.id to store.notes(owner, movie, watching = true).stateIn(scope, SharingStarted.WhileSubscribed(5000, 0), null)
                     }
                 }
                 LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp)) {
