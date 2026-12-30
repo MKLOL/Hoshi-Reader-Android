@@ -28,6 +28,7 @@ Semantic Versioning.
 
 ### Fixed
 
+- Furigana sits closer to the kanji in vertical manga, so revealing a bubble covers less artwork.
 - Book Sync keeps daily backups alongside monthly history and merges events when two uploads overlap. Statistics now reports failed usage syncs and protects existing history from incomplete server listings and oversized updates. The first download of a long history continues where it stopped, and lookups near midnight or after a change of time zone no longer count twice.
 - Switching the Book Sync account and back no longer hides the lookups and reading time of your other devices when the first sync was interrupted.
 - Manga statistics refresh when Book Sync brings in reading time, page turns or character counts from another device while the book is open.

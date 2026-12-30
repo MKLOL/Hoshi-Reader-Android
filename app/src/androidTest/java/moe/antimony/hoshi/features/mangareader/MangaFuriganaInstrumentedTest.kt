@@ -208,6 +208,59 @@ class MangaFuriganaInstrumentedTest {
         }
     }
 
+    @Test fun verticalReadingsStayWithTheirColumnsWithoutWideningTheBubbleExcessively() {
+        val text = "周到な準備\n学校\n働く人\n明日の朝\n志を持つ"
+        val readings = listOf("周到" to "しゅうとう", "学校" to "がっこう", "働" to "はたら",
+            "明日" to "あした", "志" to "こころざし")
+        val state = evaluate(
+            vertical = true, enlarge = false,
+            boxes = listOf(box(text, vertical = true).copy(width = 260, height = 300, originalFontSize = 40)),
+            furigana = mapOf(5 to readings.map { (base, kana) ->
+                MangaFuriganaSpan(text.indexOf(base), base.length, kana)
+            }),
+            script = """
+                var box = document.querySelector('.ocr-box');
+                var em = parseFloat(getComputedStyle(box).fontSize);
+                tapCharacter(box.querySelector('ruby').firstChild, 0);
+                var plate = box.getBoundingClientRect();
+                var readings = Array.from(box.querySelectorAll('rt'));
+                var columns = readings.map(function(rt) {
+                  var range = document.createRange();
+                  range.selectNodeContents(rt.parentNode.firstChild);
+                  var base = range.getBoundingClientRect();
+                  var r = rt.getBoundingClientRect();
+                  return { x:base.x + base.width / 2, kana:r.x + r.width / 2,
+                    inside:r.right <= plate.right + 0.5 && r.left >= plate.left - 0.5 &&
+                      r.top >= plate.top - 0.5 && r.bottom <= plate.bottom + 0.5,
+                    size:parseFloat(getComputedStyle(rt).fontSize) / em, height:base.height / em };
+                });
+                var aligned = columns.every(function(c, i) {
+                  return c.inside && c.kana - c.x >= 0.5 * em &&
+                    (!i || columns[i - 1].x - c.kana >= 0.5 * em);
+                });
+                // The left side of 学 borders the next column's reading for 働.
+                var edge = window.hoshiManga.handleTap(columns[1].x - 0.4 * em,
+                    readings[1].getBoundingClientRect().top + 0.5 * em, 16);
+                window.hoshiSelection.clearSelection();
+                return {count:columns.length, width:plate.width / em, aligned:aligned, edge:edge,
+                  scroll:box.classList.contains('furigana-scroll'), before:em,
+                  after:parseFloat(getComputedStyle(box).fontSize), columns:columns,
+                  selected:tapElement(readings[1])};
+            """,
+        )
+        assertEquals(5, state.getInt("count"))
+        assertEquals(state.getDouble("before"), state.getDouble("after"), 0.01)
+        assertTrue("five compact columns including readings and padding: $state", state.getDouble("width") <= 7.6)
+        assertTrue("readings fit between neighboring columns: $state", state.getBoolean("aligned"))
+        assertFalse("ordinary bubbles should not scroll: $state", state.getBoolean("scroll"))
+        val columns = state.getJSONArray("columns")
+        assertEquals(2.0, columns.getJSONObject(0).getDouble("height"), 0.06)
+        assertEquals(1.0, columns.getJSONObject(2).getDouble("height"), 0.06)
+        assertTrue("long readings must stay legible: $state", columns.getJSONObject(4).getDouble("size") >= 0.33)
+        assertEquals("学校", state.getString("edge"))
+        assertEquals("学校", state.getString("selected"))
+    }
+
     @Test fun missingReadingsRetainThePlainOcrAndTapBehavior() {
         val state = evaluate(furigana = emptyMap(), script = """
             var box = document.querySelector('.ocr-box');
@@ -343,7 +396,10 @@ class MangaFuriganaInstrumentedTest {
         for (vertical in listOf(false, true)) {
             val state = evaluate(
                 enlarge = false,
-                boxes = listOf(box(text, vertical).copy(left = 20, top = 20, width = 150, height = 150)),
+                // At 30 image pixels all 500 words fit with compact vertical readings.
+                // Force genuine overflow in both directions without changing the word count.
+                boxes = listOf(box(text, vertical).copy(left = 20, top = 20, width = 150, height = 150,
+                    originalFontSize = 40)),
                 furigana = mapOf(5 to (text.indices step 2).map { MangaFuriganaSpan(it, 2, "がっこう") }),
                 script = """
                     var box = document.querySelector('.ocr-box');

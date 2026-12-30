@@ -427,7 +427,15 @@ internal object MangaPageHtml {
           line-height: 1.7;
           padding: 0.5em 0.15em 0.15em;
         }
-        .ocr-box.has-furigana.vertical { padding: 0.15em 0.5em 0.15em 0.15em; }
+        /* Keep the printed column rhythm. Chromium adds ruby ascent even with a tight
+           line-height. Reclaim its side bearings and reserve the outer gutter inside
+           the paragraph so it also survives when a large bubble scrolls. */
+        .ocr-box.has-furigana.vertical {
+          line-height: 1.35;
+          padding: 0.08em;
+          text-shadow: none;
+        }
+        .ocr-box.has-furigana.vertical p { padding-right: 0.24em; }
         /* Hidden OCR remains hit-testable only in its original mokuro rectangle. Ruby
            and long base text must not create invisible targets over nearby artwork. */
         .ocr-box.has-furigana:not(.revealed) { overflow: hidden; }
@@ -440,6 +448,11 @@ internal object MangaPageHtml {
         }
         .ocr-box.revealed.has-furigana p,
         .ocr-box.revealed.has-furigana rt { background: #fff; }
+        .ocr-box.has-furigana.vertical rt {
+          font-size: clamp(0.34em, var(--ruby-fit, 0.4em), 0.4em);
+          margin: 0 -0.16em;
+          background: transparent;
+        }
         /* A pathological OCR bubble may exceed a whole screen at its original glyph size.
            Keep it readable and scroll only its text; the action row stays outside the clip. */
         .ocr-box.furigana-scroll p { width: 100%; height: 100%; overflow: auto; }
@@ -584,8 +597,12 @@ internal object MangaPageHtml {
                     text.substring(span.start, end.toInt()).any { it == '\n' || it == '\r' }) continue
                 append(escapeHtmlText(text.substring(cursor, span.start)))
                 append("<ruby>")
-                append(escapeHtmlText(text.substring(span.start, end.toInt())))
-                append("<rt>")
+                val base = text.substring(span.start, end.toInt())
+                append(escapeHtmlText(base))
+                // Fit long kana to their base without counting a supplementary kanji twice.
+                val fit = base.codePointCount(0, base.length).toDouble() /
+                    span.reading.codePointCount(0, span.reading.length)
+                if (fit < 0.4) append("""<rt style="--ruby-fit:${fit}em">""") else append("<rt>")
                 append(escapeHtmlText(span.reading))
                 append("</rt></ruby>")
                 cursor = end.toInt()
