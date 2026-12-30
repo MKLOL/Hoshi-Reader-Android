@@ -62,7 +62,7 @@ internal class VideoRecent private constructor(
 }
 
 @Composable
-internal fun VideoStudyNotes(cue: VideoCue, furigana: Boolean, delay: Long = 0) {
+internal fun VideoStudyNotes(cue: VideoCue, furigana: Boolean, delay: Long = 0, grammar: VideoGrammar? = null) {
     val sentence by produceState(videoCaptionSentence(cue), cue, furigana) {
         if (furigana) withContext(Dispatchers.Default) {
             captionSentence(listOf(cue), MangaFurigana::annotations)
@@ -78,12 +78,16 @@ internal fun VideoStudyNotes(cue: VideoCue, furigana: Boolean, delay: Long = 0) 
             MaterialTheme(typography = MaterialTheme.typography.withJapaneseGlyphs()) {
                 MarkdownText(cue.translation.replace("\n", "  \n"))
             }
+            VideoGrammarLinks(grammar, sentence.text, cue.translation)
         }
     }
 }
 
 @Composable
-internal fun VideoRecentPanel(page: VideoRecent, furigana: Boolean, close: () -> Unit, play: (VideoCue) -> Unit, study: VideoStudy) {
+internal fun VideoRecentPanel(
+    page: VideoRecent, furigana: Boolean, close: () -> Unit, play: (VideoCue) -> Unit, study: VideoStudy,
+    grammar: VideoGrammar? = null,
+) {
     val settings by LocalHoshiAppContainer.current.readerSettingsRepository.settings
         .collectAsStateWithLifecycle(initialValue = ReaderSettings())
     val style = settings.translationCard.normalized()
@@ -165,7 +169,7 @@ internal fun VideoRecentPanel(page: VideoRecent, furigana: Boolean, close: () ->
                                 density.fontScale * (style.fontScale ?: 1.0).toFloat())) {
                                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
                                     verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                                    visible.forEach { VideoStudyNotes(it, furigana, page.delay) }
+                                    visible.forEach { VideoStudyNotes(it, furigana, page.delay, grammar) }
                                 }
                             }
                         }

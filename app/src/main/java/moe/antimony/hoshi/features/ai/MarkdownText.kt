@@ -83,7 +83,15 @@ fun MarkdownText(
     modifier: Modifier = Modifier,
     color: Color = Color.Unspecified,
 ) {
-    val document = remember(markdown) { parseMarkdown(markdown) }
+    MarkdownText(remember(markdown) { parseMarkdown(markdown) }, modifier, color)
+}
+
+@Composable
+internal fun MarkdownText(
+    document: Document,
+    modifier: Modifier = Modifier,
+    color: Color = Color.Unspecified,
+) {
     val codeBackground = MaterialTheme.colorScheme.surfaceVariant
     val borderColor = MaterialTheme.colorScheme.outlineVariant
     Column(modifier = modifier) {

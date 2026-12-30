@@ -1353,6 +1353,9 @@
     <string name="video_rate">%1$s×</string>
     <string name="video_undo">Undo</string>
     <string name="video_adjust">Adjust</string>
+    <string name="video_grammar_lessons">Grammar lessons</string>
+    <string name="video_grammar_lesson">Grammar lesson</string>
+    <string name="video_grammar_here">In this line</string>
     <string name="video_recent">Recent subtitles</string>
     <string name="video_no_notes">No translation for this line</string>
     <string name="video_back_to_pause">Back to %1$s</string>

@@ -7,6 +7,10 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- In Video, tap a grammar lesson below a translated subtitle to see how it applies to that line. Close it to return to the same place. When Book Sync has matching notes, Seiun downloads them for new and existing episodes and keeps them available offline.
+
 ## [v1.2.9] - 2026-12-29
 
 ### Added

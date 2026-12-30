@@ -11,7 +11,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
+import moe.antimony.hoshi.LocalHoshiAppContainer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -122,7 +126,8 @@ private const val HISTORY_PAGE = 100
 
 @Composable
 internal fun VideoTranslationHistory(movies: List<VideoMovie>, close: () -> Unit,
-    currentTrack: List<VideoCue>? = null, onJump: ((Int) -> Unit)? = null) {
+    currentTrack: List<VideoCue>? = null, grammar: VideoGrammar? = null, owner: String? = null,
+    onJump: ((Int) -> Unit)? = null) {
     val library = remember { movies.sortedByDescending { it.watchedAtMs } }
     var query by remember { mutableStateOf("") }
     var page by remember { mutableIntStateOf(0) }
@@ -170,7 +175,16 @@ internal fun VideoTranslationHistory(movies: List<VideoMovie>, close: () -> Unit
         if (data == null) LinearProgressIndicator(Modifier.fillMaxWidth()) else {
             if (data.failed > 0) Text(stringResource(R.string.video_history_unavailable, data.failed), Modifier.padding(12.dp))
             if (data.lines.isEmpty()) Text(stringResource(R.string.video_no_results), Modifier.padding(16.dp))
-            key(data) {
+            key(data, owner) {
+                // One shared request per visible episode. Neither export nor search loads lessons.
+                val scope = rememberCoroutineScope()
+                val store = LocalHoshiAppContainer.current.videoGrammar
+                val episodes = remember {
+                    val ids = data.lines.mapTo(mutableSetOf()) { it.movieID }
+                    if (owner == null) emptyMap() else library.filter { it.id in ids }.associate { movie ->
+                        movie.id to store.notes(owner, movie).stateIn(scope, SharingStarted.WhileSubscribed(5000, 0), null)
+                    }
+                }
                 LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp)) {
                     items(data.lines) { line ->
                         val start = kotlin.math.round(line.start * 1000).toLong()
@@ -178,6 +192,8 @@ internal fun VideoTranslationHistory(movies: List<VideoMovie>, close: () -> Unit
                             color = MaterialTheme.colorScheme.primary)
                         Text(line.japanese, style = MaterialTheme.typography.titleMedium)
                         moe.antimony.hoshi.features.ai.MarkdownText(markdown = line.translation.replace("\n", "  \n"))
+                        val notes = episodes[line.movieID]?.collectAsStateWithLifecycle()?.value ?: grammar
+                        VideoGrammarLinks(notes, line.japanese, line.translation)
                         if (onJump != null) TextButton(onClick = { onJump(line.cueID.toInt()) }) {
                             Text(stringResource(R.string.video_jump_here))
                         }

@@ -51,6 +51,38 @@ class VideoStudyInstrumentedTest {
         compose.runOnIdle { assertTrue(closed) }
     }
 
+    @Test fun aLessonOpensAboveRecentAndBackLeavesTheSameLineOpen() {
+        // Opening two dialogs during ActivityScenario's launch transition can leave the
+        // emulator drawing the empty host instead of the first dialog.
+        compose.waitUntil(10_000) { compose.activity.hasWindowFocus() }
+        val cue = VideoCue(0, 950, "駅", "Sample subtitle")
+        val page = requireNotNull(VideoRecent.snapshot(listOf(cue), listOf(cue), 400, 0))
+        val container = (compose.activity.application as HoshiApplication).appContainer
+        val study = VideoStudy(VideoMovie("sample", "Sample", File("movie")), {})
+        val lesson = VideoLesson(1, "Example link", "**Sample article**")
+        val grammar = VideoGrammar(mapOf(videoGrammarLine(cue.translation!!) to listOf(VideoLessonLink(lesson, "Sample note"))))
+        var closed = false
+        compose.setContent {
+            CompositionLocalProvider(LocalHoshiAppContainer provides container) {
+                MaterialTheme { VideoRecentPanel(page, false, { closed = true }, { closed = true }, study, grammar) }
+            }
+        }
+        compose.waitUntil(10_000) {
+            !compose.activity.hasWindowFocus() && compose.onAllNodesWithText("Example link").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Example link").performScrollTo().performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Sample article").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("video-lesson").assertIsDisplayed()
+        compose.onNodeWithText(compose.activity.getString(R.string.video_grammar_here)).assertExists()
+        compose.onNodeWithText("Sample article").performScrollTo().assertIsDisplayed()
+        androidx.test.espresso.Espresso.pressBack()
+        compose.onNodeWithTag("video-lesson").assertDoesNotExist()
+        compose.onNodeWithTag("video-recent").assertIsDisplayed()
+        compose.onNodeWithText("Sample subtitle").assertExists()
+        compose.runOnIdle { assertFalse(closed) }
+    }
+
     @Test fun japaneseRecognitionCanReadOnlyTheSelectedPartOfTheFrame() = runBlocking<Unit> {
         val image = Bitmap.createBitmap(1200, 520, Bitmap.Config.ARGB_8888)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

@@ -37,14 +37,16 @@ internal data class VideoDownloadState(val items: Map<String, VideoDownload> = e
 
 /** One download as the app runs it, together with the place other devices have reached. */
 internal fun videoTransfer(
-    sync: VideoBookSync, positions: VideoProgressSync, scope: CoroutineScope,
+    sync: VideoBookSync, positions: VideoProgressSync, scope: CoroutineScope, grammar: VideoGrammarRepository? = null,
 ): suspend (owner: String, id: String, partial: File, progress: (Float) -> Unit) -> Unit = { owner, id, partial, progress ->
     // The request may be days old. Read the current entry and check the library again.
     val item = sync.fetch(id, owner)
     positions.repository.checkDownload(id)
     // Fetch the saved place first. The device may go offline right after the last byte.
     retryVideoSyncLater { positions.sync(id, owner, create = true) }
-    sync.download(item, positions.repository, partial, progress)
+    val installed = sync.download(item, positions.repository, partial, progress)
+    // The existing movie and subtitles are usable even on servers with no lesson files.
+    if (grammar != null) scope.launch { grammar.notes(owner, installed, item).collect {} }
     // Someone may have watched on while it was downloading. The episode is ready without waiting for this.
     scope.launch { retryVideoSyncLater { positions.sync(id, owner) } }
 }

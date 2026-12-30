@@ -121,6 +121,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     val options = remember { VideoPreferences(context.applicationContext, movie.id) }
     val session = rememberVideoPlayback(movie, options, model.continuation, model::save)
     val study = rememberVideoStudy(movie)
+    val grammar = rememberVideoGrammar(movie, state.owner)
     var tracking by remember { mutableStateOf(false) }
     var recent by remember { mutableStateOf<VideoRecent?>(null) }
     var panel by rememberSaveable { mutableStateOf<VideoPanel?>(null) }
@@ -383,9 +384,9 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
         VideoPanel.Recent -> if (recent == null) {
             LaunchedEffect(Unit) { panel = null }
         } else recent?.let { snapshot ->
-            VideoRecentPanel(snapshot, options.furigana, { panel = null }, { replay(it.startMs, "recent", it) }, study)
+            VideoRecentPanel(snapshot, options.furigana, { panel = null }, { replay(it.startMs, "recent", it) }, study, grammar)
         }
-        VideoPanel.History -> VideoTranslationHistory(listOf(movie), { panel = null }, cues) { index ->
+        VideoPanel.History -> VideoTranslationHistory(listOf(movie), { panel = null }, cues, grammar) { index ->
             cues.getOrNull(index)?.let {
                 study.record(VideoStudyEvent.translationView, it, "history")
                 study.record(VideoStudyEvent.subtitleJump, it, "history")
@@ -520,7 +521,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
                     .padding(top = top, bottom = bottom + inset)
                     .heightIn(max = maxHeight * 0.6f),
                     onLookupResize = ::discardLookup,
-                    playback = session, study = study, onRecent = ::openRecent, card = card,
+                    playback = session, study = study, onRecent = ::openRecent, card = card, grammar = grammar,
                     onPopupBoundsChanged = { cardBounds = it },
                     headerBottomPx = if (controls) headerHeight else 0,
                     fontSize = options.size, showFurigana = options.furigana, boxOpacity = options.opacity, title = movie.title)

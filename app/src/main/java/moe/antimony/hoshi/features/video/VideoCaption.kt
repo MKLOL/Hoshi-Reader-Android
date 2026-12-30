@@ -112,6 +112,7 @@ internal fun VideoCaption(
     study: VideoStudy? = null,
     onRecent: ((VideoCaptionFrame) -> Unit)? = null,
     card: CardInProgress? = null,
+    grammar: VideoGrammar? = null,
 ) {
     val dictionary = LocalHoshiAppContainer.current.dictionaryRepository
     // The caption keeps its first tap callback, so read what can change later through state.
@@ -325,11 +326,13 @@ internal fun VideoCaption(
                 // A Chinese translation needs its own shapes. Any other can hold Japanese words.
                 val chinese = LocalConfiguration.current.locales[0].language == "zh"
                 snapshot.translations.forEachIndexed { i, line ->
-                    Text(remember(line) { videoCaptionSentence(line).text }, style = japanese.titleMedium,
+                    val sentence = remember(line) { videoCaptionSentence(line).text }
+                    Text(sentence, style = japanese.titleMedium,
                         modifier = Modifier.padding(top = if (i == 0) 0.dp else 24.dp, bottom = 10.dp))
                     MaterialTheme(typography = if (chinese) MaterialTheme.typography else japanese) {
                         MarkdownText(markdown = line.translation.orEmpty().replace("\n", "  \n"))
                     }
+                    VideoGrammarLinks(grammar, sentence, line.translation.orEmpty())
                 }
             }
         }

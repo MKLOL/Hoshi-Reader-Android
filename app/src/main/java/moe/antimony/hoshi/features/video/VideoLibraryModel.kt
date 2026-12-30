@@ -76,6 +76,7 @@ internal class ContentPick(private val resolver: ContentResolver, private val ur
 internal data class VideoLibraryState(
     val movies: List<VideoMovie> = emptyList(),
     val ready: Boolean = false,
+    val owner: String? = null,
     val cloud: List<CloudVideo>? = null,
     val listing: Boolean = false,
     val historyFailed: Boolean = false,
@@ -201,7 +202,7 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
                     refresh()
                 }
                 account = owner
-                mutable.update { it.copy(uploads = uploads.state.value.takeIf { it.owner == owner }?.items.orEmpty()) }
+                mutable.update { it.copy(owner = owner, uploads = uploads.state.value.takeIf { it.owner == owner }?.items.orEmpty()) }
                 artwork.switchAccount(owner)
                 // Ends another library's downloads and shows the ones still waiting.
                 retryVideoSyncLater { queue.reconnect() }

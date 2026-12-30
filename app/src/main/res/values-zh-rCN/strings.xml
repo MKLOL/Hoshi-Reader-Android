@@ -1351,6 +1351,9 @@
     <string name="video_rate">%1$s×</string>
     <string name="video_undo">撤销</string>
     <string name="video_adjust">调整</string>
+    <string name="video_grammar_lessons">语法课程</string>
+    <string name="video_grammar_lesson">语法课</string>
+    <string name="video_grammar_here">本句中的用法</string>
     <string name="video_recent">最近字幕</string>
     <string name="video_no_notes">此行暂无译文</string>
     <string name="video_back_to_pause">返回 %1$s</string>
