@@ -1,8 +1,17 @@
 package moe.antimony.hoshi.features.anonymousstats
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -24,6 +33,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.IOException
+import kotlin.coroutines.CoroutineContext
 
 class AnonymousStatsInstallTest {
     @get:Rule val temp = TemporaryFolder()
@@ -241,6 +252,89 @@ class AnonymousStatsInstallTest {
         assertTrue(delivered.isEmpty())
         assertFalse(app.settings.settings.first().enabled)
         assertTrue(app.storedFiles().isEmpty())
+    }
+
+    @Test
+    fun delayedEnableCannotOvertakeANewerOptOut() = runBlocking {
+        val app = install("delayed-enable")
+        val transport = ScriptedTransport()
+        val arrivals = mutableListOf<Runnable>()
+        var capture = true
+        val dispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                if (capture) arrivals += block else Dispatchers.IO.dispatch(context, block)
+            }
+        }
+        val reporter = app.reporter(transport, ioDispatcher = dispatcher)
+        // Two taps while the switch still shows off, followed by a withdrawal.
+        // Hold the first IO dispatch and let any later dispatched writes finish first.
+        val changes = listOf(true, true, false).map { enabled ->
+            launch(start = CoroutineStart.UNDISPATCHED) { reporter.setEnabled(enabled) }
+        }
+        capture = false
+        withTimeout(10_000) {
+            for (index in 1 until arrivals.size) {
+                arrivals[index].run()
+                changes[index].join()
+            }
+            arrivals.first().run()
+            changes.joinAll()
+        }
+        assertFalse(app.settings.settings.first().enabled)
+        assertTrue(app.storedFiles().isEmpty())
+        app.clock += FIRST_REPORT_DELAY_MILLIS
+        assertEquals(Disabled, reporter.reportIfDue())
+        assertTrue(transport.bodies.isEmpty())
+    }
+
+    @Test
+    fun corruptedPreferencesDisableReportingAndAllowFreshConsent() = runBlocking {
+        val app = install("damaged")
+        val prefs = app.filesDir.resolve("datastore/anonymous-stats-settings.preferences_pb")
+        prefs.parentFile!!.mkdirs()
+        prefs.writeBytes(byteArrayOf(0x0a, 0x7f, 0x12)) // Truncated protobuf field.
+        val transport = ScriptedTransport()
+        val reporter = app.reporter(transport)
+        assertFalse(app.settings.settings.first().enabled)
+        assertEquals(Disabled, reporter.reportIfDue())
+        reporter.setEnabled(true)
+        assertTrue(app.settings.settings.first().enabled)
+        assertEquals(NotDue, reporter.reportIfDue())
+        assertTrue(transport.bodies.isEmpty())
+    }
+
+    @Test
+    fun unreadablePreferencesShowSharingOffAndCannotAuthorizeReports() = runBlocking {
+        val unreadable = object : DataStore<Preferences> {
+            override val data = flow<Preferences> { throw IOException("Read failed") }
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
+                error("No write expected")
+        }
+        val settings = AnonymousStatsSettingsRepository(unreadable) { StatsInstall.INSTALLED_AT }
+        assertFalse(settings.settings.first().enabled)
+        assertNull(settings.consentNonce.first())
+    }
+
+    @Test
+    fun oneSubscriberRecoversAfterAnUnreadablePreference() = runBlocking {
+        val app = install("transient")
+        val reporter = app.reporter(ScriptedTransport())
+        var attempts = 0
+        val flaky = object : DataStore<Preferences> by app.dataStore {
+            override val data = flow {
+                if (++attempts == 1) throw IOException("Transient read failure")
+                emitAll(app.dataStore.data)
+            }
+        }
+        val settings = AnonymousStatsSettingsRepository(flaky) { StatsInstall.INSTALLED_AT }
+        val observations = withTimeout(10_000) {
+            settings.settings.onEach { value ->
+                // The user turns sharing on while the same screen is still open.
+                if (!value.enabled) reporter.setEnabled(true)
+            }.take(2).toList()
+        }
+        assertEquals(listOf(false, true), observations.map { it.enabled })
+        assertEquals(2, attempts)
     }
 
     @Test

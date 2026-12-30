@@ -13,7 +13,7 @@ Semantic Versioning.
 
 ### Changed
 
-- Usage statistics are off by default, including when updating from a version that shared them by default. You can opt in under **Settings → Advanced → Share usage statistics**. Turning it off stops reporting and deletes the installation ID on this device. Sharing stays off on a new device until you opt in there.
+- Usage statistics are off by default, including when updating from a version that shared them by default. You can opt in under **Settings → Advanced → Share usage statistics**. Turning it off stops reporting and deletes the installation ID on this device, even after rapid taps. Sharing stays off after a transfer or damaged settings until you opt in again.
 
 ## [v1.2.9] - 2026-12-29
 

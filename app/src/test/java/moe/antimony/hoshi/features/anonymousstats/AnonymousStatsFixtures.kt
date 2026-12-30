@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.anonymousstats
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -56,8 +57,9 @@ internal class StatsInstall(val dataDir: File, var installedAt: Long? = INSTALLE
     var collected = 0
         private set
     private val dataStoreScope = CoroutineScope(Dispatchers.IO + Job())
-    private val dataStore by lazy {
+    val dataStore by lazy {
         PreferenceDataStoreFactory.create(
+            corruptionHandler = statsConsentCorruptionHandler,
             scope = dataStoreScope,
             produceFile = { filesDir.resolve("datastore/anonymous-stats-settings.preferences_pb") },
         )
@@ -73,6 +75,7 @@ internal class StatsInstall(val dataDir: File, var installedAt: Long? = INSTALLE
         scope: CoroutineScope = dataStoreScope,
         waitBeforeReport: suspend () -> Unit = {},
         automated: Boolean = false,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
         collect: suspend (String) -> AnonymousStatsPayload = { id -> anonymousStatsPayload(id, fullDevice(), fullLibrary(), fullFlags()) },
     ) = AnonymousStatsReporter(
         settingsRepository = settings,
@@ -83,7 +86,7 @@ internal class StatsInstall(val dataDir: File, var installedAt: Long? = INSTALLE
         scope = scope,
         waitBeforeReport = waitBeforeReport,
         now = { clock },
-        ioDispatcher = Dispatchers.Unconfined,
+        ioDispatcher = ioDispatcher,
     )
 
     /** Opt in and let the initial wait pass. */

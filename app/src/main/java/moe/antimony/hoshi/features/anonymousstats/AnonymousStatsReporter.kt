@@ -82,14 +82,14 @@ internal class AnonymousStatsReporter(
         }
     }
 
-    /** Serialize the switch, consent and state so rapid toggles cannot reuse a withdrawn ID. */
+    /** Take the lock in switch order on Main. Dispatching first can let a delayed enable undo an opt-out. */
     suspend fun setEnabled(enabled: Boolean) {
         try {
-            withContext(ioDispatcher) {
-                lock.withLock {
+            lock.withLock {
+                withContext(ioDispatcher) {
                     if (enabled) {
-                        val installedAt = settingsRepository.installedAt ?: return@withLock
-                        if (consentedState() != null) return@withLock
+                        val installedAt = settingsRepository.installedAt ?: return@withContext
+                        if (consentedState() != null) return@withContext
                         // Replace even a valid old ID before recording consent. A crash between
                         // writes leaves reporting off. Generate the new ID only when it is due.
                         val nonce = UUID.randomUUID().toString()
