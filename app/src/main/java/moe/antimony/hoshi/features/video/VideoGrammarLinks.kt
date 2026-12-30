@@ -125,10 +125,12 @@ private fun LessonLinks(japanese: String, links: List<VideoLessonLink>) {
 @Composable
 private fun LessonPanel(japanese: String, link: VideoLessonLink, close: () -> Unit) {
     val lesson = link.lesson
-    val article by produceState<Document?>(null, lesson) {
-        value = withContext(Dispatchers.Default) { parseMarkdown(lesson.markdown) }
-    }
     VideoStudyPanel(R.string.video_grammar_lesson, close) {
+        // The previous dialog can stop receiving frames once the lesson covers it.
+        // Deliver the parsed document in the active dialog's composition.
+        val article by produceState<Document?>(null, lesson) {
+            value = withContext(Dispatchers.Default) { parseMarkdown(lesson.markdown) }
+        }
         val typography = MaterialTheme.typography.withJapaneseGlyphs()
         SelectionContainer {
             Column(
