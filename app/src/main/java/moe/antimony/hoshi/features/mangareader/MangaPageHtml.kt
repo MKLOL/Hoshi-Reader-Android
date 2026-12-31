@@ -294,11 +294,8 @@ internal object MangaPageHtml {
         // On a greyscale e-ink display a colour highlight is nearly indistinguishable from
         // the OCR plate, so the matched word is shown inverted (black plate, white text) for
         // maximum contrast; on a colour display it gets the usual amber highlight.
-        val matchedWordHighlight = if (eInkMode) {
-            "::highlight(hoshi-selection) { background: #000; color: #fff; }"
-        } else {
-            "::highlight(hoshi-selection) { background: #ffd400; color: #000; }"
-        }
+        val wordBackground = if (eInkMode) "#000" else "#ffd400"
+        val wordForeground = if (eInkMode) "#fff" else "#000"
         // Optional explicit `font-family` on the OCR text. When the setting is off (the
         // default), this is an empty string so the rendered CSS is identical to before
         // the setting existed — Android resolves the system sans-serif to its built-in
@@ -446,7 +443,10 @@ internal object MangaPageHtml {
           -webkit-user-select: none;
           user-select: none;
         }
-        .ocr-box.revealed.has-furigana p,
+        .ocr-box.revealed.has-furigana p {
+          --word-color: $wordBackground;
+          background: var(--word-runs, none) #fff;
+        }
         .ocr-box.revealed.has-furigana rt { background: #fff; }
         .ocr-box.has-furigana.vertical rt {
           font-size: clamp(0.34em, var(--ruby-fit, 0.4em), 0.4em);
@@ -526,7 +526,7 @@ internal object MangaPageHtml {
            (the shared selection script does CSS.highlights.set('hoshi-selection', ...)).
            Without this rule the highlight paints nothing, so a tap gives no feedback about
            which word it landed on — this makes the matched word visibly light up. */
-        $matchedWordHighlight
+        ::highlight(hoshi-selection) { background: $wordBackground; color: $wordForeground; }
     """.trimIndent()
     }
 
@@ -666,6 +666,36 @@ internal object MangaPageHtml {
     private val MANGA_TAP_HANDLER_SCRIPT: String = """
         (function() {
           window.hoshiManga = {
+            // Chromium rounds the two sides of a ruby highlight separately. Paint a
+            // continuous backing across each join without inserting nodes into the OCR.
+            paintWordBackground: function(ranges) {
+              this.highlightedParagraph?.style.removeProperty('--word-runs');
+              this.highlightedParagraph = null;
+              if (!ranges?.length || ranges[0].startContainer === ranges[ranges.length - 1].startContainer) return;
+              var p = ranges[0].startContainer.parentElement.closest('.ocr-box.has-furigana p');
+              if (!p) return;
+              var vertical = p.parentElement.classList.contains('vertical');
+              var origin = p.getBoundingClientRect();
+              var runs = [];
+              for (var i = 1; i < ranges.length; i++) {
+                if (ranges[i - 1].startContainer === ranges[i].startContainer) continue;
+                // Raw base cells exclude the readings. Never join across rows or columns.
+                var a = ranges[i - 1].getBoundingClientRect(), b = ranges[i].getBoundingClientRect();
+                var centre = vertical ? b.left + b.width / 2 : b.top + b.height / 2;
+                if (vertical ? centre <= a.left || centre >= a.right : centre <= a.top || centre >= a.bottom) continue;
+                var r = window.hoshiRubyGeometry.unionRect(a, b);
+                // Vertical-rl scrolls from the right, with a negative scrollLeft.
+                var x = vertical ? 'right ' + (origin.right - r.right - p.scrollLeft)
+                                 : 'left ' + (r.left - origin.left + p.scrollLeft);
+                var y = r.top - origin.top + p.scrollTop;
+                runs.push('linear-gradient(var(--word-color), var(--word-color)) ' + x + 'px top ' + y + 'px / ' +
+                  r.width + 'px ' + r.height + 'px no-repeat local');
+              }
+              if (runs.length) {
+                p.style.setProperty('--word-runs', runs.join(','));
+                this.highlightedParagraph = p;
+              }
+            },
             hostScaleValue: 1,
             actionInsets: [0, 0, 0, 0],
             lookupAnchor: null,

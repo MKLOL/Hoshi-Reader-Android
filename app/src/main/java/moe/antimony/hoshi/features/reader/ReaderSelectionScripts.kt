@@ -512,6 +512,7 @@ internal object ReaderSelectionScripts {
             if (!this.selection || !this.selection.ranges.length || !CSS.highlights) return;
             var highlights = this.selectionCharacterRanges(charCount);
             CSS.highlights.set('hoshi-selection', new Highlight(...highlights));
+            window.hoshiManga?.paintWordBackground?.(highlights);
           },
           selectionRects: function(charCount) {
             if (!this.selection || !this.selection.ranges.length) return [];
@@ -587,6 +588,7 @@ internal object ReaderSelectionScripts {
             if (selection && selection.rangeCount > 0) selection.removeAllRanges();
             var highlight = CSS.highlights && CSS.highlights.get('hoshi-selection');
             if (highlight && highlight.size > 0) highlight.clear();
+            window.hoshiManga?.paintWordBackground?.();
             this.selection = null;
           }
         };

@@ -16,6 +16,10 @@ Semantic Versioning.
 
 - Usage statistics are off by default, including when updating from a version that shared them by default. You can opt in under **Settings → Advanced → Share usage statistics**. Turning it off stops reporting and deletes the installation ID on this device, even after rapid taps. Sharing stays off after a transfer or damaged settings until you opt in again.
 
+### Fixed
+
+- Manga word highlights stay continuous where a character with furigana meets one without it, in both color and E-Ink mode.
+
 ## [v1.2.9] - 2026-12-29
 
 ### Added

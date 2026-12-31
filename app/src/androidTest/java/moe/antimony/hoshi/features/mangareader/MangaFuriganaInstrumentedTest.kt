@@ -2,6 +2,7 @@ package moe.antimony.hoshi.features.mangareader
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -33,6 +34,79 @@ import java.io.File
 /** Real Chromium coverage: ruby layout and caret hit testing cannot be checked by HTML strings. */
 @RunWith(AndroidJUnit4::class)
 class MangaFuriganaInstrumentedTest {
+    @Test fun selectionIsContinuousWhereKanaMeetsRuby() {
+        val text = "あの・・・\nこいつ\nひったくり犯\nなので"
+        for (vertical in listOf(false, true)) for (eInk in listOf(false, true)) {
+            // A 40.4 CSS px font puts the ruby boundary between device pixels at 420 dpi.
+            val state = evaluate(
+                boxes = listOf(MokuroTextBox(100, 110, 780, 720, 101, vertical, text.split('\n'), blockIndex = 5)),
+                furigana = mapOf(5 to listOf(MangaFuriganaSpan(text.indexOf('犯'), 1, "はん"))),
+                eInkMode = eInk,
+                script = """
+                    var box = document.querySelector('.ocr-box');
+                    var node = box.querySelector('p').firstChild;
+                    var start = node.data.indexOf('ひ');
+                    tapCharacter(node, start);
+                    var query = tapCharacter(node, start);
+                    var sel = window.hoshiSelection;
+                    var before = window.hoshiOcrBoxExtent(box);
+                    sel.highlightSelection(6);
+                    var ranges = sel.selectionCharacterRanges(6);
+                    var base = ranges[5].getBoundingClientRect();
+                    var after = window.hoshiOcrBoxExtent(box);
+                    return {query:query, word:ranges.map(r => r.toString()).join(''),
+                        stable:Object.keys(before).every(key => before[key] === after[key]),
+                        x:base.left, y:base.top, w:base.width, h:base.height, scale:devicePixelRatio};
+                """,
+                checkPixels = { image, bounds ->
+                    val scale = bounds.getDouble("scale")
+                    val edge = (bounds.getDouble(if (vertical) "y" else "x") * scale).toInt()
+                    val start = (bounds.getDouble(if (vertical) "x" else "y") * scale).toInt()
+                    val size = (bounds.getDouble(if (vertical) "w" else "h") * scale).toInt()
+                    for (line in edge - 2..edge + 2) {
+                        val filled = (start until start + size).count { cross ->
+                            val pixel = if (vertical) image.getPixel(cross, line) else image.getPixel(line, cross)
+                            // Horizontal OCR has an antialiased white text shadow.
+                            if (eInk) Color.red(pixel) < 64 else Color.blue(pixel) < 64 && Color.green(pixel) > 150
+                        }
+                        assertTrue("Gap at り/犯, vertical=$vertical eInk=$eInk pixel=$line ($filled/$size)", filled > size / 2)
+                    }
+                },
+            )
+            assertTrue("Highlight moved the lookup anchor", state.getBoolean("stable"))
+            assertEquals("ひったくり犯", state.getString("query"))
+            assertEquals("ひったくり犯", state.getString("word"))
+        }
+    }
+
+    @Test fun selectionBackingClearsAndNeverCrossesColumns() {
+        val state = evaluate(
+            boxes = listOf(box("くり犯の\n日", vertical = true)),
+            furigana = mapOf(5 to listOf(MangaFuriganaSpan(2, 1, "はん"), MangaFuriganaSpan(5, 1, "ひ"))),
+            script = """
+                var p = document.querySelector('.ocr-box p');
+                var sel = window.hoshiSelection;
+                function background() { return getComputedStyle(p).backgroundImage; }
+                tapCharacter(p.firstChild, 0);
+                var initial = background();
+                tapCharacter(p.firstChild, 0);
+                sel.highlightSelection(4);
+                var bothSides = background() !== initial;
+                sel.highlightSelection(2);
+                var shorter = background() === initial;
+                sel.highlightSelection(4);
+                sel.clearSelection();
+                var cleared = background() === initial;
+                tapCharacter(p.querySelector('ruby').nextSibling, 0);
+                sel.highlightSelection(2);
+                return {bothSides, shorter, cleared, separate:background() === initial,
+                    across:sel.selectionCharacterRanges(2).map(r => r.toString()).join('')};
+            """,
+        )
+        assertEquals("の日", state.getString("across"))
+        for (key in listOf("bothSides", "shorter", "cleared", "separate")) assertTrue(key, state.getBoolean(key))
+    }
+
     @Test fun offlineNameAndRangesUseBaseCharactersAcrossRubyAndLineBreaks() {
         val text = "𠮷野はアー\nニャだ\n\n別"
         for (vertical in listOf(false, true)) {
@@ -606,7 +680,9 @@ class MangaFuriganaInstrumentedTest {
             MangaFuriganaSpan(0, 2, "あした"), MangaFuriganaSpan(3, 2, "がっこう"),
             MangaFuriganaSpan(6, 1, "い"), MangaFuriganaSpan(10, 1, "つぎ"),
         )),
+        eInkMode: Boolean = false,
         screenshotName: String? = null,
+        checkPixels: ((Bitmap, JSONObject) -> Unit)? = null,
         zoomFactor: Float = 1f,
         script: String,
     ): JSONObject {
@@ -622,7 +698,7 @@ class MangaFuriganaInstrumentedTest {
         """.trimIndent()
         val html = MangaPageHtml.build(
             MokuroPage(0, "test.png", 1000, 1000, boxes), "#ffffff", ReaderSelectionScripts.source(),
-            false, false, 400, 600, singleTapLookup = singleTap, showCopyButton = true,
+            false, eInkMode, 400, 600, singleTapLookup = singleTap, showCopyButton = true,
             enlargeSmallText = enlarge, furigana = furigana,
         ).replace("<head>", "<head><script>$bridges</script>")
         val loaded = CountDownLatch(1)
@@ -700,7 +776,7 @@ class MangaFuriganaInstrumentedTest {
                     """.trimIndent()) { value -> result = value; evaluated.countDown() }
                 }
                 assertTrue("Manga evaluation did not finish", evaluated.await(15, TimeUnit.SECONDS))
-                if (screenshotName != null) {
+                if (screenshotName != null || checkPixels != null) {
                     val instrumentation = InstrumentationRegistry.getInstrumentation()
                     val painted = CountDownLatch(1)
                     scenario.onActivity {
@@ -717,9 +793,12 @@ class MangaFuriganaInstrumentedTest {
                         webView.draw(Canvas(screenshot))
                     }
                     try {
-                        File(instrumentation.targetContext.getExternalFilesDir(null), screenshotName).outputStream().use {
-                            screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)
+                        if (screenshotName != null) {
+                            File(instrumentation.targetContext.getExternalFilesDir(null), screenshotName).outputStream().use {
+                                screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)
+                            }
                         }
+                        checkPixels?.invoke(screenshot, JSONObject(requireNotNull(result)))
                     } finally {
                         screenshot.recycle()
                     }
