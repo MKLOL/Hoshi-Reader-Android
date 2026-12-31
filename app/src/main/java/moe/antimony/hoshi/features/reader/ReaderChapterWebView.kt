@@ -954,7 +954,7 @@ internal fun WebView.navigatePage(
             )
         } else {
             readerPageTurnProgressRequestIds.remove(this)
-            if (!ReaderPaginationScripts.keptForSelection(result)) onLimit()
+            if (ReaderPaginationScripts.reachedBoundary(result)) onLimit()
         }
     }
 }

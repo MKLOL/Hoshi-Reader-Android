@@ -29,9 +29,12 @@ internal object ReaderPaginationScripts {
     fun didScroll(result: String?): Boolean =
         result?.trim()?.trim('"') == "scrolled"
 
-    /** The page stayed because text is being selected, not because the chapter ends here. */
-    fun keptForSelection(result: String?): Boolean =
-        result?.trim()?.trim('"') == "selecting"
+    /** A discarded or still loading WebView may return null instead of a page turn. */
+    fun reachedBoundary(result: String?): Boolean =
+        when (result?.trim()) {
+            "limit", "\"limit\"" -> true
+            else -> false
+        }
 
     fun doubleResult(result: String?): Double? =
         result?.trim()?.trim('"')?.toDoubleOrNull()
@@ -883,7 +886,7 @@ internal object ReaderPaginationScripts {
           paginate: function(direction) {
             if (this.nativeSelectionActive) return "selecting";
             var context = this.getScrollContext();
-            if (context.pageSize <= 0) return "limit";
+            if (context.pageSize <= 0) return "unavailable";
             var currentScroll = this.getPagePosition(context);
             var metrics = this.paginationMetrics || this.buildPaginationMetrics();
             var minAlignedScroll = metrics.minScroll;

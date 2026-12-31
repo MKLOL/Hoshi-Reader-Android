@@ -413,17 +413,27 @@ class HttpSyncPayloadCodec(
         val remoteManifest = standardManifest ?: fetchManifest(transport, syncId, split)
         val marker = bookRoot.resolve(PAYLOAD_LOCAL_DIRTY_FILENAME)
         val lock = payloadLock(bookRoot)
-        val localSha = synchronized(lock) {
-            val local = cachedPayloadSha(bookRoot) ?: cacheCurrentContent(bookRoot)
-            if (remoteManifest != null) {
-                // Only explicit local re-imports may replace an existing remote payload.
-                if (!marker.isFile) return@withContext false
-                if (remoteManifest.contentSha256 == local) {
-                    marker.delete()
-                    return@withContext false
+        val (localSha, pendingImport) = synchronized(lock) {
+            // Only explicit local re-imports may replace an existing remote payload.
+            if (remoteManifest != null && !marker.isFile) return@withContext false
+            (cachedPayloadSha(bookRoot) ?: cacheCurrentContent(bookRoot)) to marker.takeIf { it.isFile }?.readText()
+        }
+        if (remoteManifest?.contentSha256 == localSha) {
+            // An interrupted replacement may leave the old manifest above a missing or
+            // different ZIP. Verify just the directory entry, without fetching the archive.
+            if (standardManifest != null) {
+                val zip = transport.listReaderKeys(standard.zip).singleOrNull { it.key == standard.zip }
+                if (zip == null || zip.etag != standardManifest.sha256 || zip.size != standardManifest.sizeBytes) {
+                    throw HttpSyncException(R.string.http_sync_incomplete_archive, "Archive no longer matches its manifest.")
                 }
             }
-            local
+            synchronized(lock) {
+                // Never acknowledge an import made during the listing, even of the same bytes.
+                if (marker.isFile && marker.readText() == pendingImport && cachedPayloadSha(bookRoot) == localSha) {
+                    marker.delete()
+                }
+            }
+            return@withContext false
         }
         val booksDirectory = bookRoot.parentFile ?: bookRoot
         val refusals = HttpSyncRefusedUploads(booksDirectory)

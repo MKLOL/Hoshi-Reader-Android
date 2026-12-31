@@ -34,7 +34,7 @@ import moe.antimony.hoshi.features.sync.http.syncMangaUpdates
 import moe.antimony.hoshi.features.sync.http.MangaPackChanges
 import moe.antimony.hoshi.epub.EpubBookParser
 import moe.antimony.hoshi.epub.bookContentType
-import moe.antimony.hoshi.epub.placing
+import moe.antimony.hoshi.features.sync.http.PublishedBook
 import moe.antimony.hoshi.features.sync.http.HttpSyncRevisionStore
 import moe.antimony.hoshi.features.sync.http.HttpSyncShelfPlacementRecord
 import moe.antimony.hoshi.features.sync.http.withSyncImportStagingDirectory
@@ -253,14 +253,12 @@ class V3Executor(
                     state.shelfStateDirty = true
                     state.appliedMetadataDeletes += 1
                 } else if (targetRoot != null) {
-                    val applied = applyShelfPlacement(targetRoot, action.blob.shelfName)
-                    if (applied) {
-                        state.existingShelfState[action.syncId] = HttpSyncShelfPlacementRecord(
-                            shelfName = action.blob.shelfName,
-                            updatedAt = action.blob.shelfUpdatedAt ?: java.time.Instant.now().toString(),
-                        )
-                        state.shelfStateDirty = true
-                        state.appliedShelfPlacements += 1
+                    val placement = HttpSyncShelfPlacementRecord(
+                        action.blob.shelfName,
+                        action.blob.shelfUpdatedAt ?: java.time.Instant.now().toString(),
+                    )
+                    if (!applyShelfPlacement(state, targetRoot, action.syncId, action.expectedShelf, placement)) {
+                        state.deferredMetadata += action.syncId
                     }
                 }
             }
@@ -273,34 +271,22 @@ class V3Executor(
             }
             is V3Action.ImportRemoteBook -> {
                 val cloudDownload = cloudBooks?.takeIf { action.syncId in state.cloudRequests }
-                val newRoot = try {
-                    importRemoteBook(transport, action.syncId, action, onProgress, cloudDownload)
+                val installed = try {
+                    importRemoteBook(transport, state.account, action.syncId, action, onProgress, cloudDownload)
                 } catch (e: Throwable) {
                     cloudDownload?.clearProgress(action.syncId)
                     throw e
                 }
-                if (newRoot != null) {
-                    state.rootBySyncId[action.syncId] = newRoot
+                if (installed != null) {
+                    state.rootBySyncId[action.syncId] = installed.root
                     state.appliedPayloads += 1
-                    // Bug 2: apply shelf placement carried inline on the import
-                    // action. We can't rely on a separate ApplyRemoteMetadata
-                    // because bucket ordering puts metadata-apply BEFORE import,
-                    // so the executor would have no root for this syncId yet.
-                    if (action.shelfName != null || action.shelfUpdatedAt != null) {
-                        val applied = applyShelfPlacement(newRoot, action.shelfName)
-                        if (applied) {
-                            state.existingShelfState[action.syncId] = HttpSyncShelfPlacementRecord(
-                                shelfName = action.shelfName,
-                                updatedAt = action.shelfUpdatedAt ?: java.time.Instant.now().toString(),
-                            )
-                            state.shelfStateDirty = true
-                            state.appliedShelfPlacements += 1
-                        }
+                    installed.placement?.takeIf { it.shelfName != null }?.let {
+                        applyShelfPlacement(state, installed.root, action.syncId, null, it)
                     }
                     // The shelf shows it once everything below has been applied to it.
                     cloudDownload?.reportProgress(action.syncId, 1f)
                 } else {
-                    // Imported by the user during the download: that is the book now.
+                    // The user imported the same title, or the book has since been deleted.
                     cloudDownload?.markDownloaded(action.syncId)
                 }
             }
@@ -455,6 +441,7 @@ class V3Executor(
                 }
             }
             is V3Action.PushMetadata -> {
+                if (action.syncId in state.deferredMetadata) return
                 // SkippedIdentical = content matched the server's copy ignoring rev
                 // (revision store still advanced); SkippedStale = a deliberate local
                 // edit / deeper remote write superseded the plan-time blob mid-sync.
@@ -462,7 +449,7 @@ class V3Executor(
                     transport, action.syncId, action.blob, action.expectedRemote, action.expectedEtag,
                 )
                 if (outcome is PushMetadataOutcome.Pushed) state.pushedMetadata += 1
-                if (action.blob.shelfUpdatedAt != null) {
+                if (outcome != PushMetadataOutcome.SkippedStale && action.blob.shelfUpdatedAt != null) {
                     state.existingShelfState[action.syncId] = HttpSyncShelfPlacementRecord(
                         shelfName = action.blob.shelfName,
                         updatedAt = action.blob.shelfUpdatedAt,
@@ -569,12 +556,13 @@ class V3Executor(
      */
     private suspend fun importRemoteBook(
         transport: HttpSyncKvTransport,
+        account: String,
         syncId: String,
         action: V3Action.ImportRemoteBook,
         onProgress: suspend (V3Progress) -> Unit = {},
         /** Set for a tapped cloud manga, whose cover shows the download's progress. */
         cloudDownload: HttpSyncCloudBooks? = null,
-    ): File? = withSyncImportStagingDirectory(bookRepository.booksDirectory) { stagingRoot ->
+    ): PublishedBook? = withSyncImportStagingDirectory(bookRepository.booksDirectory) { stagingRoot ->
         cloudDownload?.reportProgress(syncId, null)
         val manifest = withHttpSyncTransferProgress(
             onProgress = onProgress,
@@ -611,7 +599,7 @@ class V3Executor(
         // Everything that can fail happens in staging: malformed remote bytes, or a stopped
         // process, never leave a ghost book on the shelf.
         val parsedEpub = moe.antimony.hoshi.features.sync.http.validateSyncImportedBook(stagingRoot)
-        publishDownloadedBook(bookRepository, stagingRoot, syncId, manifest.originalName, action.importedAt, parsedEpub)
+        publishDownloadedBook(bookRepository, stagingRoot, syncId, manifest, parsedEpub, transport, account, action.metadataListed)
     }
 
     private suspend fun replaceRemotePayload(
@@ -721,12 +709,19 @@ class V3Executor(
         return root.takeIf { it.exists() } ?: rootBySyncId[syncId] ?: root
     }
 
-    /**
-     * Apply a remote shelf placement to local shelves. Returns true if shelves changed.
-     */
-    private suspend fun applyShelfPlacement(bookRoot: File, shelfName: String?): Boolean {
+    private suspend fun applyShelfPlacement(
+        state: RunState,
+        bookRoot: File,
+        syncId: String,
+        expectedShelf: String?,
+        placement: HttpSyncShelfPlacementRecord,
+    ): Boolean {
         val bookId = bookRepository.loadMetadata(bookRoot)?.id ?: return false
-        return bookRepository.updateShelves { it.placing(setOf(bookId), shelfName) }
+        if (!shelfStateStore.applyIfCurrent(bookRepository, bookId, syncId, expectedShelf, placement)) return false
+        state.existingShelfState[syncId] = placement
+        state.shelfStateDirty = true
+        state.appliedShelfPlacements += 1
+        return true
     }
 
     private fun phaseFor(action: V3Action): V3Phase = when (action) {
@@ -772,6 +767,7 @@ private class RunState(val account: String, val existingShelfState: MutableMap<S
     var appliedStatistics = 0
     var pushedStatistics = 0
     var appliedPayloads = 0
+    val deferredMetadata = mutableSetOf<String>()
     var appliedMetadataDeletes = 0
     var appliedShelfPlacements = 0
     var appliedAiSettings = 0

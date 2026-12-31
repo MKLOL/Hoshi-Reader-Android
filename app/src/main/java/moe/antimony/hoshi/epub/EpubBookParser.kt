@@ -71,6 +71,18 @@ data class EpubResource(
 }
 
 class EpubBookParser {
+    /** Check the actual spine without loading every chapter or calculating reading statistics. */
+    internal fun hasCompleteSpine(root: File): Boolean = parseExtractedEpub(root.absolutePath).use { book ->
+        val manifest = book.manifest().associateBy { it.id }
+        val base = File(book.contentDir()).relativeDirectoryHref(root)
+        val spine = book.spine()
+        spine.any { manifest[it.idref]?.mediaType?.isHtmlMediaType() == true } && spine.all { item ->
+            val href = manifest[item.idref]?.href ?: return@all false
+            val file = root.resolveContainedResource(base.resolveManifestHref(href).decodedEpubResourcePath())
+            file != null && file.isFile && file.length() > 0
+        }
+    }
+
     internal fun declaredTitle(root: File): String? =
         parseExtractedEpub(root.absolutePath).use { it.title()?.takeIf(String::isNotBlank) }
 

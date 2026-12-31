@@ -508,9 +508,9 @@ internal object ReaderSelectionScripts {
             }) || rects[0];
             return rect || null;
           },
-          highlightSelection: function(charCount) {
+          highlightSelection: function(charCount, prefix) {
             if (!this.selection || !this.selection.ranges.length || !CSS.highlights) return;
-            var highlights = this.selectionCharacterRanges(charCount);
+            var highlights = this.selectionCharacterRanges(charCount, prefix);
             CSS.highlights.set('hoshi-selection', new Highlight(...highlights));
             window.hoshiManga?.paintWordBackground?.(highlights);
           },
@@ -524,12 +524,43 @@ internal object ReaderSelectionScripts {
             }, this);
             return this.unifyVerticalColumnRects(this.mergeSelectionRects(rects));
           },
-          selectionCharacterRanges: function(charCount) {
+          selectionCharacterRanges: function(charCount, prefix) {
             if (!this.selection || !this.selection.ranges.length) return [];
+            var source = this.selection.ranges;
+            if (prefix) {
+              // Walk only base glyphs within this bubble, skipping readings even across ruby spans.
+              if (!window.hoshiManga || Array.from(prefix).length >= charCount) return [];
+              let node = this.selection.startNode, end = this.selection.startOffset;
+              const walker = this.createWalker(this.findParagraph(node));
+              walker.currentNode = node;
+              const before = [];
+              let lineBreak = false;
+              for (let left = prefix.length; left > 0;) {
+                if (!node) return [];
+                if (!end) {
+                  node = walker.previousNode();
+                  end = node?.length || 0;
+                  continue;
+                }
+                // Match the verified paragraph, skipping single wraps but never a blank line.
+                const unit = node.data[--end];
+                if (unit === '\n' || unit === '\r') {
+                  if (lineBreak) return [];
+                  lineBreak = true;
+                  if (unit === '\n' && node.data[end - 1] === '\r') end--;
+                  continue;
+                }
+                if (prefix[--left] !== unit) return [];
+                lineBreak = false;
+                if (before[0]?.node === node && before[0].start === end + 1) before[0].start = end;
+                else before.unshift({node, start:end, end:end + 1});
+              }
+              source = before.concat(source);
+            }
             var ranges = [];
             var remaining = charCount;
-            for (var i = 0; i < this.selection.ranges.length; i++) {
-              var r = this.selection.ranges[i];
+            for (var i = 0; i < source.length; i++) {
+              var r = source[i];
               if (remaining <= 0) break;
               var start = r.start;
               var end = start;

@@ -143,6 +143,7 @@ import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.MangaForecast
 import moe.antimony.hoshi.epub.ReadingStatistics
 import moe.antimony.hoshi.features.audio.AudioSettings
+import moe.antimony.hoshi.features.ai.InterruptedTranslation
 import moe.antimony.hoshi.features.ai.AiChatEntry
 import moe.antimony.hoshi.features.ai.AiChatRequest
 import moe.antimony.hoshi.features.ai.followInPopup
@@ -232,6 +233,7 @@ internal fun MangaReaderScreen(
     val backgroundCssColor = remember(backgroundColor) { backgroundColor.toCssHex() }
     val pageCount = book.pages.size
     val context = LocalContext.current
+    val translationContext = context.applicationContext
     val translationSettingsLoading = stringResource(R.string.ai_translation_settings_loading)
     val missingTranslationKey = stringResource(R.string.ai_translation_configuration_missing)
     val missingCloudKey = stringResource(R.string.ai_cloud_translation_key_missing)
@@ -640,7 +642,10 @@ internal fun MangaReaderScreen(
             key = "${if (useOnDevice) "on-device" else settings.model}\n$bubbleText",
             bubbleText = bubbleText,
             onDevice = useOnDevice,
-            failureMessage = { error -> error.message ?: "Translation failed." },
+            failureMessage = { error ->
+                (error as? InterruptedTranslation)?.display(translationContext)
+                    ?: error.message ?: translationContext.getString(R.string.ai_translation_failed)
+            },
             // FORK ADDITION: push this one chat entry to the v2 KV sync server.
             onSaved = hooks::onChatEntryPersisted,
         ) {
@@ -703,7 +708,10 @@ internal fun MangaReaderScreen(
             key = null,
             bubbleText = MANGA_SCREENSHOT_TRANSLATION_LABEL,
             onDevice = false,
-            failureMessage = { error -> error.message ?: "ChatGPT request failed." },
+            failureMessage = { error ->
+                (error as? InterruptedTranslation)?.display(translationContext)
+                    ?: error.message ?: translationContext.getString(R.string.ai_translation_failed)
+            },
             onSaved = hooks::onChatEntryPersisted,
         ) {
             // Read when it runs, so a Retry from the history uses a key or model fixed since.

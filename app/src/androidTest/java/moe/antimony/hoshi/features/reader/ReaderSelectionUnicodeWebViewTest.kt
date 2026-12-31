@@ -131,7 +131,8 @@ class ReaderSelectionUnicodeWebViewTest {
                             const y = rect.top + rect.height / 2;
                             const selected = selection.selectText(x, y, maxLength);
                             const range = selection.selection.ranges[0];
-                            const highlightRanges = selection.selectionCharacterRanges(Array.from(selected).length);
+                            selection.highlightSelection(Array.from(selected).length);
+                            const highlightRanges = Array.from(CSS.highlights.get('hoshi-selection'));
                             const result = {
                               text: selected, messageText: message.text,
                               characters: Array.from(selected).length,

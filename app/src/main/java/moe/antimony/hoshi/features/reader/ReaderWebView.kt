@@ -75,6 +75,7 @@ import moe.antimony.hoshi.features.audio.AudioRequestHandler
 import moe.antimony.hoshi.features.audio.AudioSettings
 import moe.antimony.hoshi.features.audio.LocalAudioRepository
 import moe.antimony.hoshi.features.audio.WordAudioPlayer
+import moe.antimony.hoshi.features.ai.InterruptedTranslation
 import moe.antimony.hoshi.features.ai.AiChatEntry
 import moe.antimony.hoshi.features.ai.followInPopup
 import moe.antimony.hoshi.features.ai.AiChatPopupView
@@ -292,7 +293,7 @@ fun ReaderWebView(
             key = "${if (useOnDevice) "on-device" else settings.model}\n$sentence",
             bubbleText = sentence,
             onDevice = useOnDevice,
-            failureMessage = { translationFailed },
+            failureMessage = { (it as? InterruptedTranslation)?.display(appContext) ?: translationFailed },
         ) {
             val settings = aiSettingsRepository.settings.first()
             coroutineScope {

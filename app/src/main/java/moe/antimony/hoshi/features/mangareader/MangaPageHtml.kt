@@ -415,6 +415,15 @@ internal object MangaPageHtml {
           writing-mode: vertical-rl;
           text-orientation: upright;
         }
+        /* The marks retain their individual OCR offsets but share a single vertical cell. */
+        .ocr-box.vertical .ocr-dots {
+          text-combine-upright: all;
+          -webkit-text-fill-color: transparent;
+          text-shadow: none;
+          background: radial-gradient(circle, currentColor 0.04em, transparent 0.065em)
+                      center top / 100% 33.333333% repeat-y;
+        }
+        .ocr-box.vertical .ocr-dots.pair { background-size: 100% 50%; }
         .ocr-box p {
           margin: 0;
         }
@@ -556,7 +565,7 @@ internal object MangaPageHtml {
         // that the scanner's `TreeWalker(SHOW_TEXT)` skips. The selection bridge
         // verifies continuations against this box before joining wrapped words.
         val canonicalText = box.lines.joinToString("\n")
-        val text = rubyHtml(canonicalText, furigana)
+        val text = rubyHtml(canonicalText, furigana, box.vertical)
         val furiganaClass = if (text.hasFurigana) " has-furigana" else ""
         // Fixed width/height (not `min-*`) so the wrap-fallback can detect text overflow
         // via `scrollWidth > clientWidth`. The parser's font-size clamp (see
@@ -582,8 +591,28 @@ internal object MangaPageHtml {
 
     private data class RubyHtml(val html: String, val hasFurigana: Boolean)
 
+    private val repeatedDots = Regex("[.．・･·]{2,}")
+
+    private fun StringBuilder.appendBase(text: String, vertical: Boolean) {
+        var cursor = 0
+        if (vertical) for (run in repeatedDots.findAll(text)) {
+            append(escapeHtmlText(text.substring(cursor, run.range.first)))
+            cursor = run.range.first
+            while (cursor <= run.range.last) {
+                // Four marks use two pairs, so a run never leaves a stray single mark.
+                val left = run.range.last + 1 - cursor
+                val count = if (left == 2 || left == 4) 2 else 3
+                append(if (count == 2) """<span class="ocr-dots pair">""" else """<span class="ocr-dots">""")
+                append(text, cursor, cursor + count)
+                append("</span>")
+                cursor += count
+            }
+        }
+        append(escapeHtmlText(text.substring(cursor)))
+    }
+
     /** Treat readings as data: offsets must preserve complete Unicode characters and lines. */
-    private fun rubyHtml(text: String, spans: List<MangaFuriganaSpan>): RubyHtml {
+    private fun rubyHtml(text: String, spans: List<MangaFuriganaSpan>, vertical: Boolean): RubyHtml {
         fun validBoundary(offset: Int): Boolean = offset == 0 || offset == text.length ||
             !(text[offset].isLowSurrogate() && text[offset - 1].isHighSurrogate())
         var cursor = 0
@@ -595,7 +624,7 @@ internal object MangaPageHtml {
                     !validBoundary(span.start) || !validBoundary(end.toInt()) ||
                     span.reading.isBlank() || span.reading.any { it.isISOControl() } ||
                     text.substring(span.start, end.toInt()).any { it == '\n' || it == '\r' }) continue
-                append(escapeHtmlText(text.substring(cursor, span.start)))
+                appendBase(text.substring(cursor, span.start), vertical)
                 append("<ruby>")
                 val base = text.substring(span.start, end.toInt())
                 append(escapeHtmlText(base))
@@ -608,7 +637,7 @@ internal object MangaPageHtml {
                 cursor = end.toInt()
                 annotated = true
             }
-            append(escapeHtmlText(text.substring(cursor)))
+            appendBase(text.substring(cursor), vertical)
         }
         return RubyHtml(html, annotated)
     }

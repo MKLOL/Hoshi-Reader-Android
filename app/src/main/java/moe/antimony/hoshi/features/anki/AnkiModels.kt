@@ -192,7 +192,7 @@ data class AnkiMiningContext(
 )
 
 object AnkiHandlebarRenderer {
-    private val handlebarRegex = Regex("\\{[^}]*\\}")
+    private val handlebarRegex = Regex("""\[sound:(\{(?:sasayaki-)?audio})]|\{[^}]*}""")
     private const val SingleGlossaryPrefix = "{single-glossary-"
 
     fun render(
@@ -200,7 +200,10 @@ object AnkiHandlebarRenderer {
         payload: AnkiMiningPayload,
         context: AnkiMiningContext,
     ): String = handlebarRegex.replace(template) { match ->
-        handlebarToValue(match.value, payload, context)
+        // Backends can return either a filename or an already wrapped Anki sound tag.
+        val wrapped = match.groups[1]?.value
+        val value = handlebarToValue(wrapped ?: match.value, payload, context)
+        if (wrapped == null || value.isBlank() || value.startsWith("[sound:")) value else "[sound:$value]"
     }
 
     private fun handlebarToValue(

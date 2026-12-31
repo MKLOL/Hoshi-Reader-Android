@@ -139,6 +139,7 @@ internal fun videoProblemText(error: Exception): Int = when (error) {
         VideoProblem.STORAGE -> R.string.video_bad_storage
         VideoProblem.DUPLICATE -> R.string.video_duplicate
         VideoProblem.UNMATCHED -> R.string.video_bad_name
+        VideoProblem.AMBIGUOUS -> R.string.video_ambiguous_subtitles
         VideoProblem.LANGUAGE -> R.string.video_bad_language
         VideoProblem.KEPT -> R.string.video_subtitles_kept
     }
@@ -354,6 +355,7 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
                     val video = if (external) drive.link(uri, persistDocument = driveTree == null)
                         else repository.add(pick(uri), null, null)
                     opened = video.id
+                    if (selection.ambiguous) throw VideoException(VideoProblem.AMBIGUOUS)
                     val source = selection.source?.let { pick(it.uri) }
                     val translation = selection.translation?.let { pick(it.uri) }
                     if (source != null || translation != null) {
@@ -378,7 +380,8 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
         val movies = positions.movies()
         mutable.update { state ->
             state.copy(movies = movies, openId = opened.takeIf { failed.isEmpty() && selections.size == 1 },
-                message = if (failed.size > 1) R.string.video_folder_partial else firstError,
+                message = if (failed.size > 1 && firstError != R.string.video_ambiguous_subtitles)
+                    R.string.video_folder_partial else firstError,
                 messageAbout = failed.takeIf { it.isNotEmpty() }?.take(4)?.joinToString("\n"))
         }
     }

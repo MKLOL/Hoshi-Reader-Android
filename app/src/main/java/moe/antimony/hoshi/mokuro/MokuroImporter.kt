@@ -128,12 +128,13 @@ class MokuroImporter(
         staging: File,
         targetRootFactory: suspend (title: String) -> File,
     ): MokuroImportResult {
-        val mokuroFile = staging.findMokuroFile()
+        val sidecars = staging.mokuroFiles()
+        val mokuroFile = sidecars.firstOrNull()
             ?: throw MokuroImportException(
                 "No .mokuro file found. Pick a folder or .zip/.cbz produced by the mokuro tool " +
                     "(an .html-only export without a .mokuro JSON is not supported).",
             )
-        val sourceRoot = mokuroFile.parentFile ?: staging
+        val images = PageImages(staging, mokuroFile, sidecars)
         // A malformed .mokuro surfaces as either a SerializationException (invalid JSON) or, for a
         // top-level array/primitive, an IllegalArgumentException from `.jsonObject`. Both extend
         // IllegalArgumentException; turn them into a friendly MokuroImportException like the other
@@ -162,7 +163,7 @@ class MokuroImporter(
             val page = pageElement.jsonObject
             val imgPath = page.stringOrNull("img_path")
                 ?: throw MokuroImportException("A page in the .mokuro file is missing its \"img_path\".")
-            val sourceImage = locatePageImage(staging, sourceRoot, imgPath)
+            val sourceImage = images.find(imgPath)
                 ?: throw MokuroImportException("Page image referenced by the .mokuro file is missing: $imgPath")
             val basename = uniqueBasename(sourceImage.name, plannedImages)
             plannedImages[basename] = sourceImage
@@ -275,43 +276,40 @@ class MokuroImportException(message: String) : IllegalArgumentException(message)
  * present (a multi-volume archive) the shallowest, then alphabetically-first one wins so the
  * choice is deterministic.
  */
-internal fun File.findMokuroFile(): File? =
+internal fun File.findMokuroFile(): File? = mokuroFiles().firstOrNull()
+
+private fun File.mokuroFiles(): List<File> =
     walkTopDown()
         .filter { it.isFile && it.extension.equals(MOKURO_FILE_EXTENSION, ignoreCase = true) }
-        .sortedWith(compareBy({ it.relativeTo(this).path.count { c -> c == File.separatorChar } }, { it.name }))
-        .firstOrNull()
+        .sortedWith(compareBy({ it.relativeTo(this).path.count { c -> c == File.separatorChar } }, { it.name }, { it.invariantSeparatorsPath }))
+        .toList()
 
-/**
- * Locates the page image referenced by a mokuro `img_path`.
- *
- * Mokuro's standard output keeps the `.mokuro` file as a *sibling* of the image folder, so
- * `img_path` is relative to that folder rather than to the `.mokuro` file's own directory.
- * Resolution therefore falls back from the strict interpretation to matching the `img_path`
- * tail, then a unique basename, anywhere under the extracted [staging] tree. Fallbacks only
- * succeed when they identify one file; silently choosing between volumes can bind the wrong
- * page to the imported sidecar. Every candidate comes from `walkTopDown()` over [staging], so
- * results are always inside it (no traversal).
- */
-private fun locatePageImage(staging: File, sourceRoot: File, imgPath: String): File? {
-    // 1. Strict: img_path relative to the .mokuro file's own directory.
-    sourceRoot.resolveWithin(imgPath)?.takeIf { it.isFile }?.let { return it }
-    val normalized = imgPath.replace('\\', '/').trim().trimStart('/')
-    if (normalized.isEmpty()) return null
-    // 2. Common mokuro layout: images in a sibling folder — require a unique
-    // img_path-tail match. Stop after two because any additional match is already
-    // ambiguous and must not be bound to the sidecar arbitrarily.
-    val tailMatches = staging.walkTopDown()
-        .filter { it.isFile && it.invariantSeparatorsPath.endsWith("/$normalized") }
-        .take(2)
-        .toList()
-    if (tailMatches.size == 1) return tailMatches.single()
-    if (tailMatches.size > 1) return null
-    // 3. Last resort: a single unambiguous basename match anywhere in the tree.
-    val basename = normalized.substringAfterLast('/')
-    return staging.walkTopDown()
-        .filter { it.isFile && it.name == basename }
-        .toList()
-        .singleOrNull()
+/** A sidecar normally sits beside its own image folder. Page names repeat across volumes. */
+private class PageImages(staging: File, sidecar: File, sidecars: List<File>) {
+    private val parent = sidecar.parentFile ?: staging
+    private val volume = parent.resolveWithin(sidecar.nameWithoutExtension)?.takeIf { it.isDirectory && it != parent }
+    private val search = volume ?: if (sidecars.size == 1) staging else parent
+    // Loose files in a directory shared by several sidecars have no unique owner.
+    private val otherRoots = sidecars.filter { it != sidecar }.mapNotNull { it.parentFile }.toSet()
+    private val ambiguous = volume == null && parent in otherRoots
+    private fun belongsHere(file: File) =
+        otherRoots.none { it != parent && file.toPath().startsWith(it.toPath()) }
+
+    // Index unusual layouts at most once. Never search another sidecar's directory.
+    private val byName by lazy {
+        search.walkTopDown().onEnter { it == search || it !in otherRoots }
+            .filter { it.isFile }.groupBy { it.name }
+    }
+
+    fun find(imgPath: String): File? {
+        val path = imgPath.replace('\\', '/').trim().trimStart('/')
+        if (ambiguous || path.isEmpty() || ".." in path.split('/')) return null
+        val base = volume ?: parent
+        val relative = if (volume != null) path.removePrefix(volume.name + "/") else path
+        base.resolveWithin(relative)?.takeIf { it.isFile && belongsHere(it) }?.let { return it }
+        val matches = byName[relative.substringAfterLast('/')] ?: return null
+        return matches.filter { it.invariantSeparatorsPath.endsWith("/$relative") }.ifEmpty { matches }.singleOrNull()
+    }
 }
 
 /**

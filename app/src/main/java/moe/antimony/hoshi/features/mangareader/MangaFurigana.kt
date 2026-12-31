@@ -28,6 +28,22 @@ internal object MangaFurigana {
         }
     }
 
+    fun prepareTokenizer() { tokenizer }
+
+    /** A candidate inside the current OCR token is only a hint until the dictionary confirms it. */
+    fun containingWord(text: String, offset: Int, scan: String, limit: Int): Pair<String, String>? {
+        if (text.length > MAX_TEXT_LENGTH || offset !in 1 until text.length || limit < 2) return null
+        val token = tokenizer?.tokenize(text)?.firstOrNull {
+            it.isKnown && it.position < offset && offset < it.position + it.surface.length
+        } ?: return null
+        val word = token.surface
+        val prefixLength = offset - token.position
+        if (!text.startsWith(word, token.position) || !scan.startsWith(word.substring(prefixLength)) ||
+            word.codePointCount(0, word.length) > limit ||
+            !word.codePoints().allMatch { isKanji(it) || isKana(it) || it == 0x3005 }) return null
+        return word to word.substring(0, prefixLength)
+    }
+
     private val cache = object : LinkedHashMap<String, List<MangaFuriganaSpan>>(CACHE_ENTRIES, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MangaFuriganaSpan>>): Boolean =
             size > CACHE_ENTRIES

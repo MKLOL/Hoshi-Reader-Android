@@ -35,6 +35,25 @@ class PodcastTranscriptTest {
         assertEquals(listOf("一"), kept.lines.map { it.text })
     }
 
+    @Test fun originalBookmarksUseTheMeasuredRecordingAndRespectNewSeeks() {
+        for (saved in listOf(59_500L, 60_000L, 65_000L, 89_999L)) {
+            assertFalse(pastRecordingEnd(saved, saved, 90_000))
+        }
+        assertFalse(pastRecordingEnd(65_000, 65_000, -1))
+        assertTrue(pastRecordingEnd(65_000, 59_999, 60_000))
+        assertTrue(pastRecordingEnd(60_000, 60_000, 60_000))
+        assertFalse(pastRecordingEnd(65_000, 10_000, 60_000))
+    }
+
+    @Test fun rewindIntoSilenceKeepsFollowAvailableWithoutAFalseHighlight() {
+        val lines = listOf(PodcastTranscriptLine(2.0, 5.0, "一"), PodcastTranscriptLine(6.0, 7.0, "二"))
+        assertEquals(1, transcriptFollowTarget(true, podcastTranscriptLineAt(lines, 6_500)))
+        val silence = podcastTranscriptLineAt(lines, 0)
+        assertEquals(-1, silence)
+        assertEquals(0, transcriptFollowTarget(true, silence))
+        assertNull(transcriptFollowTarget(false, silence))
+    }
+
     @Test fun theCurrentLineIsTheLastOneThatHasStarted() {
         val lines = listOf(
             PodcastTranscriptLine(1.0, 3.0, "一"),

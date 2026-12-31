@@ -59,6 +59,14 @@ internal fun podcastTranscriptLineAt(lines: List<PodcastTranscriptLine>, positio
     return found
 }
 
+/** Rewind to leading silence reveals the first line without highlighting it. */
+internal fun transcriptFollowTarget(ours: Boolean, current: Int): Int? =
+    if (ours) current.coerceAtLeast(0) else null
+
+/** Only a stale end bookmark needs correction. A seek into the recording takes precedence. */
+internal fun pastRecordingEnd(savedMs: Long, positionMs: Long, measuredMs: Long): Boolean =
+    measuredMs > 0 && savedMs >= measuredMs && positionMs >= measuredMs - 1
+
 /** What the playback service plays: an episode's lesson, or its original recording. */
 internal data class PodcastMediaRef(val account: String, val episode: String, val original: Boolean)
 

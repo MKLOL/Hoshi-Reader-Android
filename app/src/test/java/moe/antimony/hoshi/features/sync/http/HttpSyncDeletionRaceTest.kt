@@ -9,6 +9,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
+import moe.antimony.hoshi.epub.BookShelf
 import moe.antimony.hoshi.epub.BookUnavailableException
 import moe.antimony.hoshi.epub.ContentType
 import moe.antimony.hoshi.epub.SasayakiPlaybackData
@@ -23,6 +24,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.util.UUID
 
 /** A delete that waited in a local queue belongs to the old copy of the book. */
@@ -64,6 +66,95 @@ class HttpSyncDeletionRaceTest {
             HttpSyncReconciler(this@push), { settings }, this,
         )
         hooks.onBookDeleted("book", deleted.title, deleted.contentType, deleted.deletedAt)
+    }
+
+    @Test
+    fun aDeleteWhileDownloadingPreventsPublicationAndSurvivesAnotherSync() = runBlocking {
+        for (v3 in listOf(true, false)) for (local in listOf(true, false)) {
+            val repo = BookRepository(tmp.newFolder())
+            val server = ContentAddressedKv()
+            val manga = HttpSyncContentType.Mokuro
+            val source = SyncCorpus.importManga(BookRepository(tmp.newFolder()), "Book", 2)
+            HttpSyncPayloadCodec().uploadIfChanged(server, "book", source, "Book", manga)
+            val original = restored.copy(contentType = manga, importedAt = deleted.importedAt)
+            server.save(original)
+            var interrupted = false
+            val delayed = object : HttpSyncKvTransport by server {
+                override suspend fun downloadToFile(
+                    key: String, targetFile: File, onByteProgress: ((Long, Long) -> Unit)?,
+                ): HttpSyncKvFileFetched? {
+                    val file = server.downloadToFile(key, targetFile, onByteProgress)
+                    if (key == payloadZipKey("book")) {
+                        interrupted = true
+                        if (local) {
+                            val root = SyncCorpus.importManga(repo, "Book", 2)
+                            repo.stage(deleted.copy(contentType = manga))
+                            repo.deleteBook(root)
+                        } else {
+                            server.save(original.copy(deletedAt = deleted.deletedAt))
+                        }
+                    }
+                    return file
+                }
+            }
+            val first = repo.retry(v3, delayed)
+            assertTrue(first.errors.toString(), first.errors.isEmpty())
+            assertTrue(interrupted)
+            assertTrue("v3=$v3 local=$local", repo.loadBookEntries().isEmpty())
+            assertEquals(0, first.downloadedPayloads)
+            val second = repo.retry(v3, server)
+            assertTrue(second.errors.toString(), second.errors.isEmpty())
+            assertTrue(repo.loadBookEntries().isEmpty())
+            assertEquals(deleted.deletedAt, server.metadata().deletedAt)
+            assertNull(repo.pending())
+
+            // A later import belongs to the new edition. A different account's deletion is private.
+            store.recordDeletedBook(repo.booksDirectory, "other", "book", deleted.copy(contentType = manga))
+            server.save(restored.copy(contentType = manga))
+            val recovered = repo.retry(v3, server)
+            assertTrue(recovered.errors.toString(), recovered.errors.isEmpty())
+            assertEquals(restored.importedAt, repo.loadBookEntries().single().metadata.importedAt)
+            assertTrue("book" in store.load(repo.booksDirectory, "other"))
+        }
+    }
+
+    @Test
+    fun movesMadeWhileReadingMetadataRemainVisibleAndReachTheServer() = runBlocking {
+        for (v3 in listOf(true, false)) for (name in listOf("Local", null)) {
+            val repo = BookRepository(tmp.newFolder())
+            val root = SyncCorpus.importNovel(repo, "Book")
+            val bookId = repo.loadMetadata(root)!!.id
+            val shelves = HttpSyncShelfStateStore(json)
+            val initial = HttpSyncShelfPlacementRecord("Old", "2025-01-01T00:00:00Z")
+            val newest = HttpSyncShelfPlacementRecord(name, "2025-01-03T00:00:00Z")
+            suspend fun place(record: HttpSyncShelfPlacementRecord) {
+                repo.saveShelves(listOfNotNull(record.shelfName?.let { BookShelf(it, listOf(bookId)) }))
+                shelves.recordPlacement(repo.booksDirectory, "book", record)
+            }
+            place(initial)
+            val server = ContentAddressedKv()
+            server.save(restored.copy(shelfName = "Remote", shelfUpdatedAt = "2025-01-02T00:00:00Z"))
+            var moved = false
+            val delayed = object : HttpSyncKvTransport by server {
+                override suspend fun get(key: String): HttpSyncKvFetched? {
+                    val result = server.get(key)
+                    if (!moved && key == this@HttpSyncDeletionRaceTest.key) {
+                        moved = true
+                        place(newest)
+                    }
+                    return result
+                }
+            }
+            for (transport in listOf(delayed, server)) {
+                val sync = repo.retry(v3, transport)
+                assertTrue(sync.errors.toString(), sync.errors.isEmpty())
+                assertTrue(moved)
+                assertEquals(name, repo.loadShelves().singleOrNull { bookId in it.bookIds }?.name)
+                assertEquals(newest, shelves.load(repo.booksDirectory)["book"])
+            }
+            assertEquals(name, server.metadata().shelfName)
+            assertEquals(newest.updatedAt, server.metadata().shelfUpdatedAt)
+        }
     }
 
     @Test

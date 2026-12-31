@@ -58,6 +58,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonPrimitive
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -540,10 +541,11 @@ internal data class MangaTapKey(
     val studySurface: String?,
     val studyReading: String?,
     val studyMeaning: String?,
+    val mangaOcrTap: Pair<String, Int>?,
 ) {
     constructor(selection: ReaderSelectionData) : this(
         selection.text, selection.precedingContext(),
-        selection.studySurface, selection.studyReading, selection.studyMeaning,
+        selection.studySurface, selection.studyReading, selection.studyMeaning, selection.mangaOcrTap,
     )
 }
 
@@ -585,6 +587,7 @@ private class LookupPopupHostView(
         val results: List<LookupResult>,
         val styles: Map<String, String>,
         val firstEntry: String,
+        val prefix: String,
     )
     @Volatile private var recentWords = emptyList<PreparedWord>()
     @Volatile private var sentStyles: Map<String, String>? = null
@@ -762,7 +765,7 @@ private class LookupPopupHostView(
                         mangaPage?.command("window.hoshiMangaDictionary?.adopt(${tap.generation},${webFrame.jsArguments})")
                     } else {
                         val args = state.swapArguments(callbacks.documentGeneration, sentStyles, webFrame, popupScale, fontScale)
-                        mangaPage?.command("window.hoshiMangaDictionary?.swap(...$args)")
+                        mangaPage?.command("window.hoshiMangaDictionary?.swap(false,...$args)")
                     }
                     sentStyles = state.dictionaryStyles
                 }
@@ -877,7 +880,7 @@ private class LookupPopupHostView(
                 it.key == key && it.studySource == options.studySource && it.maxResults == settings.maxResults &&
                     it.scanLength == settings.scanLength && it.revision == LookupEngine.queryRevision
             } ?: return@cached null
-            val popup = popupFromResults(selection, options, word.styles, word.results) ?: return@cached null
+            val popup = popupFromResults(selection, options, word.styles, word.results, word.prefix) ?: return@cached null
             present(popup.first, word.firstEntry)
         }, lookup = lookup@{ selection ->
             if (selection.mangaLoadSequence != page.sequence || selection.mangaSelectionSequence == null) return@lookup null
@@ -889,7 +892,7 @@ private class LookupPopupHostView(
             if (state.results.size <= 32 && entry.length <= 64 * 1024 && revision == LookupEngine.queryRevision) {
                 val word = PreparedWord(MangaTapKey(selection), options.studySource,
                     settings.maxResults, settings.scanLength, revision,
-                    state.results, state.dictionaryStyles, entry)
+                    state.results, state.dictionaryStyles, entry, state.mangaPrefix)
                 recentWords = listOf(word) + recentWords.filterNot { it.key == word.key }.take(1)
             }
             present(popup, entry)
@@ -901,7 +904,7 @@ private class LookupPopupHostView(
         entry: String = LookupPopupHtml.entryJsonString(results.first())): String {
         val first = results.first()
         val styles = if (previousStyles == dictionaryStyles) null else LookupPopupHtml.dictionaryStylesJson(dictionaryStyles)
-        return "[$generation,${results.size},$entry,$styles,$scale,$font,${frame.jsArguments},${selection.mangaSelectionSequence},${first.matchedCharacterCount}]"
+        return "[$generation,${results.size},$entry,$styles,$scale,$font,${frame.jsArguments},${selection.mangaSelectionSequence},${first.matchedCharacterCount},${JsonPrimitive(mangaPrefix)}]"
     }
 
     private fun currentWebFrame(): PopupFrameDp? {

@@ -156,20 +156,12 @@ sealed interface V3Action {
         val root: File, override val syncId: String, val bookId: String, val importedAt: String?,
     ) : V3Action
 
-    /**
-     * Bug 2: when a remote-only book carries shelf placement in its metadata blob, the
-     * planner used to emit a separate [ApplyRemoteMetadata] (with `root = null`) ordered
-     * BEFORE this import — so the executor's shelf branch silently skipped (no root yet).
-     * Carrying shelf info inline here lets the executor apply it in the same step the
-     * directory is created, with no cross-action root threading required.
-     */
+    /** Current shelf and import date are read just before publishing the download. */
     data class ImportRemoteBook(
         override val syncId: String,
         val manifest: HttpSyncPayloadManifest,
         val payloadKeys: HttpSyncPayloadKeys = HttpSyncPayloadKeys.forFormat(manifest.format, syncId),
-        val shelfName: String? = null,
-        val shelfUpdatedAt: String? = null,
-        val importedAt: String? = null,
+        val metadataListed: Boolean = false,
     ) : V3Action
     data class ReplaceRemotePayload(
         val root: File,
@@ -178,7 +170,12 @@ sealed interface V3Action {
         val payloadKeys: HttpSyncPayloadKeys,
     ) : V3Action
     data class ApplyRemoteBookmark(val root: File, override val syncId: String, val blob: HttpSyncBookmarkBlob) : V3Action
-    data class ApplyRemoteMetadata(val root: File?, override val syncId: String, val blob: HttpSyncMetadataBlob) : V3Action
+    data class ApplyRemoteMetadata(
+        val root: File?,
+        override val syncId: String,
+        val blob: HttpSyncMetadataBlob,
+        val expectedShelf: String? = null,
+    ) : V3Action
     data class ImportChat(val root: File, override val syncId: String, val key: String) : V3Action
 
     /**

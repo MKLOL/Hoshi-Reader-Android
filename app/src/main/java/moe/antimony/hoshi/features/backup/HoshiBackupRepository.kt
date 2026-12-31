@@ -17,14 +17,12 @@ import moe.antimony.hoshi.dictionary.DictionaryType
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.ContentType
 import moe.antimony.hoshi.epub.EpubBookParser
-import moe.antimony.hoshi.epub.MOKURO_SIDECAR_FILE
 import moe.antimony.hoshi.epub.RESTORED_POSITION_STORE
 import moe.antimony.hoshi.epub.bookContentType
 import moe.antimony.hoshi.epub.recordedOpen
 import moe.antimony.hoshi.epub.storableFolderName
 import moe.antimony.hoshi.features.sync.http.HttpSyncCloudBooks
 import moe.antimony.hoshi.features.sync.http.HttpSyncUploadSpool
-import moe.antimony.hoshi.features.sync.http.holdsBook
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import moe.antimony.hoshi.mokuro.MokuroBookParser
 import moe.antimony.hoshi.storage.ArchiveBudget
@@ -210,20 +208,21 @@ class HoshiBackupRepository(
 
     private fun File.folders(): List<File> = listFiles().orEmpty().filter { it.isDirectory && !it.name.startsWith(".") }
 
-    /** The book's own files are there, not only its record. */
-    private fun hasContent(folder: File): Boolean = when (bookContentType(folder)) {
-        ContentType.Epub -> holdsBook(folder)
-        ContentType.Mokuro -> folder.resolve(MOKURO_SIDECAR_FILE).length() > 0 &&
-            folder.folders().any { pages -> pages.listFiles().orEmpty().any { it.isFile && it.length() > 0 } }
-    }
-
-    /** Whether a folder without a record still holds a whole book, rather than an unfinished copy. */
-    private fun opensAsBook(folder: File): Boolean = hasContent(folder) && runCatching {
+    /** Metadata, a container or a cover alone cannot establish that the backup is complete. */
+    private fun opensAsBook(folder: File): Boolean = try {
         when (bookContentType(folder)) {
-            ContentType.Epub -> EpubBookParser().parse(folder)
-            ContentType.Mokuro -> check(MokuroBookParser().parse(folder).pages.all { folder.resolve(it.imagePath).isFile })
+            ContentType.Epub -> EpubBookParser().hasCompleteSpine(folder)
+            ContentType.Mokuro -> {
+                val root = folder.canonicalFile
+                MokuroBookParser().parse(folder).pages.all { page ->
+                    val image = root.resolve(page.imagePath).canonicalFile
+                    image.toPath().startsWith(root.toPath()) && image.isFile && image.length() > 0
+                }
+            }
         }
-    }.isSuccess
+    } catch (_: Exception) {
+        false
+    }
 
     /** What is of no use after a restore: this device's sync state, and work the app never finished. */
     private fun unfinishedBookEntries(root: File): Set<File> {
@@ -265,26 +264,36 @@ class HoshiBackupRepository(
         }
         if (dictionaries || records.values.all { it == null }) throw CorruptBackupException()
 
-        val damaged = folders.filter { records[it] == null || !hasContent(it) }
+        val damaged = folders.filter { records[it] == null || !opensAsBook(it) }
         if (damaged.isEmpty()) return BackupRestoreReport()
         val installed = live.takeIf { it.isDirectory }?.let(::bookFolders).orEmpty()
-            .mapNotNull { folder -> bookRecord(folder)?.takeIf { hasContent(folder) }?.let { folder to it } }
-        val ids = records.filterKeys { it !in damaged }.values.filterNotNull()
-            .flatMapTo(mutableSetOf()) { listOfNotNull(it.id, syncIdForMetadata(it)) }
+            .mapNotNull { folder -> bookRecord(folder)?.let { folder to it } }
+        // A local ID can be identical to a different book's title-derived sync key.
+        val complete = records.filterKeys { it !in damaged }.values.filterNotNull()
+        val bookIds = complete.mapTo(mutableSetOf()) { it.id }
+        val syncIds = complete.mapNotNullTo(mutableSetOf(), ::syncIdForMetadata)
         val kept = mutableListOf<String>()
         val lost = mutableListOf<String>()
         for (folder in damaged) {
             val record = records[folder]
-            val copy = installed.firstOrNull { (_, book) -> record != null && book.id == record.id }
-                ?: installed.firstOrNull { (root, _) -> root.name == folder.name }
+            // Check only a matching installed copy, never parse the entire live library.
+            val syncId = record?.syncId?.takeIf { it.isNotBlank() }
+            val copy = installed.firstOrNull { (root, book) ->
+                record != null && book.id == record.id && opensAsBook(root)
+            } ?: installed.firstOrNull { (root, book) ->
+                syncId != null && syncIdForMetadata(book) == syncId && opensAsBook(root)
+            } ?: installed.firstOrNull { (root, _) -> root.name == folder.name && opensAsBook(root) }
             if (copy != null) {
                 val (root, book) = copy
                 folder.removeFromRestore()
                 // The backup may hold the same book again, undamaged, in another folder.
-                val target = restored.resolve(root.name)
-                if (target.exists() || book.id in ids || syncIdForMetadata(book) in ids) continue
+                if (book.id in bookIds || book.syncId?.let { it in syncIds } == true) continue
+                // A different book in the archive may already occupy the local folder name.
+                val target = restored.resolve(root.name).takeUnless { it.exists() } ?: folder
                 if (!root.copyRecursively(target)) throw IOException("Unable to keep ${root.name}")
-                ids += listOfNotNull(book.id, syncIdForMetadata(book))
+                if (target.name != root.name) renameBookRecord(target, root.name)
+                bookIds += book.id
+                syncIdForMetadata(book)?.let { syncIds += it }
                 kept += book.displayTitle.ifBlank { root.name }
             } else if (record != null) {
                 // Without its files it still carries the position and the reading history.

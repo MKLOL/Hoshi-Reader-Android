@@ -37,6 +37,7 @@ class AnkiRepository(
         AudioRequestHandler(localAudioRepository, settings = { settings }).findWordAudio(term, reading)
     },
     private val synthesizeWord: suspend (String) -> ByteArray? = { japaneseWordAudio(context, it) },
+    private val validRecording: (ByteArray) -> Boolean = ::hasAudioSample,
     private val showMessage: (UiText) -> Unit = {},
 ) {
     val settings: Flow<AnkiSettings> = settingsRepository.settings
@@ -196,22 +197,37 @@ class AnkiRepository(
             sentenceOffset = context.sentenceOffset,
             videoFields = video?.copy(picture = picture),
         )
+        // A link can be missing when the user taps + before the card finishes looking for audio.
+        val audioSettings = if (!needsAudio) null else try {
+            loadAudioSettings()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Never use an unconfigured provider. A note with just its text is still useful.
+            null
+        }
+        val wantsVoice = needsAudio && (source != null || payload.audio.isNotBlank() ||
+            audioSettings == null || audioSettings.audioSources.any { it.isEnabled })
         val mediaPayload = payload.copy(
-            audio = if (needsAudio) {
-                // The card sends no address when it had not found the recording by the time of the tap.
-                payload.audio.ifBlank {
-                    runCatching {
-                        findWordAudio(loadAudioSettings(), payload.expression, payload.reading.ifBlank { payload.expression })
-                    }.getOrNull().orEmpty()
-                }.takeIf { it.isNotBlank() }
-                    ?.let { addRemoteAudio(it, activeBackend, settings.backendKind) }
-                    ?.takeIf { it.isNotBlank() }
-                    ?: source?.let { pronunciationText(payload.expression, payload.reading) }?.let { synthesizeWord(it) }?.let {
-                        addMediaBytes(it, "seiun_voice_${sha1Hex(it)}.wav", "audio/wav", activeBackend, settings.backendKind)
-                    }.orEmpty()
-            } else {
-                ""
-            },
+            audio = if (wantsVoice && audioSettings != null) {
+                val reading = payload.reading.ifBlank { payload.expression }
+                val sources = audioSettings.audioSources.filter { it.isEnabled }
+                val urls = sequence {
+                    if (payload.audio.isNotBlank()) yield(payload.audio)
+                    if (payload.audio.isBlank() || sources.size > 1) {
+                        for (provider in sources) {
+                            val settingsForSource = audioSettings.copy(audioSources = listOf(provider))
+                            runCatching { findWordAudio(settingsForSource, payload.expression, reading) }.getOrNull()
+                                ?.takeIf(String::isNotBlank)?.let { yield(it) }
+                        }
+                    }
+                }
+                urls.distinct().firstNotNullOfOrNull { url ->
+                    addRemoteAudio(url, audioSettings, activeBackend, settings.backendKind)?.takeIf(String::isNotBlank)
+                } ?: pronunciationText(payload.expression, payload.reading)?.let { synthesizeWord(it) }?.let {
+                    addMediaBytes(it, "seiun_voice_${sha1Hex(it)}.wav", "audio/wav", activeBackend, settings.backendKind)
+                }.orEmpty()
+            } else "",
         )
         val dictionaryMediaTags = payload.dictionaryMedia.associate { media ->
             media.filename to addDictionaryMedia(media, activeBackend, settings.backendKind).orEmpty()
@@ -236,8 +252,9 @@ class AnkiRepository(
         )
         if (added) {
             source?.didMine()
-            if (source != null && (needsSasayakiAudio && sentenceAudio.isNullOrBlank() ||
-                    needsAudio && mediaPayload.audio.isBlank())) {
+            val wantsSentence = needsSasayakiAudio && (source != null || context.sasayakiAudioPath != null)
+            if (wantsSentence && mediaContext.sasayakiAudioPath.isNullOrBlank() ||
+                wantsVoice && mediaPayload.audio.isBlank()) {
                 withContext(Dispatchers.Main.immediate) {
                     showMessage(UiText.Resource(R.string.anki_video_audio_missing))
                 }
@@ -294,14 +311,13 @@ class AnkiRepository(
         )
     }
 
-    private suspend fun addRemoteAudio(url: String, activeBackend: AnkiBackend, backendKind: AnkiBackendKind): String? =
+    private fun addRemoteAudio(url: String, audioSettings: AudioSettings, activeBackend: AnkiBackend, backendKind: AnkiBackendKind): String? =
         runCatching {
-            val audioSettings = loadAudioSettings()
             val data = readAnkiAudioBytes(
                 url = url,
                 readLocalAudio = localAudioRepository::loadAudio,
                 readRemoteAudio = audioSettings::readRemoteAudio,
-            )?.takeIf { it.isNotEmpty() } ?: return null
+            )?.takeIf { it.isNotEmpty() && validRecording(it) } ?: return null
             val media = ankiAudioMediaFile(url, data)
             addMediaBytes(data, media.preferredName, media.mimeType, activeBackend, backendKind)
         }.getOrNull()

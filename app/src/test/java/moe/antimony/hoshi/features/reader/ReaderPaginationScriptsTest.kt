@@ -45,6 +45,15 @@ class ReaderPaginationScriptsTest {
     }
 
     @Test
+    fun onlyAnExplicitBoundaryPermitsChangingChapters() {
+        for (reply in listOf(null, "", "null", "undefined", "\"unavailable\"", "\"scrolled\"", "\"selecting\"", "\"limit")) {
+            assertFalse(ReaderPaginationScripts.reachedBoundary(reply))
+        }
+        assertTrue(ReaderPaginationScripts.reachedBoundary("limit"))
+        assertTrue(ReaderPaginationScripts.reachedBoundary("  \"limit\" "))
+    }
+
+    @Test
     fun recognizesWebViewStringResultForScrolledPage() {
         assertTrue(ReaderPaginationScripts.didScroll("\"scrolled\""))
         assertFalse(ReaderPaginationScripts.didScroll("\"limit\""))

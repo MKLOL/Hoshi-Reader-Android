@@ -11,16 +11,36 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import moe.antimony.hoshi.epub.BookEntry
+import moe.antimony.hoshi.features.ai.PRETRANSLATIONS_FILENAME
 import moe.antimony.hoshi.features.sync.http.HttpSyncException
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvKeyMeta
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
 import moe.antimony.hoshi.features.sync.http.isValidSyncId
 import moe.antimony.hoshi.features.sync.http.listReaderKeys
+import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import moe.antimony.hoshi.storage.writeSidecarAtomically
+
+internal suspend fun File.subtitleHash(): String {
+    require(length() in 1..VideoSubtitles.MAX_BYTES)
+    val hash = MessageDigest.getInstance("SHA-256")
+    inputStream().use { stream ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val count = stream.read(buffer)
+            if (count < 0) break
+            hash.update(buffer, 0, count)
+        }
+    }
+    return hash.digest().toHexString()
+}
 
 /**
  * Video notes live beside the subtitle pair. Manga notes and the shared content-addressed
@@ -33,26 +53,13 @@ internal class VideoGrammarRepository(
 ) {
     @Volatile private var loaded: Pair<File, VideoLessonLibrary>? = null
     private val updateLock = Mutex()
+    private val recovery = Mutex()
+    private var lastRecovery: Pair<String, Long>? = null
     private class Inventory(val account: String, val fetched: Long, val etags: Map<String, String>)
     private val inventories = mutableMapOf<String, Inventory>()
 
     private suspend fun client(owner: String): HttpSyncKvTransport =
         checkNotNull(connection()?.takeIf { it.cacheIdentity == owner })
-
-    private suspend fun File.subtitleHash(): String {
-        require(length() in 1..VideoSubtitles.MAX_BYTES)
-        val hash = MessageDigest.getInstance("SHA-256")
-        inputStream().use { stream ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val count = stream.read(buffer)
-                if (count < 0) break
-                hash.update(buffer, 0, count)
-            }
-        }
-        return hash.digest().toHexString()
-    }
 
     /** Never send a server a private local track digest or volume ID to see if it knows it. */
     private suspend fun published(owner: String, prefix: String): Map<String, String> {
@@ -67,7 +74,7 @@ internal class VideoGrammarRepository(
 
     private fun cachedLibrary(account: File, hash: String): VideoLessonLibrary? {
         val file = account.resolve("$hash.json")
-        loaded?.takeIf { it.first == file }?.let { return it.second }
+        loaded?.takeIf { it.first == file && file.isFile }?.let { return it.second }
         return optional {
             require(file.length() in 1..VIDEO_LESSONS_LIMIT.toLong())
             VideoLessonLibrary(hash, file.readBytes()).also { loaded = file to it }
@@ -92,9 +99,12 @@ internal class VideoGrammarRepository(
     fun notes(owner: String, movie: VideoMovie, downloaded: CloudVideo? = null, watching: Boolean = false) = notesFlow(watching) {
         val source = movie.source ?: return@notesFlow
         val translation = movie.translation ?: return@notesFlow
-        val japanese = source.subtitleHash()
+        val local = source.subtitleHash()
         val translated = translation.subtitleHash()
-        if (downloaded != null && (downloaded.account != owner || downloaded.japanese != japanese ||
+        val japanese = movie.subtitlePin?.takeIf {
+            it.account == owner && it.local == local && it.translated == translated
+        }?.japanese ?: local
+        if (downloaded != null && (downloaded.id != movie.id || downloaded.account != owner || downloaded.japanese != japanese ||
                 downloaded.translated != translated)) return@notesFlow
         val account = grammarDigest(owner.encodeToByteArray())
         val file = File(translation.parentFile, ".grammar-$account-$translated.json")
@@ -103,10 +113,42 @@ internal class VideoGrammarRepository(
             stillPresent = { translation.isFile && source.isFile }) { VideoGrammarIndex(it, japanese, translated) }
     }
 
+    /**
+     * Reuse the authenticated map listing, including on a no-change sync. Never ask the
+     * server about a private title. Check at most once per ten minutes on automatic polls,
+     * outside the sync lock, and stop each flow at the first usable (usually local) result.
+     */
+    suspend fun backfillManga(
+        owner: String, listing: List<HttpSyncKvKeyMeta>, entries: List<BookEntry>, manual: Boolean,
+    ) {
+        // Never queue a new copy of the entire library every five seconds behind a slow GET.
+        if (!manual && recovery.isLocked) return
+        recovery.withLock {
+            val now = System.nanoTime()
+            if (!manual && lastRecovery?.let { it.first == owner && now - it.second < 600_000_000_000L } == true) return
+            lastRecovery = owner to now
+            val etags = listing.asSequence()
+                .filter { it.key.startsWith(MANGA_GRAMMAR_PREFIX) && it.size in 1..VIDEO_NOTES_LIMIT.toLong() }
+                .associate { it.key to it.etag }
+            updateLock.withLock { inventories[MANGA_GRAMMAR_PREFIX] = Inventory(owner, now, etags) }
+            if (etags.isEmpty()) return
+            val account = directory.resolve(grammarDigest(owner.encodeToByteArray()))
+            for (entry in entries) {
+                val id = syncIdForMetadata(entry.metadata) ?: continue
+                if ("$MANGA_GRAMMAR_PREFIX$id/notes.json" !in etags) continue
+                // Automatic polls only need a stat. A manual sync checks the shared library too.
+                if (!manual && mangaFile(account, id).isFile) continue
+                if (entry.root.resolve(PRETRANSLATIONS_FILENAME).isFile) manga(owner, id).firstOrNull()
+            }
+        }
+    }
+
+    private fun mangaFile(account: File, id: String) = account.resolve("manga-${grammarDigest(id.encodeToByteArray())}.json")
+
     fun manga(owner: String, syncId: String, watching: Boolean = false) = notesFlow(watching) {
         if (!isValidSyncId(syncId)) return@notesFlow
         val account = directory.resolve(grammarDigest(owner.encodeToByteArray()))
-        val file = account.resolve("manga-${grammarDigest(syncId.encodeToByteArray())}.json")
+        val file = mangaFile(account, syncId)
         resolve(owner, account, file, MANGA_GRAMMAR_PREFIX, syncId, scope = file.path) {
             VideoGrammarIndex.manga(it, syncId)
         }

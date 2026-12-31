@@ -200,17 +200,25 @@ private fun TranscriptPlayer(state: TranscriptLoad.Ready, readerSettings: Reader
     }
     LaunchedEffect(controller, mediaId) {
         val player = controller ?: return@LaunchedEffect
+        var restoring = 0L
         if (player.currentMediaItem?.mediaId != mediaId) {
             val saved = withContext(Dispatchers.IO) {
                 context.getSharedPreferences(PodcastKeys.POSITIONS_PREFS, Context.MODE_PRIVATE).getLong(mediaId, 0)
             }
             if (player.currentMediaItem?.mediaId != mediaId) {
-                load(player, podcastResumePosition(saved, state.transcript.duration.takeIf { it > 0 }))
+                // The transcript can finish long before the actual recording. The service
+                // already stores zero at completion. Wait for the player to measure the file.
+                restoring = saved.coerceAtLeast(0L)
+                load(player, restoring)
             }
         }
         while (true) {
             ours = player.currentMediaItem?.mediaId == mediaId
             positionMs = player.currentPosition
+            if (restoring > 0 && ours && player.duration > 0) {
+                if (pastRecordingEnd(restoring, positionMs, player.duration)) player.seekTo(0)
+                restoring = 0L
+            }
             delay(POSITION_TICK_MS)
         }
     }
@@ -219,10 +227,13 @@ private fun TranscriptPlayer(state: TranscriptLoad.Ready, readerSettings: Reader
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect { if (it is DragInteraction.Start) follow = false }
     }
-    LaunchedEffect(current, follow) {
-        // Keep the spoken line a third of the way down, with what comes next in view.
-        if (follow && current >= 0 && popups.isEmpty()) {
-            listState.animateScrollToItem(current, -listState.layoutInfo.viewportSize.height / 3)
+    val target = transcriptFollowTarget(ours, current)
+    val height by remember(listState) {
+        androidx.compose.runtime.derivedStateOf { listState.layoutInfo.viewportSize.height }
+    }
+    LaunchedEffect(target, follow, height, showEnglish, popups.isEmpty()) {
+        if (follow && target != null && height > 0 && popups.isEmpty()) {
+            listState.animateScrollToItem(target, -height / 3)
         }
     }
 
@@ -338,7 +349,7 @@ private fun TranscriptPlayer(state: TranscriptLoad.Ready, readerSettings: Reader
                         )
                     }
                 }
-                if (!follow && current >= 0) {
+                if (!follow && target != null) {
                     ExtendedFloatingActionButton(
                         onClick = { follow = true },
                         icon = { Icon(Icons.Rounded.MyLocation, contentDescription = null) },

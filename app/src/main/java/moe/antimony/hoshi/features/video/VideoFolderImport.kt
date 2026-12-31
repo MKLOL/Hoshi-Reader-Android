@@ -22,10 +22,11 @@ import kotlinx.coroutines.withContext
 internal fun <T> videoFolderSelections(items: List<T>, name: (T) -> String): List<VideoSelection<T>> {
     val movies = items.filter { VideoFormats.isVideo(name(it)) }
     val subs = items.filter { VideoFormats.isSubtitle(name(it)) }
-    val matches = VideoNames.subtitleFiles(movies.map { name(it).substringBeforeLast('.') }, subs.map(name))
+    val matches = VideoNames.automaticSubtitles(movies.map { name(it).substringBeforeLast('.') }, subs.map(name))
     return movies.mapIndexed { index, movie ->
         val match = matches.getOrNull(index)
-        VideoSelection(movie, match?.japanese?.let(subs::getOrNull), match?.translation?.let(subs::getOrNull), false)
+        VideoSelection(movie, match?.japanese?.let(subs::getOrNull), match?.translation?.let(subs::getOrNull),
+            ambiguous = index in matches.indices && match == null)
     }
 }
 

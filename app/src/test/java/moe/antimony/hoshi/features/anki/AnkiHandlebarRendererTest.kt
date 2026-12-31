@@ -5,6 +5,18 @@ import org.junit.Test
 
 class AnkiHandlebarRendererTest {
     @Test
+    fun customSoundTemplatesKeepOneTagAndOmitUnavailableClips() {
+        fun render(word: String, line: String?) = AnkiHandlebarRenderer.render(
+            "word [sound:{audio}] | [sound:{sasayaki-audio}] | {audio}",
+            AnkiMiningPayload("語", audio = word),
+            AnkiMiningContext("語", sasayakiAudioPath = line),
+        )
+        assertEquals("word [sound:a.mp3] | [sound:b.m4a] | [sound:a.mp3]", render("[sound:a.mp3]", "[sound:b.m4a]"))
+        assertEquals("word [sound:a.mp3] | [sound:b.m4a] | a.mp3", render("a.mp3", "b.m4a"))
+        assertEquals("word  |  | ", render("", null))
+    }
+
+    @Test
     fun textSelectedInACardIsWrittenAsText() {
         val rendered = AnkiHandlebarRenderer.render(
             template = "{popup-selection-text}",

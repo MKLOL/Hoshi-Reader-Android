@@ -114,6 +114,52 @@ class DictionarySearchViewModelTest {
     }
 
     @Test
+    fun dictionaryChangesRetryOnlyTheLastSubmittedWordAndKeepTheDraft() {
+        val repository = FakeDictionarySearchRepository(dictionarySettings = DictionarySettings(maxResults = 2, scanLength = 8))
+        val viewModel = viewModel(repository)
+        viewModel.updateQuery(" 猫 ")
+        viewModel.runLookup(assets = LookupPopupAssets(popupJs = "", popupCss = ""))
+        assertTrue(viewModel.uiState.value.results.isEmpty())
+        viewModel.updateQuery("犬")
+        repository.lookupResults = listOf(lookupResult("猫"))
+        repository.queryRevisions.value++
+        assertEquals("猫", viewModel.uiState.value.results.single().matched)
+        assertTrue(viewModel.uiState.value.hasResults)
+        assertEquals("猫", viewModel.uiState.value.lastQuery)
+        assertEquals("犬", viewModel.uiState.value.query)
+
+        repository.dictionarySettingsFlow.value = DictionarySettings(maxResults = 3, scanLength = 20)
+        repository.lookupResults = emptyList()
+        repository.queryRevisions.value++
+        assertFalse(viewModel.uiState.value.hasResults)
+        assertEquals("犬", viewModel.uiState.value.query)
+        viewModel.updateQuery(" ")
+        viewModel.runLookup()
+        repository.queryRevisions.value++
+        assertEquals(listOf("猫:2:8", "猫:2:8", "猫:3:20", "猫:3:20"), repository.lookupCalls)
+    }
+
+    @Test
+    fun newerSearchSupersedesAnOutstandingRefresh() {
+        val repository = FakeDictionarySearchRepository()
+        val queued = ArrayDeque<Runnable>()
+        val io = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) { queued += block }
+        }
+        val model = DictionarySearchViewModel(repository, CoroutineScope(Dispatchers.Unconfined), io)
+        model.updateQuery("猫")
+        model.runLookup()
+        repository.queryRevisions.value++
+        model.updateQuery("犬")
+        model.runLookup()
+        queued.removeLast().run()
+        while (queued.isNotEmpty()) queued.removeFirst().run()
+        assertEquals("犬", model.uiState.value.lastQuery)
+        assertNull(model.uiState.value.errorMessage)
+        assertFalse(model.uiState.value.isSearching)
+    }
+
+    @Test
     fun settingsAndAudioFlowsUpdateSearchState() {
         val repository = FakeDictionarySearchRepository()
         val viewModel = viewModel(repository)
@@ -273,7 +319,8 @@ private class FakeDictionarySearchRepository(
     val audioSettingsFlow = MutableStateFlow(audioSettings)
     val lookupCalls = mutableListOf<String>()
     var readyCount = 0
-    private var lookupResults = lookupResults
+    var lookupResults = lookupResults
+    override val queryRevisions = MutableStateFlow(0L)
 
     override val dictionarySettings: StateFlow<DictionarySettings> = dictionarySettingsFlow
     override val audioSettings: StateFlow<AudioSettings> = audioSettingsFlow

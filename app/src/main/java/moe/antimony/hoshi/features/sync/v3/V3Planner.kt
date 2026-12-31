@@ -141,23 +141,12 @@ class V3Planner {
                         )
                         if (syncId !in cloudRequests) continue
                     }
-                    // Bug 2: thread shelf placement (when remote metadata has one) into the
-                    // import action itself so the executor can apply it in the same step
-                    // the directory is created. Emitting a separate ApplyRemoteMetadata
-                    // here doesn't work — bucket ordering puts ApplyRemoteMetadata BEFORE
-                    // ImportRemoteBook, so the executor would see `rootBySyncId[syncId] ==
-                    // null` and silently skip the shelf branch. Remote tombstones are
-                    // handled earlier (above), so any metadata reaching here is guaranteed
-                    // to have `deletedAt == null`.
                     importRemoteBooks += V3Action.ImportRemoteBook(
                         syncId = syncId,
                         manifest = r.manifest,
                         payloadKeys = r.payloadKeys
                             ?: moe.antimony.hoshi.features.sync.http.HttpSyncPayloadKeys.forFormat(r.manifest.format, syncId),
-                        importedAt = r.metadata?.importedAt,
-                        shelfName = r.metadata?.shelfName,
-                        shelfUpdatedAt = r.metadata?.shelfUpdatedAt
-                            ?: r.metadata?.let { r.metadataLastModified },
+                        metadataListed = r.metadata != null,
                     )
                     // After import, apply any remote bookmark / chat the server has too.
                     if (legacyBookmarks && r.bookmark != null) {
@@ -329,6 +318,7 @@ class V3Planner {
                             root = l.root,
                             syncId = syncId,
                             blob = blobForApply,
+                            expectedShelf = l.shelfName,
                         )
                     }
                 }

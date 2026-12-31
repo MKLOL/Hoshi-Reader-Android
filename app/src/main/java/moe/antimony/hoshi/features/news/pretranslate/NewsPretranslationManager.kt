@@ -19,6 +19,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.BookRepository
+import moe.antimony.hoshi.features.ai.InterruptedTranslation
 import moe.antimony.hoshi.features.ai.AiChatSettingsRepository
 import moe.antimony.hoshi.features.ai.ChatModelCatalog
 import moe.antimony.hoshi.features.ai.aiChatSettingsRepository
@@ -280,7 +281,8 @@ object NewsPretranslationManager {
         } catch (failure: JobFailure) {
             publish(PretranslationJobState.Failed(bookId, failure.uiMessage, savedTranslations = runCatching { persistPartial() }.getOrDefault(0)))
         } catch (error: PretranslationRunner.TooManyFailuresException) {
-            val detail = error.cause?.message ?: error.message ?: error.javaClass.simpleName
+            val detail = (error.cause as? InterruptedTranslation)?.let { appContext.getString(it.reason) }
+                ?: error.cause?.message ?: error.message ?: error.javaClass.simpleName
             val saved = runCatching { persistPartial() }.getOrDefault(0)
             publish(PretranslationJobState.Failed(bookId, UiText.Resource(R.string.news_pretranslate_error_requests_failed_format, detail), savedTranslations = saved))
         } catch (error: Exception) {

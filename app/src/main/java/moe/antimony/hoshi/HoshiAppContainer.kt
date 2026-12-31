@@ -286,6 +286,11 @@ internal class HoshiAppContainer(context: Context) {
         readerSettings = moe.antimony.hoshi.features.reader.CompositeReaderSettingsSyncStore(
             readerSettingsRepository, sasayakiSettingsRepository,
         ),
+        onLibraryListed = { account, listing, entries, manual ->
+            if (entries.isNotEmpty()) appScope.launch(Dispatchers.IO) {
+                videoGrammar.backfillManga(account, listing, entries, manual)
+            }
+        },
         accountIsCurrent = { transport ->
             val current = httpSyncSettingsRepository.settings.first()
             current.isConfigured && transport.cacheIdentity ==

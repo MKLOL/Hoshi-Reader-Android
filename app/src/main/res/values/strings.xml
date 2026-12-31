@@ -88,6 +88,9 @@
     <string name="ai_chat_request_notification_text">The reply will be saved to ChatGPT history.</string>
     <string name="ai_translation_settings_loading">Translation is still loading—tap again in a moment.</string>
     <string name="ai_translation_configuration_missing">Add an API key for your selected model in Settings → Translation model, or enable on-device translation to read offline.</string>
+    <string name="ai_reply_cut_short">The translation was cut short.</string>
+    <string name="ai_reply_declined">The service declined this request.</string>
+    <string name="ai_reply_interrupted">The service stopped before completing the translation.</string>
     <string name="ai_translation_failed">Translation failed.</string>
     <string name="ai_translation_epub_pretranslated_debug">Offline EPUB pre-translation</string>
     <string name="settings_appearance">Appearance</string>
@@ -1037,6 +1040,7 @@
     <string name="http_sync_part_missing">Part of this large book is missing on the server. Sync again from the device that has it.</string>
     <string name="http_sync_archive_too_large">The sync server does not accept a file this large. The book stays on this device and is tried again after a day.</string>
     <string name="http_sync_storage_format_changed">This replacement changes the book\'s storage format on the server. Import it with a different title.</string>
+    <string name="http_sync_incomplete_archive">The book archive is missing or incomplete on the server. Sync again from the device that uploaded it.</string>
     <string name="http_sync_book_changed_elsewhere">This book changed on another device. Sync again.</string>
     <string name="http_sync_no_network">No network — try again when you\'re back online.</string>
     <string name="http_sync_stop">Stop sync</string>
@@ -1266,6 +1270,7 @@
     <string name="video_japanese">Japanese subtitles</string>
     <string name="video_no_subs">No external subtitles</string>
     <string name="video_bad_movie">Select one video, such as MP4, MKV or WebM. You can include its subtitle files.</string>
+    <string name="video_ambiguous_subtitles">Several files match the same episode. Select one video with its subtitles or add each folder separately.</string>
     <string name="video_bad_name">No video here has the name of these subtitles. Select the video and its subtitles together.</string>
     <string name="video_bad_language">These subtitles are not Japanese. To add a translation with the same lines as the Japanese subtitles, name it like the video and end the name with .translated.srt.</string>
     <string name="video_subtitles_kept">These subtitles were not added, because the video already has others and nothing should be lost. To replace them, play the video and choose Playback settings → Add or replace Japanese subtitles, or Add translated SRT.</string>

@@ -51,6 +51,44 @@ class HttpSyncDurabilityTest {
         return root
     }
 
+    @Test
+    fun anIdenticalReimportNeedsAnIntactArchiveBeforeAcknowledgement() = runBlocking {
+        val root = BookRepository(tmp.newFolder()).book()
+        val codec = HttpSyncPayloadCodec()
+        val server = ContentAddressedKv()
+        suspend fun upload(transport: HttpSyncKvTransport = server) =
+            codec.uploadIfChanged(transport, "book", root, "Book", HttpSyncContentType.Epub)
+        assertTrue(upload())
+        val key = epubZipKey("book")
+        val original = server.body(key)
+        server.put("$key.other", "application/zip", original)
+        codec.markPayloadContentDirty(root)
+        for (bytes in listOf(null, original.copyOf(2), ByteArray(original.size))) {
+            if (bytes == null) server.delete(key) else server.put(key, "application/zip", bytes)
+            server.resetCounts()
+            val error = runCatching { upload() }.exceptionOrNull() as? HttpSyncException
+            assertEquals(moe.antimony.hoshi.R.string.http_sync_incomplete_archive, error?.messageResource)
+            assertTrue(codec.hasPayloadContentDirty(root))
+            assertEquals(0, server.puts)
+        }
+        server.put(key, "application/zip", original)
+        server.resetCounts()
+        val delayed = object : HttpSyncKvTransport by server {
+            override suspend fun list(prefix: String?, since: String?, cursor: String?, limit: Int?): HttpSyncKvList {
+                assertEquals(key, prefix)
+                val listing = server.list(prefix, since, cursor, limit)
+                codec.markPayloadContentDirty(root)
+                return listing
+            }
+        }
+        assertFalse(upload(delayed))
+        assertTrue(codec.hasPayloadContentDirty(root))
+        assertFalse(upload())
+        assertFalse(codec.hasPayloadContentDirty(root))
+        assertEquals(0, server.puts)
+        assertEquals("Only the manifest is fetched each time", 2, server.gets)
+    }
+
     private suspend fun BookRepository.turn(root: File, page: Int) {
         val bookmark = Bookmark(page - 1, 0.0, page, 800_000_000.0 + page)
         recordReadingPosition(root, openReadingPosition(root).navigate(bookmark)!!)

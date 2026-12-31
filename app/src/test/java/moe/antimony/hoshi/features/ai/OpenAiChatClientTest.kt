@@ -99,6 +99,34 @@ class OpenAiChatClientTest {
     }
 
     @Test
+    fun onlyCompleteChatRepliesCanBeSaved() {
+        fun parse(reason: String, refusal: String = "") = OpenAiChatClient.parseResponse(
+            """{"choices":[{"finish_reason":"$reason","message":{"content":"reply","refusal":"$refusal"}}]}""",
+        )
+        assertEquals("reply", parse("stop"))
+        assertEquals("reply", parse("custom_success"))
+        assertEquals("reply", assertThrows(InterruptedTranslation::class.java) { parse("length") }.partial)
+        for (reason in listOf("content_filter", "aborted", "insufficient_system_resource")) {
+            assertEquals(null, assertThrows(InterruptedTranslation::class.java) { parse(reason) }.partial)
+        }
+        assertEquals(null, assertThrows(InterruptedTranslation::class.java) { parse("stop", "declined") }.partial)
+    }
+
+    @Test
+    fun aClaudeRefusalDiscardsTextAndTruncationKeepsItForTheWarningOnly() {
+        fun parse(reason: String) = AnthropicChatClient.parseResponse(
+            """{"stop_reason":"$reason","content":[{"type":"text","text":"reply"}]}""",
+        )
+        assertEquals("reply", parse("end_turn"))
+        for (reason in listOf("max_tokens", "model_context_window_exceeded")) {
+            assertEquals("reply", assertThrows(InterruptedTranslation::class.java) { parse(reason) }.partial)
+        }
+        for (reason in listOf("refusal", "pause_turn", "tool_use")) {
+            assertEquals(null, assertThrows(InterruptedTranslation::class.java) { parse(reason) }.partial)
+        }
+    }
+
+    @Test
     fun parseResponseThrowsOnEmptyChoices() {
         val error = assertThrows(OpenAiException::class.java) {
             OpenAiChatClient.parseResponse("""{"choices":[]}""")

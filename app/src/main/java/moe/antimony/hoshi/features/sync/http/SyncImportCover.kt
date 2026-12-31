@@ -1,5 +1,7 @@
 package moe.antimony.hoshi.features.sync.http
 
+import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.R
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.ContentType
@@ -109,29 +111,44 @@ internal inline fun <T> withSyncImportStagingDirectory(booksDirectory: File, blo
     }
 }
 
-/**
- * Adds a downloaded and validated book to the shelf in one rename, complete with its sidecars.
- *
- * Null when the library gained a book with this identity while the archive was downloading (the
- * user imported the same file). Two copies would share one position, and deleting either would
- * delete both, so the download is dropped and the next sync compares the installed one.
- */
+internal data class PublishedBook(val root: File, val placement: HttpSyncShelfPlacementRecord?)
+
+private val downloadJson = Json { ignoreUnknownKeys = true }
+
+/** Publish only a still-live book. Both engines recheck after the last slow operation. */
 internal suspend fun publishDownloadedBook(
     bookRepository: BookRepository,
     stagingRoot: File,
     syncId: String,
-    title: String,
-    /** The server's date: finishing a download is not a deliberate import after a deletion. */
-    importedAt: String?,
+    manifest: HttpSyncPayloadManifest,
     epub: EpubBook?,
-): File? {
+    transport: HttpSyncKvTransport,
+    account: String,
+    metadataListed: Boolean,
+): PublishedBook? {
     val cover = if (epub != null) {
         bookRepository.syncedCoverPath(stagingRoot, epub.coverHref)
     } else {
         resolveSyncImportedCoverPath(bookRepository, stagingRoot)
     }
     epub?.let { bookRepository.saveBookInfo(stagingRoot, it.bookInfo) }
+    // The initial listing can predate a deletion or shelf move on another device.
+    // Read the current metadata outside the library lock. Legacy archives can lack it.
+    val fetched = transport.get(metadataKey(syncId))
+    val latest = fetched?.let {
+        downloadJson.decodeFromString(HttpSyncMetadataBlob.serializer(), it.body.decodeToString())
+    }
+    if (latest?.deletedAt != null) return null
+    if ((latest == null && metadataListed) || (latest != null && latest.contentType != manifest.format)) {
+        throw HttpSyncException(R.string.http_sync_book_changed_elsewhere, "Book metadata changed during download.")
+    }
+    val placement = latest?.let {
+        HttpSyncShelfPlacementRecord(it.shelfName, it.shelfUpdatedAt ?: fetched.lastModified)
+    }
     return LibraryPublication.withLock {
+        // User deletions take this same lock from staging the marker through removal.
+        val pending = HttpSyncDeletedBookStateStore(downloadJson).load(bookRepository.booksDirectory, account)
+        if (syncId in pending) return@withLock null
         val installed = bookRepository.loadAllBooks().any { root ->
             bookRepository.loadMetadata(root)?.let(::syncIdForMetadata) == syncId
         }
@@ -141,15 +158,17 @@ internal suspend fun publishDownloadedBook(
             stagingRoot,
             BookMetadata(
                 id = UUID.randomUUID().toString(),
-                title = title,
+                title = manifest.originalName,
                 cover = cover?.inFolder(folder),
                 folder = folder,
                 lastAccess = 0.0,
                 syncId = syncId,
-                importedAt = importedAt,
+                importedAt = latest?.importedAt,
             ),
         )
-        publishSyncImportDirectory(stagingRoot, bookRepository.booksDirectory, folder).also { bookRepository.noteLibraryChange() }
+        val root = publishSyncImportDirectory(stagingRoot, bookRepository.booksDirectory, folder)
+        bookRepository.noteLibraryChange()
+        PublishedBook(root, placement)
     }
 }
 

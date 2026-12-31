@@ -6,6 +6,7 @@ import moe.antimony.hoshi.dictionary.LookupEngine
 import moe.antimony.hoshi.features.audio.AudioSettings
 import moe.antimony.hoshi.features.anki.AnkiMiningContext
 import moe.antimony.hoshi.features.anki.AnkiVideoSource
+import moe.antimony.hoshi.features.mangareader.MangaFurigana
 import moe.antimony.hoshi.features.reader.ReaderSelectionData
 import java.util.UUID
 import moe.antimony.hoshi.features.reader.PopupCardStyle
@@ -67,6 +68,7 @@ internal data class LookupPopupState(
     val audioSettings: AudioSettings = AudioSettings(),
     val popupActionBar: Boolean = false,
     val ankiContext: AnkiMiningContext = AnkiMiningContext(sentence = selection.sentence),
+    val mangaPrefix: String = "",
 )
 
 // Only these inputs change the document. The native host applies position and scale in place.
@@ -91,6 +93,24 @@ internal fun createLookupPopupItem(
     lookup: (String, Int, Int) -> List<LookupResult> = LookupEngine::lookup,
 ): Pair<LookupPopupItem, Int>? {
     val settings = options.dictionarySettings.normalized()
+    val tap = selection.mangaOcrTap
+    val offset = selection.sentenceOffset
+    if (tap != null && offset != null && selection.studySurface == null) {
+        val candidate = runCatching {
+            MangaFurigana.containingWord(tap.first, tap.second, selection.text, settings.scanLength)
+        }.getOrNull()
+        if (candidate != null) {
+            val (word, prefix) = candidate
+            if (selection.sentence.startsWith(word, offset - prefix.length)) {
+                // Resolve once, before drawing. A shorter dictionary hit must leave the original tap alone.
+                val query = selection.copy(text = word, sentenceOffset = null)
+                val hits = runCatching { lookupTap(query, settings, null, lookup) }.getOrNull()
+                if (hits != null && hits.firstOrNull()?.matched == word) {
+                    return popupFromResults(selection, options, dictionaryStyles, hits, prefix)
+                }
+            }
+        }
+    }
     val results = runCatching {
         lookupTap(selection, settings, options.studySource, lookup)
     }.getOrDefault(emptyList())
@@ -103,6 +123,7 @@ internal fun popupFromResults(
     options: LookupPopupOptions,
     dictionaryStyles: Map<String, String>?,
     results: List<LookupResult>,
+    mangaPrefix: String = "",
 ): Pair<LookupPopupItem, Int>? {
     val settings = options.dictionarySettings.normalized()
     val first = results.firstOrNull() ?: return null
@@ -129,11 +150,12 @@ internal fun popupFromResults(
             eInkMode = options.eInkMode,
             audioSettings = options.audioSettings,
             popupActionBar = options.popupActionBar,
+            mangaPrefix = mangaPrefix,
             ankiContext = AnkiMiningContext(
                 sentence = selection.sentence,
                 documentTitle = options.documentTitle,
                 coverPath = options.coverPath,
-                sentenceOffset = selection.sentenceOffset,
+                sentenceOffset = selection.sentenceOffset?.minus(mangaPrefix.length),
                 videoMining = options.videoMining,
             ),
         ),

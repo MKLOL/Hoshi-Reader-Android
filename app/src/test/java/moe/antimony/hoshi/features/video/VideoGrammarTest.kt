@@ -15,13 +15,16 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.features.ai.PRETRANSLATIONS_FILENAME
 import moe.antimony.hoshi.features.ai.Pretranslation
 import moe.antimony.hoshi.features.ai.PretranslationStore
 import moe.antimony.hoshi.features.sync.http.ContentAddressedKv
+import moe.antimony.hoshi.features.sync.http.HttpSyncBatchState
 import moe.antimony.hoshi.features.sync.http.HttpSyncException
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvFetched
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
+import moe.antimony.hoshi.features.sync.integration.SyncCorpus
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -84,6 +87,45 @@ class VideoGrammarTest {
         episodes.forEach { assertEquals(7, offline.notes("test", it).single().links(body).single().lesson.id) }
         assertNull(offline.notes("another", episodes.first()).firstOrNull())
         assertEquals(0, server.puts)
+    }
+
+    @Test fun verifiedRepairKeepsLocalLineEndingsAndGrammarOnlyForTheSameSubtitlePairAndLibrary() = runBlocking {
+        val video = temp.newFile("movie.mkv").apply { writeText("sample") }
+        val ja = "1\n00:00:01,000 --> 00:00:02,000\n食べる\n"
+        val episode = VideoMovie(VideoFormats.movieId(video), "movie", video,
+            temp.newFile("ja.srt").apply { writeText(ja) },
+            temp.newFile("translation.srt").apply { writeText(ja.replace("食べる", "Eat")) })
+        val remote = VideoBookSyncStore(server, temp.newFolder())
+        remote.upload(episode) {}
+        val sync = VideoBookSync { remote }
+        val item = sync.list().single()
+        val root = temp.newFolder()
+        val repository = VideoRepository(root)
+        suspend fun download() = sync.download(item, repository, temp.newFolder()) {}
+        val first = download()
+        publish(first)
+        val local = ja.replace("\n", "\r\n")
+        first.source!!.writeText(local)
+        assertNull(store().notes("test", first, item).firstOrNull()) // No evidence before repair.
+        assertTrue(first.file.delete())
+        val repaired = download()
+        assertEquals(local, repaired.source!!.readText())
+        assertEquals("Context", store().notes("test", repaired, item).single().links(body).single().note)
+        val restored = VideoRepository(root).list().single()
+        val offline = store { null }
+        assertEquals("Context", offline.notes("test", restored).single().links(body).single().note)
+        assertNull(offline.notes("other", restored).firstOrNull())
+        assertNull(store().notes("test", restored, item.copy(id = "0".repeat(64))).firstOrNull())
+        val translation = restored.translation!!
+        val english = translation.readText()
+        translation.writeText(english + " ")
+        assertNull(offline.notes("test", restored).firstOrNull())
+        translation.writeText(english)
+        for (changed in listOf(local.replace("食べる", "見る"), local.replace("02,000", "02,001"))) {
+            restored.source!!.writeText(changed)
+            assertNull(offline.notes("test", restored).firstOrNull())
+            assertNull(store().notes("test", restored, item).firstOrNull())
+        }
     }
 
     @Test fun findsAnOlderDownloadWithoutSendingUnknownTrackDigests() = runBlocking {
@@ -244,6 +286,58 @@ class VideoGrammarTest {
         assertEquals(7, offline.manga("test", mangaId).single().links(body).single().lesson.id)
         assertNull(offline.manga("wrong", mangaId).firstOrNull())
         assertEquals(0, server.puts)
+    }
+
+    @Test fun unchangedMapSyncRecoversFailedLocalMangaLessonsWithoutAnotherListing() = runBlocking {
+        val books = BookRepository(temp.newFolder())
+        val volume = SyncCorpus.importManga(books, mangaId, 2)
+        SyncCorpus.importManga(books, "no_local_translation", 2)
+        server.put(mangaKey, "application/json", mangaIndex.encodeToByteArray())
+        for (other in listOf("only_on_server", "no_local_translation")) {
+            server.put(mangaKey.replace(mangaId, other), "application/json",
+                mangaIndex.replace(mangaId, other).encodeToByteArray())
+        }
+        server.put(libraryKey, "application/json", library.encodeToByteArray())
+        val reads = mutableListOf<String>()
+        var fail = true
+        val client = object : HttpSyncKvTransport by server {
+            override suspend fun getBounded(key: String, maxBytes: Int): HttpSyncKvFetched? {
+                reads += key
+                if (fail) throw IOException("Lost connection")
+                return server.getBounded(key, maxBytes)
+            }
+        }
+        val grammar = store { client }
+        var backfill: (suspend () -> Unit)? = null
+        val state = HttpSyncBatchState(books, onLibraryListed = { account, listing, entries, manual ->
+            backfill = { grammar.backfillManga(account, listing, entries, manual) }
+        })
+        state.publishMaps(server)
+        suspend fun sync(manual: Boolean) {
+            backfill = null
+            state.syncMaps(server, manual = manual)
+            val listings = server.lists
+            checkNotNull(backfill).invoke()
+            assertEquals(listings, server.lists)
+        }
+        sync(true)
+        assertTrue(reads.isEmpty())
+        volume.resolve(PRETRANSLATIONS_FILENAME).writeText("{}")
+        sync(true)
+        assertEquals(listOf(mangaKey), reads)
+        fail = false
+        sync(false) // A five-second poll does not repeatedly request a failing companion.
+        assertEquals(listOf(mangaKey), reads)
+        sync(true)
+        assertEquals(listOf(mangaKey, mangaKey, libraryKey), reads)
+        assertEquals("Bubble note", store { null }.manga("test", mangaId).single().links(body).single().note)
+        reads.clear()
+        sync(true)
+        assertTrue(reads.isEmpty())
+        assertTrue(directory.walk().single { it.name == "$libraryHash.json" }.delete())
+        sync(true)
+        assertEquals("Bubble note", store { null }.manga("test", mangaId).single().links(body).single().note)
+        assertNull(store { null }.manga("other", mangaId).firstOrNull())
     }
 
     @Test fun mangaRejectsMalformedIndicesAndWrongVolume() = runBlocking {

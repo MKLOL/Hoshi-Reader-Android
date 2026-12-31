@@ -44,7 +44,7 @@ class MangaFuriganaInstrumentedTest {
                 eInkMode = eInk,
                 script = """
                     var box = document.querySelector('.ocr-box');
-                    var node = box.querySelector('p').firstChild;
+                    var node = box.querySelector('ruby').previousSibling;
                     var start = node.data.indexOf('ひ');
                     tapCharacter(node, start);
                     var query = tapCharacter(node, start);
@@ -95,6 +95,91 @@ class MangaFuriganaInstrumentedTest {
             assertTrue("Highlight moved the lookup anchor", state.getBoolean("stable"))
             assertEquals("ひったくり犯", state.getString("query"))
             assertEquals("ひったくり犯", state.getString("word"))
+        }
+    }
+
+    @Test fun expandedMangaHighlightSkipsFuriganaAndUsesTheTappedOccurrence() {
+        val text = "学校で学校に"
+        for (vertical in listOf(true, false)) {
+            val state = evaluate(
+                singleTap = true, enlarge = false,
+                boxes = listOf(box(text, vertical).copy(width = 450, height = 450)),
+                furigana = mapOf(5 to listOf(MangaFuriganaSpan(3, 1, "がっ"))),
+                script = """
+                    const base = document.querySelector('ruby').nextSibling;
+                    const tapped = tapCharacter(base, 0);
+                    const sel = window.hoshiSelection;
+                    sel.highlightSelection(2, '学');
+                    const ranges = Array.from(CSS.highlights.get('hoshi-selection'));
+                    return {tapped, start:testEvents.lookup.mangaOffset,
+                        word:ranges.map(r => r.toString()).join(''),
+                        correct:ranges[0].startContainer === document.querySelector('ruby').firstChild &&
+                            ranges[1].startContainer === base,
+                        wrong:sel.selectionCharacterRanges(2, '別').length,
+                        original:sel.selectionCharacterRanges(1)[0].toString()};
+                """,
+            )
+            assertEquals("校に", state.getString("tapped"))
+            assertEquals(4, state.getInt("start"))
+            assertEquals("学校", state.getString("word"))
+            assertTrue(state.getBoolean("correct"))
+            assertEquals(0, state.getInt("wrong"))
+            assertEquals("校", state.getString("original"))
+        }
+    }
+
+    @Test fun expandedMangaHighlightCrossesOnlySingleWraps() {
+        val text = "学\n校に\n学\n\n校で"
+        val state = evaluate(
+            singleTap = true, enlarge = false,
+            boxes = listOf(box(text, true).copy(width = 600, height = 450)),
+            furigana = mapOf(5 to listOf(MangaFuriganaSpan(0, 1, "がっ"))),
+            script = """
+                const node = document.querySelector('ruby').nextSibling;
+                const sel = window.hoshiSelection;
+                tapCharacter(node, node.data.indexOf('校'));
+                const word = sel.selectionCharacterRanges(2, '学').map(r => r.toString()).join('');
+                tapCharacter(node, node.data.lastIndexOf('校'));
+                return {word, next:sel.selectionCharacterRanges(1)[0].toString(),
+                    acrossBlank:sel.selectionCharacterRanges(2, '学').length};
+            """,
+        )
+        assertEquals("学校", state.getString("word"))
+        assertEquals("校", state.getString("next"))
+        assertEquals(0, state.getInt("acrossBlank"))
+    }
+
+    @Test fun verticalEllipsesUseOneCellAndPreserveOffsetsAroundRuby() {
+        for (vertical in listOf(true, false)) {
+            val text = "あ・・・学校・・・・猫"
+            val state = evaluate(
+                singleTap = true, enlarge = false,
+                boxes = listOf(box(text, vertical).copy(width = 650, height = 650)),
+                furigana = mapOf(5 to listOf(MangaFuriganaSpan(4, 2, "がっこう"))),
+                script = """
+                    const p = document.querySelector('.ocr-box p'), ruby = p.querySelector('ruby');
+                    const em = parseFloat(getComputedStyle(p).fontSize);
+                    function y(node, index) {
+                      let r = document.createRange(); r.setStart(node, index); r.setEnd(node, index + 1);
+                      return r.getBoundingClientRect().top;
+                    }
+                    const first = p.firstChild, last = p.lastChild, cat = last.data.indexOf('猫');
+                    const before = tapCharacter(first, 0);
+                    const triple = (y(ruby.firstChild, 0) - y(first, 0)) / em;
+                    const pairs = (y(last, cat) - y(ruby.firstChild, 1)) / em;
+                    const after = tapCharacter(last, cat);
+                    return {before, after, offset:testEvents.lookup.mangaOffset,
+                        source:testEvents.lookup.mangaBubbleText, triple, pairs};
+                """,
+            )
+            assertTrue(state.getString("before").startsWith("あ"))
+            assertEquals("猫", state.getString("after"))
+            assertEquals(text.indexOf('猫'), state.getInt("offset"))
+            assertEquals(text, state.getString("source"))
+            if (vertical) {
+                assertEquals("あ and one ellipsis", 2.0, state.getDouble("triple"), 0.15)
+                assertEquals("校 and two pairs", 3.0, state.getDouble("pairs"), 0.15)
+            }
         }
     }
 

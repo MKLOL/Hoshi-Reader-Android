@@ -366,10 +366,10 @@ internal object LookupPopupHtml {
                     lookupRedirect: (query,generation) => afterBinding(() => window.HoshiPopup.lookupRedirect(query,generation))
                 },
                 close(previous,generation) {
-                    if (latestGeneration === previous) this.swap(generation,0,null,null,1,1,0);
+                    if (latestGeneration === previous) this.swap(false,generation,0,null,null,1,1,0);
                 },
                 presentTap(args) {
-                    if (args.length) this.swap(...args, true);
+                    if (args.length) this.swap(true, ...args);
                 },
                 adopt(generation,width,left,top,height) {
                     if (binding?.generation !== generation) return;
@@ -380,7 +380,7 @@ internal object LookupPopupHtml {
                     binding.finish(true);
                     binding = null;
                 },
-                swap(generation,count,first,styles,zoom,fontScale,width,left,top,height,selectionSequence,highlightCount,awaitBinding) {
+                swap(awaitBinding,generation,count,first,styles,zoom,fontScale,width,left,top,height,selectionSequence,highlightCount,prefix) {
                     // Android sends the styles once per page, so a superseded card must still leave them here.
                     if (styles) card.contentWindow.dictionaryStyles = styles;
                     if (generation <= latestGeneration) return;
@@ -397,7 +397,7 @@ internal object LookupPopupHtml {
                         const ready = new Promise(resolve => { finish = resolve; });
                         binding = {generation, ready, finish};
                     }
-                    sourceSelection = { generation, selectionSequence, highlightCount, rect:[width,left,top,height] };
+                    sourceSelection = { generation, selectionSequence, highlightCount, prefix, rect:[width,left,top,height] };
                     place(...sourceSelection.rect);
                     w.hoshiNativeSwap(generation,count,first,styles,zoom,fontScale,width);
                 },
@@ -406,7 +406,7 @@ internal object LookupPopupHtml {
                     const seq = sourceSelection.selectionSequence;
                     if (seq != null && window.hoshiSelection?.selection?.mangaSelectionSequence !== seq) return false;
                     if (seq != null && sourceSelection.highlightCount > 0) {
-                        window.hoshiSelection.highlightSelection(sourceSelection.highlightCount);
+                        window.hoshiSelection.highlightSelection(sourceSelection.highlightCount, sourceSelection.prefix);
                         sourceSelection.highlightCount = 0;
                     }
                     return true;

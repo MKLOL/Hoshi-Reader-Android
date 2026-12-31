@@ -1,6 +1,8 @@
 package moe.antimony.hoshi.features.sync.http
 
+import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.LibraryPublication
+import moe.antimony.hoshi.epub.placing
 import moe.antimony.hoshi.storage.writeSidecarAtomically
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
@@ -70,6 +72,29 @@ class HttpSyncShelfStateStore(
             updated[syncId] = record
             saveLocked(booksRoot, updated)
         }
+    }
+
+    /**
+     * A user move can land while a listing or metadata GET is in flight. Check the
+     * book's actual shelf inside the same edit that changes it, including the window
+     * before the UI records its stamp. A different book's move is irrelevant.
+     */
+    internal suspend fun applyIfCurrent(
+        books: BookRepository,
+        bookId: String,
+        syncId: String,
+        expectedShelf: String?,
+        placement: HttpSyncShelfPlacementRecord,
+    ): Boolean {
+        var current = false
+        books.updateShelves { shelves ->
+            val name = shelves.firstOrNull { bookId in it.bookIds }?.name
+            if (name != expectedShelf) return@updateShelves shelves
+            val stamp = load(books.booksDirectory)[syncId]?.takeIf { it.shelfName == name }?.updatedAt
+            current = shouldApplyRemoteShelfPlacement(placement.updatedAt, stamp)
+            if (current && name != placement.shelfName) shelves.placing(setOf(bookId), placement.shelfName) else shelves
+        }
+        return current
     }
 
     private fun loadLocked(booksRoot: File?): Map<String, HttpSyncShelfPlacementRecord> {

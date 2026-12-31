@@ -261,6 +261,59 @@ class BackupIntegrityTest {
         assertTrue(books.resolve("Position only/bookmark.json").isFile)
     }
 
+    @Test fun damagedBackupsCannotReplaceCompleteBooksEvenWithValidMetadata() = runBlocking {
+        for (manga in listOf(true, false)) {
+            val files = temp.newFolder()
+            val repo = BookRepository(files)
+            val root = if (manga) SyncCorpus.importManga(repo, "Trial", 2) else SyncCorpus.importNovel(repo, "Trial")
+            val page = root.resolve(if (manga) "images/0002.jpg" else "OEBPS/chapter.xhtml")
+            val original = page.readBytes()
+            val entries = root.walkTopDown().filter { it.isFile && it != page }.map {
+                it.relativeTo(repo.booksDirectory.canonicalFile).invariantSeparatorsPath to it.readBytes()
+            }.toList()
+            val key = page.relativeTo(repo.booksDirectory.canonicalFile).invariantSeparatorsPath
+            val backup = HoshiBackupRepository(files)
+            for (broken in listOf(entries, entries + (key to ByteArray(0)))) {
+                val report = backup.restoreBooks(archive(*broken.toTypedArray(), *epub("good-id", "Good")).inputStream())
+                assertEquals(BackupRestoreReport(kept = listOf("Trial")), report)
+                assertArrayEquals(original, page.readBytes())
+                assertTrue(text(repo.booksDirectory, "Good").contains("Good"))
+            }
+            assertTrue(page.delete())
+            val complete = archive(*entries.toTypedArray(), key to original)
+            assertEquals(BackupRestoreReport(), backup.restoreBooks(complete.inputStream()))
+            assertArrayEquals(original, page.readBytes())
+        }
+    }
+
+    @Test fun restoreRetainsBothBooksWhenTheLiveFolderNameIsTaken() = runBlocking {
+        val files = temp.newFolder()
+        val backup = HoshiBackupRepository(files)
+        backup.restoreBooks(archive(*epub("a", "Old", "first local book")).inputStream())
+        val report = backup.restoreBooks(archive(
+            *epub("b", "Old", "different incoming book"), "Moved/metadata.json" to record("a", "Moved"),
+        ).inputStream())
+        assertEquals(listOf("Old"), report.kept)
+        val books = files.resolve("Books")
+        assertTrue(text(books, "Moved").contains("first local book"))
+        assertTrue(text(books, "Old").contains("different incoming book"))
+        assertEquals("Moved", BookRepository(files).loadMetadata(books.resolve("Moved"))?.folder)
+    }
+
+    @Test fun aDifferentBooksSyncKeyCannotMaskTheLocalIdOfADamagedBook() = runBlocking {
+        val files = temp.newFolder()
+        val backup = HoshiBackupRepository(files)
+        backup.restoreBooks(archive(*epub("sun", "Moon", "kept local book")).inputStream())
+        // Sun's derived sync key is "sun", which is Moon's local ID.
+        val report = backup.restoreBooks(archive(
+            *epub("other", "Sun", "new book"), "Moon/metadata.json" to record("sun", "Moon"),
+        ).inputStream())
+        assertEquals(listOf("Moon"), report.kept)
+        val books = files.resolve("Books")
+        assertTrue(text(books, "Moon").contains("kept local book"))
+        assertTrue(text(books, "Sun").contains("new book"))
+    }
+
     @Test fun aDamagedCopyNeverDoublesABookTheBackupAlsoHoldsIntact() = runBlocking {
         val files = temp.newFolder()
         HoshiBackupRepository(files).restoreBooks(archive(*epub("same-id", "Old folder")).inputStream())

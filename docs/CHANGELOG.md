@@ -10,7 +10,7 @@ Semantic Versioning.
 ### Added
 
 - From a screenshot preview, tap **Share → Seiun bug report** to attach the image, including any open popup. Review it, add an optional note and tap **Send with Book Sync** without leaving your place in the reader.
-- Tap a grammar lesson below a translated video subtitle or a saved manga bubble translation to see how it applies to that line. The article opens over the translation so you can close it and return to the same line. Seiun downloads matching notes from Book Sync for new and existing episodes and volumes, then shares the offline lesson library across them.
+- Tap a grammar lesson below a translated video subtitle or a saved manga bubble translation to see how it applies to that line. The article opens over the translation so you can close it and return to the same line. Seiun shares an offline lesson library across episodes and volumes. Syncing recovers missing manga lessons even if the translations are unchanged. Repairing a video keeps its lessons when only the subtitle line endings differ.
 
 ### Changed
 
@@ -18,7 +18,14 @@ Semantic Versioning.
 
 ### Fixed
 
-- Manga word highlights stay continuous where a character with furigana meets one without it, in both color and E-Ink mode.
+- Manga word highlights stay continuous where a character with furigana meets one without it, in both color and E-Ink mode. Tapping inside a word can select the whole dictionary match, even across a line wrap. Vertical dots take less space.
+- Restoring a backup keeps an intact local book if its backup is missing a page or chapter. Importing a manga from a folder with several volumes keeps each volume’s scans with its own text.
+- Book Sync rechecks deletions and shelf moves when a download finishes. Reimporting a book warns if the server copy is missing or does not match its archive.
+- Loose subtitles that match several videos no longer attach to all of them. Choose the intended video to add the track.
+- The dictionary refreshes a submitted search after dictionaries change. A loading EPUB page no longer counts as the end of a chapter.
+- Translation requests show when an answer was cut short or declined. Incomplete replies stay out of saved translations.
+- Anki uses one sound tag per clip, skips invalid recordings and warns if requested audio is unavailable.
+- Original podcast recordings keep bookmarks beyond the estimated transcript length. Follow can return to the first line during opening silence and adjusts when the window changes size. A reopened audiobook at its end restarts on the first tap.
 
 ## [v1.2.9] - 2026-12-29
 

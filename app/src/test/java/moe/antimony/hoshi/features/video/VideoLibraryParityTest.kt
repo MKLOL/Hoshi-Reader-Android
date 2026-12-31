@@ -41,6 +41,28 @@ class VideoLibraryParityTest {
         assertNull(result.getValue("Show-e11.mp4").source)
     }
 
+    @Test fun duplicateNamesRequireSeparateFolderGrantsOrExplicitPairing() {
+        val a = listOf("a/01.mp4", "a/01.ja.srt", "a/01.translated.srt")
+        val b = listOf("b/01.mp4", "b/01.ja.srt", "b/01.translated.srt")
+        fun batch(items: List<String>) = videoFolderSelections(items) { it.substringAfterLast('/') }
+        for (folder in listOf(a, b)) {
+            val selection = batch(folder).single()
+            assertFalse(selection.ambiguous)
+            assertEquals(folder[1], selection.source)
+            assertEquals(folder[2], selection.translation)
+        }
+        // Multi-select gives display names and opaque URIs with no reliable parent directory.
+        for (items in listOf(a + b, a + b.first(), a + b[1])) {
+            val matches = batch(items + listOf("02.mp4", "02.ja.srt"))
+            assertEquals("02.ja.srt", matches.last().source)
+            matches.dropLast(1).forEach {
+                assertTrue(it.ambiguous)
+                assertNull(it.source)
+                assertNull(it.translation)
+            }
+        }
+    }
+
     @Test fun folderRescanDoesNotReplaceExistingSubtitlesOrTranslations() = runBlocking {
         val movie = repository.link(uri, id, episode.name, null, null)
         repository.attachDiscovered(id, source, notes)

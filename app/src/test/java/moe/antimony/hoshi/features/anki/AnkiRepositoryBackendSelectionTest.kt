@@ -951,6 +951,46 @@ class AnkiRepositoryBackendSelectionTest {
         }
     }
 
+    @Test fun htmlInPlaceOfAnMp3NeverReachesAnkiAndUsesTheNextRecording() = runBlocking {
+        val bad = trackUrl("broken.mp3", "<html>Error</html>".toByteArray())
+        val track = audioServer.url("/good.mp3")
+        audioServer.enqueue(MockResponse().setBody("""{"audioSources":[{"url":"$bad"}]}"""))
+        audioServer.enqueue(MockResponse().setBody("""{"audioSources":[{"url":"$track"}]}"""))
+        audioServer.enqueue(MockResponse().setBody("good"))
+        val backend = RecordingBackend()
+        val repo = repository(
+            settingsRepository = videoSettings(mapOf("Expression" to "{expression}", "ExpressionAudio" to "{audio}")),
+            ankiConnectBackendFactory = { backend },
+            loadAudioSettings = { AudioSettings(audioSources = listOf("a", "b").map { AudioSource(it, audioServer.url("/$it").toString()) }) },
+            validRecording = { it.decodeToString() == "good" },
+            synthesizeWord = { error("A second recording was available") },
+        )
+        assertTrue(repo.mineTestVideo(TestVideoSource(), bad))
+        assertEquals(1, backend.addMediaFromBytesCalls)
+        assertEquals("good", backend.lastMediaBytes.decodeToString())
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun unavailableAudioSettingsKeepTheTextAndWarnWithoutContactingAProvider() = runBlocking {
+        val backend = RecordingBackend()
+        val messages = mutableListOf<UiText>()
+        val repo = repository(
+            settingsRepository = videoSettings(mapOf("Expression" to "{expression}", "ExpressionAudio" to "[sound:{audio}]")),
+            ankiConnectBackendFactory = { backend },
+            loadAudioSettings = { throw java.io.IOException("unavailable") },
+            showMessage = { messages += it },
+        )
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        try {
+            assertTrue(repo.mineTestVideo(TestVideoSource(), audioServer.url("/word.mp3").toString()))
+            assertEquals(mapOf("Expression" to "僕"), backend.lastFields)
+            assertEquals(0, audioServer.requestCount)
+            assertEquals(listOf(UiText.Resource(R.string.anki_video_audio_missing)), messages)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test fun emptyHttpRecordingUsesJapaneseSpeechInsteadOfUploadingAnEmptyFile() = runBlocking {
         val backend = RecordingBackend()
         var spoken = ""
@@ -1055,6 +1095,8 @@ class AnkiRepositoryBackendSelectionTest {
             AudioSettings(audioSources = listOf(AudioSource("Test audio", audioServer.url("/list").toString())))
         },
         synthesizeWord: suspend (String) -> ByteArray? = { null },
+        // Unit-test media bodies are one-byte stand-ins. AnkiRecordingInstrumentedTest runs the real extractor.
+        validRecording: (ByteArray) -> Boolean = { it.isNotEmpty() },
         showMessage: (UiText) -> Unit = {},
     ): AnkiRepository {
         val cacheDir = Files.createTempDirectory("hoshi-anki-cache").toFile()
@@ -1070,6 +1112,7 @@ class AnkiRepositoryBackendSelectionTest {
             loadDictionaryMedia = loadDictionaryMedia,
             loadAudioSettings = loadAudioSettings,
             synthesizeWord = synthesizeWord,
+            validRecording = validRecording,
             showMessage = showMessage,
         )
     }

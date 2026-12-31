@@ -29,9 +29,11 @@ class SasayakiPlaybackLifecycleController(
 ) {
     private var engine: SasayakiPlaybackEngine? = null
     private var ended = false
+    private var restored = false
 
     fun attachEngine(engine: SasayakiPlaybackEngine) {
         this.engine = engine
+        restored = true
         ended = false
     }
 
@@ -48,7 +50,12 @@ class SasayakiPlaybackLifecycleController(
     ): Boolean {
         val engine = engine ?: return false
         // Nothing is left to play after the end: a finished audiobook starts over.
-        if (ended) return beginSeek(0.0, startPlayback = true, updateCue = true, savePosition = true, displayCue = null)
+        // Saved positions are rounded to seconds. Treat only the first restored play as
+        // complete near the end. Pausing or explicitly seeking into the tail must still work.
+        val roundedEnd = restored && engine.currentPositionMs > 0 && engine.durationMs > 0 &&
+            engine.currentPositionMs >= engine.durationMs - 1_000
+        restored = false
+        if (ended || roundedEnd) return beginSeek(0.0, startPlayback = true, updateCue = true, savePosition = true, displayCue = null)
         engine.start(rate)
         markPlayedOnce()
         playbackState.markPlaying()
@@ -94,6 +101,7 @@ class SasayakiPlaybackLifecycleController(
             playbackState.markPaused()
         }
         ended = false
+        restored = false
         engine.seekTo((seconds * 1000.0).toInt())
         return true
     }
@@ -125,6 +133,7 @@ class SasayakiPlaybackLifecycleController(
 
     fun seekTo(positionMs: Int) {
         ended = false
+        restored = false
         engine?.seekTo(positionMs)
     }
 

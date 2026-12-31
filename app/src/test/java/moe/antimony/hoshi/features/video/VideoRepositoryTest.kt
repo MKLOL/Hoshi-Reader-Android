@@ -78,6 +78,26 @@ class VideoRepositoryTest {
         }
     }
 
+    @Test fun looseSubtitlesNeedOneOwnerBeforeEitherTrackIsAttached() = runBlocking {
+        val a = repository.add(FilePick("01.mp4", "show A"), japanese("食べる"), translated("Eat"))
+        val b = repository.add(FilePick("01.mkv", "show B"), null, null)
+        val other = repository.add(FilePick("02.mp4", "other"), null, null)
+        fun named(name: String, line: String) = name to FilePick(name, srt(line))
+        val ja = named("01.ja.srt", "飲む")
+        val en = named("01.translated.srt", "Drink")
+        for (selection in listOf(listOf(ja), listOf(en), listOf(ja, en))) {
+            val result = repository.attachByName(selection)
+            assertTrue(result.attached.isEmpty())
+            assertEquals(setOf(a.id, b.id), result.failed.map { it.first.id }.toSet())
+            assertTrue(result.failed.all { it.second.problem == VideoProblem.AMBIGUOUS })
+        }
+        val mixed = repository.attachByName(listOf(ja, en, named("02.srt", "次")))
+        assertEquals(other.id, mixed.attached.single().id)
+        assertEquals(listOf("Eat"), repository.list().single { it.id == a.id }.notes())
+        assertNull(repository.list().single { it.id == b.id }.source)
+        assertEquals(listOf("Drink"), repository.attach(b.id, ja.second, en.second).notes())
+    }
+
     @Test fun oneUnreadableSubtitleFileDoesNotKeepTheOthersFromTheirVideos() = runBlocking {
         val first = repository.add(video, null, null)
         val second = repository.add(FilePick("Show-e10.mkv", "other"), null, null)

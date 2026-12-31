@@ -190,7 +190,7 @@ internal class VideoBookSync(private val client: suspend () -> VideoBookSyncStor
         client().download(item, transferProgress(progress), partial) { file, source, translation ->
             // Decoding and verification may take time after the last account-checked GET.
             if (client().account != item.account) throw VideoSyncNotConfigured()
-            repository.adopt(item.title, file, source, translation, item.series, named = item.show != null)
+            repository.adopt(item.title, file, source, translation, item.series, named = item.show != null, verified = item)
         }
     }
 }

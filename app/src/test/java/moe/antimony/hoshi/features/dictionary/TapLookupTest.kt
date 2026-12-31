@@ -18,6 +18,87 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TapLookupTest {
+    private fun mangaTap(offset: Int): ReaderSelectionData {
+        val line = "しおりをありがとう"
+        return requireNotNull(ReaderSelectionBridgePayload.fromJson("""
+            {"text":"${line.drop(offset)}","sentence":"$line。","sentenceOffset":$offset,
+             "mangaBlockId":"p0b2","mangaSelectionSequence":1,"mangaLoadSequence":1,
+             "mangaBubbleText":"$line。","mangaOffset":$offset,
+             "rect":{"x":1,"y":2,"width":3,"height":4}}
+        """))
+    }
+
+    @Test fun mangaTapsInsideAKanaWordOpenTheWholeWordInOneQuery() {
+        val options = LookupPopupOptions(isVertical = true)
+        for (offset in 0..2) {
+            val calls = mutableListOf<String>()
+            val tap = mangaTap(offset)
+            val (item, count) = requireNotNull(createLookupPopupItem(tap, options, emptyMap()) { query, _, _ ->
+                calls += query
+                listOf(hit("しおり", "栞", "しおり"))
+            })
+            assertEquals(listOf(if (offset == 0) "しおりをありがとう" else "しおり"), calls)
+            assertEquals("しおり".take(offset), item.state.mangaPrefix)
+            assertEquals(3, count)
+            assertEquals(0, item.state.ankiContext.sentenceOffset)
+            assertEquals("しおりをありがとう。", item.state.ankiContext.sentence)
+            val repeat = popupFromResults(tap, options, emptyMap(), item.state.results, item.state.mangaPrefix)
+            assertEquals(item.state.ankiContext, repeat?.first?.state?.ankiContext)
+            assertEquals(item.state.mangaPrefix, repeat?.first?.state?.mangaPrefix)
+        }
+    }
+
+    @Test fun mangaWordExpansionUsesVerifiedParagraphOffsetsAtTheStartOfANewColumn() {
+        val options = LookupPopupOptions(isVertical = true)
+        fun tap(before: String, joined: String? = null): ReaderSelectionData {
+            val source = before + "りをありがとう。"
+            return requireNotNull(ReaderSelectionBridgePayload.fromJson("""
+                {"text":"りをありがとう","sentence":"りをありがとう。","sentenceOffset":0,
+                 "mangaBlockId":"p0b2","mangaSelectionSequence":1,"mangaLoadSequence":1,
+                 "mangaBubbleText":${JsonPrimitive(source)},"mangaOffset":${before.length},
+                 "mangaJoinedText":${JsonPrimitive(joined)},"rect":{"x":1,"y":2,"width":3,"height":4}}
+            """))
+        }
+        for (wrap in listOf("\n", "\r\n")) {
+            val selection = tap("前。し${wrap}お$wrap")
+            val (item, count) = requireNotNull(createLookupPopupItem(selection, options, emptyMap()) { query, _, _ ->
+                assertEquals("しおり", query)
+                listOf(hit("しおり", "栞", "しおり"))
+            })
+            assertEquals("しお", item.state.mangaPrefix)
+            assertEquals(3, count)
+            assertEquals(0, item.state.ankiContext.sentenceOffset)
+            assertEquals("しおりをありがとう。", item.state.ankiContext.sentence)
+            assertEquals(null, tap("しお$wrap$wrap").mangaOcrTap)
+            assertEquals(null, tap("しお$wrap", "りをありがとう別").mangaOcrTap)
+        }
+    }
+
+    @Test fun mangaWordExpansionRequiresAnExactHitAndRespectsLessonsParticlesAndScanLimit() {
+        val options = LookupPopupOptions(isVertical = true)
+        val tap = mangaTap(2)
+        fun queries(selection: ReaderSelectionData, limit: Int = 16): List<String> {
+            val calls = mutableListOf<String>()
+            val (item, count) = requireNotNull(createLookupPopupItem(
+                selection, options.copy(dictionarySettings = DictionarySettings(scanLength = limit)), emptyMap(),
+            ) { query, _, _ ->
+                calls += query
+                val short = query.take(1)
+                listOf(hit(short, short, short))
+            })
+            assertEquals(1, count)
+            assertEquals("", item.state.mangaPrefix)
+            assertEquals(selection.sentenceOffset, item.state.ankiContext.sentenceOffset)
+            return calls
+        }
+        assertEquals(listOf("しおり", "りをありがとう"), queries(tap))
+        assertEquals(listOf("りを"), queries(tap, 2))
+        assertEquals(listOf("りをありがとう"), queries(tap.copy(studySurface = "り")))
+        assertEquals(listOf("をありがとう"), queries(mangaTap(3)))
+        assertEquals(listOf("りをありがとう"), queries(tap.copy(mangaOcrTap = null)))
+        assertEquals(listOf("りをありがとう"), queries(tap.copy(sentence = "別のりをありがとう。")))
+    }
+
     @Test
     fun speechRegistersAreNotNameTags() {
         val common = hit("妹", "妹", "いもうと")

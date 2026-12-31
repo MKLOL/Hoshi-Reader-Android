@@ -11,6 +11,12 @@ import java.nio.channels.FileChannel
 import java.security.MessageDigest
 import kotlinx.serialization.Serializable
 
+/** A verified Book Sync download whose decoded cues matched a retained local file exactly. */
+@Serializable
+internal data class VideoSubtitlePin(
+    val account: String, val local: String, val japanese: String, val translated: String,
+)
+
 internal data class VideoMovie(
     val id: String,
     val title: String,
@@ -27,6 +33,7 @@ internal data class VideoMovie(
     /** An external movie stores only a bookmark and its subtitle sidecars locally. */
     val externalUri: String? = null,
     val watchedAtMs: Long = 0,
+    val subtitlePin: VideoSubtitlePin? = null,
 )
 
 internal fun VideoMovie.playbackUri(): Uri = externalUri?.let(Uri::parse) ?: Uri.fromFile(file)
@@ -66,7 +73,7 @@ internal data class VideoCue(
     val readings: List<VideoReading> = emptyList(),
 )
 
-internal enum class VideoProblem { VIDEO, SOURCE, TRANSLATION, STORAGE, DUPLICATE, UNMATCHED, LANGUAGE, KEPT }
+internal enum class VideoProblem { VIDEO, SOURCE, TRANSLATION, STORAGE, DUPLICATE, UNMATCHED, AMBIGUOUS, LANGUAGE, KEPT }
 
 internal class VideoException(val problem: VideoProblem, cause: Throwable? = null) : Exception(cause)
 

@@ -18,6 +18,8 @@ data class ReaderSelectionData(
     val studyMeaning: String? = null,
     /** Only present for a verified OCR position near a physical line break. */
     internal val mangaContext: String? = null,
+    /** Verified OCR text and UTF-16 tap offset. Only the manga dictionary worker tokenizes it. */
+    internal val mangaOcrTap: Pair<String, Int>? = null,
 ) {
     /** JS and Compose report UTF-16 offsets into the base sentence, excluding ruby. */
     internal fun precedingContext(): String {

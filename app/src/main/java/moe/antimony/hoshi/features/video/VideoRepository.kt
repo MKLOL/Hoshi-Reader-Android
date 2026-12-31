@@ -97,6 +97,7 @@ internal class VideoRepository(
         val episode: Int? = null,
         val stamp: VideoProgressStamp? = null,
         val externalUri: String? = null,
+        val subtitlePin: VideoSubtitlePin? = null,
     ) {
         fun resume() = Resume(positionMs, durationMs, delayMs, stamp)
 
@@ -126,6 +127,7 @@ internal class VideoRepository(
                 waiting?.durationMs?.takeIf { it > 0 } ?: durationMs, delayMs,
                 videoSeries(title, show, season, episode), standalone = show == "",
                 externalUri = externalUri,
+                subtitlePin = subtitlePin,
                 watchedAtMs = if (otherAccount) waiting?.updatedAtMs ?: 0L else stamp?.at ?: 0L,
             )
         }
@@ -455,7 +457,7 @@ internal class VideoRepository(
      */
     suspend fun adopt(
         title: String, file: File, source: File, translation: File,
-        series: VideoSeries? = videoSeries(title), named: Boolean = true,
+        series: VideoSeries? = videoSeries(title), named: Boolean = true, verified: CloudVideo? = null,
     ): VideoMovie = io {
         fun Entry.labelled() = if (named || series != null) organized(series) else this
         val dir = directory(VideoFormats.movieId(file))
@@ -471,7 +473,7 @@ internal class VideoRepository(
                 val useSource = old?.isFile != true || sameTrack(old, source)
                 val useTranslation = useSource && matching(dir, prior, source)?.notes(dir) == null
                 return replace(dir, prior.labelled(), source.takeIf { useSource },
-                    translation.takeIf { useTranslation }, file, imported = false)
+                    translation.takeIf { useTranslation }, file, imported = false, verified = verified)
             }
             return@io readable(dir)?.let { restore(it) }
                 ?: repair(dir, Entry(title, file.name, added = System.currentTimeMillis()), ::restore)
@@ -504,15 +506,16 @@ internal class VideoRepository(
      */
     suspend fun attachByName(picks: List<Pair<String, VideoPick>>): NamedSubtitles = files {
         val movies = list()
-        val matches = movies.zip(VideoNames.subtitleFiles(movies.map { it.title }, picks.map { it.first }))
-        val found = matches.filter { (_, match) -> match.japanese != null || match.translation != null }
+        val matches = movies.zip(VideoNames.automaticSubtitles(movies.map { it.title }, picks.map { it.first }))
+        val found = matches.filter { (_, match) -> match == null || match.japanese != null || match.translation != null }
         if (found.isEmpty()) {
-            throw VideoException(if (matches.any { it.second.other != null }) VideoProblem.LANGUAGE else VideoProblem.UNMATCHED)
+            throw VideoException(if (matches.any { it.second?.other != null }) VideoProblem.LANGUAGE else VideoProblem.UNMATCHED)
         }
         val failed = mutableListOf<Pair<VideoMovie, VideoException>>()
         val attached = found.mapNotNull { (movie, match) ->
             val dir = directory(movie.id)
             try {
+                if (match == null) throw VideoException(VideoProblem.AMBIGUOUS)
                 staged { stage ->
                     val (sub, tr) = subtitles(match.japanese?.let { picks[it].second }, match.translation?.let { picks[it].second }, stage)
                     lock.withLock {
@@ -575,6 +578,7 @@ internal class VideoRepository(
     // A downloaded translation uses the app's own numbering. One the user picked may not.
     private suspend fun replace(
         dir: File, entry: Entry, sub: File?, tr: File?, media: File? = null, imported: Boolean = true,
+        verified: CloudVideo? = null,
     ): VideoMovie {
         val old = entry.movie(dir)
         val track = if (sub == null) Track(entry.source, entry.translation) else matching(dir, entry, sub)
@@ -598,7 +602,16 @@ internal class VideoRepository(
         val incoming = listOfNotNull(media, sub?.takeIf { track == null }, tr).associateWith { input ->
             File(dir, "${UUID.randomUUID()}.${input.extension.lowercase()}")
         }
+        // Only matching() can choose an existing track for a verified source. Bind the
+        // equivalence atomically to this movie, account and both subtitle revisions.
+        val pin = if (sub != null && current != null && verified?.account != null && verified.id == dir.name) {
+            val local = current.subtitleHash()
+            if (local != verified.japanese && sub.subtitleHash() == verified.japanese)
+                VideoSubtitlePin(verified.account, local, verified.japanese, verified.translated)
+            else null
+        } else entry.subtitlePin?.takeIf { track?.source == entry.source }
         val updated = entry.copy(
+            subtitlePin = pin,
             media = media?.let { incoming.getValue(it).name } ?: entry.media,
             externalUri = if (media == null) entry.externalUri else null,
             source = if (track != null) track.source else incoming.getValue(checkNotNull(sub)).name,

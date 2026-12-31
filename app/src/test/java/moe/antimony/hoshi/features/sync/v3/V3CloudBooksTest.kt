@@ -207,6 +207,41 @@ class V3CloudBooksTest {
     }
 
     @Test
+    fun tappedDownloadsRespectDeletesAndFolderMovesMadeDuringTransfer() = runBlocking {
+        val server = FakeKvTransport()
+        val moved = "moved"
+        val deleted = "deleted"
+        for (id in listOf(moved, deleted)) uploadManga(server, id, id, shelfName = "Old")
+        val transport = object : HttpSyncKvTransport by server {
+            override suspend fun downloadToFile(
+                key: String, targetFile: File, onByteProgress: ((Long, Long) -> Unit)?,
+            ): HttpSyncKvFileFetched? {
+                val file = server.downloadToFile(key, targetFile, onByteProgress)
+                val id = key.split('/')[1]
+                val now = "2030-02-01T00:00:00Z"
+                val blob = HttpSyncMetadataBlob(
+                    id, HttpSyncContentType.Mokuro, shelfName = "New", shelfUpdatedAt = now,
+                    deletedAt = now.takeIf { id == deleted },
+                )
+                server.putJson(metadataKey(id), HttpSyncMetadataBlob.serializer(), blob, json, now)
+                return file
+            }
+        }
+        val device = device(transport)
+        device.engine.syncOnce(configured)
+        for (id in listOf(moved, deleted)) assertTrue(device.cloud.requestDownload(id))
+        val result = device.engine.syncOnce(configured)
+        assertTrue(result.errors.toString(), result.errors.isEmpty())
+        assertEquals(1, result.applied.payloads)
+        val installed = device.repo.loadBookEntries().single()
+        assertEquals(moved, installed.metadata.syncId)
+        assertEquals("New", device.repo.loadShelves().single { installed.metadata.id in it.bookIds }.name)
+        assertTrue(device.cloud.records().isEmpty())
+        assertTrue(device.cloud.downloads.value.isEmpty())
+        assertFalse(device.cloud.hasRequestedDownloads())
+    }
+
+    @Test
     fun aFailedDownloadStaysInTheCatalogueWithItsReason() = runBlocking {
         val transport = RangeFakeKvTransport()
         uploadManga(transport, "manga_one", "Manga One")

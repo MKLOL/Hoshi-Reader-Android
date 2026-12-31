@@ -57,7 +57,12 @@ internal object ReaderSelectionBridgePayload {
             selection.copy(studySurface = word.surface, studyReading = word.reading, studyMeaning = word.meaning)
         }
         val original = if (fits) aligned else selection
-        if ('\n' !in bubble && '\r' !in bubble) return original
+        val canExpand = word == null && payload.mangaSelectionSequence != null
+        if ('\n' !in bubble && '\r' !in bubble) {
+            return if (canExpand && offset > 0 && (payload.sentenceOffset ?: 0) > 0) {
+                original.copy(mangaOcrTap = bubble to offset)
+            } else original
+        }
 
         // Normalize printed lines only after resolving the lesson at its original
         // UTF-16 offset. A blank line always ends a paragraph, including on CRLF.
@@ -96,6 +101,8 @@ internal object ReaderSelectionBridgePayload {
             sentence = paragraph.substring(first, last),
             sentenceOffset = position - first,
             mangaContext = context,
+            // A tap at the start of a printed line may still be inside the preceding word.
+            mangaOcrTap = if (canExpand && position > first) paragraph to position else null,
         )
     }
 

@@ -14,7 +14,6 @@ import moe.antimony.hoshi.epub.Bookmark
 import moe.antimony.hoshi.epub.ContentType
 import moe.antimony.hoshi.epub.DamagedSidecarException
 import moe.antimony.hoshi.epub.bookContentType
-import moe.antimony.hoshi.epub.placing
 import moe.antimony.hoshi.features.ai.AiChatEntry
 import moe.antimony.hoshi.features.ai.AiChatHistoryStore
 import moe.antimony.hoshi.features.ai.AiChatSettings
@@ -688,7 +687,8 @@ class HttpSyncReconciler(
                 val imported = importRemoteOnlyBook(
                     transport = transport,
                     syncId = parsed.syncId,
-                    importedAt = remoteMetadataBySyncId[parsed.syncId]?.importedAt,
+                    metadataListed = parsed.syncId in remoteMetadataBySyncId,
+                    account = account,
                     keys = keys,
                     expectedFormat = expectedFormat,
                     onProgress = onProgress,
@@ -1075,8 +1075,8 @@ class HttpSyncReconciler(
         }
         if (bookRoot == null) return MetadataApplyResult.MissingLocal
         if (remote.hasShelfName) {
-            val bookId = bookRepository.loadMetadata(bookRoot)?.id
-            val localShelfName = bookId?.let { shelfSnapshot.namesByBookId[it] }
+            val bookId = bookRepository.loadMetadata(bookRoot)?.id ?: return MetadataApplyResult.MissingLocal
+            val localShelfName = shelfSnapshot.namesByBookId[bookId]
             val localUpdatedAt = localShelfUpdatedAtForBook(
                 syncId = syncId,
                 shelfName = localShelfName,
@@ -1084,11 +1084,11 @@ class HttpSyncReconciler(
             )
             if (shouldApplyRemoteShelfPlacement(remote.blob.shelfUpdatedAt, localUpdatedAt)) {
                 val normalizedShelf = normalizeShelfName(remote.blob.shelfName)
-                applyShelfPlacement(bookRoot, normalizedShelf)
-                updatedShelfState[syncId] = HttpSyncShelfPlacementRecord(
-                    shelfName = normalizedShelf,
-                    updatedAt = remote.blob.shelfUpdatedAt ?: meta.lastModified,
-                )
+                val placement = HttpSyncShelfPlacementRecord(normalizedShelf, remote.blob.shelfUpdatedAt ?: meta.lastModified)
+                if (!shelfStateStore.applyIfCurrent(bookRepository, bookId, syncId, localShelfName, placement)) {
+                    return MetadataApplyResult.Noop
+                }
+                updatedShelfState[syncId] = placement
                 return MetadataApplyResult.Applied
             }
         }
@@ -1205,11 +1205,6 @@ class HttpSyncReconciler(
         }.getOrElse { error ->
             throw HttpSyncException("metadata decode: ${error.message ?: error.javaClass.simpleName}")
         }
-    }
-
-    private suspend fun applyShelfPlacement(bookRoot: File, shelfName: String?) {
-        val bookId = bookRepository.loadMetadata(bookRoot)?.id ?: return
-        bookRepository.updateShelves { it.placing(setOf(bookId), shelfName) }
     }
 
     private fun normalizeShelfName(shelfName: String?): String? =
@@ -1340,6 +1335,7 @@ class HttpSyncReconciler(
                     updatedShelfState.remove(syncId)
                     continue
                 }
+                var placementCurrent = true
                 var uploadShelfName = shelfName
                 var uploadShelfUpdatedAt = localShelfUpdatedAtForBook(
                     syncId = syncId,
@@ -1352,11 +1348,8 @@ class HttpSyncReconciler(
                 ) {
                     uploadShelfName = normalizeShelfName(remoteMetadata.blob.shelfName)
                     uploadShelfUpdatedAt = remoteMetadata.blob.shelfUpdatedAt ?: remoteMetadata.lastModified
-                    applyShelfPlacement(root, uploadShelfName)
-                    updatedShelfState[syncId] = HttpSyncShelfPlacementRecord(
-                        shelfName = uploadShelfName,
-                        updatedAt = uploadShelfUpdatedAt,
-                    )
+                    val placement = HttpSyncShelfPlacementRecord(uploadShelfName, uploadShelfUpdatedAt)
+                    placementCurrent = shelfStateStore.applyIfCurrent(bookRepository, book.bookId, syncId, shelfName, placement)
                 }
                 val bookmark = if (legacyBookmarks) bookRepository.loadBookmark(root) else null
                 if (bookmark != null) {
@@ -1397,6 +1390,7 @@ class HttpSyncReconciler(
                     rev = uploadRev,
                 )
                 val metadataResponse = bookLocks.withKeyLock(mKey) {
+                    if (!placementCurrent) return@withKeyLock null
                     if (remoteMetadata?.blob?.copy(rev = metaBlob.rev) == metaBlob) {
                         // Content identical to the server's — skip the PUT entirely.
                         revisionStore.noteRemote(bookRepository.booksDirectory, mKey, uploadRev, appliedLocally = true)
@@ -1421,13 +1415,12 @@ class HttpSyncReconciler(
                     uploadedMetadata += 1
                     maxLastModified = maxRfc(maxLastModified, metadataResponse.lastModified)
                 }
-                if (uploadShelfUpdatedAt != null) {
-                    updatedShelfState[syncId] = HttpSyncShelfPlacementRecord(
-                        shelfName = uploadShelfName,
-                        updatedAt = uploadShelfUpdatedAt,
-                    )
-                } else {
-                    updatedShelfState.remove(syncId)
+                if (placementCurrent) {
+                    if (uploadShelfUpdatedAt != null) {
+                        updatedShelfState[syncId] = HttpSyncShelfPlacementRecord(uploadShelfName, uploadShelfUpdatedAt)
+                    } else {
+                        updatedShelfState.remove(syncId)
+                    }
                 }
 
                 // Payload push: zip the book directory once, compare sha to remote manifest,
@@ -1681,7 +1674,8 @@ class HttpSyncReconciler(
     private suspend fun importRemoteOnlyBook(
         transport: HttpSyncKvTransport,
         syncId: String,
-        importedAt: String?,
+        metadataListed: Boolean,
+        account: String,
         keys: HttpSyncPayloadKeys = HttpSyncPayloadKeys.legacy(syncId),
         expectedFormat: HttpSyncContentType? = null,
         onProgress: suspend (HttpSyncProgress) -> Unit = {},
@@ -1709,7 +1703,7 @@ class HttpSyncReconciler(
         }
         // A malformed remote EPUB fails here, in staging, and leaves no ghost shelf directory.
         val parsedEpub = validateSyncImportedBook(stagingRoot)
-        publishDownloadedBook(bookRepository, stagingRoot, syncId, manifest.originalName, importedAt, parsedEpub)
+        publishDownloadedBook(bookRepository, stagingRoot, syncId, manifest, parsedEpub, transport, account, metadataListed)?.root
     }
 
     /** Replace static book bytes only after a previously-verified SHA changes. */

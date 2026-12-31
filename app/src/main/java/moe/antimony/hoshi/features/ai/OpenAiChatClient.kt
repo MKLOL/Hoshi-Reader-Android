@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.ai
 
+import moe.antimony.hoshi.R
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -111,6 +112,8 @@ object OpenAiChatClient {
                 throw OpenAiException(parseErrorMessage(code, raw))
             }
             parseResponse(raw)
+        } catch (e: InterruptedTranslation) {
+            throw e
         } catch (e: OpenAiException) {
             throw e
         } catch (e: Exception) {
@@ -174,7 +177,16 @@ object OpenAiChatClient {
         val response = runCatching {
             json.decodeFromString(ChatResponse.serializer(), raw)
         }.getOrNull() ?: throw OpenAiException("Could not read the OpenAI response.")
-        val content = response.choices.firstOrNull()?.message?.content?.trim()
+        val choice = response.choices.firstOrNull()
+        val content = choice?.message?.content?.trim()
+        if (!choice?.message?.refusal.isNullOrBlank() || choice?.finishReason == "content_filter") {
+            throw InterruptedTranslation(R.string.ai_reply_declined)
+        }
+        // Compatible providers may use their own success reason. Reject known interruptions.
+        when (choice?.finishReason) {
+            "length" -> throw InterruptedTranslation(R.string.ai_reply_cut_short, content)
+            "aborted", "insufficient_system_resource" -> throw InterruptedTranslation(R.string.ai_reply_interrupted)
+        }
         if (content.isNullOrEmpty()) {
             throw OpenAiException("OpenAI returned an empty response.")
         }
@@ -210,11 +222,13 @@ object OpenAiChatClient {
     @Serializable
     private data class Choice(
         val message: ChoiceMessage? = null,
+        @SerialName("finish_reason") val finishReason: String? = null,
     )
 
     @Serializable
     private data class ChoiceMessage(
         val content: String? = null,
+        val refusal: String? = null,
     )
 
     @Serializable

@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.ai
 
+import moe.antimony.hoshi.R
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -84,6 +85,8 @@ object AnthropicChatClient {
                 throw AnthropicException(parseErrorMessage(code, raw))
             }
             parseResponse(raw)
+        } catch (e: InterruptedTranslation) {
+            throw e
         } catch (e: AnthropicException) {
             throw e
         } catch (e: Exception) {
@@ -155,10 +158,12 @@ object AnthropicChatClient {
             .mapNotNull { it.text }
             .joinToString("")
             .trim()
+        when (response.stopReason) {
+            "refusal" -> throw InterruptedTranslation(R.string.ai_reply_declined)
+            "max_tokens", "model_context_window_exceeded" -> throw InterruptedTranslation(R.string.ai_reply_cut_short, text)
+            "pause_turn", "tool_use" -> throw InterruptedTranslation(R.string.ai_reply_interrupted)
+        }
         if (text.isEmpty()) {
-            if (response.stopReason == "refusal") {
-                throw AnthropicException("Claude declined to answer this request.")
-            }
             throw AnthropicException("Anthropic returned an empty response.")
         }
         return text

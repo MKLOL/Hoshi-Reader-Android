@@ -62,6 +62,19 @@ internal object VideoNames {
      */
     fun subtitleFiles(videos: List<String>, files: List<String>): List<SubtitleFiles> = match(videos, files).videos
 
+    /**
+     * A display name is not a file ID. Decide ownership for the whole batch before opening
+     * any sidecar. Null means an ambiguous pair, so neither half may be attached by name.
+     */
+    fun automaticSubtitles(videos: List<String>, files: List<String>): List<SubtitleFiles?> {
+        val matches = subtitleFiles(videos, files)
+        val owners = matches.flatMap { listOfNotNull(it.japanese, it.translation) }.groupingBy { it }.eachCount()
+        val names = files.map { composed(it).lowercase() }
+        val copies = names.groupingBy { it }.eachCount()
+        fun ambiguous(index: Int?) = index != null && (owners[index] != 1 || copies[names[index]] != 1)
+        return matches.map { match -> match.takeUnless { ambiguous(it.japanese) || ambiguous(it.translation) } }
+    }
+
     private fun match(videos: List<String>, files: List<String>): Matches {
         val request = buildJsonObject {
             put("videos", Json.encodeToJsonElement(videos.map(::composed)))

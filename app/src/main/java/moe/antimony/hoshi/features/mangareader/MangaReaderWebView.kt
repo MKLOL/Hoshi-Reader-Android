@@ -103,6 +103,10 @@ internal fun MangaReaderWebView(
     val resourceBridge = remember(book, bookRoot, imageLoader) { MangaWebResourceBridge(bookRoot, book, imageLoader) }
 
     val page = book.pages[pageIndex.coerceIn(0, book.pages.lastIndex)]
+    // Word taps also use the tokenizer on kana-only pages and with furigana hidden.
+    LaunchedEffect(renderConfig.textSizePreview) {
+        if (!renderConfig.textSizePreview) withContext(Dispatchers.Default) { MangaFurigana.prepareTokenizer() }
+    }
     val studyWordAt = remember(bookRoot) { AtomicReference<MangaStudyWordAt?>() }
     LaunchedEffect(bookRoot, page, renderConfig.textSizePreview) {
         studyWordAt.set(null)

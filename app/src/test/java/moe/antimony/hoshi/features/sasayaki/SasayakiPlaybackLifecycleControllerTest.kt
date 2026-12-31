@@ -85,6 +85,26 @@ class SasayakiPlaybackLifecycleControllerTest {
     }
 
     @Test
+    fun firstPlayRestartsARoundedEndButKeepsDeliberateSeeks() {
+        for (position in listOf(0, 55_000, 59_000, 59_700, 60_000)) {
+            val h = lifecycleHarness()
+            h.engine.durationMs = 60_000
+            h.engine.currentPositionMs = position
+            h.controller.attachEngine(h.engine)
+            assertTrue(h.controller.start(1f, {}, {}))
+            assertEquals(position >= 59_000, "engine-seek:0" in h.events)
+        }
+        val h = lifecycleHarness()
+        h.engine.durationMs = 60_000
+        h.engine.currentPositionMs = 59_700
+        h.controller.attachEngine(h.engine)
+        h.controller.seekTo(59_700)
+        h.controller.start(1f, {}, {})
+        assertFalse("engine-seek:0" in h.events)
+        assertTrue(h.playbackState.isPlaying)
+    }
+
+    @Test
     fun aFinishedAudiobookIsReallyPausedAndPlaysAgainFromTheStart() {
         val harness = lifecycleHarness()
         harness.controller.attachEngine(harness.engine)

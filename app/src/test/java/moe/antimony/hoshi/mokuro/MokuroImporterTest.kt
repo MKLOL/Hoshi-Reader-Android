@@ -209,6 +209,55 @@ class MokuroImporterTest {
     }
 
     @Test
+    fun matchingVolumeTakesPrecedenceOverLooseAndOtherScans() = runBlocking {
+        val staging = newDir("hoshi-multiple-volumes")
+        for (name in listOf("vol1", "vol2")) {
+            staging.resolve("$name.mokuro").writeText(mokuroJson("001.jpg", "$name/002.jpg"))
+            val pages = staging.resolve(name).apply { mkdirs() }
+            pages.resolve("001.jpg").writeText("$name one")
+            pages.resolve("002.jpg").writeText("$name two")
+        }
+        staging.resolve("001.jpg").writeText("loose")
+        val target = newDir("hoshi-volume-target")
+        importer(target).assembleMokuroBook(staging) { target }
+        assertEquals("vol1 one", target.resolve("images/001.jpg").readText())
+        assertEquals("vol1 two", target.resolve("images/002.jpg").readText())
+    }
+
+    @Test
+    fun missingVolumeCannotBorrowScansFromAnotherSidecar() = runBlocking {
+        val staging = newDir("hoshi-missing-volume")
+        staging.resolve("vol1.mokuro").writeText(mokuroJson("001.jpg"))
+        staging.resolve("vol2.mokuro").writeText(mokuroJson("001.jpg"))
+        staging.resolve("vol2").mkdirs()
+        staging.resolve("vol2/001.jpg").writeText("other")
+        val filesDir = newDir("hoshi-volume-target")
+        val failure = runCatching {
+            importer(filesDir).assembleMokuroBook(staging) { error("Should fail before making a book") }
+        }.exceptionOrNull()
+        assertTrue(failure is MokuroImportException)
+    }
+
+    @Test
+    fun aLooseScanCannotSupplyAMissingVolumeOrAnEntirelyDifferentSidecarDirectory() = runBlocking {
+        for (flat in listOf(true, false)) {
+            val root = newDir("hoshi-volumes")
+            val first = if (flat) "vol1.mokuro" else "A/ocr.mokuro"
+            val second = if (flat) "vol2.mokuro" else "B/ocr.mokuro"
+            for (name in listOf(first, second)) {
+                root.resolve(name).apply { parentFile!!.mkdirs() }.writeText(mokuroJson("001.jpg"))
+            }
+            val page = root.resolve(if (flat) "001.jpg" else "B/images/001.jpg")
+            page.parentFile!!.mkdirs()
+            page.writeText("unrelated")
+            val failure = runCatching {
+                importer(newDir("hoshi-volume-out")).assembleMokuroBook(root) { error("Should not publish") }
+            }.exceptionOrNull()
+            assertTrue(failure is MokuroImportException)
+        }
+    }
+
+    @Test
     fun ambiguousImagePathTailFailsInsteadOfBindingAnArbitraryVolume() = runBlocking {
         val filesDir = newDir("hoshi-det-files")
         val staging = newDir("hoshi-det-staging")

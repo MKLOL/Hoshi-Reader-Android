@@ -2,6 +2,7 @@ package moe.antimony.hoshi.features.dictionary
 
 import androidx.lifecycle.ViewModel
 import de.manhhao.hoshi.LookupResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.dictionary.DictionaryRepository
+import moe.antimony.hoshi.dictionary.LookupEngine
 import moe.antimony.hoshi.features.audio.AudioSettings
 import moe.antimony.hoshi.features.audio.AudioSettingsRepository
 import moe.antimony.hoshi.features.anki.AnkiPopupSettings
@@ -24,6 +26,7 @@ import moe.antimony.hoshi.R
 import moe.antimony.hoshi.ui.UiText
 
 internal interface DictionarySearchRepository {
+    val queryRevisions: StateFlow<Long>
     val dictionarySettings: Flow<DictionarySettings>
     val audioSettings: Flow<AudioSettings>
     suspend fun ensureLookupQueryReady()
@@ -36,6 +39,7 @@ internal class AndroidDictionarySearchRepository(
     dictionarySettingsRepository: DictionarySettingsRepository,
     audioSettingsRepository: AudioSettingsRepository,
 ) : DictionarySearchRepository {
+    override val queryRevisions = LookupEngine.queryRevisions
     override val dictionarySettings: Flow<DictionarySettings> = dictionarySettingsRepository.settings
     override val audioSettings: Flow<AudioSettings> = audioSettingsRepository.settings
 
@@ -63,6 +67,15 @@ internal class DictionarySearchViewModel(
     private val scope = coroutineScope ?: ownedScope!!
     private val _uiState = MutableStateFlow(DictionarySearchUiState())
     private var popupLookup: Job? = null
+    private var searchJob: Job? = null
+
+    // A refresh belongs to the submitted word, even while another word is being typed.
+    private data class Search(
+        val query: String, val assets: LookupPopupAssets?, val darkMode: Boolean,
+        val eInkMode: Boolean, val ankiSettings: AnkiPopupSettings, val fontFaceCss: String,
+        val popupScale: Double,
+    )
+    private var submitted: Search? = null
 
     val uiState: StateFlow<DictionarySearchUiState> = _uiState.asStateFlow()
 
@@ -74,7 +87,20 @@ internal class DictionarySearchViewModel(
         }
         scope.launch {
             repository.dictionarySettings.collect { settings ->
+                val old = _uiState.value.dictionarySettings
                 _uiState.update { it.copy(dictionarySettings = settings) }
+                if (settings.maxResults != old.maxResults || settings.scanLength != old.scanLength) {
+                    submitted?.let(::search)
+                }
+            }
+        }
+        scope.launch {
+            var revision = repository.queryRevisions.value
+            repository.queryRevisions.collect { current ->
+                if (current != revision) {
+                    revision = current
+                    submitted?.let(::search)
+                }
             }
         }
         scope.launch {
@@ -96,28 +122,23 @@ internal class DictionarySearchViewModel(
         fontFaceCss: String = "",
         popupScale: Double = 1.0,
     ) {
-        val query = _uiState.value.query
+        val request = Search(_uiState.value.query.trim(), assets, darkMode, eInkMode, ankiSettings, fontFaceCss, popupScale)
+        submitted = request.takeIf { it.query.isNotEmpty() }
+        search(request)
+    }
+
+    private fun search(request: Search) {
+        val (query, assets, darkMode, eInkMode, ankiSettings, fontFaceCss, popupScale) = request
         val dictionarySettings = _uiState.value.dictionarySettings.normalized()
         val audioSettings = _uiState.value.audioSettings
         popupLookup?.cancel()
-        scope.launch {
+        searchJob?.cancel()
+        searchJob = scope.launch {
             _uiState.update { it.copy(isSearching = true, errorMessage = null) }
             runCatching {
                 withContext(ioDispatcher) {
-                    val trimmed = query.trim()
-                    if (trimmed.isEmpty()) {
-                        DictionarySearchContent.runLookup(
-                            query = query,
-                            lookup = { error("lookup should not run for blank query") },
-                            assets = assets,
-                            dictionarySettings = dictionarySettings,
-                            darkMode = darkMode,
-                            eInkMode = eInkMode,
-                            audioSettings = audioSettings,
-                            ankiSettings = ankiSettings,
-                            fontFaceCss = fontFaceCss,
-                            popupScale = popupScale,
-                        )
+                    if (query.isEmpty()) {
+                        DictionarySearchRenderState("", "", emptyList(), false, emptyMap())
                     } else {
                         repository.ensureLookupQueryReady()
                         val styles = repository.dictionaryStyles()
@@ -155,6 +176,7 @@ internal class DictionarySearchViewModel(
                     )
                 }
             }.onFailure { error ->
+                if (error is CancellationException) throw error
                 _uiState.update {
                     it.copy(
                         lastQuery = query.trim(),

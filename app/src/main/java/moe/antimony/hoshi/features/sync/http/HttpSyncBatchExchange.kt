@@ -258,6 +258,8 @@ class HttpSyncBatchState(
     private val cloudCatalogueActive: suspend () -> Boolean = { true },
     /** Shared by both manual engines and the small automatic exchange. */
     readerSettings: moe.antimony.hoshi.features.reader.ReaderSettingsSyncStore? = null,
+    /** Both lists come from the same pass, even when no full reconcile is needed. */
+    private val onLibraryListed: (String, List<HttpSyncKvKeyMeta>, List<BookEntry>, Boolean) -> Unit = { _, _, _, _ -> },
     private val accountIsCurrent: suspend (HttpSyncKvTransport) -> Boolean = { true },
 ) {
     internal val booksDirectory: java.io.File get() = bookRepository.booksDirectory
@@ -450,6 +452,7 @@ class HttpSyncBatchState(
     internal suspend fun syncMaps(
         transport: HttpSyncKvTransport,
         onProgress: suspend (HttpSyncProgress) -> Unit = {},
+        manual: Boolean = false,
         onMapsApplied: (HttpSyncMapChanges) -> Unit = {},
     ): HttpSyncMapChanges = BookCollectionAccess.useUntilRestore(ioDispatcher) {
         onProgress(HttpSyncProgress(messageResource = R.string.http_sync_checking_changes))
@@ -480,6 +483,7 @@ class HttpSyncBatchState(
             throw error
         }
         onMapsApplied(maps)
+        transport.cacheIdentity?.let { account -> onLibraryListed(account, maps.listing, entries.orEmpty(), manual) }
         // The initial legacy pass deliberately skips map publication. Its journal
         // alone is insufficient to clear a turn, just like a failed map PUT.
         val positions = exchangePositions(transport, maps.listing, entries,
@@ -1173,7 +1177,7 @@ class HttpSyncFastSync(
         // "N bookmarks down" means N books whose reading position this sync moved, however many
         // passes touched them (the map preflight, the reconcile, the map publication).
         val positionsBefore = state.bookmarkPositions()
-        val maps = state.syncMaps(client, onProgress)
+        val maps = state.syncMaps(client, onProgress, manual = true)
         var uploadedKeys = maps.uploadedBookmarkKeys
         var bookmarkErrors = maps.positionErrors
         val preferences = state.syncReaderSettings(client, maps.listing)
