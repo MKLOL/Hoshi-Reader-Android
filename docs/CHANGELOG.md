@@ -9,6 +9,7 @@ Semantic Versioning.
 
 ### Added
 
+- From a screenshot preview, tap **Share → Seiun bug report** to attach the image, including any open popup. Review it, add an optional note and tap **Send with Book Sync** without leaving your place in the reader.
 - Tap a grammar lesson below a translated video subtitle or a saved manga bubble translation to see how it applies to that line. The article opens over the translation so you can close it and return to the same line. Seiun downloads matching notes from Book Sync for new and existing episodes and volumes, then shares the offline lesson library across them.
 
 ### Changed

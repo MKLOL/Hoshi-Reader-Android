@@ -1373,7 +1373,10 @@
     <string name="report_details">Seiun %1$s · %2$s\n%3$s</string>
     <string name="report_count">%1$d / %2$d</string>
     <string name="report_preview">Preview screenshot</string>
-    <string name="report_capture_help">Tap below, go to the problem and tap Capture or press Ctrl+Enter. Drag the button to move it. Press Back to cancel. You can also take a screenshot with Power and Volume Down and choose it here.</string>
+    <string name="report_share_label">Bug report</string>
+    <string name="report_share_target">Seiun bug report</string>
+    <string name="report_screenshot_note">What happened? (optional)</string>
+    <string name="report_capture_help">Take a screenshot, then tap Share → Seiun bug report to include popups. Or tap below, go to the problem and tap Capture or press Ctrl+Enter. Drag the button to move it. Press Back to cancel.</string>
     <string name="report_capture">Capture an app screen…</string>
     <string name="report_capture_now">Capture</string>
     <string name="report_capture_blocked">Protected screen</string>

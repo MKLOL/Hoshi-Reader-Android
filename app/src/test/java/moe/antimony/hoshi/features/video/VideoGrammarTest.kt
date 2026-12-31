@@ -23,7 +23,6 @@ import moe.antimony.hoshi.features.sync.http.HttpSyncException
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvFetched
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
 import org.junit.Assert.*
-import org.junit.Assume.assumeNotNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -275,10 +274,23 @@ class VideoGrammarTest {
         assertEquals(2, server.gets)
     }
 
+    // Exercise both native readers in the release suite, even without a private corpus.
+    private fun sidecars(variable: String, fixture: File.() -> Unit): File {
+        System.getenv(variable)?.let { return File(it) }
+        return temp.newFolder("sidecars").apply {
+            resolve("lessons.json").writeText(library)
+            fixture()
+        }
+    }
+
     @Test fun externalMangaSidecarsMatchTheNativeBubbleReader() {
-        val path = System.getenv("SEIUN_MANGA_GRAMMAR_ROOT")
-        assumeNotNull(path)
-        val root = File(checkNotNull(path))
+        val root = sidecars("SEIUN_MANGA_GRAMMAR_ROOT") {
+            val bubble = """{"text":"駅","hash":"${PretranslationStore.textHash("駅")}","translation":"abが","explanation":"|a|b|\nDetails"}"""
+            resolve("manga").mkdir()
+            resolve("manga/$mangaId.json").writeText("""{"version":1,"syncId":"$mangaId","entries":{"p0b0":$bubble}}""")
+            resolve("manga-indices").mkdir()
+            resolve("manga-indices/$mangaId.json").writeText(mangaIndex)
+        }
         val lessons = root.resolve("lessons.json").readBytes()
         val library = VideoLessonLibrary(grammarDigest(lessons), lessons)
         val volumes = root.resolve("manga").listFiles().orEmpty().filter { it.extension == "json" }
@@ -318,9 +330,19 @@ class VideoGrammarTest {
 
     /** Optional private data lives outside the source tree and never becomes an APK or test asset. */
     @Test fun externalSidecarMatchesTheNativeSubtitleReader() {
-        val path = System.getenv("SEIUN_VIDEO_GRAMMAR_ROOT")
-        assumeNotNull(path)
-        val root = File(checkNotNull(path))
+        val root = sidecars("SEIUN_VIDEO_GRAMMAR_ROOT") {
+            val episode = movie("fixture")
+            val cue = "1\n00:00:01,000 --> 00:00:02,000\n"
+            val tracks = resolve("tracks").apply { mkdir() }
+            val source = requireNotNull(episode.source)
+            val translation = requireNotNull(episode.translation)
+            source.writeText(cue + "駅\n")
+            translation.writeText(cue + body + "\n")
+            source.copyTo(tracks.resolve(episode.sourceDigest()))
+            translation.copyTo(tracks.resolve(episode.translationDigest()))
+            resolve("indices").mkdir()
+            resolve("indices/fixture.json").writeText(episode.index())
+        }
         val lessons = root.resolve("lessons.json").readBytes()
         val library = VideoLessonLibrary(grammarDigest(lessons), lessons)
         val episodes = root.resolve("indices").listFiles().orEmpty().filter { it.extension == "json" }

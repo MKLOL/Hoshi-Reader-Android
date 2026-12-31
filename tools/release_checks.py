@@ -9,6 +9,7 @@ import zipfile
 PREFIX = "moe.antimony.hoshi."
 REQUIRED_JVM_CLASSES = {
     PREFIX + name for name in (
+        "features.report.BugReportTest",
         "features.sync.integration.RealServerKvClientTest",
         "features.sync.integration.RealServerResumeIntegrationTest",
         "features.sync.integration.SyncIntegrationTest",
@@ -94,6 +95,8 @@ ANDROID_CLASSES = tuple(PREFIX + name for name in (
     "features.bookshelf.BookPretranslationBadgeTest",
     "features.bookshelf.MainShellAdaptiveUiTest",
     "features.podcasts.PodcastConnectionInstrumentedTest",
+    "features.report.BugReportInstrumentedTest",
+    "features.report.ScreenshotReportIntentTest",
     "navigation.AppShellVideoRequestTest",
     "features.sync.v3.StubKvServerTest",
     "features.sync.v3.V3SyncIntegrationTest",

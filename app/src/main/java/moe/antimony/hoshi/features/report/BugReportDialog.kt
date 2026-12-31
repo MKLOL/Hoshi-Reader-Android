@@ -2,10 +2,12 @@ package moe.antimony.hoshi.features.report
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
@@ -64,13 +66,14 @@ internal fun BugReportDialog(
     close: () -> Unit,
     captureFrame: (suspend () -> Bitmap?)? = null,
     canCapture: () -> Boolean = { false },
+    sharedScreenshot: Uri? = null,
 ) {
     val settings = LocalHoshiAppContainer.current.httpSyncSettingsRepository.settings
     val available by remember(settings) {
         settings.map { it.acceptsReports }.catch { emit(false) }
     }.collectAsStateWithLifecycle(initialValue = false)
     val client = remember(settings) { BugReportClient(currentSettings = { settings.first() }) }
-    BugReportForm(available, client::send, close, captureFrame, canCapture)
+    BugReportForm(available, client::send, close, captureFrame, canCapture, sharedScreenshot)
 }
 
 @Composable
@@ -80,6 +83,7 @@ internal fun BugReportForm(
     close: () -> Unit,
     captureFrame: (suspend () -> Bitmap?)? = null,
     canCapture: () -> Boolean = { false },
+    sharedScreenshot: Uri? = null,
 ) {
     val context = LocalContext.current
     val activity = LocalActivity.current
@@ -94,6 +98,7 @@ internal fun BugReportForm(
     }
     var armed by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var loadingImage by remember { mutableStateOf(false) }
     var outcome by remember { mutableStateOf<ReportResult?>(null) }
     var error by remember { mutableIntStateOf(0) }
 
@@ -123,11 +128,19 @@ internal fun BugReportForm(
         }
     }
 
-    val pick = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
-        if (uri != null) perform(R.string.report_image_failed) {
+    fun attach(uri: Uri) = perform(R.string.report_image_failed) {
+        // A shared image can come from a slow or unavailable cloud provider. Allow cancellation.
+        loadingImage = true
+        try {
             edit(report.edit(screenshot = selectedScreenshot(context.contentResolver, uri)))
+        } finally {
+            loadingImage = false
         }
     }
+
+    // Consume once for this draft. Removing the image must not cause it to be attached again.
+    LaunchedEffect(sharedScreenshot) { sharedScreenshot?.let(::attach) }
+    val pick = rememberLauncherForActivityResult(PickVisualMedia()) { uri -> uri?.let(::attach) }
     if (armed) {
         BackHandler { if (!busy) armed = false }
         CaptureShortcut(busy, allowed = canCapture(), cancel = { armed = false }) {
@@ -154,17 +167,23 @@ internal fun BugReportForm(
     }
     val ready = !busy && report.ready && (screenshot == null || preview != null)
     val details = stringResource(R.string.report_details, report.version, report.area.value, report.device)
-    Dialog(onDismissRequest = { if (!busy) close() }, properties = DialogProperties(
-        dismissOnBackPress = !busy, dismissOnClickOutside = !busy, usePlatformDefaultWidth = false,
+    val canClose = !busy || loadingImage
+    Dialog(onDismissRequest = { if (canClose) close() }, properties = DialogProperties(
+        dismissOnBackPress = canClose, dismissOnClickOutside = canClose, usePlatformDefaultWidth = false,
     )) {
         Surface(Modifier.padding(12.dp).widthIn(max = 620.dp).fillMaxWidth(),
             shape = MaterialTheme.shapes.extraLarge) {
             Column {
                 Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(if (captureFrame == null) R.string.settings_report_issue else R.string.video_report),
+                    val title = when {
+                        sharedScreenshot != null -> R.string.report_share_target
+                        captureFrame != null -> R.string.video_report
+                        else -> R.string.settings_report_issue
+                    }
+                    Text(stringResource(title),
                         Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    TextButton(onClick = close, enabled = !busy) { Text(stringResource(R.string.action_done)) }
+                    TextButton(onClick = close, enabled = canClose) { Text(stringResource(R.string.action_done)) }
                 }
                 HorizontalDivider()
                 if (outcome == ReportResult.Sent) {
@@ -175,19 +194,22 @@ internal fun BugReportForm(
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     AreaPicker(report.area, enabled = !busy) { edit(report.edit(area = it)) }
                     OutlinedTextField(report.description, { edit(report.edit(description = it)) },
-                        Modifier.fillMaxWidth(), enabled = !busy, minLines = 3, maxLines = 6,
-                        label = { Text(stringResource(R.string.video_report_details)) },
+                        Modifier.fillMaxWidth(), enabled = !busy, minLines = if (sharedScreenshot == null) 3 else 1, maxLines = 6,
+                        label = {
+                            Text(stringResource(if (screenshot == null) R.string.video_report_details
+                                else R.string.report_screenshot_note))
+                        },
                         isError = report.characters > MAX_DESCRIPTION,
                         supportingText = { Text(stringResource(R.string.report_count, report.characters, MAX_DESCRIPTION)) })
                     if (screenshot == null) {
-                        if (captureFrame == null) {
+                        if (captureFrame == null && sharedScreenshot == null) {
                             Text(stringResource(R.string.report_capture_help), style = MaterialTheme.typography.bodySmall)
                             OutlinedButton({ armed = true }, enabled = !busy && activity != null) {
                                 Icon(Icons.Rounded.Screenshot, null)
                                 Spacer(Modifier.width(8.dp))
                                 Text(stringResource(R.string.report_capture))
                             }
-                        } else {
+                        } else if (captureFrame != null) {
                             OutlinedButton({
                                 perform(R.string.report_image_failed) {
                                     edit(report.edit(screenshot = encodeScreenshot(checkNotNull(captureFrame()))))
@@ -230,7 +252,11 @@ internal fun BugReportForm(
                     TextButton({
                         perform(R.string.video_report_failed) {
                             val intent = reportIntent(context, report, details)
-                            context.startActivity(Intent.createChooser(intent, null))
+                            val chooser = Intent.createChooser(intent, null).putExtra(
+                                Intent.EXTRA_EXCLUDE_COMPONENTS,
+                                arrayOf(ComponentName(context, ScreenshotReportActivity::class.java)),
+                            )
+                            context.startActivity(chooser)
                         }
                     }, enabled = ready) { Text(stringResource(R.string.video_draft)) }
                     TextButton({

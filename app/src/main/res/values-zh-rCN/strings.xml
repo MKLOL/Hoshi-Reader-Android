@@ -1371,7 +1371,10 @@
     <string name="report_details">Seiun %1$s · %2$s\n%3$s</string>
     <string name="report_count">%1$d / %2$d</string>
     <string name="report_preview">预览截图</string>
-    <string name="report_capture_help">点下方按钮后，进入出现问题的页面，再点“截图”或按 Ctrl+Enter。拖动按钮可调整位置，按返回键可取消。也可以同时按电源键和音量减键截图，再从这里选择。</string>
+    <string name="report_share_label">问题反馈</string>
+    <string name="report_share_target">Seiun 问题反馈</string>
+    <string name="report_screenshot_note">遇到了什么问题？（选填）</string>
+    <string name="report_capture_help">如需包含弹窗，系统截屏后点“分享”→“Seiun 问题反馈”。也可以点下方按钮，进入出现问题的页面，再点“截图”或按 Ctrl+Enter。拖动按钮可调整位置，按返回键可取消。</string>
     <string name="report_capture">截取应用画面…</string>
     <string name="report_capture_now">截图</string>
     <string name="report_capture_blocked">此页面禁止截图</string>

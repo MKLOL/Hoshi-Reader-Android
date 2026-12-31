@@ -13,9 +13,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.core.content.FileProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.ByteBuffer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
@@ -36,6 +38,56 @@ class BugReportInstrumentedTest {
         val preview = compose.activity.getString(R.string.report_preview)
         compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription(preview).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription(preview).performScrollTo().assertIsDisplayed()
+    }
+
+    private fun withScreenshot(block: (android.net.Uri) -> Unit) {
+        val context = compose.activity
+        val dir = File(context.cacheDir, "diagnostics-exports").apply { mkdirs() }
+        val file = File.createTempFile("shared-qa-", ".png", dir)
+        try {
+            val image = Bitmap.createBitmap(32, 64, Bitmap.Config.ARGB_8888)
+            image.eraseColor(android.graphics.Color.BLUE)
+            file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            image.recycle()
+            block(FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file))
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun sharedScreenshotStaysRemovedWhenEditing() = withScreenshot { uri ->
+        compose.setContent {
+            BugReportForm(true, { error("Unexpected upload") }, {}, sharedScreenshot = uri)
+        }
+        awaitPreview()
+        label(R.string.video_detach).performScrollTo().performClick()
+        label(R.string.report_send).assertIsNotEnabled()
+        // A share activity has no reader surface to capture, but can choose a replacement.
+        label(R.string.report_capture).assertDoesNotExist()
+        label(R.string.video_pick_screenshot).assertIsEnabled()
+        compose.onNode(hasSetTextAction()).performTextInput("Text alone")
+        label(R.string.report_send).assertIsEnabled()
+        label(R.string.video_detach).assertDoesNotExist()
+    }
+
+    @Test fun sharedScreenshotRequiresReviewAndSendsWithoutANote() = withScreenshot { uri ->
+        val sent = mutableListOf<BugReport>()
+        compose.setContent {
+            BugReportForm(true, { sent.add(it); ReportResult.Sent }, {}, sharedScreenshot = uri)
+        }
+        awaitPreview()
+        compose.runOnIdle { assertTrue(sent.isEmpty()) }
+        label(R.string.report_screenshot_note).assertExists()
+        label(R.string.report_send).performScrollTo().assertIsEnabled().performClick()
+        label(R.string.report_copy).assertIsDisplayed()
+        val report = compose.runOnIdle { sent.single() }
+        assertEquals("", report.description)
+        val jpeg = requireNotNull(report.screenshot)
+        val decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+        assertEquals(32, decoded.width)
+        assertEquals(64, decoded.height)
+        assertTrue(android.graphics.Color.blue(decoded.getPixel(16, 32)) > 230)
+        decoded.recycle()
     }
 
     @Test fun captureAppScreenReviewRemoveAndSendOnlyAfterTap() {

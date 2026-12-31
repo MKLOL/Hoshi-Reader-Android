@@ -54,7 +54,7 @@ class HoshiApplication : Application() {
             }
 
             override fun onActivityStarted(activity: Activity) {
-                if (activity is moe.antimony.hoshi.features.dictionary.ProcessTextLookupActivity) return
+                if (activity !is MainActivity) return
                 started += 1
                 handler.removeCallbacks(leave)
                 appContainer.httpSyncBookmarkScheduler.setForeground(true)
@@ -75,7 +75,7 @@ class HoshiApplication : Application() {
             }
 
             override fun onActivityStopped(activity: Activity) {
-                if (activity is moe.antimony.hoshi.features.dictionary.ProcessTextLookupActivity) return
+                if (activity !is MainActivity) return
                 started = (started - 1).coerceAtLeast(0)
                 // A rotation stops and restarts the activity, and a quick switch (a lookup
                 // from another app) comes straight back: neither is leaving the app.
