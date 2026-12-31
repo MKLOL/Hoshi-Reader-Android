@@ -54,7 +54,14 @@ class MangaFuriganaInstrumentedTest {
                     var ranges = sel.selectionCharacterRanges(6);
                     var base = ranges[5].getBoundingClientRect();
                     var after = window.hoshiOcrBoxExtent(box);
+                    var ruby = box.querySelector('ruby'), next = ruby.nextSibling;
+                    var neighbor = document.createRange();
+                    neighbor.setStart(next, next.data.indexOf('な'));
+                    neighbor.setEnd(next, next.data.indexOf('な') + 1);
+                    function bounds(r) { return [r.left, r.top, r.right, r.bottom]; }
                     return {query:query, word:ranges.map(r => r.toString()).join(''),
+                        reading:bounds(ruby.querySelector('rt').getBoundingClientRect()),
+                        neighbor:bounds(neighbor.getBoundingClientRect()),
                         stable:Object.keys(before).every(key => before[key] === after[key]),
                         x:base.left, y:base.top, w:base.width, h:base.height, scale:devicePixelRatio};
                 """,
@@ -63,6 +70,18 @@ class MangaFuriganaInstrumentedTest {
                     val edge = (bounds.getDouble(if (vertical) "y" else "x") * scale).toInt()
                     val start = (bounds.getDouble(if (vertical) "x" else "y") * scale).toInt()
                     val size = (bounds.getDouble(if (vertical) "w" else "h") * scale).toInt()
+                    // The reading may overlap the base at its inner edge. Its outer half
+                    // and the unselected な must still show the white bubble behind the ink.
+                    for (key in listOf("reading", "neighbor")) {
+                        val rect = bounds.getJSONArray(key)
+                        val (left, top, right, bottom) = List(4) { (rect.getDouble(it) * scale).toInt() }
+                        val x0 = if (key == "reading" && vertical) (left + right) / 2 else left
+                        val y1 = if (key == "reading" && !vertical) (top + bottom) / 2 else bottom
+                        val white = (x0 until right).sumOf { x ->
+                            (top until y1).count { y -> image.getPixel(x, y) == Color.WHITE }
+                        }
+                        assertTrue("Stray highlight on $key", white > (right - x0) * (y1 - top) / 4)
+                    }
                     for (line in edge - 2..edge + 2) {
                         val filled = (start until start + size).count { cross ->
                             val pixel = if (vertical) image.getPixel(cross, line) else image.getPixel(line, cross)
@@ -90,21 +109,26 @@ class MangaFuriganaInstrumentedTest {
                 tapCharacter(p.firstChild, 0);
                 var initial = background();
                 tapCharacter(p.firstChild, 0);
-                sel.highlightSelection(4);
-                var bothSides = background() !== initial;
+                sel.highlightSelection(3);
+                var intoRuby = background() !== initial;
                 sel.highlightSelection(2);
                 var shorter = background() === initial;
-                sel.highlightSelection(4);
+                tapCharacter(p.querySelector('ruby').firstChild, 0);
+                sel.highlightSelection(2);
+                var outOfRuby = background() !== initial &&
+                    sel.selectionCharacterRanges(2).map(r => r.toString()).join('') === '犯の';
                 sel.clearSelection();
                 var cleared = background() === initial;
                 tapCharacter(p.querySelector('ruby').nextSibling, 0);
                 sel.highlightSelection(2);
-                return {bothSides, shorter, cleared, separate:background() === initial,
+                return {intoRuby, outOfRuby, shorter, cleared, separate:background() === initial,
                     across:sel.selectionCharacterRanges(2).map(r => r.toString()).join('')};
             """,
         )
         assertEquals("の日", state.getString("across"))
-        for (key in listOf("bothSides", "shorter", "cleared", "separate")) assertTrue(key, state.getBoolean(key))
+        for (key in listOf("intoRuby", "outOfRuby", "shorter", "cleared", "separate")) {
+            assertTrue(key, state.getBoolean(key))
+        }
     }
 
     @Test fun offlineNameAndRangesUseBaseCharactersAcrossRubyAndLineBreaks() {
@@ -709,6 +733,7 @@ class MangaFuriganaInstrumentedTest {
             scenario.onActivity { activity ->
                 webView = WebView(activity).apply {
                     settings.javaScriptEnabled = true
+                    settings.textZoom = 100
                     settings.setSupportZoom(true)
                     settings.builtInZoomControls = true
                     settings.displayZoomControls = false
