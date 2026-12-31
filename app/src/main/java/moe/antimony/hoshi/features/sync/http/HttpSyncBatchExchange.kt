@@ -699,7 +699,7 @@ class HttpSyncBatchState(
         val knownBookIds = localBookIds + cloudBookHashes(localBookIds, remoteBooks, catalogueActive).keys + unavailable
         val localBookMismatch = knownBookIds != remoteBooks.keys ||
             (localBookIds - cachedLocalHashes.keys).any { !HttpSyncActiveBooks.contains(it) } ||
-            hasDirtyLocalPayload(syncedBooks) ||
+            hasPendingPayload(syncedBooks) ||
             cachedLocalHashes.any { (id, sha) ->
                 !HttpSyncActiveBooks.contains(id) && remoteBooks[id] != sha
             }
@@ -1031,8 +1031,11 @@ class HttpSyncBatchState(
             .toMap()
     }
 
-    private fun hasDirtyLocalPayload(books: Map<String, File>): Boolean = books.any { (syncId, root) ->
-        !HttpSyncActiveBooks.contains(syncId) && HttpSyncPayloadCodec().hasPayloadContentDirty(root)
+    private fun hasPendingPayload(books: Map<String, File>): Boolean {
+        val codec = HttpSyncPayloadCodec()
+        return books.any { (syncId, root) ->
+            !HttpSyncActiveBooks.contains(syncId) && (codec.hasPayloadContentDirty(root) || codec.hasPendingVerification(root))
+        }
     }
 
     private fun mergeBookmarkMaps(

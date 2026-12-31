@@ -71,6 +71,21 @@ class V3Planner {
         for (syncId in allSyncIds) {
             val staged = localBySyncId[syncId]
             val r = remote.books[syncId]
+            // A missing or malformed listed record may hide a deletion. Leave local
+            // copies and pending edits alone until the next listing resolves it.
+            if (r?.metadataMalformed == true) {
+                if (staged == null) {
+                    pendingRemoteOnly += syncId
+                } else {
+                    plannerErrors += V3Error(
+                        syncId = syncId,
+                        action = "MalformedRemoteMetadata",
+                        message = "remote metadata for syncId '$syncId' is missing or malformed",
+                        messageResource = moe.antimony.hoshi.R.string.http_sync_book_changed_elsewhere,
+                    )
+                }
+                continue
+            }
             // A deletion that waited here while the book was imported again elsewhere is about the
             // earlier copy, and one the server already holds as recently has nothing to add.
             // Publishing it would take the newer copy from every device.
@@ -122,11 +137,6 @@ class V3Planner {
             // Remote-only: needs an import (if a manifest is there) or marks the book as
             // pending-remote-only when no manifest is available.
             if (l == null && r != null) {
-                if (r.metadataMalformed) {
-                    // Only the metadata says whether another device deleted the book. Wait until it can be read.
-                    pendingRemoteOnly += syncId
-                    continue
-                }
                 if (r.manifest != null) {
                     // Manga are large: with the cloud catalogue on, sync only lists them, and
                     // only the ones the user tapped are downloaded (with everything below).
@@ -326,17 +336,7 @@ class V3Planner {
                 // ── Always push our own metadata if local exists. Even if the shelf merge
                 //    chose to apply remote first, we re-push so importedAt/title stay
                 //    consistent with the live local state on the server.
-                // Bug 5: but NEVER push over a present-but-malformed remote metadata blob —
-                // that would silently destroy the only copy of corrupt data alongside an
-                // error message saying we couldn't decode it. Skip the push and surface
-                // the cause at the planner layer.
-                if (r?.metadataMalformed == true) {
-                    plannerErrors += V3Error(
-                        syncId = syncId,
-                        action = "MalformedRemoteMetadata",
-                        message = "remote metadata for syncId '$syncId' is malformed; skipping metadata push to avoid overwriting the only copy of corrupt remote data",
-                    )
-                } else if (l.bookId.isNotEmpty() && (l.hasContent || r?.manifest != null)) {
+                if (l.bookId.isNotEmpty() && (l.hasContent || r?.manifest != null)) {
                     val uploadShelfName = if (r?.metadata != null && shouldApplyRemoteShelfPlacement(
                             remoteShelfUpdatedAt = r.metadata.shelfUpdatedAt,
                             localShelvesUpdatedAt = l.shelfUpdatedAt,
@@ -487,7 +487,7 @@ class V3Planner {
                 } else if (
                     l.bookId.isNotEmpty() && (l.hasContent || r?.manifest != null) &&
                     (
-                        l.payloadDirty ||
+                        l.payloadDirty || l.payloadVerificationPending ||
                             r?.manifest == null ||
                             (
                                 l.contentType == moe.antimony.hoshi.epub.ContentType.Epub &&

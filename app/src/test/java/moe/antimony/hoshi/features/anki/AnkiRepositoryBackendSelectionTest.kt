@@ -971,6 +971,32 @@ class AnkiRepositoryBackendSelectionTest {
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun missingExportWarnsOnlyWhenAnAudiobookCueWasRequested() = runBlocking {
+        val backend = RecordingBackend()
+        val messages = mutableListOf<UiText>()
+        val repo = repository(
+            settingsRepository = videoSettings(mapOf("Expression" to "{expression}", "SentenceAudio" to "[sound:{sasayaki-audio}]")),
+            ankiConnectBackendFactory = { backend },
+            showMessage = { messages += it },
+        )
+        suspend fun mine(context: AnkiMiningContext) = repo.mineEntry(
+            """{"expression":"僕"}""", context, listOf(AnkiDeck(1L, "Mining")), listOf(videoType),
+        )
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        try {
+            val book = AnkiMiningContext("僕と私")
+            assertTrue(mine(book))
+            assertTrue(messages.isEmpty())
+            assertTrue(mine(book.copy(sasayakiAudioRequested = true)))
+            assertEquals(mapOf("Expression" to "僕"), backend.lastFields)
+            assertEquals(0, backend.addMediaFromBytesCalls)
+            assertEquals(listOf(UiText.Resource(R.string.anki_video_audio_missing)), messages)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test fun unavailableAudioSettingsKeepTheTextAndWarnWithoutContactingAProvider() = runBlocking {
         val backend = RecordingBackend()
         val messages = mutableListOf<UiText>()

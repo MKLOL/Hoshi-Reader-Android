@@ -286,29 +286,42 @@ private fun File.mokuroFiles(): List<File> =
 
 /** A sidecar normally sits beside its own image folder. Page names repeat across volumes. */
 private class PageImages(staging: File, sidecar: File, sidecars: List<File>) {
-    private val parent = sidecar.parentFile ?: staging
+    private val parent = (sidecar.parentFile ?: staging).canonicalFile
     private val volume = parent.resolveWithin(sidecar.nameWithoutExtension)?.takeIf { it.isDirectory && it != parent }
-    private val search = volume ?: if (sidecars.size == 1) staging else parent
-    // Loose files in a directory shared by several sidecars have no unique owner.
-    private val otherRoots = sidecars.filter { it != sidecar }.mapNotNull { it.parentFile }.toSet()
-    private val ambiguous = volume == null && parent in otherRoots
-    private fun belongsHere(file: File) =
-        otherRoots.none { it != parent && file.toPath().startsWith(it.toPath()) }
+    private val search = volume ?: if (sidecars.size == 1) staging.canonicalFile else parent
+    private val hasSiblings = sidecars.any { it != sidecar && it.parentFile == sidecar.parentFile }
+    private val excluded = sidecars.filter { it != sidecar }.mapTo(mutableSetOf()) {
+        // A sibling owns its named image folder. A nested sidecar owns its own directory.
+        if (it.parentFile == sidecar.parentFile) parent.resolve(it.nameWithoutExtension).canonicalFile else it.parentFile!!.canonicalFile
+    }
+    private fun belongsHere(file: File): Boolean {
+        var directory = file.parentFile
+        while (directory != null && directory != parent) {
+            if (directory in excluded) return false
+            directory = directory.parentFile
+        }
+        return true
+    }
 
-    // Index unusual layouts at most once. Never search another sidecar's directory.
+    // Index unusual layouts at most once. Even the search root may belong to a nested sidecar.
     private val byName by lazy {
-        search.walkTopDown().onEnter { it == search || it !in otherRoots }
+        search.walkTopDown().onEnter { it !in excluded }
             .filter { it.isFile }.groupBy { it.name }
     }
 
     fun find(imgPath: String): File? {
-        val path = imgPath.replace('\\', '/').trim().trimStart('/')
-        if (ambiguous || path.isEmpty() || ".." in path.split('/')) return null
-        val base = volume ?: parent
-        val relative = if (volume != null) path.removePrefix(volume.name + "/") else path
-        base.resolveWithin(relative)?.takeIf { it.isFile && belongsHere(it) }?.let { return it }
-        val matches = byName[relative.substringAfterLast('/')] ?: return null
-        return matches.filter { it.invariantSeparatorsPath.endsWith("/$relative") }.ifEmpty { matches }.singleOrNull()
+        val segments = imgPath.replace('\\', '/').trim().split('/').filter { it.isNotEmpty() && it != "." }
+        if (segments.isEmpty() || ".." in segments) return null
+        val path = segments.joinToString("/")
+        // Prefer the matching volume even when the same subpath exists beside the sidecar.
+        volume?.resolveWithin(path)?.takeIf { it.isFile && belongsHere(it) }?.let { return it }
+        // Only an explicit subdirectory can select a page outside a volume or beside siblings.
+        if (segments.size > 1 || (volume == null && !hasSiblings)) {
+            parent.resolveWithin(path)?.takeIf { it.isFile && belongsHere(it) }?.let { return it }
+        }
+        if (volume == null && hasSiblings) return null
+        // Never discard a directory to make a missing page match a different one.
+        return byName[segments.last()]?.singleOrNull { it.invariantSeparatorsPath.endsWith("/$path") }
     }
 }
 

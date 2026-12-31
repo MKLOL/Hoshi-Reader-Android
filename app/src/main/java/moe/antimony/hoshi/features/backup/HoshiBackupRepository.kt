@@ -23,6 +23,7 @@ import moe.antimony.hoshi.epub.recordedOpen
 import moe.antimony.hoshi.epub.storableFolderName
 import moe.antimony.hoshi.features.sync.http.HttpSyncCloudBooks
 import moe.antimony.hoshi.features.sync.http.HttpSyncUploadSpool
+import moe.antimony.hoshi.features.sync.http.isValidSyncId
 import moe.antimony.hoshi.features.sync.http.syncIdForMetadata
 import moe.antimony.hoshi.mokuro.MokuroBookParser
 import moe.antimony.hoshi.storage.ArchiveBudget
@@ -264,10 +265,10 @@ class HoshiBackupRepository(
         }
         if (dictionaries || records.values.all { it == null }) throw CorruptBackupException()
 
-        val damaged = folders.filter { records[it] == null || !opensAsBook(it) }
+        val damaged = folders.filterTo(mutableSetOf()) { records[it] == null || !opensAsBook(it) }
         if (damaged.isEmpty()) return BackupRestoreReport()
-        val installed = live.takeIf { it.isDirectory }?.let(::bookFolders).orEmpty()
-            .mapNotNull { folder -> bookRecord(folder)?.let { folder to it } }
+        val localFolders = live.takeIf { it.isDirectory }?.let(::bookFolders).orEmpty()
+        val installed = localFolders.mapNotNull { folder -> bookRecord(folder)?.let { folder to it } }
         // A local ID can be identical to a different book's title-derived sync key.
         val complete = records.filterKeys { it !in damaged }.values.filterNotNull()
         val bookIds = complete.mapTo(mutableSetOf()) { it.id }
@@ -277,22 +278,31 @@ class HoshiBackupRepository(
         for (folder in damaged) {
             val record = records[folder]
             // Check only a matching installed copy, never parse the entire live library.
-            val syncId = record?.syncId?.takeIf { it.isNotBlank() }
+            val explicitKey = record?.syncId?.takeIf(::isValidSyncId)
+            val syncId = record?.let(::syncIdForMetadata)
             val copy = installed.firstOrNull { (root, book) ->
                 record != null && book.id == record.id && opensAsBook(root)
             } ?: installed.firstOrNull { (root, book) ->
-                syncId != null && syncIdForMetadata(book) == syncId && opensAsBook(root)
-            } ?: installed.firstOrNull { (root, _) -> root.name == folder.name && opensAsBook(root) }
+                syncId != null && syncIdForMetadata(book) == syncId &&
+                    (explicitKey != null || (root.name == folder.name && book.title == record.title)) && opensAsBook(root)
+            } ?: installed.firstOrNull { (root, _) ->
+                // A folder name alone is useful only if the backup lost its identity entirely.
+                record == null && root.name == folder.name && opensAsBook(root)
+            }
             if (copy != null) {
                 val (root, book) = copy
                 folder.removeFromRestore()
                 // The backup may hold the same book again, undamaged, in another folder.
-                if (book.id in bookIds || book.syncId?.let { it in syncIds } == true) continue
+                val restoredId = record?.id ?: book.id
+                if (book.id in bookIds || restoredId in bookIds ||
+                    book.syncId?.takeIf(::isValidSyncId)?.let { it in syncIds } == true) continue
                 // A different book in the archive may already occupy the local folder name.
                 val target = restored.resolve(root.name).takeUnless { it.exists() } ?: folder
                 if (!root.copyRecursively(target)) throw IOException("Unable to keep ${root.name}")
-                if (target.name != root.name) renameBookRecord(target, root.name)
+                // A cross-device copy has a different local ID. Shelves in the backup use its original ID.
+                if (target.name != root.name || restoredId != book.id) renameBookRecord(target, root.name, restoredId)
                 bookIds += book.id
+                bookIds += restoredId
                 syncIdForMetadata(book)?.let { syncIds += it }
                 kept += book.displayTitle.ifBlank { root.name }
             } else if (record != null) {
@@ -305,6 +315,11 @@ class HoshiBackupRepository(
             }
             // A whole book without a readable record stays: the shelf writes it a new one.
         }
+        // Position-only archives are useful on an empty device. They must never replace
+        // a readable library with no readable books, even when their metadata survived.
+        if (complete.isEmpty() && kept.isEmpty() &&
+            folders.none { records[it] == null && opensAsBook(it) } && localFolders.any(::opensAsBook)
+        ) throw CorruptBackupException()
         return BackupRestoreReport(kept.sorted(), lost.sorted())
     }
 
@@ -385,11 +400,12 @@ class HoshiBackupRepository(
         }
 
     /** [folder] was called [original] on the iPhone. Its record says so, and the book's sync identity may come from it. */
-    private fun renameBookRecord(folder: File, original: String) {
+    private fun renameBookRecord(folder: File, original: String, restoredId: String? = null) {
         val book = bookRecord(folder) ?: return
         val file = folder.resolve(BOOK_RECORD)
         val record = records.parseToJsonElement(file.readText()).jsonObject.toMutableMap()
         record["folder"] = JsonPrimitive(folder.name)
+        if (restoredId != null) record["id"] = JsonPrimitive(restoredId)
         book.cover?.let { cover ->
             val inside = cover.removePrefix("Books/$original/")
             if (inside != cover) record["cover"] = JsonPrimitive("Books/${folder.name}/$inside")

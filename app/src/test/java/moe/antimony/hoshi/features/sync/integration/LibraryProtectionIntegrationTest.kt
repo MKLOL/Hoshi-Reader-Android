@@ -15,11 +15,14 @@ import kotlinx.serialization.json.jsonObject
 import moe.antimony.hoshi.features.ai.AiChatEntry
 import moe.antimony.hoshi.features.backup.HoshiBackupRepository
 import moe.antimony.hoshi.features.sync.http.BOOKS_MAP_KEY
+import moe.antimony.hoshi.features.sync.http.HttpSyncContentType
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvFetched
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvList
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvFileFetched
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
 import moe.antimony.hoshi.features.sync.http.HttpSyncKvWriteResponse
 import moe.antimony.hoshi.features.sync.http.HttpSyncMetadataBlob
+import moe.antimony.hoshi.features.sync.http.epubZipKey
 import moe.antimony.hoshi.features.sync.http.metadataKey
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -185,6 +188,62 @@ class LibraryProtectionIntegrationTest {
             assertEquals("$title: nothing is uploaded again", 0, outcome.transferredPayloads)
             phone.sync()
             assertEquals(listOf(id), phone.books().map { it.metadata.syncId })
+        }
+    }
+
+    @Test
+    fun reselectingAnEpubVerifiesTheArchiveWithoutReplacingAnotherDevicesEdition() = runBlocking {
+        for (engine in SyncEngine.entries) {
+            server.reset()
+            val phone = device("phone-$engine")
+            val title = "Trial"
+            val id = phone.repo.loadMetadata(phone.importEpubFile(title).root)!!.syncId!!
+            assertEquals(1, phone.sync().uploadedPayloads)
+            val key = epubZipKey(id)
+            var onArchiveListing: suspend () -> Unit = {}
+            val tablet = SyncDevice("tablet", engine, files("tablet-$engine"), server, decorateTransport = { base ->
+                object : HttpSyncKvTransport by base {
+                    override suspend fun list(prefix: String?, since: String?, cursor: String?, limit: Int?): HttpSyncKvList =
+                        base.list(prefix, since, cursor, limit).also { if (prefix == key) onArchiveListing() }
+                }
+            }).also { devices += it }
+            assertEquals(1, tablet.sync().downloadedPayloads)
+            val client = server.client()
+            val original = client.get(key)!!.body
+            client.delete(key)
+            val same = tablet.importEpubFile(title)
+            assertTrue(same.alreadyInstalled)
+            assertFalse(tablet.codec.hasPayloadContentDirty(same.root))
+            server.clearRequests()
+            repeat(2) {
+                val result = tablet.sync()
+                assertTrue("$engine must report the missing ZIP", result.errors.isNotEmpty())
+                assertEquals(0, result.transferredPayloads)
+                assertTrue(tablet.codec.hasPendingVerification(same.root))
+            }
+            assertFalse(server.requests().any { it.isPayloadUpload || it.isPayloadDownload || it.isManifestWrite })
+
+            client.put(key, "application/zip", original)
+            assertEquals(emptyList<String>(), tablet.sync().errors)
+            assertFalse(tablet.codec.hasPendingVerification(same.root))
+
+            // The publisher switches editions after the server has listed the old ZIP.
+            assertTrue(tablet.importEpubFile(title).alreadyInstalled)
+            val revised = phone.importEpubFile(title, "Revised")
+            onArchiveListing = {
+                onArchiveListing = {}
+                assertTrue(phone.codec.uploadIfChanged(client, id, revised.root, title, HttpSyncContentType.Epub))
+            }
+            assertTrue("$engine must retry a changed manifest", tablet.sync().errors.isNotEmpty())
+            assertTrue(tablet.codec.hasPendingVerification(same.root))
+            val updated = server.etags().getValue(key)
+            val retry = tablet.sync()
+            assertEquals("$engine", emptyList<String>(), retry.errors)
+            assertEquals(1, retry.downloadedPayloads)
+            assertEquals(0, retry.uploadedPayloads)
+            assertEquals(updated, server.etags().getValue(key))
+            assertTrue(same.root.resolve("OEBPS/chapter.xhtml").readText().contains("Revised"))
+            assertFalse(tablet.codec.hasPendingVerification(same.root))
         }
     }
 

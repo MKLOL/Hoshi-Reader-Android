@@ -983,7 +983,9 @@ fun ReaderWebView(
                     scope = appContainer.appScope,
                     exportCueAudio = if (cue != null) suspend { player?.exportCueAudio(cue, sentence) } else null,
                     mine = { audioPath, onResult ->
-                        val ankiContext = if (cue != null) baseContext.copy(sasayakiAudioPath = audioPath) else baseContext
+                        val ankiContext = if (cue != null) {
+                            baseContext.copy(sasayakiAudioPath = audioPath, sasayakiAudioRequested = true)
+                        } else baseContext
                         ankiViewModel.mineEntryAsync(message.payloadJson, ankiContext, onResult)
                     },
                     onResult = { mined ->

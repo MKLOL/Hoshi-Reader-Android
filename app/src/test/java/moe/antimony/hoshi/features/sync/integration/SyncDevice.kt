@@ -229,18 +229,19 @@ class SyncDevice(
         return root
     }
 
-    /** The user picks an EPUB file: the production import, then the hook for a book that is new. */
+    /** The user picks an EPUB file, including a repeat selection of the installed edition. */
     suspend fun importEpubFile(title: String, chapterText: String = SyncCorpus.NOVEL_SENTENCE, waitForPush: Boolean = true): BookImport {
         val staged = filesDir.resolve("ImportTemp/${UUID.randomUUID()}")
         SyncCorpus.writeEpub(staged, title, chapterText)
         val book = BookImportDataSource(filesDir, BookFileDataSource(filesDir), bookLocks = bookLocks)
             .installImportedEpub(staged, title, coverHref = "OEBPS/images/cover.jpg")
         staged.deleteRecursively()
-        if (!book.alreadyInstalled) {
-            val metadata = repo.loadMetadata(book.root)!!
-            autoPush.onBookImported(book.root, title, ContentType.Epub, metadata.importedAt, metadata.syncId)
-            if (waitForPush) awaitPushes()
-        }
+        val metadata = repo.loadMetadata(book.root)!!
+        autoPush.onBookImported(
+            book.root, title, ContentType.Epub, metadata.importedAt, metadata.syncId,
+            payloadChanged = !book.alreadyInstalled,
+        )
+        if (waitForPush) awaitPushes()
         return book
     }
 

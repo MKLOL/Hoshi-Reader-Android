@@ -189,6 +189,8 @@ data class AnkiMiningContext(
     val sentenceOffset: Int? = null,
     val videoMining: AnkiVideoSource? = null,
     val videoFields: AnkiVideoFields? = null,
+    /** A matched audiobook cue can fail to export before it has a file path. */
+    val sasayakiAudioRequested: Boolean = false,
 )
 
 object AnkiHandlebarRenderer {

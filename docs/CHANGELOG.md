@@ -19,8 +19,8 @@ Semantic Versioning.
 ### Fixed
 
 - Manga word highlights stay continuous where a character with furigana meets one without it, in both color and E-Ink mode. Tapping inside a word can select the whole dictionary match, even across a line wrap. Vertical dots take less space.
-- Restoring a backup keeps an intact local book if its backup is missing a page or chapter. Importing a manga from a folder with several volumes keeps each volume’s scans with its own text.
-- Book Sync rechecks deletions and shelf moves when a download finishes. Reimporting a book warns if the server copy is missing or does not match its archive.
+- Restoring a backup keeps an intact local book if its backup is missing a page or chapter. A backup with no readable books cannot replace a readable library. Books with similar names keep their own shelf assignments. Multi-volume manga imports match the text to the right scans.
+- Book Sync rechecks deletions and shelf moves when a download finishes. Reselecting an EPUB checks the server copy even when the file is already installed. Book Sync warns about missing archives and missing or incomplete parts of large uploads.
 - Loose subtitles that match several videos no longer attach to all of them. Choose the intended video to add the track.
 - The dictionary refreshes a submitted search after dictionaries change. A loading EPUB page no longer counts as the end of a chapter.
 - Translation requests show when an answer was cut short or declined. Incomplete replies stay out of saved translations.

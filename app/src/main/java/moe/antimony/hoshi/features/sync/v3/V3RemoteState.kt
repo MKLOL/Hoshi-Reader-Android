@@ -134,26 +134,27 @@ class V3RemoteState(cacheDirectory: File? = null) {
                 when (k.kind) {
                     BookKind.Metadata -> {
                         try {
-                            val fetched = readBody(k)
-                            if (fetched != null) {
-                                metadata = json.decodeFromString(
-                                    HttpSyncMetadataBlob.serializer(),
-                                    fetched.body.toString(Charsets.UTF_8),
-                                )
-                                metadataLastModified = fetched.lastModified
-                                metadataEtag = fetched.etag
-                            }
+                            // A listed record that disappeared may have carried a deletion.
+                            // Only genuinely unlisted metadata permits a legacy import.
+                            val fetched = readBody(k) ?: throw HttpSyncException(
+                                moe.antimony.hoshi.R.string.http_sync_book_changed_elsewhere,
+                                "Metadata at ${k.key}: missing.",
+                            )
+                            metadata = json.decodeFromString(
+                                HttpSyncMetadataBlob.serializer(),
+                                fetched.body.toString(Charsets.UTF_8),
+                            )
+                            metadataLastModified = fetched.lastModified
+                            metadataEtag = fetched.etag
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            // Bug 5: surface the decode error AND mark the field as
-                            // malformed so the planner refuses to overwrite the corrupt
-                            // remote bytes with our local copy.
                             metadataMalformed = true
                             errors += V3Error(
                                 syncId = syncId,
                                 action = "ReadRemoteMetadata",
                                 message = "metadata ${syncId}: ${e.message ?: e.javaClass.simpleName}",
+                                messageResource = (e as? HttpSyncException)?.messageResource,
                             )
                         }
                     }

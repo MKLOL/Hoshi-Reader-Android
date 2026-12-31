@@ -45,7 +45,19 @@ class BackupRestoreQuestionInstrumentedTest {
         val book = root.resolve("Books/$name").apply { mkdirs() }
         book.resolve("metadata.json").writeText("""{"id":"$name","title":"$name","folder":"$name","lastAccess":1.0}""")
         book.resolve("META-INF").mkdirs()
-        book.resolve("META-INF/container.xml").writeText("<container/>")
+        book.resolve("META-INF/container.xml").writeText(
+            """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">
+            <rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles>
+            </container>""",
+        )
+        book.resolve("book.opf").writeText(
+            """<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+            <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:identifier id="uid">fixture</dc:identifier><dc:title>$name</dc:title><dc:language>ja</dc:language></metadata>
+            <manifest><item id="page" href="page.xhtml" media-type="application/xhtml+xml"/></manifest>
+            <spine><itemref idref="page"/></spine></package>""",
+        )
+        book.resolve("page.xhtml").writeText("""<html xmlns="http://www.w3.org/1999/xhtml"><body><p>本</p></body></html>""")
     }
 
     private fun titles() = files.resolve("device/Books").listFiles().orEmpty().filter { it.isDirectory && !it.name.startsWith(".") }.map { it.name }
@@ -145,6 +157,21 @@ class BackupRestoreQuestionInstrumentedTest {
         waitFor(text(R.string.backup_books_restored))
         assertEquals(listOf("From the backup"), titles())
         assertEquals(1, restored)
+    }
+
+    @Test
+    fun aReadableRecordWithoutItsOnlyChapterCannotReplaceTheLibrary() {
+        val root = files.resolve("source")
+        val source = library(root, "Damaged")
+        assertTrue(root.resolve("Books/Damaged/page.xhtml").delete())
+        runBlocking { picked.outputStream().use { source.exportBooks(it) } }
+        show()
+        pickForBooks()
+        waitFor(text(R.string.backup_replace_books_title))
+        compose.onAllNodesWithText(text(R.string.backup_action_restore)).let { it[it.fetchSemanticsNodes().lastIndex].performClick() }
+        waitFor(text(R.string.backup_unusable))
+        assertEquals(listOf("On this device"), titles())
+        assertEquals(0, restored)
     }
 
     @Test

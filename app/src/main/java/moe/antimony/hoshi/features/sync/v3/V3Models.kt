@@ -86,6 +86,8 @@ data class V3LocalBook(
     val sentencesEtag: String? = null,
     /** False for a record without its files: never uploaded, but filled from the server's archive. */
     val hasContent: Boolean = true,
+    /** Selecting the installed book again must verify the archive without blocking replacement. */
+    val payloadVerificationPending: Boolean = false,
 )
 
 /**

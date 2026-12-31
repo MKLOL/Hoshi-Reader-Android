@@ -86,7 +86,62 @@ class HttpSyncDurabilityTest {
         assertFalse(upload())
         assertFalse(codec.hasPayloadContentDirty(root))
         assertEquals(0, server.puts)
-        assertEquals("Only the manifest is fetched each time", 2, server.gets)
+        assertEquals("Only the manifest, before and after each listing", 4, server.gets)
+    }
+
+    @Test
+    fun reselectCannotOverwriteAZipStillWaitingForItsManifest() = runBlocking {
+        val root = BookRepository(tmp.newFolder()).book()
+        val codec = HttpSyncPayloadCodec()
+        val server = ContentAddressedKv()
+        suspend fun upload() = codec.uploadIfChanged(server, "book", root, "Book", HttpSyncContentType.Epub)
+        assertTrue(upload())
+        codec.requestPayloadVerification(root)
+        server.delete(epubManifestKey("book"))
+        server.put(epubZipKey("book"), "application/zip", "another edition".toByteArray())
+        server.resetCounts()
+        val error = runCatching { upload() }.exceptionOrNull() as? HttpSyncException
+        assertEquals(moe.antimony.hoshi.R.string.http_sync_incomplete_archive, error?.messageResource)
+        assertEquals(0, server.puts)
+        assertTrue(codec.hasPendingVerification(root))
+        assertFalse(codec.hasPayloadContentDirty(root))
+
+        server.delete(epubZipKey("book"))
+        assertTrue("An empty account still receives the book", upload())
+        assertFalse(codec.hasPendingVerification(root))
+    }
+
+    @Test
+    fun splitReimportChecksEveryPartBeforeClearingTheImport() = runBlocking {
+        for (format in HttpSyncContentType.entries) {
+            val repo = BookRepository(tmp.newFolder())
+            val root = when (format) {
+                HttpSyncContentType.Epub -> SyncCorpus.importNovel(repo, "Book")
+                HttpSyncContentType.Mokuro -> SyncCorpus.importManga(repo, "Book")
+            }
+            val codec = HttpSyncPayloadCodec(parts = HttpSyncBookParts(thresholdBytes = 1, partBytes = 1000))
+            val server = ContentAddressedKv()
+            suspend fun upload() = codec.uploadIfChanged(server, "book", root, "Book", format)
+            assertTrue(upload())
+            val parts = server.keys().filter { it.endsWith(".part") }
+            assertTrue(parts.size >= 3)
+            codec.markPayloadContentDirty(root)
+            for (key in listOf(parts.first(), parts[1], parts.last())) {
+                val original = server.body(key)
+                for (bad in listOf(null, original.copyOf(original.size - 1))) {
+                    if (bad == null) server.delete(key) else server.put(key, "application/octet-stream", bad)
+                    server.resetCounts()
+                    val error = runCatching { upload() }.exceptionOrNull() as? HttpSyncException
+                    assertEquals("$format $key", moe.antimony.hoshi.R.string.http_sync_incomplete_archive, error?.messageResource)
+                    assertTrue(codec.hasPayloadContentDirty(root))
+                    assertEquals(0, server.puts)
+                    assertEquals("Only the two manifest keys", 2, server.gets)
+                }
+                server.put(key, "application/octet-stream", original)
+            }
+            assertFalse(upload())
+            assertFalse(codec.hasPayloadContentDirty(root))
+        }
     }
 
     private suspend fun BookRepository.turn(root: File, page: Int) {

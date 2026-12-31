@@ -300,6 +300,78 @@ class BackupIntegrityTest {
         assertEquals("Moved", BookRepository(files).loadMetadata(books.resolve("Moved"))?.folder)
     }
 
+    @Test fun unrelatedFolderCannotDisplaceABackupPositionAndMatchingSyncKeysKeepTheBackupShelf() = runBlocking {
+        for (sameBook in listOf(false, true)) {
+            val files = temp.newFolder()
+            val backup = HoshiBackupRepository(files)
+            val repo = BookRepository(files)
+            val label = if (sameBook) "alpha" else "beta"
+            backup.restoreBooks(archive(*epub("local", "Trial", "intact chapter")).inputStream())
+            val folder = repo.booksDirectory.resolve("Trial")
+            repo.saveMetadata(folder, repo.loadMetadata(folder)!!.copy(syncId = label))
+            val metadata = """{"id":"remote","syncId":"alpha","title":"Trial","folder":"Trial","lastAccess":1.0}"""
+            val position = """{"page":42}"""
+            val report = backup.restoreBooks(archive(
+                *epub("other", "Other"),
+                "Trial/metadata.json" to metadata.toByteArray(),
+                "Trial/bookmark.json" to position.toByteArray(),
+                "shelves.json" to """[{"name":"Reading","bookIds":["remote"]}]""".toByteArray(),
+            ).inputStream())
+            val book = repo.loadMetadata(folder)!!
+            assertEquals("alpha", book.syncId)
+            assertEquals("remote", book.id)
+            assertEquals(book.id, repo.loadShelves().single().bookIds.single())
+            if (sameBook) {
+                assertEquals(listOf("Trial"), report.kept)
+                assertTrue(text(repo.booksDirectory, "Trial").contains("intact chapter"))
+            } else {
+                assertEquals(listOf("Trial"), report.lost)
+                assertEquals(position, folder.resolve("bookmark.json").readText())
+                assertFalse(folder.resolve("OEBPS/chapter.xhtml").exists())
+            }
+        }
+    }
+
+    @Test fun aBrokenLibraryCannotReplaceTheOnlyReadableBook() = runBlocking {
+        val files = temp.newFolder()
+        val backup = HoshiBackupRepository(files)
+        backup.restoreBooks(archive(*epub("a", "Local", "saved chapter")).inputStream())
+        val broken = archive(
+            "Other/metadata.json" to record("b", "Other"),
+            "Other/META-INF/container.xml" to "<container/>".toByteArray(),
+        )
+        val failure = runCatching { backup.restoreBooks(broken.inputStream()) }.exceptionOrNull()
+        assertTrue(failure is CorruptBackupException)
+        assertTrue(text(files.resolve("Books"), "Local").contains("saved chapter"))
+        assertFalse(files.resolve("Books/Other").exists())
+    }
+
+    @Test fun blankAndInvalidSyncKeysCannotMatchAnotherTitleThroughItsDerivedKey() = runBlocking {
+        for (key in listOf("", "not/valid")) {
+            val files = temp.newFolder()
+            val backup = HoshiBackupRepository(files)
+            backup.restoreBooks(archive(*epub("a", "Trial")).inputStream())
+            val metadata = """{"id":"b","syncId":"$key","title":"Trial!","folder":"Trial!","lastAccess":1.0}"""
+            val report = backup.restoreBooks(archive(
+                *epub("other", "Other"), "Trial!/metadata.json" to metadata.toByteArray(),
+                "Trial!/bookmark.json" to """{"page":23}""".toByteArray(),
+            ).inputStream())
+            assertEquals(listOf("Trial!"), report.lost)
+            assertEquals("""{"page":23}""", files.resolve("Books/Trial!/bookmark.json").readText())
+        }
+    }
+
+    @Test fun matchingALegacyCopyBySyncKeyCannotDuplicateItsOriginalId() = runBlocking {
+        val files = temp.newFolder()
+        val backup = HoshiBackupRepository(files)
+        val original = epub("a", "Trial")
+        backup.restoreBooks(archive(*original).inputStream())
+        val moved = """{"id":"b","syncId":"trial","title":"Trial","folder":"Moved","lastAccess":1.0}"""
+        backup.restoreBooks(archive(*original, "Moved/metadata.json" to moved.toByteArray()).inputStream())
+        assertTrue(files.resolve("Books/Trial/OEBPS/chapter.xhtml").isFile)
+        assertFalse(files.resolve("Books/Moved").exists())
+    }
+
     @Test fun aDifferentBooksSyncKeyCannotMaskTheLocalIdOfADamagedBook() = runBlocking {
         val files = temp.newFolder()
         val backup = HoshiBackupRepository(files)

@@ -109,6 +109,7 @@ internal val PAYLOAD_EXCLUDED_FILES: Set<String> = setOf(
     PAYLOAD_ZIP_SHA_CACHE_FILENAME,
     LEGACY_PAYLOAD_SHA_CACHE_FILENAME,
     PAYLOAD_LOCAL_DIRTY_FILENAME,
+    PAYLOAD_VERIFY_FILENAME,
     PAYLOAD_REPLACEMENT_TARGET_FILENAME,
 )
 
@@ -129,6 +130,7 @@ private val PAYLOAD_REPLACEMENT_PRESERVED_FILES = PAYLOAD_EXCLUDED_FILES - setOf
     PAYLOAD_SHA_CACHE_FILENAME,
     PAYLOAD_ZIP_SHA_CACHE_FILENAME,
     PAYLOAD_LOCAL_DIRTY_FILENAME,
+    PAYLOAD_VERIFY_FILENAME,
     PAYLOAD_REPLACEMENT_TARGET_FILENAME,
 )
 
@@ -148,6 +150,7 @@ internal const val PAYLOAD_ZIP_SHA_CACHE_FILENAME: String = ".payload.zip.sha256
 private const val BOOK_RECORD_FILENAME: String = "metadata.json"
 private const val LEGACY_PAYLOAD_SHA_CACHE_FILENAME: String = ".payload.sha256.cache"
 private const val PAYLOAD_LOCAL_DIRTY_FILENAME: String = ".payload.content.local_dirty"
+private const val PAYLOAD_VERIFY_FILENAME = ".payload.verify"
 private const val PAYLOAD_REPLACEMENT_TARGET_FILENAME = ".payload.replacement.target"
 private const val PAYLOAD_REPLACEMENT_BACKUP_PREFIX = ".hoshi-sync-backup-"
 private val replacementRecoveryLock = Any()
@@ -288,6 +291,16 @@ class HttpSyncPayloadCodec(
         }
     }
 
+    /** A reselect requests a server check without giving these bytes precedence over a newer edition. */
+    internal fun requestPayloadVerification(bookRoot: File) {
+        synchronized(payloadLock(bookRoot)) {
+            writeSidecarAtomically(bookRoot.resolve(PAYLOAD_VERIFY_FILENAME), UUID.randomUUID().toString())
+        }
+    }
+
+    internal fun hasPendingVerification(bookRoot: File): Boolean =
+        bookRoot.resolve(PAYLOAD_VERIFY_FILENAME).isFile && holdsBook(bookRoot)
+
     internal fun hasPayloadContentDirty(bookRoot: File): Boolean =
         bookRoot.resolve(PAYLOAD_LOCAL_DIRTY_FILENAME).isFile && holdsBook(bookRoot)
 
@@ -412,28 +425,40 @@ class HttpSyncPayloadCodec(
         val standardManifest = fetchManifest(transport, syncId, standard)
         val remoteManifest = standardManifest ?: fetchManifest(transport, syncId, split)
         val marker = bookRoot.resolve(PAYLOAD_LOCAL_DIRTY_FILENAME)
+        val verification = bookRoot.resolve(PAYLOAD_VERIFY_FILENAME)
         val lock = payloadLock(bookRoot)
-        val (localSha, pendingImport) = synchronized(lock) {
-            // Only explicit local re-imports may replace an existing remote payload.
-            if (remoteManifest != null && !marker.isFile) return@withContext false
-            (cachedPayloadSha(bookRoot) ?: cacheCurrentContent(bookRoot)) to marker.takeIf { it.isFile }?.readText()
+        val pendingImport: String?
+        val pendingVerification: String?
+        val localSha = synchronized(lock) {
+            pendingImport = marker.takeIf { it.isFile }?.readText()
+            pendingVerification = verification.takeIf { it.isFile }?.readText()
+            if (remoteManifest != null && pendingImport == null && pendingVerification == null) return@withContext false
+            cachedPayloadSha(bookRoot) ?: cacheCurrentContent(bookRoot)
         }
-        if (remoteManifest?.contentSha256 == localSha) {
-            // An interrupted replacement may leave the old manifest above a missing or
-            // different ZIP. Verify just the directory entry, without fetching the archive.
-            if (standardManifest != null) {
-                val zip = transport.listReaderKeys(standard.zip).singleOrNull { it.key == standard.zip }
-                if (zip == null || zip.etag != standardManifest.sha256 || zip.size != standardManifest.sizeBytes) {
-                    throw HttpSyncException(R.string.http_sync_incomplete_archive, "Archive no longer matches its manifest.")
-                }
+        fun acknowledgeVerification() {
+            if (pendingVerification != null && verification.isFile && verification.readText() == pendingVerification) {
+                verification.delete()
             }
+        }
+        if (remoteManifest != null && (remoteManifest.contentSha256 == localSha || pendingImport == null)) {
+            // A clean reselect can only verify. A different edition is for the download path.
+            val keys = if (standardManifest != null) standard else split
+            verifyArchive(transport, syncId, keys, remoteManifest)
             synchronized(lock) {
                 // Never acknowledge an import made during the listing, even of the same bytes.
-                if (marker.isFile && marker.readText() == pendingImport && cachedPayloadSha(bookRoot) == localSha) {
-                    marker.delete()
+                if (cachedPayloadSha(bookRoot) == localSha) {
+                    if (marker.isFile && marker.readText() == pendingImport) marker.delete()
+                    acknowledgeVerification()
                 }
             }
             return@withContext false
+        }
+        // A missing manifest may be the gap between a publisher's two writes. A clean
+        // reselect must not overwrite its ZIP. A genuinely empty account can still bootstrap.
+        if (pendingVerification != null && pendingImport == null &&
+            transport.listReaderKeys(standard.zip).any { it.key == standard.zip }
+        ) {
+            throw HttpSyncException(R.string.http_sync_incomplete_archive, "Archive has no manifest.")
         }
         val booksDirectory = bookRoot.parentFile ?: bookRoot
         val refusals = HttpSyncRefusedUploads(booksDirectory)
@@ -473,9 +498,45 @@ class HttpSyncPayloadCodec(
                 if (cachedPayloadSha(bookRoot) == contentSha && marker.takeIf { it.isFile }?.readText() == generation) {
                     rememberZipSha(bookRoot, sha)
                     marker.delete()
+                    acknowledgeVerification()
                 }
             }
             true
+        }
+    }
+
+    private suspend fun verifyArchive(
+        transport: HttpSyncKvTransport,
+        syncId: String,
+        keys: HttpSyncPayloadKeys,
+        manifest: HttpSyncPayloadManifest,
+    ) {
+        val valid = manifest.sizeBytes > 0 && isPayloadDigest(manifest.sha256) && if (keys.split) {
+            val prefix = HttpSyncBookParts.prefix(syncId, manifest.sha256)
+            completeParts(transport.listReaderKeys(prefix), prefix, manifest.sizeBytes)
+        } else {
+            val zip = transport.listReaderKeys(keys.zip).singleOrNull { it.key == keys.zip }
+            zip != null && zip.etag == manifest.sha256 && zip.size == manifest.sizeBytes
+        }
+        if (!valid) {
+            throw HttpSyncException(R.string.http_sync_incomplete_archive, "Archive no longer matches its manifest.")
+        }
+        // A publisher can switch editions during the listing, leaving the old parts in place.
+        if (fetchManifest(transport, syncId, keys) != manifest) {
+            throw HttpSyncException(R.string.http_sync_book_changed_elsewhere, "This book changed on another device. Sync again.")
+        }
+    }
+
+    /** Parts v1 has one archive digest, no individual hashes. Only the last part may be shorter. */
+    private fun completeParts(entries: List<HttpSyncKvKeyMeta>, prefix: String, bytes: Long): Boolean {
+        val byName = entries.associateBy { it.key }
+        val partBytes = byName[prefix + "0.part"]?.size ?: return false
+        if (partBytes !in 1L..32L * 1024 * 1024 || byName.size != entries.size ||
+            entries.size.toLong() != (bytes - 1) / partBytes + 1
+        ) return false
+        return entries.indices.all { index ->
+            val part = byName[prefix + "$index.part"] ?: return false
+            part.size == minOf(partBytes, bytes - index * partBytes) && isPayloadDigest(part.etag)
         }
     }
 

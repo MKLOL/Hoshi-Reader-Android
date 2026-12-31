@@ -8,6 +8,7 @@ import moe.antimony.hoshi.epub.bookContentType
 import moe.antimony.hoshi.features.ai.AiChatHistoryStore
 import moe.antimony.hoshi.features.ai.AiChatSettingsRepository
 import moe.antimony.hoshi.features.sync.http.HttpSyncDeletedBookStateStore
+import moe.antimony.hoshi.features.sync.http.HttpSyncPayloadCodec
 import moe.antimony.hoshi.features.sync.http.HttpSyncRevisionStore
 import moe.antimony.hoshi.features.sync.http.HttpSyncShelfStateStore
 import moe.antimony.hoshi.features.sync.http.MAX_EPUB_SENTENCES_BLOB_BYTES
@@ -48,6 +49,7 @@ class V3LocalState(
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
+    private val payloadCodec = HttpSyncPayloadCodec()
     private val shelfStateStore = HttpSyncShelfStateStore(json)
     private val deletedBookStateStore = HttpSyncDeletedBookStateStore(json)
     private val revisionStore = HttpSyncRevisionStore(json)
@@ -224,8 +226,8 @@ class V3LocalState(
                     entry.root.resolve(moe.antimony.hoshi.features.sync.http.PAYLOAD_SHA_CACHE_FILENAME)
                         .readText().trim()
                 }.getOrNull(),
-                payloadDirty = moe.antimony.hoshi.features.sync.http.HttpSyncPayloadCodec()
-                    .hasPayloadContentDirty(entry.root),
+                payloadDirty = payloadCodec.hasPayloadContentDirty(entry.root),
+                payloadVerificationPending = payloadCodec.hasPendingVerification(entry.root),
                 pretranslationsEtag = translationEtag(entry.root.resolve(PRETRANSLATIONS_FILENAME)),
                 sentencesEtag = translationEtag(entry.root.resolve(EPUB_TRANSLATIONS_FILENAME)),
                 hasContent = holdsBook(entry.root),

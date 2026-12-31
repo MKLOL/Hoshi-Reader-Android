@@ -69,6 +69,61 @@ class HttpSyncDeletionRaceTest {
     }
 
     @Test
+    fun listedMetadataMustRemainReadableUntilInstallationButLegacyArchivesStillImport() = runBlocking {
+        for (v3 in listOf(true, false)) for (missingRead in listOf(1, 2)) {
+            val repo = BookRepository(tmp.newFolder())
+            val source = BookRepository(tmp.newFolder())
+            val server = ContentAddressedKv()
+            val manga = HttpSyncContentType.Mokuro
+            val codec = HttpSyncPayloadCodec()
+            for (title in listOf("Book", "Legacy")) {
+                val root = SyncCorpus.importManga(source, title, 2)
+                codec.uploadIfChanged(server, title.lowercase(), root, title, manga)
+            }
+            val original = restored.copy(contentType = manga)
+            server.save(original)
+            server.resetCounts()
+            var reads = 0
+            val racing = object : HttpSyncKvTransport by server {
+                override suspend fun get(key: String): HttpSyncKvFetched? {
+                    if (key == this@HttpSyncDeletionRaceTest.key && ++reads == missingRead) {
+                        server.delete(key)
+                    }
+                    return server.get(key)
+                }
+            }
+
+            val first = repo.retry(v3, racing)
+            assertTrue("v3=$v3 missingRead=$missingRead", first.errors.isNotEmpty())
+            assertEquals("legacy", repo.loadBookEntries().single().metadata.syncId)
+            assertEquals(1, first.downloadedPayloads)
+            assertFalse(key in server.keys())
+            assertFalse(key in server.putKeys)
+
+            server.save(original)
+            val second = repo.retry(v3, server)
+            assertTrue(second.errors.toString(), second.errors.isEmpty())
+            assertEquals(1, second.downloadedPayloads)
+            assertEquals(original.importedAt, repo.loadBookEntries().single { it.metadata.syncId == "book" }.metadata.importedAt)
+        }
+    }
+
+    @Test
+    fun existingCopyDoesNotRepublishWhenListedMetadataIsMissing() = runBlocking {
+        for (v3 in listOf(true, false)) {
+            val repo = BookRepository(tmp.newFolder())
+            val root = SyncCorpus.importManga(repo, "Book", 2)
+            val server = ContentAddressedKv()
+            server.listGhost(key)
+
+            val first = repo.retry(v3, server)
+            assertTrue(first.errors.isNotEmpty())
+            assertEquals(root.canonicalFile, repo.loadBookEntries().single().root.canonicalFile)
+            assertTrue(server.putKeys.toString(), server.putKeys.none { it.startsWith("books/book/") })
+        }
+    }
+
+    @Test
     fun aDeleteWhileDownloadingPreventsPublicationAndSurvivesAnotherSync() = runBlocking {
         for (v3 in listOf(true, false)) for (local in listOf(true, false)) {
             val repo = BookRepository(tmp.newFolder())

@@ -126,6 +126,8 @@ class HttpSyncAutoPush(
         if (payloadChanged) {
             payloadCodec.ensurePayloadContentSha(bookRoot)
             payloadCodec.markPayloadContentDirty(bookRoot)
+        } else {
+            payloadCodec.requestPayloadVerification(bookRoot)
         }
         val localRev = revisionStore.bumpForLocalEdit(booksRoot, metadataKey(syncId))
         LocalReconcileEdits.mark(booksRoot)

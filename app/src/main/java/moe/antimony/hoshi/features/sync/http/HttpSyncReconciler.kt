@@ -95,7 +95,7 @@ class HttpSyncReconciler(
 
         onProgress(HttpSyncProgress(message = "Preparing sync", detail = "Connecting to the Book Sync server."))
         val inbound = pullChangedKeys(transport, settings.account, settings.lastSyncedAt, onProgress, settings.exchangeLegacyBookmarks)
-        val outbound = pushAllLocal(transport, settings.account, onProgress, settings.exchangeLegacyBookmarks)
+        val outbound = pushAllLocal(transport, settings.account, inbound, onProgress, settings.exchangeLegacyBookmarks)
         val appSettings = syncAppSettings(transport, onProgress)
 
         val newCursor = safeNewCursor(currentCursor = settings.lastSyncedAt, inbound = inbound)
@@ -362,6 +362,8 @@ class HttpSyncReconciler(
         val downloadedPayloads: Int,
         val maxHandledLastModified: String?,
         val minUnhandledLastModified: String?,
+        val listedMetadataIds: Set<String>,
+        val unreadableMetadataIds: Set<String>,
         val errors: List<String>,
     )
 
@@ -512,6 +514,10 @@ class HttpSyncReconciler(
         val shelfSnapshotBeforeMetadata = loadShelfSnapshot()
         val updatedShelfState = shelfSnapshotBeforeMetadata.recordsBySyncId.toMutableMap()
         val deletedSyncIds = mutableSetOf<String>()
+        // Only a book with no listed metadata can be a legacy archive. A failed read
+        // may hide a deletion, so defer that book in both directions until a fresh listing.
+        val listedMetadataIds = metadataKeys.mapTo(mutableSetOf()) { it.first.syncId }
+        val unreadableMetadataIds = mutableSetOf<String>()
         val remoteMetadataBySyncId = mutableMapOf<String, HttpSyncMetadataBlob>()
         val placementMetadataKeys = mutableListOf<Pair<ParsedBookKey, HttpSyncKvKeyMeta>>()
         for ((parsed, meta) in metadataKeys) {
@@ -520,6 +526,7 @@ class HttpSyncReconciler(
                     ?: throw HttpSyncException("Metadata at ${meta.key}: missing.")
                 remoteMetadataBySyncId[parsed.syncId] = remote.blob
             }.onFailure { e ->
+                unreadableMetadataIds += parsed.syncId
                 errors += "metadata ${parsed.syncId}: ${e.message ?: e.javaClass.simpleName}"
                 markUnhandled(meta)
             }
@@ -530,6 +537,10 @@ class HttpSyncReconciler(
         // falls back to Android 0.11's payload.* shape when epub.manifest is absent.
         val selectedPayloadManifests = mutableListOf<Pair<ParsedBookKey, HttpSyncKvKeyMeta>>()
         for ((syncId, candidates) in payloadManifests.groupBy { it.first.syncId }) {
+            if (syncId in unreadableMetadataIds) {
+                candidates.forEach { markUnhandled(it.second) }
+                continue
+            }
             val canonical = candidates.firstOrNull { it.first.kind == BookKeyKind.EpubManifest }
             val legacy = candidates.firstOrNull { it.first.kind == BookKeyKind.PayloadManifest }
             val selected = when (remoteMetadataBySyncId[syncId]?.contentType) {
@@ -582,6 +593,7 @@ class HttpSyncReconciler(
                 markHandled(meta)
                 continue
             }
+            if (parsed.syncId in unreadableMetadataIds) continue
             val blob = remoteMetadataBySyncId[parsed.syncId] ?: continue
             runCatching {
                 val remoteDeletedAt = blob.deletedAt
@@ -687,7 +699,7 @@ class HttpSyncReconciler(
                 val imported = importRemoteOnlyBook(
                     transport = transport,
                     syncId = parsed.syncId,
-                    metadataListed = parsed.syncId in remoteMetadataBySyncId,
+                    metadataListed = parsed.syncId in listedMetadataIds,
                     account = account,
                     keys = keys,
                     expectedFormat = expectedFormat,
@@ -733,6 +745,7 @@ class HttpSyncReconciler(
                     else -> markHandled(meta)
                 }
             }.onFailure { e ->
+                unreadableMetadataIds += parsed.syncId
                 errors += "metadata ${parsed.syncId}: ${e.message ?: e.javaClass.simpleName}"
                 markUnhandled(meta)
             }
@@ -742,6 +755,7 @@ class HttpSyncReconciler(
         }
 
         // ── Pass 5: bookmarks and chats now find their local roots and get applied.
+        rootsBySyncId.keys.removeAll(unreadableMetadataIds)
         for ((index, pair) in bookmarksAndChats.withIndex()) {
             val (parsed, meta) = pair
             onProgress(
@@ -882,6 +896,8 @@ class HttpSyncReconciler(
             downloadedPayloads = downloadedPayloads,
             maxHandledLastModified = maxHandledLastModified,
             minUnhandledLastModified = minUnhandledLastModified,
+            listedMetadataIds = listedMetadataIds,
+            unreadableMetadataIds = unreadableMetadataIds,
             errors = errors,
         )
     }
@@ -1247,6 +1263,7 @@ class HttpSyncReconciler(
     private suspend fun pushAllLocal(
         transport: HttpSyncKvTransport,
         account: String,
+        inbound: InboundResult,
         onProgress: suspend (HttpSyncProgress) -> Unit,
         legacyBookmarks: Boolean = true,
     ): OutboundResult {
@@ -1263,12 +1280,14 @@ class HttpSyncReconciler(
         // `HttpSyncAutoPush.stageBookDeletion` mid-sync survives —
         // same Bug 3 fix the v3 executor applies.
         val pendingDeletedBooks = deletedBookStateStore.snapshotBeforeBookScan(bookRepository.booksDirectory, account)
+            .filterKeys { it !in inbound.unreadableMetadataIds }
         val entries = oneCopyEach(transport, bookRepository.loadBookEntries())
         val shelfSnapshot = loadShelfSnapshot()
         val updatedShelfState = shelfSnapshot.recordsBySyncId.toMutableMap()
         val localBooks = entries.mapNotNull { entry ->
             val title = entry.metadata.title.orEmpty().ifBlank { return@mapNotNull null }
             val syncId = syncIdForMetadata(entry.metadata) ?: return@mapNotNull null
+            if (syncId in inbound.unreadableMetadataIds) return@mapNotNull null
             LocalSyncBook(
                 bookId = entry.metadata.id,
                 title = title,
@@ -1327,6 +1346,9 @@ class HttpSyncReconciler(
                     ),
                 )
                 val remoteMetadata = fetchRemoteMetadataForUpload(transport, metadataKey(syncId))
+                if (remoteMetadata == null && syncId in inbound.listedMetadataIds) {
+                    throw HttpSyncException("Metadata at ${metadataKey(syncId)}: missing.")
+                }
                 val remoteDeletedAt = remoteMetadata?.blob?.deletedAt
                 val tombstoneOverridden = remoteDeletedAt != null &&
                     ImportDates(Instant.now(), listOf(remoteMetadata.lastModified)).importedSince(book.importedAt, remoteDeletedAt)

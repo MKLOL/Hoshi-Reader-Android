@@ -225,6 +225,72 @@ class MokuroImporterTest {
     }
 
     @Test
+    fun volumeSubpathWinsOverLooseCopyWhileExplicitSiblingPagesStayDistinct() = runBlocking {
+        val root = newDir("hoshi-volume-subpaths")
+        root.resolve("a.mokuro").writeText(mokuroJson("images/001.jpg", "bonus/001.jpg"))
+        root.resolve("a/images").mkdirs()
+        root.resolve("a/images/001.jpg").writeBytes(byteArrayOf(1, 2))
+        root.resolve("images").mkdirs()
+        root.resolve("images/001.jpg").writeBytes(byteArrayOf(3, 4))
+        root.resolve("bonus").mkdirs()
+        root.resolve("bonus/001.jpg").writeBytes(byteArrayOf(5, 6))
+
+        val target = newDir("hoshi-volume-target")
+        importer(target).assembleMokuroBook(root) { target }
+
+        val pages = json.parseToJsonElement(target.resolve("mokuro.json").readText()).jsonObject["pages"]!!.jsonArray
+        val paths = pages.map { it.jsonObject["img_path"]!!.jsonPrimitive.content }
+        assertEquals(listOf("images/001.jpg", "images/001-1.jpg"), paths)
+        assertArrayEquals(byteArrayOf(1, 2), target.resolve(paths[0]).readBytes())
+        assertArrayEquals(byteArrayOf(5, 6), target.resolve(paths[1]).readBytes())
+    }
+
+    @Test
+    fun explicitSubfoldersKeepTheirOwnBytesEvenWhenOneMatchesTheVolumeName() = runBlocking {
+        val root = newDir("hoshi-volume-paths")
+        root.resolve("a.mokuro").writeText(mokuroJson("a/page.jpg", "b/page.jpg"))
+        for (dir in listOf("a", "b")) {
+            root.resolve(dir).mkdirs()
+            root.resolve("$dir/page.jpg").writeText(dir)
+        }
+        val target = newDir("hoshi-volume-target")
+        importer(target).assembleMokuroBook(root) { target }
+        val pages = json.parseToJsonElement(target.resolve("mokuro.json").readText()).jsonObject["pages"]!!.jsonArray
+        assertEquals(listOf("a", "b"), pages.map { target.resolve(it.jsonObject["img_path"]!!.jsonPrimitive.content).readText() })
+        root.resolve("b/page.jpg").delete()
+        val failure = runCatching {
+            importer(target).assembleMokuroBook(root) { error("Must not duplicate the first page") }
+        }.exceptionOrNull()
+        assertTrue(failure is MokuroImportException)
+    }
+
+    @Test
+    fun explicitPathsCanSelectASeparateImageTreePerSidecar() = runBlocking {
+        val root = newDir("hoshi-subfolders")
+        for (dir in listOf("a", "b")) {
+            root.resolve("$dir.mokuro").writeText(mokuroJson("scans-$dir/001.jpg"))
+            root.resolve("scans-$dir").mkdirs()
+            root.resolve("scans-$dir/001.jpg").writeText(dir)
+        }
+        val target = newDir("hoshi-subfolder-target")
+        importer(target).assembleMokuroBook(root) { target }
+        assertEquals("a", target.resolve("images/001.jpg").readText())
+    }
+
+    @Test
+    fun nestedSidecarOwnsItsFolderEvenIfTheParentSidecarHasThatVolumeName() = runBlocking {
+        val root = newDir("hoshi-nested-sidecar")
+        root.resolve("a.mokuro").writeText(mokuroJson("001.jpg"))
+        root.resolve("a/b").mkdirs()
+        root.resolve("a/b.mokuro").writeText(mokuroJson("001.jpg"))
+        root.resolve("a/b/001.jpg").writeText("other")
+        val failure = runCatching {
+            importer(newDir("hoshi-nested-out")).assembleMokuroBook(root) { error("Should not publish") }
+        }.exceptionOrNull()
+        assertTrue(failure is MokuroImportException)
+    }
+
+    @Test
     fun missingVolumeCannotBorrowScansFromAnotherSidecar() = runBlocking {
         val staging = newDir("hoshi-missing-volume")
         staging.resolve("vol1.mokuro").writeText(mokuroJson("001.jpg"))

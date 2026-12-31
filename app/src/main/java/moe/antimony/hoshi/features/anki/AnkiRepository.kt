@@ -252,7 +252,8 @@ class AnkiRepository(
         )
         if (added) {
             source?.didMine()
-            val wantsSentence = needsSasayakiAudio && (source != null || context.sasayakiAudioPath != null)
+            val wantsSentence = needsSasayakiAudio &&
+                (source != null || context.sasayakiAudioRequested || context.sasayakiAudioPath != null)
             if (wantsSentence && mediaContext.sasayakiAudioPath.isNullOrBlank() ||
                 wantsVoice && mediaPayload.audio.isBlank()) {
                 withContext(Dispatchers.Main.immediate) {
