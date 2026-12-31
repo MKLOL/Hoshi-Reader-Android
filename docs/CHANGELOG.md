@@ -7,6 +7,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [v1.2.10] - 2026-12-31
+
 ### Added
 
 - From a screenshot preview, tap **Share → Seiun bug report** to attach the image, including any open popup. Review it, add an optional note and tap **Send with Book Sync** without leaving your place in the reader.
