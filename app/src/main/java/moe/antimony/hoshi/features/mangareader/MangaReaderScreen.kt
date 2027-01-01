@@ -13,6 +13,8 @@ import android.view.ViewTreeObserver
 import android.view.Window
 import android.webkit.WebView
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -304,6 +306,7 @@ internal fun MangaReaderScreen(
     var showStatistics by remember(book) { mutableStateOf(false) }
     val currentShowStatistics = rememberUpdatedState(showStatistics)
     var showGoToPageDialog by remember(book) { mutableStateOf(false) }
+    var focusMode by remember(book) { mutableStateOf(false) }
     var screenshotCropMode by remember(book) { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
@@ -1070,6 +1073,7 @@ internal fun MangaReaderScreen(
         when {
             screenshotCropMode -> screenshotCropMode = false
             showStatistics -> showStatistics = false
+            focusMode -> focusMode = false
             else -> onClose()
         }
     }
@@ -1160,6 +1164,7 @@ internal fun MangaReaderScreen(
                 pageRenderCache = pageRenderCache,
                 onNavigate = { direction -> navigate(direction) },
                 onTextSelected = handleTextSelected,
+                onBackgroundTap = { focusMode = false },
                 onSelectionCleared = {
                     lookupScope.coroutineContext.cancelChildren()
                     lookupPopups.value = emptyList()
@@ -1254,7 +1259,7 @@ internal fun MangaReaderScreen(
         }
 
         AdaptiveUi {
-            if (!screenshotCropMode) {
+            if (!screenshotCropMode && !focusMode) {
                 val bottomInsets = chromeInsets.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
                 MangaReaderCloseButton(
                     darkInterface = readerSettings.usesDarkInterface(systemDark),
@@ -1338,8 +1343,12 @@ internal fun MangaReaderScreen(
                     darkInterface = readerSettings.usesDarkInterface(systemDark),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .windowInsetsPadding(bottomInsets)
-                        .padding(bottom = 22.dp)
+                        .windowInsetsPadding(bottomInsets.union(WindowInsets(bottom = 14.dp)))
+                        .clip(RoundedCornerShape(999.dp))
+                        .testTag("manga-page-indicator")
+                        .clickable(role = Role.Button, onClickLabel = stringResource(R.string.manga_preview_hide_controls)) {
+                            focusMode = true
+                        }
                         .zIndex(1f),
                 )
                 MangaReaderPageTurnButton(

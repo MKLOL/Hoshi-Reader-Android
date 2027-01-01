@@ -38,6 +38,7 @@ class VideoShowBrowserTest {
     private val plays = mutableListOf<String>()
     private val uploads = mutableListOf<VideoSeries?>()
     private val candidates = mutableListOf<VideoMovie>()
+    private val marks = mutableListOf<Pair<String, Boolean>>()
     private var requests = 0
     private var actions: VideoLibraryActions? = null
 
@@ -64,6 +65,12 @@ class VideoShowBrowserTest {
                 onCancel = { cancellations.add(it); state = state.copy(downloads = emptyMap()) },
                 onCancelUpload = { cancellations.add(it); state = state.copy(uploads = state.uploads - it) },
                 onAdd = {}, onSeparate = {}, onRemove = remove, onUpload = { candidates.add(it) },
+                onSetWatched = { movie, watched ->
+                    marks.add(movie.id to watched)
+                    state = state.copy(movies = state.movies.map {
+                        if (it.id == movie.id) it.copy(positionMs = if (watched) it.durationMs else 0L) else it
+                    })
+                },
                 actions = actions,
             )
         }
@@ -315,6 +322,54 @@ class VideoShowBrowserTest {
     }
 
     @Test
+    fun episodeSwipesOnlyRevealActionsAndTheMenuCanUndoAMark() {
+        val removed = mutableListOf<VideoMovie>()
+        show { removed.add(it) }
+        compose.onNodeWithText("Frieren").performClick()
+        val episode = compose.onNodeWithText(current.title)
+        val badge = compose.onNodeWithContentDescription(text(R.string.video_episode_watched))
+        val remove = compose.onNodeWithContentDescription(text(R.string.video_remove))
+        episode.performTouchInput { swipeRight() }
+        remove.assertDoesNotExist()
+        compose.runOnIdle { assertTrue(marks.isEmpty() && plays.isEmpty()) }
+        compose.onNodeWithContentDescription(text(R.string.video_episode_mark_watched)).performClick()
+        badge.assertIsDisplayed()
+        compose.onNodeWithContentDescription(text(R.string.video_actions)).performClick()
+        compose.onNodeWithText(text(R.string.video_episode_mark_unwatched)).performClick()
+        badge.assertDoesNotExist()
+        episode.performTouchInput { swipeLeft() }
+        compose.onNodeWithContentDescription(text(R.string.video_episode_mark_watched)).assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(listOf(current.id to true, current.id to false), marks)
+            assertTrue(removed.isEmpty() && plays.isEmpty())
+        }
+        remove.performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(current.copy(positionMs = 0L)), removed)
+            assertTrue(plays.isEmpty())
+        }
+    }
+
+    @Test
+    fun standaloneRowsOfferTheSameActionsAndDoNotPlayOnClosingASwipe() {
+        val film = current.copy(series = null, standalone = true, positionMs = current.durationMs)
+        state = state.copy(movies = listOf(film))
+        show()
+        val row = compose.onNodeWithText(film.title)
+        row.performTouchInput { swipeLeft() }
+        val mark = compose.onNodeWithContentDescription(text(R.string.video_episode_mark_unwatched))
+        mark.assertIsDisplayed()
+        row.performClick()
+        mark.assertDoesNotExist()
+        compose.runOnIdle { assertTrue(plays.isEmpty() && marks.isEmpty()) }
+        row.performTouchInput { swipeLeft() }
+        mark.performClick()
+        compose.runOnIdle { assertEquals(listOf(film.id to false), marks) }
+        row.performClick()
+        compose.runOnIdle { assertEquals(listOf(film.id), plays) }
+    }
+
+    @Test
     fun damagedVideoCanBeRemoved() {
         val damaged = VideoMovie("d".repeat(64), "", File("movie.json"), playable = false)
         val removed = mutableListOf<VideoMovie>()
@@ -322,6 +377,7 @@ class VideoShowBrowserTest {
         show { removed.add(it) }
         compose.onNodeWithText(text(R.string.video_damaged)).assertIsDisplayed()
         compose.onNodeWithContentDescription(text(R.string.video_actions)).performClick()
+        compose.onNodeWithText(text(R.string.video_episode_mark_watched)).assertDoesNotExist()
         compose.onNodeWithText(text(R.string.video_remove)).performClick()
         compose.runOnIdle { assertEquals(listOf(damaged), removed) }
     }

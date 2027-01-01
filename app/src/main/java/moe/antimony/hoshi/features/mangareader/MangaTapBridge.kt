@@ -12,13 +12,18 @@ import android.webkit.JavascriptInterface
  */
 internal class MangaTapBridge(
     private val onSelectedNothing: () -> Unit,
+    private val onBackgroundTap: () -> Unit = {},
     private val onBubbleRevealed: (String, String?) -> Unit = { _, _ -> },
     private val onScrollableBubbleRegions: (Int, String) -> Unit = { _, _ -> },
     private val isCurrentDocument: (Long) -> Boolean = { true },
 ) {
     @JavascriptInterface
-    fun selectedNothing(sequence: Long) {
-        mainHandler.post { if (isCurrentDocument(sequence)) onSelectedNothing() }
+    fun selectedNothing(sequence: Long, backgroundTap: Boolean) {
+        mainHandler.post {
+            if (!isCurrentDocument(sequence)) return@post
+            onSelectedNothing()
+            if (backgroundTap) onBackgroundTap()
+        }
     }
 
     /** @param blockId the bubble's mokuro address (`p{page}b{block}`), or empty when unknown. */

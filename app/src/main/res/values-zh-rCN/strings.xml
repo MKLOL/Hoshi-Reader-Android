@@ -1,4 +1,8 @@
 <resources>
+    <string name="video_episode_mark_watched">标为已看</string>
+    <string name="video_episode_mark_unwatched">标为未看</string>
+    <string name="video_episode_watched">已看</string>
+    <string name="video_episode_mark_failed">无法更新观看状态。请检查视频是否可用，然后重试。</string>
     <string name="app_name">Seiun – Japanese Immersion</string>
     <string name="action_ok">确定</string>
     <string name="action_cancel">取消</string>
@@ -1359,6 +1363,7 @@
     <string name="video_grammar_lessons">语法课程</string>
     <string name="video_grammar_lesson">语法课</string>
     <string name="video_grammar_here">本句中的用法</string>
+    <string name="video_grammar_part">第 %1$s 部分</string>
     <string name="video_recent">最近字幕</string>
     <string name="video_no_notes">此行暂无译文</string>
     <string name="video_back_to_pause">返回 %1$s</string>
@@ -1384,10 +1389,10 @@
     <string name="report_capture_now">截图</string>
     <string name="report_capture_blocked">此页面禁止截图</string>
     <string name="report_image_failed">无法处理此图片。请换一张截图，或只发送问题描述。</string>
-    <string name="report_privacy">请描述问题或附上截图。发送前请检查有无隐私信息。书籍同步只会将此处显示的文字、图片和设备等信息发送给 Seiun 支持团队。报告会保留 30 天。</string>
+    <string name="report_privacy">请描述问题或附上截图或视频。发送前请检查有无隐私信息。书籍同步只会将此处显示的文字、附件和设备等信息发送给 Seiun 支持团队。报告会保留 30 天。</string>
     <string name="report_setup">如要在应用内提交，请在设置 → 高级 → 书籍同步中连接到 dragos.games。也可以使用下方的邮件或 GitHub 选项。</string>
     <string name="report_credentials">请在设置 → 高级 → 书籍同步中检查访问权限，或使用下方的邮件选项。</string>
-    <string name="report_invalid">请检查问题描述并尝试其他截图。</string>
+    <string name="report_invalid">请检查问题描述和附件，然后重试。</string>
     <string name="report_conflict">报告编号已被使用。请换用新编号，保留草稿并重试。</string>
     <string name="report_new_id">使用新的报告编号</string>
     <string name="report_too_large">截图过大。请换一张较小的图片或移除截图。</string>
@@ -1512,4 +1517,17 @@
     <string name="video_cancel_upload">取消上传 %1$s</string>
     <string name="video_retry_upload">重新上传 %1$s</string>
     <string name="video_dismiss_upload">关闭 %1$s 的上传错误提示</string>
+    <string name="report_video_photos">从相册选择视频…</string>
+    <string name="report_video_files">从文件选择视频…</string>
+    <string name="report_video_hint">每份报告限一个附件。视频将保留声音并在本机压缩，上限为 10 MB，书籍同步管理员上限为 40 MB。</string>
+    <string name="report_video_preparing">正在本机处理视频…</string>
+    <string name="report_video_size">视频 · %1$d 秒 · %2$s</string>
+    <string name="report_video_preview">预览视频</string>
+    <string name="report_video_remove">移除视频</string>
+    <string name="report_video_failed">无法打开视频。请检查可用存储空间或选择其他视频。</string>
+    <string name="report_video_too_large">视频超过上传大小限制。请剪短视频后重新选择。</string>
+    <string name="report_video_unavailable">书籍同步无法处理视频。请更换或移除视频，或使用电子邮件发送。</string>
+    <string name="report_video_missing">已处理的视频已不可用。请重新选择。</string>
+    <string name="report_video_confirm">通过书籍同步将此视频（含声音）和报告详情发送给 Seiun 支持团队？</string>
+    <string name="report_video_send">发送视频</string>
 </resources>

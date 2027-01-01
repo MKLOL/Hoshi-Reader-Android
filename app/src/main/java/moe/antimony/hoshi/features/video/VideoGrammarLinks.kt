@@ -1,10 +1,14 @@
 package moe.antimony.hoshi.features.video
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -13,6 +17,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -27,8 +32,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
@@ -40,10 +51,9 @@ import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.ai.MarkdownText
-import moe.antimony.hoshi.features.ai.parseMarkdown
+import moe.antimony.hoshi.features.reader.sentence.SentenceText
 import moe.antimony.hoshi.features.reader.sentence.withJapaneseGlyphs
 import moe.antimony.hoshi.features.sync.http.httpSyncCacheIdentity
-import org.commonmark.node.Document
 
 @Composable
 internal fun rememberVideoGrammar(movie: VideoMovie, owner: String?, showingStudy: Boolean): VideoGrammar? {
@@ -128,16 +138,16 @@ private fun LessonPanel(japanese: String, link: VideoLessonLink, close: () -> Un
     VideoStudyPanel(R.string.video_grammar_lesson, close) {
         // The previous dialog can stop receiving frames once the lesson covers it.
         // Deliver the parsed document in the active dialog's composition.
-        val article by produceState<Document?>(null, lesson) {
-            value = withContext(Dispatchers.Default) { parseMarkdown(lesson.markdown) }
+        val article by produceState<List<LessonBlock>?>(null, lesson) {
+            value = withContext(Dispatchers.Default) { videoLessonBlocks(lesson.markdown) }
         }
         val typography = MaterialTheme.typography.withJapaneseGlyphs()
         SelectionContainer {
             Column(
                 Modifier.testTag("video-lesson").fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Text(lesson.title, style = typography.headlineSmall)
+                Text(lesson.title, Modifier.semantics { heading() }, style = typography.titleLarge, fontWeight = FontWeight.Bold)
                 Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.secondaryContainer) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -148,7 +158,45 @@ private fun LessonPanel(japanese: String, link: VideoLessonLink, close: () -> Un
                 }
                 HorizontalDivider()
                 MaterialTheme(typography = typography) {
-                    article?.let { MarkdownText(it, Modifier.fillMaxWidth()) } ?: LinearProgressIndicator(Modifier.fillMaxWidth())
+                    article?.let { LessonArticle(it) } ?: LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LessonArticle(blocks: List<LessonBlock>) {
+    for (block in blocks) {
+        when (block) {
+            is LessonBlock.Article -> MarkdownText(block.document, Modifier.fillMaxWidth())
+            is LessonBlock.Part -> Text(
+                stringResource(R.string.video_grammar_part, block.number), Modifier.semantics { heading() },
+                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+            )
+            is LessonBlock.Example -> Surface(
+                modifier = Modifier.fillMaxWidth().testTag("video-lesson-example"),
+                shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SentenceText(block.sentence, null, LocalContentColor.current, FontFamily.SansSerif,
+                        20f, 1.4f, true, { Offset.Zero }, {}, {})
+                    if (block.translation.isNotBlank()) {
+                        Text(block.translation, style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            is LessonBlock.Table -> BoxWithConstraints(Modifier.fillMaxWidth()) {
+                // Preserve MarkdownText's readable column minimum and padding on narrow devices.
+                val minimum = (52.dp * LocalDensity.current.fontScale + 12.dp) * block.columns
+                if (minimum <= maxWidth) {
+                    MarkdownText(block.document, Modifier.fillMaxWidth())
+                } else {
+                    val width = minOf(minimum, maxWidth * 3)
+                    Box(Modifier.horizontalScroll(rememberScrollState()).testTag("video-lesson-table")) {
+                        MarkdownText(block.document, Modifier.width(width))
+                    }
                 }
             }
         }

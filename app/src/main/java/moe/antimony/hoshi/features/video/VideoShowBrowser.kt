@@ -5,6 +5,11 @@ import android.graphics.Bitmap
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.AnchoredDraggableState
+import androidx.compose.foundation.gestures.DraggableAnchors
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.anchoredDraggable
+import androidx.compose.foundation.gestures.animateTo
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -27,11 +32,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.catch
 import moe.antimony.hoshi.R
@@ -76,6 +85,7 @@ internal fun VideoShowBrowser(
     onAdd: () -> Unit,
     onSeparate: () -> Unit,
     onRemove: (VideoMovie) -> Unit,
+    onSetWatched: (VideoMovie, Boolean) -> Unit,
     onUpload: (VideoMovie) -> Unit,
     actions: VideoLibraryActions? = null,
     onCancelUpload: (String) -> Unit = {},
@@ -312,7 +322,8 @@ internal fun VideoShowBrowser(
                     } else {
                         val movie = requireNotNull(entry.local)
                         MovieRow(movie, { if (movie.playable) onPlay(movie.id) else openCloud() },
-                            onRemove, onUpload.takeUnless { movie.id in uploading }, actions?.reconnect)
+                            onRemove, onUpload.takeUnless { movie.id in uploading }, actions?.reconnect,
+                            onSetWatched, movie.id in state.updatingWatched)
                     }
                 }
                 if (uploads.isNotEmpty()) {
@@ -605,48 +616,119 @@ private fun episodeLabel(context: Context, series: VideoSeries?): String? {
 @Composable
 private fun MovieRow(
     movie: VideoMovie, play: () -> Unit, remove: (VideoMovie) -> Unit, upload: ((VideoMovie) -> Unit)?,
-    reconnect: ((String) -> Unit)?,
+    reconnect: ((String) -> Unit)?, setWatched: (VideoMovie, Boolean) -> Unit, updating: Boolean,
 ) {
-    var menu by remember { mutableStateOf(false) }
-    Card(onClick = play, modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(start = 16.dp, top = 14.dp, bottom = 14.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Icon(if (movie.playable) Icons.Rounded.PlayCircle else Icons.Rounded.CloudDownload, null,
-                Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(movie.title.ifEmpty { stringResource(R.string.video_damaged) }, maxLines = 2,
-                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                val subs = when {
-                    !movie.playable -> R.string.video_cloud_download
-                    movie.translation != null -> R.string.video_bilingual
-                    movie.source != null -> R.string.video_japanese
-                    else -> R.string.video_no_subs
+    val width = 64.dp
+    val pixels = with(LocalDensity.current) { width.toPx() }
+    val swipe = remember(movie.id, movie.isWatched, movie.playable, updating, pixels) {
+        AnchoredDraggableState(initialValue = EpisodeActions.Closed, anchors = DraggableAnchors {
+            EpisodeActions.Start at pixels
+            EpisodeActions.Closed at 0f
+            EpisodeActions.End at -2f * pixels
+        })
+    }
+    val side by remember(swipe) {
+        derivedStateOf {
+            when {
+                swipe.requireOffset() > 0 -> EpisodeActions.Start
+                swipe.requireOffset() < 0 -> EpisodeActions.End
+                else -> EpisodeActions.Closed
+            }
+        }
+    }
+    val scope = rememberCoroutineScope()
+    fun close() { scope.launch { swipe.animateTo(EpisodeActions.Closed) } }
+    val watched = movie.isWatched
+    val markText = stringResource(if (watched) R.string.video_episode_mark_unwatched else R.string.video_episode_mark_watched)
+    val markIcon = if (watched) Icons.Rounded.Replay else Icons.Rounded.CheckCircle
+    val colors = MaterialTheme.colorScheme
+
+    // Dragging only reveals controls. Even a full swipe cannot remove anything or start playback.
+    Box(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)) {
+        if (side != EpisodeActions.Closed) {
+            Row(Modifier.matchParentSize(),
+                horizontalArrangement = if (side == EpisodeActions.Start) Arrangement.Start else Arrangement.End) {
+                Surface(onClick = { close(); setWatched(movie, !watched) },
+                    modifier = Modifier.width(width).fillMaxHeight(),
+                    color = if (watched) colors.secondary else colors.tertiary) {
+                    Box(contentAlignment = Alignment.Center) { Icon(markIcon, markText) }
                 }
-                val storage = if (movie.externalUri != null) stringResource(R.string.video_drive) else null
-                Text(listOfNotNull(episodeLabel(movie.series), storage, stringResource(subs)).joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall)
-                if (movie.durationMs > 0) {
-                    Text(videoTime(movie.positionMs) + " / " + videoTime(movie.durationMs), style = MaterialTheme.typography.bodySmall)
-                    LinearProgressIndicator(
-                        progress = { (movie.positionMs.toFloat() / movie.durationMs).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                if (side == EpisodeActions.End) {
+                    Surface(onClick = { close(); remove(movie) }, modifier = Modifier.width(width).fillMaxHeight(),
+                        color = colors.error) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.DeleteOutline, stringResource(R.string.video_remove))
+                        }
+                    }
                 }
             }
-            Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, stringResource(R.string.video_actions)) }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    if (movie.externalUri != null && reconnect != null) DropdownMenuItem(
-                        text = { Text(stringResource(R.string.video_reconnect)) },
-                        leadingIcon = { Icon(Icons.Rounded.Usb, null) },
-                        onClick = { menu = false; reconnect(movie.id) })
-                    if (movie.playable && upload != null) DropdownMenuItem(text = { Text(stringResource(R.string.video_upload)) },
-                        leadingIcon = { Icon(Icons.Rounded.CloudUpload, null) },
-                        onClick = { menu = false; upload(movie) })
-                    DropdownMenuItem(text = { Text(stringResource(R.string.video_remove)) },
-                        leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null) },
-                        onClick = { menu = false; remove(movie) })
-                }
+        }
+        Card(onClick = { if (side == EpisodeActions.Closed) play() else close() }, enabled = !updating,
+            modifier = Modifier.fillMaxWidth()
+                .offset { IntOffset(swipe.requireOffset().roundToInt(), 0) }
+                .anchoredDraggable(swipe, Orientation.Horizontal, enabled = movie.playable && !updating)) {
+            MovieRowContent(movie, updating, remove, upload, reconnect, setWatched)
+        }
+    }
+}
+
+private enum class EpisodeActions { Closed, Start, End }
+
+@Composable
+private fun MovieRowContent(
+    movie: VideoMovie, updating: Boolean, remove: (VideoMovie) -> Unit, upload: ((VideoMovie) -> Unit)?,
+    reconnect: ((String) -> Unit)?, setWatched: (VideoMovie, Boolean) -> Unit,
+) {
+    var menu by remember(updating) { mutableStateOf(false) }
+    Row(Modifier.padding(start = 16.dp, top = 14.dp, bottom = 14.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        when {
+            updating -> CircularProgressIndicator(Modifier.size(40.dp))
+            movie.playable && movie.isWatched -> Icon(Icons.Rounded.CheckCircle,
+                stringResource(R.string.video_episode_watched), Modifier.size(40.dp), tint = MaterialTheme.colorScheme.tertiary)
+            else -> Icon(if (movie.playable) Icons.Rounded.PlayCircle else Icons.Rounded.CloudDownload, null,
+                Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(movie.title.ifEmpty { stringResource(R.string.video_damaged) }, maxLines = 2,
+                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+            val subs = when {
+                !movie.playable -> R.string.video_cloud_download
+                movie.translation != null -> R.string.video_bilingual
+                movie.source != null -> R.string.video_japanese
+                else -> R.string.video_no_subs
+            }
+            val storage = if (movie.externalUri != null) stringResource(R.string.video_drive) else null
+            Text(listOfNotNull(episodeLabel(movie.series), storage, stringResource(subs)).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall)
+            if (movie.durationMs > 0) {
+                Text(videoTime(movie.positionMs) + " / " + videoTime(movie.durationMs), style = MaterialTheme.typography.bodySmall)
+                LinearProgressIndicator(
+                    progress = { (movie.positionMs.toFloat() / movie.durationMs).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        Box {
+            IconButton(onClick = { menu = true }, enabled = !updating) {
+                Icon(Icons.Rounded.MoreVert, stringResource(R.string.video_actions))
+            }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                if (movie.playable) DropdownMenuItem(
+                    text = { Text(stringResource(if (movie.isWatched) R.string.video_episode_mark_unwatched
+                        else R.string.video_episode_mark_watched)) },
+                    leadingIcon = { Icon(if (movie.isWatched) Icons.Rounded.Replay else Icons.Rounded.CheckCircle, null) },
+                    onClick = { menu = false; setWatched(movie, !movie.isWatched) })
+                if (movie.externalUri != null && reconnect != null) DropdownMenuItem(
+                    text = { Text(stringResource(R.string.video_reconnect)) },
+                    leadingIcon = { Icon(Icons.Rounded.Usb, null) },
+                    onClick = { menu = false; reconnect(movie.id) })
+                if (movie.playable && upload != null) DropdownMenuItem(text = { Text(stringResource(R.string.video_upload)) },
+                    leadingIcon = { Icon(Icons.Rounded.CloudUpload, null) },
+                    onClick = { menu = false; upload(movie) })
+                DropdownMenuItem(text = { Text(stringResource(R.string.video_remove)) },
+                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null) },
+                    onClick = { menu = false; remove(movie) })
             }
         }
     }

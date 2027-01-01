@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.video
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.coroutines.runBlocking
@@ -14,6 +15,22 @@ import org.junit.rules.TemporaryFolder
 
 class VideoStudyParityTest {
     @get:Rule val temp = TemporaryFolder()
+
+    @Test fun translationAvoidsTheFingerOnPhonesAndTablets() {
+        for (w in listOf(320, 385, 760, 1280)) for (h in listOf(290, 360, 800, 1024)) {
+            val area = IntSize(w, h)
+            val card = IntSize(w * 95 / 100, h * 93 / 100)
+            val plain = recentPanelBounds(area, card, null, 8, 240)
+            assertEquals(card, plain.size)
+            for (x in listOf(0, w / 2, w - 48)) for (y in listOf(0, h / 2, h - 48)) {
+                val button = IntRect(x, y, x + 48, y + 48)
+                val actual = recentPanelBounds(area, card, button, 8, 240)
+                assertFalse(actual.overlaps(button.inflate(8)))
+                assertTrue(actual.left >= 0 && actual.top >= 0 && actual.right <= w && actual.bottom <= h)
+                assertTrue(actual.width in 1..card.width && actual.height in 1..card.height)
+            }
+        }
+    }
 
     @Test fun snapshotIsBoundedAndReplaysWithTheOriginalDelay() {
         val lines = List(100) { VideoCue(it * 1000L, it * 1000L + 850L, "Line $it") }

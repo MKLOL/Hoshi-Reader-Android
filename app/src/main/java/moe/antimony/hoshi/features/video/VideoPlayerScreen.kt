@@ -34,6 +34,8 @@ import androidx.compose.material.icons.automirrored.rounded.ListAlt
 import org.videolan.libvlc.util.VLCVideoLayout
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.focusable
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -122,6 +124,8 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     val session = rememberVideoPlayback(movie, options, model.continuation, model::save)
     val study = rememberVideoStudy(movie)
     var tracking by remember { mutableStateOf(false) }
+    var translateBounds by remember { mutableStateOf(Rect.Zero) }
+    var recentAnchored by remember { mutableStateOf(false) }
     var recent by remember { mutableStateOf<VideoRecent?>(null) }
     var panel by rememberSaveable { mutableStateOf<VideoPanel?>(null) }
     var frozen by remember { mutableStateOf<VideoCaptionFrame?>(null) }
@@ -334,9 +338,10 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
         lastTouch++
         feedback = amount
     }
-    fun openRecent(frame: VideoCaptionFrame? = visible) {
+    fun openRecent(frame: VideoCaptionFrame? = visible, anchored: Boolean = false) {
         val page = VideoRecent.snapshot(cues, frame?.lines.orEmpty(), subtitlePosition(), session.delayMs) ?: return
         study.record(VideoStudyEvent.translationOpen, page.opened.last())
+        recentAnchored = anchored
         recent = page
         pauseForStudy()
         clearSelection()
@@ -384,7 +389,8 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
         VideoPanel.Recent -> if (recent == null) {
             LaunchedEffect(Unit) { panel = null }
         } else recent?.let { snapshot ->
-            VideoRecentPanel(snapshot, options.furigana, { panel = null }, { replay(it.startMs, "recent", it) }, study, grammar)
+            VideoRecentPanel(snapshot, options.furigana, { panel = null }, { replay(it.startMs, "recent", it) }, study, grammar,
+                translateButton = if (recentAnchored) translateBounds else null)
         }
         VideoPanel.History -> VideoTranslationHistory(listOf(movie), { panel = null }, cues, grammar) { index ->
             cues.getOrNull(index)?.let {
@@ -521,7 +527,8 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
                     .padding(top = top, bottom = bottom + inset)
                     .heightIn(max = maxHeight * 0.6f),
                     onLookupResize = ::discardLookup,
-                    playback = session, study = study, onRecent = ::openRecent, card = card, grammar = grammar,
+                    playback = session, study = study, onRecent = { openRecent(it, anchored = true) },
+                    onTranslateBounds = { translateBounds = it }, card = card, grammar = grammar,
                     onPopupBoundsChanged = { cardBounds = it },
                     headerBottomPx = if (controls) headerHeight else 0,
                     fontSize = options.size, showFurigana = options.furigana, boxOpacity = options.opacity, title = movie.title)
@@ -549,7 +556,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
                     onHeaderHeight = { headerHeight = it })
             } else if (session.duration > 0) {
                 LinearProgressIndicator(progress = { (session.position.toFloat() / session.duration.coerceAtLeast(1)).coerceIn(0f, 1f) },
-                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp),
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp).testTag("video-bottom-progress"),
                     color = Color.White, trackColor = Color.White.copy(alpha = 0.25f))
             }
         }

@@ -34,6 +34,27 @@ import java.util.Locale
 class VideoStudyInstrumentedTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    @Test fun recentPanelKeepsItsBoundsWithRealSoftwareKeyboard() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30)
+        compose.waitUntil(10_000) { compose.activity.hasWindowFocus() }
+        val cue = VideoCue(0, 2000, "駅", "Station")
+        val page = requireNotNull(VideoRecent.snapshot(listOf(cue), listOf(cue), 750, 0))
+        val container = (compose.activity.application as HoshiApplication).appContainer
+        val study = VideoStudy(VideoMovie("sample", "Sample", File("movie")), {})
+        compose.setContent {
+            CompositionLocalProvider(LocalHoshiAppContainer provides container) {
+                MaterialTheme { VideoRecentPanel(page, false, {}, {}, study) }
+            }
+        }
+        val panel = compose.onNodeWithTag("video-recent")
+        compose.waitUntil(10_000) { !compose.activity.hasWindowFocus() }
+        val before = panel.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        withStudyKeyboard(compose) {
+            assertEquals(before, panel.fetchSemanticsNode().boundsInRoot)
+        }
+        assertEquals(before, panel.fetchSemanticsNode().boundsInRoot)
+    }
+
     @Test fun arrowsAndEnterSelectTheCorrectRecentLine() {
         val cues = List(90) { VideoCue(it * 1000L, it * 1000L + 950, "駅", "Explanation $it") }
         val page = requireNotNull(VideoRecent.snapshot(cues, emptyList(), 75_400L, 200))
@@ -90,7 +111,8 @@ class VideoStudyInstrumentedTest {
         androidx.test.espresso.Espresso.pressBack()
         compose.onNodeWithTag("video-lesson").assertDoesNotExist()
         compose.onNodeWithTag("video-recent").assertIsDisplayed()
-        compose.onNodeWithText("Sample subtitle").assertExists()
+        compose.onNode(hasText("Sample subtitle") and !hasTestTag("video-recent-translation"),
+            useUnmergedTree = true).assertExists()
         compose.runOnIdle { assertFalse(closed) }
     }
 
@@ -147,5 +169,33 @@ class VideoStudyInstrumentedTest {
         assertTrue(result, result.contains("東京"))
         assertFalse(result, result.contains("北海道"))
         image.recycle()
+    }
+}
+
+@androidx.annotation.RequiresApi(30)
+internal fun withStudyKeyboard(
+    compose: androidx.compose.ui.test.junit4.AndroidComposeTestRule<*, ComponentActivity>, verify: () -> Unit,
+) {
+    // Inject a focus target into this dialog to exercise real IME insets without
+    // requiring keyboard input in the reader itself.
+    val field = compose.runOnIdle {
+        val root = android.view.inspector.WindowInspector.getGlobalWindowViews()
+            .first { it.hasWindowFocus() && it !== compose.activity.window.decorView } as android.view.ViewGroup
+        android.widget.EditText(root.context).apply {
+            root.addView(this, android.view.ViewGroup.LayoutParams(8, 8))
+            requestFocus()
+            windowInsetsController?.show(android.view.WindowInsets.Type.ime())
+        }
+    }
+    fun keyboardVisible() = field.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == true
+    try {
+        compose.waitUntil(12_000) { keyboardVisible() }
+        compose.waitForIdle()
+        verify()
+        compose.runOnIdle { field.windowInsetsController?.hide(android.view.WindowInsets.Type.ime()) }
+        compose.waitUntil(10_000) { !keyboardVisible() }
+        compose.waitForIdle()
+    } finally {
+        compose.runOnIdle { (field.parent as? android.view.ViewGroup)?.removeView(field) }
     }
 }

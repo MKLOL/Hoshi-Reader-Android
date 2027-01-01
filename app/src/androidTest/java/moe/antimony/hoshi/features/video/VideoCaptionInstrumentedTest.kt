@@ -119,6 +119,37 @@ class VideoCaptionInstrumentedTest {
     }
 
     @Test
+    fun authoredTwoLineCaptionFitsWithWideReadingInNarrowPane() {
+        cue.value = VideoCue(0, 1000, "私(わたし)も直撃(ちょくげき)を食(く)らっていたら\n危(あぶ)ないところでした", "A close call.")
+        viewportWidth.value = 410.dp
+        showCaption(furigana = true, captionHeight = 300.dp)
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag("sentence-ruby-1", true).fetchSemanticsNodes().isNotEmpty()
+        }
+        val pane = compose.activity.resources.configuration.screenWidthDp
+        val widths = if (pane >= 406) (406..minOf(pane, 430) step 3).toList() + listOf(690).filter { it <= pane }
+        else {
+            // Keep the same ruby-heavy first line within the size floor on smaller phones.
+            cue.value = VideoCue(0, 1000, "私(わたし)も直撃(ちょくげき)を食(く)らった\n危(あぶ)なかった", "A close call.")
+            listOf(pane)
+        }
+        for (width in widths) {
+            compose.runOnIdle { viewportWidth.value = width.dp }
+            val results = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithTag("sentence-text", true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+            val layout = results.single()
+            val text = layout.layoutInput.text.text
+            assertEquals("Width $width at ${layout.layoutInput.style.fontSize} split the original line", 2, layout.lineCount)
+            assertEquals(text.indexOf('\n') + 1, layout.getLineStart(1))
+            assertEquals(text.length, layout.getLineEnd(1))
+            assertTrue(layout.layoutInput.style.fontSize.value in 24.5f..28f)
+            if (width == 690) assertEquals(28f, layout.layoutInput.style.fontSize.value, 0.01f)
+            assertTranslateBesideText()
+        }
+    }
+
+    @Test
     fun translationKeepsItsOriginalTextWhenTheClockCrossesACueBoundary() {
         showCaption()
         val reveal = compose.onNodeWithContentDescription(compose.activity.getString(R.string.video_caption_notes))
@@ -373,7 +404,7 @@ class VideoCaptionInstrumentedTest {
         assertEquals(48 * density, button.width, 1f)
         assertEquals(48 * density, button.height, 1f)
         assertTrue("Translate must stay on screen and clear the text", button.left >= text.right - 1 && button.right <= viewport.right + 1)
-        assertEquals("Button must follow the caption vertically", text.center.y, button.center.y, 2 * density)
+        assertEquals("Translate must sit at the lower right", bounds("video-caption-row").bottom, button.bottom, 1f)
     }
 
     private fun tapRuby(index: Int, reading: Boolean = false) {

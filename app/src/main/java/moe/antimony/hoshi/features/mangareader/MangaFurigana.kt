@@ -67,7 +67,12 @@ internal object MangaFurigana {
                 }
                 val surface = token.surface
                 val start = token.position
-                val reading = toHiragana(token.reading)
+                // Keep the colloquial pronoun, except in the formal plural. Compounds have their own reading.
+                val reading = when {
+                    surface != "私" -> toHiragana(token.reading)
+                    text.startsWith("ども", start + 1) || text.startsWith("共", start + 1) -> "わたくし"
+                    else -> "わたし"
+                }
                 if (!token.isKnown || !containsKanji(surface) || !isReading(reading) ||
                     start < 0 || start > text.length - surface.length ||
                     !text.regionMatches(start, surface, 0, surface.length)

@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.video
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -46,6 +47,97 @@ class VideoProgressSyncTest {
 
     private suspend fun saved(movie: VideoMovie) =
         Json.decodeFromString<VideoProgress>(server.body(key(movie, library.progressWriter())).decodeToString())
+
+    @Test fun hungDriveDoesNotChangeProgressOrBlockAnotherAttempt() = runBlocking {
+        val movie = install()
+        val started = CompletableDeferred<Unit>()
+        assertFalse(sync.setWatched(movie, true, "account-a", this, metadataTimeoutMs = 100) {
+            started.complete(Unit)
+            kotlinx.coroutines.awaitCancellation()
+        })
+        assertTrue(started.isCompleted)
+        assertEquals(movie, sync.movies().single())
+        assertEquals(0L, sync.revision.value)
+        assertTrue(sync.setWatched(movie, true, "account-a", this) { 80_000L })
+        assertTrue(sync.movies().single().isWatched)
+    }
+
+    @Test fun explicitWatchAndResetPersistAndPublishWithoutPlayingOrChangingSubtitleTiming() = runBlocking {
+        val initial = install()
+        library.save(initial.id, 0, 0, -730, changedAtMs = null)
+        val movie = sync.movies().single()
+        assertFalse(movie.isWatched)
+        coroutineScope {
+            assertTrue(sync.setWatched(movie, true, "account-a", this) { 92_500L })
+        }
+        val finished = VideoRepository(root).list("account-a").single()
+        assertTrue(finished.isWatched)
+        assertEquals(-730L, finished.delayMs)
+        assertEquals(VideoProgress(92_500, 92_500, NOW), saved(movie))
+        assertNull(videoContinueWatching(listOf(finished)))
+        assertFalse(sync.setWatched(finished, true, "account-a", this) { error("Already marked") })
+        coroutineScope {
+            assertTrue(sync.setWatched(finished, false, "account-a", this) { error("Duration is known") })
+        }
+        val reset = sync.movies().single()
+        assertFalse(reset.isWatched)
+        assertEquals(VideoProgress(0, 92_500, NOW + 1), saved(movie))
+        assertEquals(finished.copy(positionMs = 0, watchedAtMs = NOW + 1), reset)
+        assertEquals(2L, sync.revision.value)
+        assertEquals(2, server.puts)
+    }
+
+    @Test fun staleOrUnavailableMetadataCannotOverwriteAnotherLibraryOrASeek() = runBlocking {
+        val movie = install()
+        for (invalid in listOf(null, 0L, -5L, Int.MAX_VALUE.toLong() + 1)) {
+            assertFalse(sync.setWatched(movie, true, "account-a", this) { invalid })
+        }
+        assertFalse(sync.setWatched(movie.copy(playable = false), true, "account-a", this) { error("Damaged") })
+        val oldInstall = movie.copy(installedAtMs = movie.installedAtMs - 1)
+        assertFalse(sync.setWatched(oldInstall, true, "account-a", this) { 42_000L })
+        assertFalse(sync.setWatched(movie, true, "account-a", this) {
+            client = ContentAddressedKv("account-b")
+            42_000L
+        })
+        client = server
+        assertEquals(movie, library.movie(movie.id))
+        assertFalse(sync.setWatched(movie, true, "account-a", this) {
+            library.save(movie.id, 12_000, 42_000, 500, "account-a", NOW)
+            42_000L
+        })
+        val updated = sync.movies().single()
+        assertEquals(12_000L, updated.positionMs)
+        assertEquals(500L, updated.delayMs)
+        assertTrue(sync.setWatched(updated, true, "account-a", this) {
+            error("Known duration must not require opening the drive")
+        })
+        assertEquals(42_000L, sync.movies().single().positionMs)
+    }
+
+    @Test fun offlineResetSurvivesRemovalAndPushesOnlyToItsOriginalAccount() = runBlocking {
+        val movie = install()
+        library.save(movie.id, 39_500, 40_000, 50, "account-a", NOW)
+        val nearlyDone = sync.movies().single()
+        assertTrue(nearlyDone.isWatched)
+        client = object : HttpSyncKvTransport by server {
+            override suspend fun put(key: String, contentType: String, body: ByteArray): HttpSyncKvWriteResponse =
+                throw java.io.IOException("Offline")
+        }
+        coroutineScope {
+            assertTrue(sync.setWatched(nearlyDone, false, "account-a", this) { error("Already watched") })
+        }
+        library.remove(movie.id)
+        val other = ContentAddressedKv("account-b")
+        client = other
+        val restarted = VideoProgressSync(VideoRepository(root), { NOW }) { client }
+        restarted.push(movie.id)
+        assertEquals(0, other.puts)
+        assertEquals(VideoProgress(0, 40_000, NOW + 1), library.pending(movie.id, "account-a"))
+        client = server
+        restarted.push(movie.id)
+        assertNull(library.pending(movie.id, "account-a"))
+        assertEquals(VideoProgress(0, 40_000, NOW + 1), saved(movie))
+    }
 
     @Test fun downloadedEpisodeUsesPublishedViewerSaveWithoutEchoingOrResettingOnStartup() = runBlocking {
         val movie = install()
@@ -191,7 +283,10 @@ class VideoProgressSyncTest {
         assertEquals(VideoProgress(2000, 5000, NOW - 5), saved(movie))
         put(movie, VideoProgress(0, 5000, NOW))
         restarted.sync()
-        assertEquals(movie.copy(durationMs = 5000, delayMs = 15, watchedAtMs = NOW), install())
+        val reinstalled = install()
+        assertTrue(reinstalled.installedAtMs >= movie.installedAtMs)
+        assertEquals(movie.copy(durationMs = 5000, delayMs = 15, watchedAtMs = NOW,
+            installedAtMs = reinstalled.installedAtMs), reinstalled)
         assertNull(library.pending(movie.id, "account-a"))
     }
 

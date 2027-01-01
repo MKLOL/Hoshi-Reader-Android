@@ -7,6 +7,22 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- Tap the manga page counter to hide the controls. Tap outside a bubble or press Back to bring them back.
+- Swipe a downloaded episode or open its menu to mark it watched or unwatched. A checkmark shows completed episodes. Removing an episode still requires confirmation.
+- Attach a video from Photos or Files to a bug report. Preview the recording and its audio before sending. Seiun compresses it on your device.
+
+### Changed
+
+- Translate sits at the lower right of the subtitle. Tap the same spot to close the translation. Recent subtitles include a preview of each saved translation.
+- Grammar lessons show readings above the Japanese examples and let you scroll wide tables sideways.
+
+### Fixed
+
+- Video subtitles account for furigana when fitting long lines on narrow screens. Opening the keyboard keeps the translation and fullscreen progress bar in place.
+- Generated readings distinguish standalone 私 from formal 私ども and respect explicit readings.
+
 ## [v1.2.10] - 2026-12-31
 
 ### Added

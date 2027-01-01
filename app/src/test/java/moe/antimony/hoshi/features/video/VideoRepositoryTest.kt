@@ -340,7 +340,10 @@ class VideoRepositoryTest {
         full.remove(movie.id)
         assertTrue(repository.list().isEmpty())
         assertFalse(movie.file.exists())
-        assertEquals(movie.copy(positionMs = 1690, durationMs = 3500, delayMs = -80, watchedAtMs = 1234), install())
+        val restored = install()
+        assertTrue(restored.installedAtMs >= movie.installedAtMs)
+        assertEquals(movie.copy(positionMs = 1690, durationMs = 3500, delayMs = -80, watchedAtMs = 1234,
+            installedAtMs = restored.installedAtMs), restored)
     }
 
     @Test fun restoresWholeBundleAndProgressAcrossReopensAndRemovesAllThreeFiles() = runBlocking {
@@ -380,7 +383,9 @@ class VideoRepositoryTest {
         assertEquals(0L, other.positionMs)
         assertTrue(runCatching { install(shift = true) }.isFailure)
         val restored = install()
-        assertEquals(movie.copy(positionMs = 1690, durationMs = 3500, delayMs = -80, watchedAtMs = 1234), restored)
+        assertTrue(restored.installedAtMs >= movie.installedAtMs)
+        assertEquals(movie.copy(positionMs = 1690, durationMs = 3500, delayMs = -80, watchedAtMs = 1234,
+            installedAtMs = restored.installedAtMs), restored)
         assertEquals(restored, VideoRepository(root).list().single { it.id == movie.id })
     }
 

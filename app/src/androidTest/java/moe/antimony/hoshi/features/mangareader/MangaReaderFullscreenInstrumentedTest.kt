@@ -17,6 +17,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.core.graphics.Insets
@@ -140,7 +141,9 @@ class MangaReaderFullscreenInstrumentedTest : MangaReaderTestHost() {
         try {
             dictionary.importDictionary(archive.toByteArray().inputStream(), lowRamImport = true)
             val box = MokuroTextBox(210, 1010, 55, 380, 28, true, listOf("猫甲。鳥丙。犬乙。"), blockIndex = 0)
-            val opened = mountReader(initialPage = 0, fixturePage = MokuroPage(0, "page.png", 800, 1600, listOf(box)))
+            // Keep the second target outside the dictionary card to the right of the first.
+            val other = MokuroTextBox(90, 250, 55, 250, 28, true, listOf("犬乙。"), blockIndex = 1)
+            val opened = mountReader(initialPage = 0, fixturePage = MokuroPage(0, "page.png", 800, 1600, listOf(box, other)))
             compose.runOnIdle { opened.value = true }
             compose.onNodeWithTag("manga-reader-surface").assertExists()
             val reader = compose.runOnUiThread { requireNotNull(findWebView(compose.activity.window.decorView)) }
@@ -156,6 +159,7 @@ class MangaReaderFullscreenInstrumentedTest : MangaReaderTestHost() {
                     document.addEventListener('pointerdown', e => contacts.push(e.pointerType), true);
                 """.trimIndent())
             }
+            if (stylus) compose.onNodeWithTag("manga-page-indicator").performClick()
             tapMangaBox(reader, selector, stylus = stylus)
             compose.waitUntil(3_000) { evaluate(reader, "!!document.querySelector('.ocr-box.revealed')") == "true" }
             if (!stylus) SystemClock.sleep(ViewConfiguration.getDoubleTapTimeout().toLong() + 50)
@@ -186,15 +190,21 @@ class MangaReaderFullscreenInstrumentedTest : MangaReaderTestHost() {
             tapAndWait("猫甲")
             tapAndWait("犬乙")
             if (stylus) {
+                tapMangaBox(reader, "[data-hoshi-block='p0b1']", stylus = true)
+                compose.waitUntil(3_000) {
+                    evaluate(reader, "!!document.querySelector('[data-hoshi-block=p0b1].revealed') && !popupFrame()[0]") == "true"
+                }
+                compose.onNodeWithTag("manga-page-indicator").assertDoesNotExist()
                 tapWindowAt(reader, 0.25, 0.4, stylus = true)
                 compose.waitUntil(3_000) {
                     evaluate(reader, "!document.querySelector('.ocr-box.revealed') && !popupFrame()[0] && !popupFrame()[3]") == "true"
                 }
+                compose.waitUntil(3_000) { compose.onAllNodesWithTag("manga-page-indicator").fetchSemanticsNodes().isNotEmpty() }
                 tapMangaBox(reader, selector)
                 compose.waitUntil(3_000) { evaluate(reader, "!!document.querySelector('.ocr-box.revealed')") == "true" }
                 assertEquals(
                     "Each tip or finger contact should reach the page once, including with the card open",
-                    "pen,pen,pen,pen,touch",
+                    "pen,pen,pen,pen,pen,touch",
                     evaluate(reader, "contacts.join(',')").trim('"'),
                 )
                 swipeWindowAcross(reader, right = true)
@@ -246,6 +256,33 @@ class MangaReaderFullscreenInstrumentedTest : MangaReaderTestHost() {
                 dictionary.deleteDictionary(DictionaryType.Term, it.path.name)
             }
         }
+    }
+
+    @Test
+    fun counterHidesControlsUntilAnEmptyTapOrBackWithoutReloadingThePage() {
+        val opened = mountReader()
+        compose.runOnIdle { opened.value = true }
+        val decor = compose.activity.window.decorView
+        waitForHiddenBars(decor)
+        val reader = compose.runOnUiThread { requireNotNull(findWebView(decor)) }
+        val document = assertFullWindowPage(reader).getLong(9)
+        val counter = compose.onNodeWithTag("manga-page-indicator")
+        val close = compose.onNodeWithContentDescription(compose.activity.getString(R.string.manga_reader_close))
+        val bottom = counter.fetchSemanticsNode().boundsInWindow.bottom
+        assertEquals(14f, (decor.height - bottom) / decor.resources.displayMetrics.density, 1f)
+        counter.performClick()
+        close.assertDoesNotExist()
+        counter.assertDoesNotExist()
+        tapWindowAt(reader, 0.5, 0.5)
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("manga-page-indicator").fetchSemanticsNodes().isNotEmpty() }
+        close.assertExists()
+        counter.performClick()
+        counter.assertDoesNotExist()
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        close.assertExists()
+        counter.assertExists()
+        assertTrue(opened.value)
+        assertEquals(document, assertFullWindowPage(reader).getLong(9))
     }
 
     @Test

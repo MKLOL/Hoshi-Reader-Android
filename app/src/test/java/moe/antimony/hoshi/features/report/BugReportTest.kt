@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.report
 
+import java.io.File
 import java.util.Base64
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -18,6 +19,29 @@ import org.junit.Test
 class BugReportTest {
     private val settings = HttpSyncSettings(bearerToken = "fixture")
     private val draft = BugReport(version = "1.2 (3)", device = "Phone · Android 15")
+
+    @Test fun reportCleanupLeavesRecentSharesAndUnrelatedFilesAlone() {
+        val cache = kotlin.io.path.createTempDirectory("report-cleanup").toFile()
+        val now = System.currentTimeMillis()
+        try {
+            fun file(name: String, age: Long) = java.io.File(cache, name).apply {
+                parentFile!!.mkdirs()
+                writeText("fixture")
+                assertTrue(setLastModified(now - age))
+            }
+            val old = 86_500_000L
+            val expired = listOf(file("report-videos/clip-a.mp4", old),
+                file("diagnostics-exports/video-report-b.mp4", old), file("diagnostics-exports/video-report-c.jpg", old))
+            val kept = listOf(file("diagnostics-exports/video-report-d.mp4", 60_000L),
+                file("report-videos/clip-e.mp4", 10_000L), file("diagnostics-exports/other.mp4", old),
+                file("report-videos/clip-unrelated.txt", old))
+            cleanupReportFiles(cache, now)
+            assertTrue(expired.none { it.exists() })
+            assertTrue(kept.all { it.isFile })
+        } finally {
+            cache.deleteRecursively()
+        }
+    }
 
     @Test fun credentialAndDiagnosticsScreensDoNotOfferAppCapture() {
         for (section in listOf(SettingsDetailSection.HttpSync, SettingsDetailSection.Advanced,
@@ -132,5 +156,103 @@ class BugReportTest {
         val image = full.edit(screenshot = byteArrayOf(1))
         assertNotEquals(full.id, image.id)
         assertNotEquals(image.id, image.edit(screenshot = null).id)
+    }
+
+    @Test fun onlyAuthenticatedExactVideoLimitsRaiseTheBudget() = runBlocking {
+        MockWebServer().use { server ->
+            var active = settings
+            val client = localClient(server) { active }
+            for ((code, body, expected) in listOf(
+                Triple(200, """{"maxVideoBytes":41943040}""", ADMIN_VIDEO_LIMIT),
+                Triple(200, """{"maxVideoBytes":"41943040"}""", REGULAR_VIDEO_LIMIT),
+                Triple(200, """{"maxVideoBytes":41943041}""", REGULAR_VIDEO_LIMIT),
+                Triple(200, """{"maxVideoBytes":10485760}""", REGULAR_VIDEO_LIMIT),
+                Triple(200, " ".repeat(4097) + """{"maxVideoBytes":41943040}""", REGULAR_VIDEO_LIMIT),
+                Triple(302, """{"maxVideoBytes":41943040}""", REGULAR_VIDEO_LIMIT),
+                Triple(401, """{"maxVideoBytes":41943040}""", REGULAR_VIDEO_LIMIT),
+                Triple(404, "old server", REGULAR_VIDEO_LIMIT),
+            )) {
+                server.enqueue(MockResponse().setResponseCode(code).setBody(body))
+                assertEquals(expected, client.videoLimit())
+                val request = server.takeRequest()
+                assertEquals("GET", request.method)
+                assertEquals("/api/book_sync/v1/bug-reports/limits", request.path)
+                assertEquals("Bearer fixture", request.getHeader("Authorization"))
+                assertEquals(0L, request.bodySize)
+            }
+            val sent = server.requestCount
+            active = settings.copy(baseUrl = "https://example.org")
+            assertEquals(REGULAR_VIDEO_LIMIT, client.videoLimit())
+            active = settings.copy(bearerToken = " ")
+            assertEquals(REGULAR_VIDEO_LIMIT, client.videoLimit())
+            assertEquals(sent, server.requestCount)
+        }
+    }
+
+    @Test fun videoOnlyMultipartReusesPreparedBytesAndIdAfterLostReceipt() = runBlocking {
+        val source = File.createTempFile("private-title", ".mp4")
+        try {
+            source.writeText("test-video-payload")
+            val report = draft.edit(video = ReportVideo(source, source.length(), 1000))
+            assertTrue(report.ready)
+            assertNotEquals(report.id, report.edit(video = null).id)
+            assertNotEquals(report.id, report.edit(video = ReportVideo(source, source.length(), 1000)).id)
+            MockWebServer().use { server ->
+                val client = localClient(server)
+                for ((code, result) in listOf(201 to ReportResult.Unconfirmed, 413 to ReportResult.VideoTooLarge,
+                    503 to ReportResult.VideoUnavailable, 409 to ReportResult.Conflict, 200 to ReportResult.Sent)) {
+                    val id = if (code == 201) "wrong" else report.id
+                    server.enqueue(MockResponse().setResponseCode(code).setBody("""{"id":"$id"}"""))
+                    assertEquals(result, client.send(report.edit()))
+                    val request = server.takeRequest()
+                    assertEquals("PUT", request.method)
+                    assertEquals("Bearer fixture", request.getHeader("Authorization"))
+                    assertEquals("/api/book_sync/v1/bug-reports/${report.id}", request.path)
+                    val type = requireNotNull(request.getHeader("Content-Type"))
+                    assertTrue(type.startsWith("multipart/form-data"))
+                    val boundary = type.substringAfter("boundary=")
+                    val body = request.body.readUtf8()
+                    assertFalse(body.contains(source.name))
+                    val parts = body.split("--$boundary")
+                    assertEquals(4, parts.size)
+                    assertTrue(parts[1].contains("name=\"report\""))
+                    assertFalse(parts[1].contains("filename="))
+                    val json = Json.parseToJsonElement(parts[1].substringAfter("\r\n\r\n").trim()).jsonObject
+                    assertEquals(mapOf("platform" to "android", "area" to "General", "description" to "",
+                        "version" to report.version, "device" to report.device), json.mapValues { it.value.jsonPrimitive.content })
+                    assertTrue(parts[2].contains("name=\"video\"; filename=\"report.mp4\""))
+                    assertTrue(parts[2].contains("Content-Type: video/mp4"))
+                    assertEquals(source.readText(), parts[2].substringAfter("\r\n\r\n").removeSuffix("\r\n"))
+                }
+            }
+        } finally {
+            source.delete()
+        }
+    }
+
+    @Test fun mixedOversizedAndMissingAttachmentsStayLocal() = runBlocking {
+        val client = BugReportClient(currentSettings = { error("Invalid draft must stay local") })
+        val source = File.createTempFile("private-title", ".mp4")
+        try {
+            val video = ReportVideo(source, 20, 500)
+            val clip = draft.edit(video = video)
+            assertEquals(ReportResult.Invalid, client.send(clip.edit(screenshot = byteArrayOf(1))))
+            assertEquals(ReportResult.Invalid, client.send(clip.edit(video = ReportVideo(source, ADMIN_VIDEO_LIMIT + 1, 500))))
+            assertEquals(ReportResult.Invalid, client.send(clip.edit(video = ReportVideo(source, 1, 0))))
+            assertEquals(ReportResult.VideoMissing, client.send(clip))
+            source.delete()
+            assertEquals(ReportResult.VideoMissing, client.send(clip))
+        } finally {
+            source.delete()
+        }
+    }
+
+    @Test fun bitrateReservesSpaceForSoundAndRespectsAccountBudget() {
+        assertEquals(3_000_000, reportVideoBitrate(1000, true, REGULAR_VIDEO_LIMIT))
+        val ordinary = reportVideoBitrate(120_000, true, REGULAR_VIDEO_LIMIT)
+        assertTrue(ordinary < reportVideoBitrate(120_000, true, ADMIN_VIDEO_LIMIT))
+        assertEquals(ordinary + 128_000, reportVideoBitrate(120_000, false, REGULAR_VIDEO_LIMIT))
+        assertTrue(runCatching { reportVideoBitrate(Long.MAX_VALUE, false, ADMIN_VIDEO_LIMIT) }
+            .exceptionOrNull() is ReportVideoTooLarge)
     }
 }

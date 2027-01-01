@@ -12,6 +12,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -170,13 +171,40 @@ internal class VideoProgressSync(
         }
         if (checkpoint.flush) {
             revision.update { it + 1 }
-            var sent = false
-            retryVideoSyncLater {
-                push(id)
-                sent = true
-            }
-            if (!sent) unsent = true
+            publish(id)
         }
+    }
+
+    /** A deliberate seek, never a playback session. Do not read media or send HTTP under the lock. */
+    suspend fun setWatched(
+        movie: VideoMovie, watched: Boolean, owner: String?, scope: CoroutineScope,
+        metadataTimeoutMs: Long = 15_000L, readDuration: suspend () -> Long?,
+    ): Boolean {
+        if (!movie.playable || movie.isWatched == watched || account() != owner) return false
+        val duration = movie.durationMs.takeIf { it > 0 }
+            ?: withTimeoutOrNull(metadataTimeoutMs) { readDuration() } ?: return false
+        if (duration !in 1L..Int.MAX_VALUE.toLong()) return false
+        saves.withLock {
+            if (account() != owner) return false
+            repository.save(movie.id, if (watched) duration else 0L, duration, movie.delayMs,
+                owner, now(), expected = movie) ?: return false
+            if (owner != null) {
+                unchecked.remove(owner to movie.id)
+                ahead.remove(owner to movie.id)
+            }
+        }
+        revision.update { it + 1 }
+        if (owner != null) scope.launch { publish(movie.id) }
+        return true
+    }
+
+    private suspend fun publish(id: String) {
+        var sent = false
+        retryVideoSyncLater {
+            push(id)
+            sent = true
+        }
+        if (!sent) unsent = true
     }
 
     /**

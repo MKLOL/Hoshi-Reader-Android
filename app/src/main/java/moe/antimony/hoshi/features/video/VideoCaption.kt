@@ -37,6 +37,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.positionOnScreen
+import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
@@ -54,9 +56,6 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -111,6 +110,7 @@ internal fun VideoCaption(
     playback: VideoPlayback? = null,
     study: VideoStudy? = null,
     onRecent: ((VideoCaptionFrame) -> Unit)? = null,
+    onTranslateBounds: (Rect) -> Unit = {},
     card: CardInProgress? = null,
     grammar: VideoGrammar? = null,
 ) {
@@ -233,6 +233,7 @@ internal fun VideoCaption(
         key(shown) {
             CaptionRow(
                 hasTranslation = onRecent != null || snapshot.translations.isNotEmpty(),
+                onTranslateBounds = onTranslateBounds,
                 translate = {
                     if (onRecent != null) onRecent(snapshot) else {
                         inspect()
@@ -245,32 +246,30 @@ internal fun VideoCaption(
                 Column(
                     Modifier.verticalScroll(rememberScrollState())
                         .background(Color.Black.copy(alpha = boxOpacity.coerceIn(0f, 1f)), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                        .padding(vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     BoxWithConstraints {
-                        val measure = rememberTextMeasurer()
-                        val fitted = remember(sentence.text, fontSize, measure, constraints.maxWidth) {
-                            val width = measure.measure(sentence.text, TextStyle(fontSize = fontSize.sp,
-                                fontFamily = FontFamily.SansSerif), softWrap = false).size.width
-                            videoCaptionSize(fontSize, width, constraints.maxWidth)
+                        // Reclaim space on phone-sized panes before reducing the font.
+                        Box(Modifier.padding(horizontal = if (maxWidth < 380.dp) 4.dp else 10.dp)) {
+                            SentenceText(
+                                sentence = sentence,
+                                highlight = highlight,
+                                foreground = Color.White,
+                                fontFamily = FontFamily.SansSerif,
+                                fontSizeSp = fontSize,
+                                fitFont = ::videoCaptionSize,
+                                balanceLines = true,
+                                lineHeightMultiplier = 1.4f,
+                                showFurigana = showFurigana,
+                                screenOrigin = { origin },
+                                onTapOutside = ::dismiss,
+                                onTapSeparator = {}, // A near miss must not close the card and resume the video.
+                                onWordTap = ::select,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.captionActions(sentence, { origin }, ::select),
+                            )
                         }
-                        SentenceText(
-                            sentence = sentence,
-                            highlight = highlight,
-                            foreground = Color.White,
-                            fontFamily = FontFamily.SansSerif,
-                            fontSizeSp = fitted,
-                            balanceLines = true,
-                            lineHeightMultiplier = 1.4f,
-                            showFurigana = showFurigana,
-                            screenOrigin = { origin },
-                            onTapOutside = ::dismiss,
-                            onTapSeparator = {}, // A near miss must not close the card and resume the video.
-                            onWordTap = ::select,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.captionActions(sentence, { origin }, ::select),
-                        )
                     }
                 }
             }
@@ -342,6 +341,7 @@ internal fun VideoCaption(
 @Composable
 private fun CaptionRow(
     hasTranslation: Boolean,
+    onTranslateBounds: (Rect) -> Unit,
     translate: () -> Unit,
     modifier: Modifier,
     caption: @Composable () -> Unit,
@@ -352,6 +352,7 @@ private fun CaptionRow(
             IconButton(
                 onClick = translate,
                 modifier = Modifier.size(48.dp).testTag("video-translate")
+                    .onGloballyPositioned { onTranslateBounds(Rect(it.positionOnScreen(), it.size.toSize())) }
                     .background(Color.Black.copy(alpha = 0.65f), CircleShape),
             ) {
                 Icon(Icons.Rounded.Translate, stringResource(R.string.video_caption_notes), tint = Color.White)
@@ -370,7 +371,7 @@ private fun CaptionRow(
         val x = minOf((width - text.width) / 2, width - text.width - reserved).coerceAtLeast(0)
         layout(width, height) {
             text.place(x, (height - text.height) / 2)
-            button?.place(x + text.width + gap, (height - button.height) / 2)
+            button?.place(x + text.width + gap, height - button.height)
         }
     }
 }

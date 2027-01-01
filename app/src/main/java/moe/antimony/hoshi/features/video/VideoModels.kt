@@ -34,7 +34,10 @@ internal data class VideoMovie(
     val externalUri: String? = null,
     val watchedAtMs: Long = 0,
     val subtitlePin: VideoSubtitlePin? = null,
-)
+    val installedAtMs: Long = 0,
+) {
+    val isWatched get() = positionMs > 0 && videoResumePosition(positionMs, durationMs) == 0L
+}
 
 internal fun VideoMovie.playbackUri(): Uri = externalUri?.let(Uri::parse) ?: Uri.fromFile(file)
 

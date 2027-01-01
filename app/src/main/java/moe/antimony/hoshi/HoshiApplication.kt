@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import moe.antimony.hoshi.features.ai.offline.OfflineLlmManager
 import moe.antimony.hoshi.features.diagnostics.installCrashDiagnostics
+import moe.antimony.hoshi.features.report.cleanupReportFiles
 import moe.antimony.hoshi.features.update.AndroidUpdateDownloadManager
 import moe.antimony.hoshi.features.update.UpdateApkCleanup
 import moe.antimony.hoshi.features.update.UpdateConfig
@@ -94,6 +95,7 @@ class HoshiApplication : Application() {
         // Reclaim disk from models an older build downloaded into internal storage before the
         // model dir moved to external app-specific storage (one-time, in the background).
         CoroutineScope(Dispatchers.IO).launch {
+            runCatching { cleanupReportFiles(cacheDir) }
             runCatching { OfflineLlmManager.cleanupLegacyInternalModels(this@HoshiApplication) }
             if (!BuildConfig.VIDEO_PLAYER) runCatching { removeVideoDownloadChannel() }
         }

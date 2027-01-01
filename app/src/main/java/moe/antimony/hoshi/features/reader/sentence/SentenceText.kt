@@ -32,6 +32,8 @@ import androidx.compose.ui.semantics.getTextLayoutResult
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
@@ -84,6 +86,8 @@ internal fun SentenceText(
     /** A tap on punctuation or a space, where no word can start. */
     onTapSeparator: () -> Unit = onTapOutside,
     balanceLines: Boolean = false,
+    /** Optional one-line-per-authored-line sizing, including actual inline ruby widths. */
+    fitFont: ((requestedSp: Float, naturalPx: Int, availablePx: Int) -> Float)? = null,
 ) {
     val density = LocalDensity.current
     val selectionDensity by rememberUpdatedState(LocalPlatformDensity.current ?: density)
@@ -95,7 +99,7 @@ internal fun SentenceText(
     val groups = remember(sentence.text, sentence.ruby) { sentenceRubyGroups(sentence.text, sentence.ruby) }
     var layout by remember(sentence) { mutableStateOf<TextLayoutResult?>(null) }
     var origin by remember { mutableStateOf(Offset.Zero) }
-    val plainStyle = TextStyle(
+    val requestedStyle = TextStyle(
         color = foreground,
         fontFamily = fontFamily,
         fontSize = fontSizeSp.sp,
@@ -103,66 +107,93 @@ internal fun SentenceText(
         textAlign = TextAlign.Start,
         localeList = JapaneseGlyphs,
     )
-    val readingStyle = plainStyle.copy(fontSize = (fontSizeSp * 0.5f).sp)
 
     BoxWithConstraints {
         val availableWidth = with(density) { maxWidth.toPx() }
-        val measuredGroups = remember(groups, plainStyle, readingStyle, highlight, showFurigana, availableWidth, textMeasurer, density) {
-            fun measure(group: SentenceRubyGroup): MeasuredSentenceRuby {
-                val readings = if (showFurigana) group.annotations.map { annotation ->
-                    annotation to textMeasurer.measure(annotation.reading, readingStyle, softWrap = false, maxLines = 1)
-                } else emptyList()
-                val base = buildAnnotatedString {
-                    append(group.base)
-                    // A long child reading reserves space over its own base; it must not drift
-                    // over an unannotated neighbor just because both belong to one compound.
-                    readings.forEach { (annotation, reading) ->
-                        val end = annotation.start + annotation.length
-                        val child = group.base.substring(annotation.start, end)
-                        val childWidth = textMeasurer.measure(child, plainStyle, softWrap = false, maxLines = 1).size.width
-                        val extra = (reading.size.width - childWidth).coerceAtLeast(0).toFloat()
-                        if (extra > 0f) addStyle(
-                            SpanStyle(letterSpacing = with(density) { (extra / child.codePointCount(0, child.length)).toSp() }),
-                            annotation.start, end,
-                        )
+        val (plainStyle, measuredGroups) = remember(
+            sentence.text, groups, requestedStyle, highlight, showFurigana, availableWidth, textMeasurer, density, fitFont,
+        ) {
+            fun measureAt(plainStyle: TextStyle): List<MeasuredSentenceRuby> {
+                val readingStyle = plainStyle.copy(fontSize = plainStyle.fontSize * 0.5f)
+                fun measure(group: SentenceRubyGroup): MeasuredSentenceRuby {
+                    val readings = if (showFurigana) group.annotations.map { annotation ->
+                        annotation to textMeasurer.measure(annotation.reading, readingStyle, softWrap = false, maxLines = 1)
+                    } else emptyList()
+                    val base = buildAnnotatedString {
+                        append(group.base)
+                        // A long child reading reserves space over its own base; it must not drift
+                        // over an unannotated neighbor just because both belong to one compound.
+                        readings.forEach { (annotation, reading) ->
+                            val end = annotation.start + annotation.length
+                            val child = group.base.substring(annotation.start, end)
+                            val childWidth = textMeasurer.measure(child, plainStyle, softWrap = false, maxLines = 1).size.width
+                            val extra = (reading.size.width - childWidth).coerceAtLeast(0).toFloat()
+                            if (extra > 0f) addStyle(
+                                SpanStyle(letterSpacing = with(density) { (extra / child.codePointCount(0, child.length)).toSp() }),
+                                annotation.start, end,
+                            )
+                        }
+                        highlight?.let { range ->
+                            val start = maxOf(group.start, range.first)
+                            val end = minOf(group.end, range.last + 1)
+                            if (start < end) addStyle(
+                                SpanStyle(background = foreground.copy(alpha = 0.18f)),
+                                start - group.start,
+                                end - group.start,
+                            )
+                        }
                     }
-                    highlight?.let { range ->
-                        val start = maxOf(group.start, range.first)
-                        val end = minOf(group.end, range.last + 1)
-                        if (start < end) addStyle(
-                            SpanStyle(background = foreground.copy(alpha = 0.18f)),
-                            start - group.start,
-                            end - group.start,
-                        )
+                    val baseLayout = textMeasurer.measure(base, plainStyle, softWrap = false, maxLines = 1)
+                    val measuredReadings = readings.map { (annotation, reading) ->
+                        val bounds = (annotation.start until annotation.start + annotation.length).map { baseLayout.getBoundingBox(it) }
+                        val center = (bounds.minOf { it.left } + bounds.maxOf { it.right }) / 2f
+                        MeasuredSentenceReading(reading, center - reading.size.width / 2f)
                     }
+                    val left = minOf(0f, measuredReadings.minOfOrNull { it.left } ?: 0f)
+                    val right = maxOf(baseLayout.size.width.toFloat(), measuredReadings.maxOfOrNull { it.left + it.layout.size.width } ?: 0f)
+                    val placement = sentenceRubyPlacement(
+                        right - left,
+                        baseLayout.size.height.toFloat(),
+                        0f,
+                        measuredReadings.maxOfOrNull { it.layout.size.height.toFloat() } ?: 0f,
+                        availableWidth,
+                    )
+                    return MeasuredSentenceRuby(
+                        group,
+                        baseLayout,
+                        measuredReadings,
+                        placement.copy(baseLeft = placement.baseLeft - left * placement.scale),
+                        naturalWidth = right - left,
+                    )
                 }
-                val baseLayout = textMeasurer.measure(base, plainStyle, softWrap = false, maxLines = 1)
-                val measuredReadings = readings.map { (annotation, reading) ->
-                    val bounds = (annotation.start until annotation.start + annotation.length).map { baseLayout.getBoundingBox(it) }
-                    val center = (bounds.minOf { it.left } + bounds.maxOf { it.right }) / 2f
-                    MeasuredSentenceReading(reading, center - reading.size.width / 2f)
-                }
-                val left = minOf(0f, measuredReadings.minOfOrNull { it.left } ?: 0f)
-                val right = maxOf(baseLayout.size.width.toFloat(), measuredReadings.maxOfOrNull { it.left + it.layout.size.width } ?: 0f)
-                val placement = sentenceRubyPlacement(
-                    right - left,
-                    baseLayout.size.height.toFloat(),
-                    0f,
-                    measuredReadings.maxOfOrNull { it.layout.size.height.toFloat() } ?: 0f,
-                    availableWidth,
-                )
-                return MeasuredSentenceRuby(
-                    group,
-                    baseLayout,
-                    measuredReadings,
-                    placement.copy(baseLeft = placement.baseLeft - left * placement.scale),
-                    naturalWidth = right - left,
-                )
+                // Measure each atom once: deciding whether a compound fits already measured it.
+                val cache = HashMap<SentenceRubyGroup, MeasuredSentenceRuby>()
+                fun measured(group: SentenceRubyGroup) = cache.getOrPut(group) { measure(group) }
+                return fitSentenceRubyGroups(groups, availableWidth) { measured(it).naturalWidth }.map(::measured)
             }
-            // Measure each atom once: deciding whether a compound fits already measured it.
-            val cache = HashMap<SentenceRubyGroup, MeasuredSentenceRuby>()
-            fun measured(group: SentenceRubyGroup) = cache.getOrPut(group) { measure(group) }
-            fitSentenceRubyGroups(groups, availableWidth) { measured(it).naturalWidth }.map(::measured)
+            val initial = measureAt(requestedStyle)
+            if (fitFont == null || !availableWidth.isFinite()) return@remember requestedStyle to initial
+            fun width(style: TextStyle, items: List<MeasuredSentenceRuby>) = textMeasurer.measure(
+                AnnotatedString(sentence.text), style, softWrap = false,
+                placeholders = items.map {
+                    AnnotatedString.Range(it.placeholder(density), it.group.start, it.group.end)
+                },
+            ).size.width
+            // Measure without soft wraps, preserving explicit newlines. A reading wider
+            // than its base changes both the break point and the tappable glyph positions.
+            val fitted = fitFont(fontSizeSp, width(requestedStyle, initial), availableWidth.toInt())
+            if (fitted >= fontSizeSp) return@remember requestedStyle to initial
+            val style = requestedStyle.copy(fontSize = fitted.sp)
+            val adjusted = measureAt(style)
+            // Each inline box rounds independently. Retry once with the measured
+            // overshoot, keeping the original sizing policy and its readability floor.
+            val actual = width(style, adjusted)
+            if (actual <= availableWidth) return@remember style to adjusted
+            val corrected = fitFont(fontSizeSp, kotlin.math.ceil(actual * fontSizeSp / fitted).toInt(), availableWidth.toInt())
+            if (corrected >= fitted) return@remember requestedStyle to initial
+            val retryStyle = requestedStyle.copy(fontSize = corrected.sp)
+            val retry = measureAt(retryStyle)
+            if (width(retryStyle, retry) <= availableWidth) retryStyle to retry else requestedStyle to initial
         }
         // The pointer handler lives for the sentence, but fonts, pane width and visibility change.
         val currentGroups by rememberUpdatedState(measuredGroups)
@@ -181,11 +212,7 @@ internal fun SentenceText(
         }
         val inlineContent = measuredGroups.mapIndexed { index, measured ->
             "ruby-$index" to InlineTextContent(
-                Placeholder(
-                    width = with(density) { measured.placement.width.toSp() },
-                    height = with(density) { measured.placement.height.toSp() },
-                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextBottom,
-                ),
+                measured.placeholder(density),
             ) {
                 Canvas(Modifier.fillMaxSize().testTag("sentence-ruby-$index").semantics {
                     getTextLayoutResult { result -> result.add(measured.base); true }
@@ -212,7 +239,7 @@ internal fun SentenceText(
         }.toMap()
         val lineHeight = with(density) {
             maxOf(
-                fontSizeSp.sp.toPx() * lineHeightMultiplier,
+                plainStyle.fontSize.toPx() * lineHeightMultiplier,
                 measuredGroups.maxOfOrNull { it.placement.height } ?: 0f,
             ).toSp()
         }
@@ -339,4 +366,8 @@ private fun characterAt(layout: TextLayoutResult, point: Offset): Int {
         }
         SentenceGlyphBounds(bounds.left, bounds.top, bounds.right, bounds.bottom)
     }
+}
+
+private fun MeasuredSentenceRuby.placeholder(density: Density) = with(density) {
+    Placeholder(placement.width.toSp(), placement.height.toSp(), PlaceholderVerticalAlign.TextBottom)
 }

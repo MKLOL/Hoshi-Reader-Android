@@ -9,6 +9,15 @@ import org.junit.Test
 
 class MangaFuriganaTest {
     @Test
+    fun pronounUsesEverydayJapaneseExceptInFormalPlurals() {
+        assertTrue(MangaFuriganaSpan(4, 1, "わたし") in MangaFurigana.annotations("（先生）私です。"))
+        for (formal in listOf("私ども", "私共")) {
+            assertEquals(formal, MangaFuriganaSpan(0, 1, "わたくし"), MangaFurigana.annotations(formal).first())
+        }
+        assertEquals(MangaFuriganaSpan(0, 2, "しりつ"), MangaFurigana.annotations("私立").single())
+    }
+
+    @Test
     fun knownCompoundsUseDictionaryReadingsInHiragana() {
         assertEquals(
             listOf(MangaFuriganaSpan(0, 3, "にほんご"), MangaFuriganaSpan(4, 2, "べんきょう")),

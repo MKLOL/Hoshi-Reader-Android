@@ -85,6 +85,7 @@ internal fun VideoLibrary(
         onAdd = add,
         onSeparate = { separate = true },
         onRemove = { remove = it },
+        onSetWatched = { movie, watched -> model.setWatched(movie, watched, state.owner) },
         actions = VideoLibraryActions(
             statistics = { statistics = true }, history = { history = true }, syncPositions = model::syncPositions,
             drive = { drive.launch(arrayOf("*/*")) },

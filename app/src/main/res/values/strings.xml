@@ -1,4 +1,8 @@
 <resources>
+    <string name="video_episode_mark_watched">Mark as watched</string>
+    <string name="video_episode_mark_unwatched">Mark as unwatched</string>
+    <string name="video_episode_watched">Watched</string>
+    <string name="video_episode_mark_failed">Could not update watch status. Check that the video is available and try again.</string>
     <string name="app_name">Seiun – Japanese Immersion</string>
     <string name="action_ok">OK</string>
     <string name="action_cancel">Cancel</string>
@@ -1361,6 +1365,7 @@
     <string name="video_grammar_lessons">Grammar lessons</string>
     <string name="video_grammar_lesson">Grammar lesson</string>
     <string name="video_grammar_here">In this line</string>
+    <string name="video_grammar_part">Part %1$s</string>
     <string name="video_recent">Recent subtitles</string>
     <string name="video_no_notes">No translation for this line</string>
     <string name="video_back_to_pause">Back to %1$s</string>
@@ -1386,10 +1391,10 @@
     <string name="report_capture_now">Capture</string>
     <string name="report_capture_blocked">Protected screen</string>
     <string name="report_image_failed">Could not prepare that image. Try another screenshot or send a description.</string>
-    <string name="report_privacy">Describe the issue or attach a screenshot. Check for private details first. Book Sync sends the text, picture and details shown here to Seiun support only. Reports are kept for 30 days.</string>
+    <string name="report_privacy">Describe the issue or attach a screenshot or video. Check for private details first. Book Sync sends the text, attachment and details shown here to Seiun support only. Reports are kept for 30 days.</string>
     <string name="report_setup">To send in the app, connect to dragos.games in Settings → Advanced → Book Sync. You can also use email or GitHub below.</string>
     <string name="report_credentials">Check your access in Settings → Advanced → Book Sync, or use email below.</string>
-    <string name="report_invalid">Check the description and try another screenshot.</string>
+    <string name="report_invalid">Check the description and attachment and try again.</string>
     <string name="report_conflict">This ID belongs to another report. Choose a new ID to keep your draft and try again.</string>
     <string name="report_new_id">Use a new report ID</string>
     <string name="report_too_large">The screenshot is too large. Choose a smaller one or remove it.</string>
@@ -1514,4 +1519,17 @@
     <string name="video_cancel_upload">Cancel upload of %1$s</string>
     <string name="video_retry_upload">Retry uploading %1$s</string>
     <string name="video_dismiss_upload">Dismiss upload error for %1$s</string>
+    <string name="report_video_photos">Video from Photos…</string>
+    <string name="report_video_files">Video from Files…</string>
+    <string name="report_video_hint">One attachment per report. Video includes sound and is compressed on this device to fit 10 MB, or 40 MB for Book Sync admins.</string>
+    <string name="report_video_preparing">Preparing video on this device…</string>
+    <string name="report_video_size">Video · %1$d s · %2$s</string>
+    <string name="report_video_preview">Preview video</string>
+    <string name="report_video_remove">Remove video</string>
+    <string name="report_video_failed">Could not open this video. Check free storage or choose another clip.</string>
+    <string name="report_video_too_large">Video exceeds the upload limit. Trim the clip and choose it again.</string>
+    <string name="report_video_unavailable">Book Sync could not process the video. Try another clip, remove the video, or share by email.</string>
+    <string name="report_video_missing">The prepared video is no longer available. Choose it again.</string>
+    <string name="report_video_confirm">Send this video, including any sound, and the report details to Seiun support through Book Sync?</string>
+    <string name="report_video_send">Send video</string>
 </resources>

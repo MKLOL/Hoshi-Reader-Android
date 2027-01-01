@@ -88,11 +88,13 @@ internal fun MangaReaderWebView(
     onPageLoadStarted: () -> Unit = {},
     actionInsets: Insets = Insets.NONE,
     onRendererLost: () -> Unit = {},
+    onBackgroundTap: () -> Unit = {},
     onPopupPageChanged: ((WebView, MangaPopupPage?) -> Unit)? = null,
 ) {
     val currentOnNavigate = rememberUpdatedState(onNavigate)
     val currentOnTextSelected = rememberUpdatedState(onTextSelected)
     val currentOnSelectionCleared = rememberUpdatedState(onSelectionCleared)
+    val currentOnBackgroundTap = rememberUpdatedState(onBackgroundTap)
     val currentOnAskAi = rememberUpdatedState(onAskAi)
     val currentOnBubbleRevealed = rememberUpdatedState(onBubbleRevealed)
     val currentOnBubbleCopied = rememberUpdatedState(onBubbleCopied)
@@ -194,6 +196,7 @@ internal fun MangaReaderWebView(
                     )
                     addJavascriptInterface(
                         MangaTapBridge(
+                            onBackgroundTap = { currentOnBackgroundTap.value() },
                             onSelectedNothing = { currentOnSelectionCleared.value() },
                             onBubbleRevealed = { text, blockId -> currentOnBubbleRevealed.value(text, blockId) },
                             onScrollableBubbleRegions = bubbleScrollRegions::update,

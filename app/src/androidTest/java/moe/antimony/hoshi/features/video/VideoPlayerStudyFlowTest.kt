@@ -14,6 +14,8 @@ import kotlinx.coroutines.runBlocking
 import moe.antimony.hoshi.HoshiApplication
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -34,6 +36,70 @@ class VideoPlayerStudyFlowTest {
     private fun waitForControl(label: Int) {
         val name = compose.activity.getString(label)
         compose.waitUntil(15000) { compose.onAllNodesWithContentDescription(name).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun sameSpotClosesTranslationAndKeyboardDoesNotShiftFullscreenProgress() = runBlocking<Unit> {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("disposableVideoGate") == "true")
+        val app = compose.activity.application as HoshiApplication
+        val container = app.appContainer
+        val area = File(app.cacheDir, "qa")
+        val file = File(area, "01-h264.mp4")
+        check(file.length() > 0)
+        val repo = container.videoProgress.repository
+        check(repo.list().isEmpty())
+        val source = File(area, "01-h264.ja.srt")
+        val notes = File(area, "01-h264.translated.srt")
+        source.writeText("1\n00:00:00,000 --> 00:00:10,000\n私(わたし)も直撃(ちょくげき)を食(く)らっていたら\n危(あぶ)ないところでした\n")
+        notes.writeText("1\n00:00:00,000 --> 00:00:10,000\nA close call.\n")
+        val movie = repo.add(Pick(file), Pick(source), Pick(notes))
+        val show = mutableStateOf(true)
+        try {
+            compose.setContent {
+                CompositionLocalProvider(LocalHoshiAppContainer provides container) {
+                    if (show.value) VideoPlayerScreen(movie.id, { show.value = false })
+                }
+            }
+            waitForControl(R.string.video_pause)
+            control(R.string.video_pause).performClick()
+            waitForControl(R.string.video_play)
+            fun bounds(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInWindow
+            for (immersive in listOf(false, true)) {
+                if (immersive) control(R.string.video_expand).performClick()
+                val progress = if (immersive) bounds("video-bottom-progress") else null
+                if (progress != null) assertEquals(compose.activity.window.decorView.height.toFloat(), progress.bottom, 1f)
+                val original = bounds("video-translate")
+                compose.onNodeWithTag("video-translate").performTouchInput { click() }
+                compose.waitUntil(10_000) { !compose.activity.hasWindowFocus() }
+                compose.waitForIdle()
+                val close = bounds("video-recent-close")
+                val panel = bounds("video-recent")
+                assertFalse("Translation covers the close button", panel.overlaps(close))
+                assertEquals(original.center.x, close.center.x, 1f)
+                assertEquals(original.center.y, close.center.y, 1f)
+                if (progress != null && android.os.Build.VERSION.SDK_INT >= 30) {
+                    withStudyKeyboard(compose) {
+                        assertEquals(progress, bounds("video-bottom-progress"))
+                        assertEquals(panel, bounds("video-recent"))
+                        assertEquals(close, bounds("video-recent-close"))
+                    }
+                }
+                compose.onNodeWithTag("video-recent-close").performTouchInput {
+                    click(original.center - close.topLeft)
+                }
+                compose.onNodeWithTag("video-recent").assertDoesNotExist()
+                if (immersive) {
+                    assertEquals(progress, bounds("video-bottom-progress"))
+                    control(R.string.video_controls).performClick()
+                }
+                control(R.string.video_play).assertIsDisplayed()
+            }
+        } finally {
+            compose.runOnIdle { show.value = false }
+            compose.waitForIdle()
+            repo.remove(movie.id)
+            source.delete()
+            notes.delete()
+        }
     }
 
     @Test fun shortPausedStepsKeepTheCurrentTranslationInBothDirections() = runBlocking<Unit> {

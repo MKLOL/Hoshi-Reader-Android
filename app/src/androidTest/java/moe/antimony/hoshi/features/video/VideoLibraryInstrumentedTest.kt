@@ -29,6 +29,18 @@ class VideoLibraryInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
 
+    @Test fun softwareOnlyContainerHasARealLengthBeforePlayback() = runBlocking<Unit> {
+        val file = File.createTempFile("video-library-", ".wmv", context.cacheDir)
+        try {
+            instrumentation.context.assets.open("video/wide.wmv").use { file.outputStream().use(it::copyTo) }
+            val movie = VideoMovie(VideoFormats.movieId(file), "Wide", file)
+            val length = videoLibraryDuration(context, movie)
+            assertTrue("Expected the six-second WMV fixture, got $length ms", length != null && length in 5_800L..6_300L)
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test fun documentLinkChecksTheActualMovieWithoutCopyingItOrFollowingASwappedFile() = runBlocking<Unit> {
         val area = File(context.cacheDir, "diagnostics-exports").apply { mkdirs() }
         val root = Files.createTempDirectory(area.toPath(), "test-drive-").toFile()
@@ -43,6 +55,15 @@ class VideoLibraryInstrumentedTest {
             assertEquals(uri, linked.playbackUri())
             assertFalse(linked.file.exists())
             assertTrue(drive.verify(library.list().single()))
+            val local = videoLibraryDuration(context, linked.copy(externalUri = null, file = movie))
+            assertTrue(local != null && local > 0L)
+            val sync = VideoProgressSync(library) { null }
+            assertTrue(sync.setWatched(linked, true, null, this) { videoLibraryDuration(context, linked) })
+            val marked = library.list().single()
+            assertEquals(local, marked.positionMs)
+            assertEquals(marked.durationMs, marked.positionMs)
+            assertTrue(marked.isWatched)
+            assertFalse(marked.file.exists())
             movie.writeText("different episode")
             assertFalse(drive.verify(linked))
             val problem = runCatching { drive.link(uri, reconnectId = linked.id) }.exceptionOrNull()

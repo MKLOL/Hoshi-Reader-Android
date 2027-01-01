@@ -1165,7 +1165,8 @@ internal object MangaPageHtml {
                 var hadSelection = !!window.hoshiSelection?.selection;
                 var result = window.hoshiManga.handleTap(event.clientX, event.clientY, maxLength);
                 if ((result == null || (hadSelection && result === '__revealed__')) && window.HoshiMangaTap) {
-                  window.HoshiMangaTap.selectedNothing(window.hoshiMangaLoadSequence || 0);
+                  window.HoshiMangaTap.selectedNothing(window.hoshiMangaLoadSequence || 0,
+                    !event.target.closest?.('.ocr-box'));
                 }
               }, true);
             },
@@ -1244,7 +1245,7 @@ internal object MangaPageHtml {
                   manga.lookupAnchor = null;
                   window.hoshiMangaDictionary?.discardSelection();
                   window.hoshiSelection.clearSelection();
-                  if (window.HoshiMangaTap) window.HoshiMangaTap.selectedNothing(window.hoshiMangaLoadSequence || 0);
+                  if (window.HoshiMangaTap) window.HoshiMangaTap.selectedNothing(window.hoshiMangaLoadSequence || 0, false);
                 }
               }
               manga.notifyScrollableBubbleRegions();

@@ -13,13 +13,23 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionOnScreen
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.round
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -27,6 +37,10 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -86,7 +100,7 @@ internal fun VideoStudyNotes(cue: VideoCue, furigana: Boolean, delay: Long = 0, 
 @Composable
 internal fun VideoRecentPanel(
     page: VideoRecent, furigana: Boolean, close: () -> Unit, play: (VideoCue) -> Unit, study: VideoStudy,
-    grammar: VideoGrammar? = null,
+    grammar: VideoGrammar? = null, translateButton: Rect? = null,
 ) {
     val settings by LocalHoshiAppContainer.current.readerSettingsRepository.settings
         .collectAsStateWithLifecycle(initialValue = ReaderSettings())
@@ -110,15 +124,53 @@ internal fun VideoRecentPanel(
             study.record(VideoStudyEvent.translationView, it, "recent")
         }
     }
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = close, properties = DialogProperties(
+        usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
+    )) {
         val density = LocalDensity.current
-        BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().padding(8.dp), contentAlignment = Alignment.Center) {
+        // The dialog and the immersive player have different window origins. Keep the
+        // button in screen coordinates, excluding the keyboard from the panel bounds.
+        val anchored = translateButton != null
+        if (anchored) {
+            // A dialog owns a new window. Match the player so its navigation bar
+            // cannot displace the target when the subtitle is at the very bottom.
+            val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+            LaunchedEffect(window) {
+                window ?: return@LaunchedEffect
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    hide(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+        }
+        var origin by remember { mutableStateOf(Offset.Zero) }
+        BoxWithConstraints(Modifier.fillMaxSize()
+            .windowInsetsPadding(if (anchored) WindowInsets.displayCutout
+                else WindowInsets.systemBars.union(WindowInsets.displayCutout))
+            .padding(if (anchored) 0.dp else 8.dp)
+            .onGloballyPositioned { origin = it.positionOnScreen() },
+            contentAlignment = AbsoluteAlignment.TopLeft,
+        ) {
             val card = style.resolveVideoTranslation(maxWidth.value.toDouble(), maxHeight.value.toDouble())
-            val width = card.width.dp
-            val height = card.height.dp
-            val panelWidth = minOf(width, maxWidth)
+            val available = IntSize(constraints.maxWidth, constraints.maxHeight)
+            val side = with(density) { 48.dp.roundToPx() }
+            val button = translateButton?.takeUnless { it.isEmpty }?.let {
+                val center = (it.center - origin).round()
+                IntRect(
+                    IntOffset((center.x - side / 2).coerceIn(0, (available.width - side).coerceAtLeast(0)),
+                        (center.y - side / 2).coerceIn(0, (available.height - side).coerceAtLeast(0))),
+                    IntSize(side, side),
+                )
+            }
+            val panel = with(density) {
+                recentPanelBounds(available, IntSize(card.width.dp.roundToPx(), card.height.dp.roundToPx()),
+                    button, 8.dp.roundToPx(), 240.dp.roundToPx())
+            }
+            val panelWidth = with(density) { panel.width.toDp() }
             val wide = panelWidth >= 520.dp
-            Surface(Modifier.size(width, height).testTag("video-recent").onPreviewKeyEvent { e ->
+            Surface(Modifier.absoluteOffset { panel.topLeft }
+                .size(panelWidth, with(density) { panel.height.toDp() })
+                .testTag("video-recent").onPreviewKeyEvent { e ->
                 val event = e.nativeKeyEvent
                 if (event.action != KeyEvent.ACTION_DOWN || !event.hasNoModifiers()) false else when (event.keyCode) {
                     KeyEvent.KEYCODE_DPAD_UP -> { select(index - 1); true }
@@ -137,8 +189,13 @@ internal fun VideoRecentPanel(
                             DropdownMenu(menu, { menu = false }) {
                                 for (i in page.recent.indices.reversed()) {
                                     val line = page.recent[i]
-                                    DropdownMenuItem(text = { Text(videoTime(page.time(line)) + "  " + videoCaptionSentence(line).text,
-                                        maxLines = 3, overflow = TextOverflow.Ellipsis) }, onClick = { select(i) })
+                                    DropdownMenuItem(text = {
+                                        Column(Modifier.padding(vertical = 6.dp)) {
+                                            Text(videoTime(page.time(line)) + "  " + videoCaptionSentence(line).text,
+                                                maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                            RecentTranslation(line.translation)
+                                        }
+                                    }, onClick = { select(i) })
                                 }
                             }
                         }
@@ -151,14 +208,16 @@ internal fun VideoRecentPanel(
                     HorizontalDivider()
                     Row(Modifier.weight(1f)) {
                         if (wide) {
-                            LaunchedEffect(index) { list.scrollToItem((index - 1).coerceIn(0, page.recent.lastIndex)) }
-                            LazyColumn(Modifier.width((panelWidth * .26f).coerceIn(142.dp, 270.dp)).fillMaxHeight(), state = list) {
+                            LaunchedEffect(index) { list.scrollToItem(index.coerceIn(0, page.recent.lastIndex)) }
+                            LazyColumn(Modifier.width((panelWidth * .30f).coerceIn(164.dp, 360.dp)).fillMaxHeight(), state = list) {
                                 items(page.recent.size) { i ->
                                     val line = page.recent[i]
-                                    Column(Modifier.fillMaxWidth().background(if (index == i) MaterialTheme.colorScheme.secondaryContainer
+                                    Column(Modifier.fillMaxWidth().testTag("video-recent-item-$i")
+                                        .background(if (index == i) MaterialTheme.colorScheme.secondaryContainer
                                         else Color.Transparent).clickable { select(i) }.padding(12.dp)) {
                                         Text(videoTime(page.time(line)), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                                         Text(videoCaptionSentence(line).text, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                        RecentTranslation(line.translation)
                                     }
                                 }
                             }
@@ -186,6 +245,56 @@ internal fun VideoRecentPanel(
                     }
                 }
             }
+            if (button != null) {
+                FilledTonalIconButton(close, Modifier.absoluteOffset { button.topLeft }
+                    .size(48.dp).testTag("video-recent-close")) {
+                    Icon(Icons.Rounded.Close, stringResource(R.string.action_close))
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun RecentTranslation(markdown: String?) {
+    if (markdown.isNullOrBlank()) return
+    key(markdown) {
+        val preview by produceState<String?>(null) {
+            value = withContext(Dispatchers.Default) { videoTranslationPreview(markdown) }
+        }
+        preview?.let {
+            Text(it, Modifier.padding(top = 3.dp).testTag("video-recent-translation"),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 4, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** Prefer a full card above the finger. On very short screens use the wider
+ * side of the button instead, keeping the scrolling area usable. */
+internal fun recentPanelBounds(
+    available: IntSize, requested: IntSize, button: IntRect?, gap: Int, minHeight: Int,
+): IntRect {
+    val w = available.width
+    val h = available.height
+    fun centered(left: Int, top: Int, right: Int, bottom: Int): IntRect {
+        val width = minOf(requested.width, (right - left).coerceAtLeast(0))
+        val height = minOf(requested.height, (bottom - top).coerceAtLeast(0))
+        return IntRect(IntOffset(left + (right - left - width) / 2, top + (bottom - top - height) / 2),
+            IntSize(width, height))
+    }
+    val full = centered(0, 0, w, h)
+    if (button == null || !full.overlaps(button.inflate(gap))) return full
+    val above = button.top - gap
+    val below = h - button.bottom - gap
+    val left = button.left - gap
+    val right = w - button.right - gap
+    return when {
+        above >= minHeight -> centered(0, 0, w, above)
+        below >= minHeight -> centered(0, h - below, w, h)
+        left >= right && left >= minHeight -> centered(0, 0, left, h)
+        right >= minHeight -> centered(w - right, 0, w, h)
+        above >= below -> centered(0, 0, w, above)
+        else -> centered(0, h - below, w, h)
     }
 }

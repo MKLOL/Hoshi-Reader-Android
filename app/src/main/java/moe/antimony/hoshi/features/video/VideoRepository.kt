@@ -127,7 +127,7 @@ internal class VideoRepository(
                 waiting?.durationMs?.takeIf { it > 0 } ?: durationMs, delayMs,
                 videoSeries(title, show, season, episode), standalone = show == "",
                 externalUri = externalUri,
-                subtitlePin = subtitlePin,
+                subtitlePin = subtitlePin, installedAtMs = added,
                 watchedAtMs = if (otherAccount) waiting?.updatedAtMs ?: 0L else stamp?.at ?: 0L,
             )
         }
@@ -672,17 +672,25 @@ internal class VideoRepository(
     suspend fun save(
         id: String, positionMs: Long, durationMs: Long, delayMs: Long,
         account: String? = null, changedAtMs: Long? = System.currentTimeMillis(), unchecked: Boolean = false,
+        expected: VideoMovie? = null,
     ): VideoMovie? = io {
         val dir = directory(id)
         if (!dir.exists()) return@io null
         val previous = read(dir)
+        if (expected != null) {
+            // Opening a drive for metadata can outlive a sync, a seek or even a reimport.
+            // Series is inferred from neighbouring files by list(), not part of the checkpoint.
+            val current = previous.movie(dir, account)
+            if (current.copy(series = expected.series) != expected || missingMedia(dir, previous)) return@io null
+        }
         val duration = durationMs.takeIf { it > 0 } ?: previous.durationMs
         val position = positionMs.coerceIn(0L, duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
         val prior = previous.stamp
         // A paused or failed session may still save subtitle timing. It cannot rewrite a
         // newer bookmark from a different device, even if this session started elsewhere.
         val owner = account ?: prior?.account
-        val moved = changedAtMs != null && (position != previous.positionMs || prior?.account != owner)
+        val moved = changedAtMs != null && (position != previous.positionMs || prior?.account != owner ||
+            expected != null && duration != previous.durationMs)
         // A phone may be behind the tablet's clock, including when rewinding in the
         // same millisecond. Explicit motion follows the last observed revision.
         val stamp = if (changedAtMs != null && moved) {

@@ -90,6 +90,7 @@ internal data class VideoLibraryState(
     @param:StringRes val message: Int? = null,
     /** Titles the message is about. */
     val messageAbout: String? = null,
+    val updatingWatched: Set<String> = emptySet(),
 )
 
 /**
@@ -327,6 +328,41 @@ internal class VideoLibraryModel(application: Application) : AndroidViewModel(ap
     }
 
     suspend fun verifyExternal(movie: VideoMovie): Boolean = drive.verify(movie)
+
+    fun setWatched(movie: VideoMovie, watched: Boolean, owner: String?) {
+        val current = state.value
+        if (owner != account || current.operation != null || movie.id in current.updatingWatched) return
+        mutable.update { it.copy(updatingWatched = it.updatingWatched + movie.id) }
+        viewModelScope.launch {
+            try {
+                val saved = positions.setWatched(movie, watched, owner, container.appScope) {
+                    if (!drive.verify(movie)) throw VideoDriveUnavailable()
+                    videoLibraryDuration(getApplication(), movie)
+                }
+                // The library-wide revision refresh can finish later. Keep this row
+                // disabled until the persisted progress is available to the next tap.
+                if (saved && account == owner) {
+                    val updated = repository.movie(movie.id, owner)
+                    if (updated != null && account == owner && updated.installedAtMs == movie.installedAtMs) {
+                        mutable.update { state ->
+                            state.copy(movies = state.movies.map { row ->
+                                if (row == movie) updated.copy(series = row.series) else row
+                            })
+                        }
+                    }
+                } else if (!saved && account == owner) {
+                    mutable.update { it.copy(message = R.string.video_episode_mark_failed, messageAbout = movie.title) }
+                    refresh()
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                if (account == owner) mutable.update { it.copy(message = videoProblemText(error), messageAbout = movie.title) }
+            } finally {
+                mutable.update { it.copy(updatingWatched = it.updatingWatched - movie.id) }
+            }
+        }
+    }
 
     fun reconnect(movieId: String, uri: Uri) = run(R.string.video_importing) {
         drive.changing(uri) { drive.link(uri, reconnectId = movieId) }
