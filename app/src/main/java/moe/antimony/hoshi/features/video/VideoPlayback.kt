@@ -12,6 +12,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.*
+import moe.antimony.hoshi.features.report.SupportEvent
+import moe.antimony.hoshi.features.report.supportLog
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.core.content.edit
 import androidx.media3.common.AudioAttributes
@@ -177,6 +179,7 @@ internal class VideoPlayback(
 
     fun start(context: Context, resume: VideoResume) {
         if (player != null || software != null) return
+        supportLog.record(SupportEvent.VIDEO_OPEN)
         checkpoints = VideoCheckpoints(resume)
         checkpoints.contentEnd = contentEnd
         duration = resume.movie.durationMs
@@ -263,6 +266,7 @@ internal class VideoPlayback(
     private fun fallback() {
         val old = player ?: return
         if (leaving) return
+        supportLog.record(SupportEvent.VIDEO_FALLBACK)
         leaving = true
         val autoplay = old.playWhenReady
         old.volume = 0f
@@ -276,6 +280,7 @@ internal class VideoPlayback(
     }
 
     fun softwareState(play: Boolean, buffer: Boolean, failed: Boolean = false, ended: Boolean = false) {
+        if (failed && !this.failed) supportLog.record(SupportEvent.VIDEO_FAILED)
         this.failed = failed
         if (play) brokeOff = false
         // Opening a panel pauses again after the end. Play must still know to start over.
@@ -392,6 +397,7 @@ internal class VideoPlayback(
     }
 
     override fun onPlayerError(error: PlaybackException) {
+        supportLog.record(SupportEvent.VIDEO_DECODER_ERROR)
         fallback()
     }
 
@@ -407,6 +413,7 @@ internal class VideoPlayback(
     }
 
     fun seek(ms: Long) {
+        supportLog.record(SupportEvent.VIDEO_SEEK)
         miningRevision++
         position = ms.coerceIn(0, duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
         player?.let { engine ->
@@ -426,6 +433,7 @@ internal class VideoPlayback(
     }
 
     fun toggle() {
+        supportLog.record(if (playing) SupportEvent.VIDEO_PAUSE_REQUEST else SupportEvent.VIDEO_PLAY_REQUEST)
         software?.let {
             if (playing) it.pause() else {
                 // Start over after the end. Where a damaged file broke off, only try again.

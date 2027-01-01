@@ -182,8 +182,10 @@ see the [Book Sync privacy policy](https://seiun.moe/privacy). The app goes onli
   new ID. Neither the ID nor your opt-in is backed up.
 - **Problem reports** go to Seiun support at `seiun.moe` only when you tap **Send with Book Sync**
   with that server configured. Reports include the area, description, app version, device model,
-  Android version and optional picture shown in the form. Seiun strips photo metadata and adds no
-  logs or library files. Support keeps reports for 30 days.
+  Android version and any image or video you attach. **Attach logs** starts checked. You can preview
+  recent app events and relative times or uncheck it before sending or sharing. The log stays in
+  memory until you send it and excludes titles, text, account details and system logs. Seiun strips
+  photo metadata. Support keeps reports for 30 days.
 - **Update checks** read release information from `api.github.com`. Downloads can use a mirror.
   You can turn off automatic checks in **Settings → App & reading**.
 - **Pages, articles and downloads you ask for.** Web, News and dictionary downloads connect to the

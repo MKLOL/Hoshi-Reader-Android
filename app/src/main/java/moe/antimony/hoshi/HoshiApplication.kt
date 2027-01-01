@@ -12,6 +12,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import moe.antimony.hoshi.features.ai.offline.OfflineLlmManager
 import moe.antimony.hoshi.features.diagnostics.installCrashDiagnostics
+import moe.antimony.hoshi.features.report.SupportEvent
+import moe.antimony.hoshi.features.report.supportLog
 import moe.antimony.hoshi.features.report.cleanupReportFiles
 import moe.antimony.hoshi.features.update.AndroidUpdateDownloadManager
 import moe.antimony.hoshi.features.update.UpdateApkCleanup
@@ -35,6 +37,7 @@ class HoshiApplication : Application() {
     }
     override fun onCreate() {
         super.onCreate()
+        supportLog.start(android.os.SystemClock::elapsedRealtimeNanos)
         // Persist both first-launch choices before any startup component creates app data.
         // A process killed at the first prompt must stay pending even after an update, and a
         // restored or transferred install re-offers what its backup could not carry.
@@ -48,6 +51,7 @@ class HoshiApplication : Application() {
             private val handler = Handler(Looper.getMainLooper())
             private val leave = Runnable {
                 if (started == 0) {
+                    supportLog.record(SupportEvent.BACKGROUND)
                     inForeground = false
                     appContainer.httpSyncBookmarkScheduler.setForeground(false)
                     podcastForeground.value = false
@@ -64,6 +68,7 @@ class HoshiApplication : Application() {
                 // Background-only starts (sync jobs, podcast playback) are not app use. The
                 // reporter waits and works on IO, gates itself and never throws.
                 if (!inForeground) {
+                    supportLog.record(SupportEvent.FOREGROUND)
                     inForeground = true
                     appContainer.anonymousStatsReporter.onForeground()
                     if (BuildConfig.VIDEO_PLAYER) {

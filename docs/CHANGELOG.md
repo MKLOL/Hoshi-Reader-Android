@@ -11,6 +11,7 @@ Semantic Versioning.
 
 - Tap the manga page counter to hide the controls. Tap outside a bubble or press Back to bring them back.
 - Swipe a downloaded episode or open its menu to mark it watched or unwatched. A checkmark shows completed episodes. Removing an episode still requires confirmation.
+- Preview recent Seiun events before sending or sharing a bug report. Uncheck **Attach logs** to leave them out.
 - Attach a video from Photos or Files to a bug report. Preview the recording and its audio before sending. Seiun compresses it on your device.
 
 ### Changed

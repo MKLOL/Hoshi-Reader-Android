@@ -18,7 +18,84 @@ import org.junit.Test
 
 class BugReportTest {
     private val settings = HttpSyncSettings(bearerToken = "fixture")
-    private val draft = BugReport(version = "1.2 (3)", device = "Phone · Android 15")
+    private val draft = BugReport(version = "1.2 (3)", device = "Phone · Android 15", attachLogs = false)
+
+    @Test fun recentEventsAreBoundedFrozenAndNeverMakeAnEmptyReportSendable() {
+        var time = 0L
+        val log = SupportLog { time }
+        log.record(SupportEvent.SYNC_STARTED)
+        time = 901_000_000_000L
+        log.record(SupportEvent.VIDEO_FALLBACK)
+        time += 2_000_000_000L
+        val report = BugReport("version", "device", snapshot = log.snapshot())
+        assertTrue(report.attachLogs)
+        assertFalse(report.ready)
+        assertFalse(report.edit(description = "  ").ready)
+        assertEquals("\n\n--- Seiun diagnostics ---\nT-2s VIDEO_FALLBACK\nT-0s REPORT_OPEN", report.logBlock)
+        repeat(100) { log.record(SupportEvent.VIDEO_SEEK) }
+        assertEquals(48, log.snapshot().block(4_000)!!.lines().count { it.endsWith("VIDEO_SEEK") })
+        assertFalse(report.reportText.contains("VIDEO_SEEK"))
+        val off = report.edit(attachLogs = false)
+        assertNotEquals(report.id, off.id)
+        assertNull(off.logBlock)
+        assertEquals(report.logBlock, off.edit(attachLogs = true).logBlock)
+    }
+
+    @Test fun aConnectionChangeDuringSendCannotUploadAnOldSnapshot() = runBlocking {
+        val log = SupportLog { 0L }
+        log.record(SupportEvent.MANGA_OPEN)
+        val report = BugReport("version", "device", description = "Problem", snapshot = log.snapshot())
+        val client = BugReportClient({
+            log.connectionChanged()
+            settings
+        }, { OkHttpClient.Builder().addInterceptor { error("must not upload") } })
+        assertEquals(ReportResult.Setup, client.send(report))
+        assertFalse(report.snapshot.current)
+        assertTrue(log.snapshot().current)
+        assertFalse(log.snapshot().block(MAX_DESCRIPTION)!!.contains("MANGA_OPEN"))
+    }
+
+    @Test fun longNotesKeepTheirExactTextAndNewestWholeLinesOrRequireOptOut() = runBlocking {
+        val log = SupportLog { 0L }
+        log.record(SupportEvent.SYNC_STARTED)
+        log.record(SupportEvent.SYNC_FAILED)
+        val suffix = "\n\n--- Seiun diagnostics ---\nT-0s SYNC_FAILED\nT-0s REPORT_OPEN"
+        val note = "🔍".repeat(MAX_DESCRIPTION - suffix.length)
+        val report = BugReport("version", "device", description = note, snapshot = log.snapshot())
+        assertTrue(report.ready)
+        assertEquals(note + suffix, report.reportText)
+        assertTrue(report.edit(description = note + "a").logsDoNotFit)
+        val full = report.edit(description = "🔍".repeat(MAX_DESCRIPTION))
+        assertTrue(full.logsDoNotFit)
+        assertFalse(full.ready)
+        assertEquals(ReportResult.Invalid, BugReportClient({ error("must stay local") }).send(full))
+        assertTrue(full.edit(attachLogs = false).ready)
+        assertEquals(full.description, full.edit(attachLogs = false).reportText)
+    }
+
+    @Test fun textAndImageUploadsMatchPreviewIncludingAfterRetryAndOptOut() = runBlocking {
+        val log = SupportLog { 0L }
+        log.record(SupportEvent.BACKGROUND)
+        val report = BugReport("version", "device", description = " 🔍 original ", snapshot = log.snapshot())
+        MockWebServer().use { server ->
+            val client = localClient(server)
+            for (image in listOf(null, byteArrayOf(1))) {
+                val on = report.edit(screenshot = image)
+                val off = on.edit(attachLogs = false)
+                for (item in listOf(on, on.edit(), off)) {
+                    server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":"${item.id}"}"""))
+                    assertEquals(ReportResult.Sent, client.send(item))
+                    val request = server.takeRequest()
+                    val json = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
+                    assertEquals(item.reportText, json.getValue("description").jsonPrimitive.content)
+                    assertEquals(if (item.attachLogs) report.description + report.logBlock else report.description,
+                        json.getValue("description").jsonPrimitive.content)
+                    assertEquals(image != null, json.containsKey("screenshotBase64"))
+                    log.record(SupportEvent.VIDEO_DECODER_ERROR)
+                }
+            }
+        }
+    }
 
     @Test fun reportCleanupLeavesRecentSharesAndUnrelatedFilesAlone() {
         val cache = kotlin.io.path.createTempDirectory("report-cleanup").toFile()
@@ -193,7 +270,7 @@ class BugReportTest {
         val source = File.createTempFile("private-title", ".mp4")
         try {
             source.writeText("test-video-payload")
-            val report = draft.edit(video = ReportVideo(source, source.length(), 1000))
+            val report = draft.edit(video = ReportVideo(source, source.length(), 1000), attachLogs = true)
             assertTrue(report.ready)
             assertNotEquals(report.id, report.edit(video = null).id)
             assertNotEquals(report.id, report.edit(video = ReportVideo(source, source.length(), 1000)).id)
@@ -218,7 +295,7 @@ class BugReportTest {
                     assertTrue(parts[1].contains("name=\"report\""))
                     assertFalse(parts[1].contains("filename="))
                     val json = Json.parseToJsonElement(parts[1].substringAfter("\r\n\r\n").trim()).jsonObject
-                    assertEquals(mapOf("platform" to "android", "area" to "General", "description" to "",
+                    assertEquals(mapOf("platform" to "android", "area" to "General", "description" to report.logBlock!!,
                         "version" to report.version, "device" to report.device), json.mapValues { it.value.jsonPrimitive.content })
                     assertTrue(parts[2].contains("name=\"video\"; filename=\"report.mp4\""))
                     assertTrue(parts[2].contains("Content-Type: video/mp4"))

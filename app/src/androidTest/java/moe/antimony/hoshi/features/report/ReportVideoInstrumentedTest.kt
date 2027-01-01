@@ -110,6 +110,7 @@ class ReportVideoInstrumentedTest {
             assertEquals(second, sent.first().video?.file)
             assertNull(sent.first().screenshot)
             assertSame(sent.first(), sent.last())
+            assertTrue(sent.first().reportText.contains("REPORT_OPEN"))
             assertFalse(second.exists())
         } finally {
             picked.delete()

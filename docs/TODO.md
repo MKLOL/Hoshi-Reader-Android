@@ -5,7 +5,7 @@
 - Use `./release.py minor` for the next minor release. Keep the Android version code increasing independently of the display version.
 ## Open Alignment Work
 ### Problem reports
-- Verify Share → Seiun bug report with a single granted screenshot, including popup content. Keep sharing, one-shot capture, image selection, paused video frames, removal, retries and receipts covered by `ScreenshotReportIntentTest`, `BugReportTest` and `BugReportInstrumentedTest`. Run `ReportVideoInstrumentedTest` with the same H.264 fixture as the player. Use a local transport on a disposable emulator. Confirm Book Sync supports multipart video reports before releasing.
+- Verify Share → Seiun bug report with a single granted screenshot, including popup content. Keep log preview, opt-out, delivery, sharing, one-shot capture, image selection, paused video frames, removal, retries and receipts covered by `ScreenshotReportIntentTest`, `BugReportTest` and `BugReportInstrumentedTest`. Run `ReportVideoInstrumentedTest` with the same H.264 fixture as the player. Use a local transport on a disposable emulator. Confirm Book Sync supports multipart video reports before releasing.
 ### Web
 - Extra groups News, Podcasts, Dictionary and Web. Use MainShellAdaptiveUiTest and the Web instrumented tests to check fullscreen rotation, one-tap word changes, opt-in link lookup, Reader Mode and archive export. Verify Books offline reading and Android file picker save/cancel on a Japanese page. Words inside embedded frames cannot be looked up, and pages cannot upload files. Regression entries: `WebSessionTest`, `WebArchiveTest`, `WebBrowserInstrumentedTest`, and the script tests in `app/src/test/js` (`node --test`).
 ### Video

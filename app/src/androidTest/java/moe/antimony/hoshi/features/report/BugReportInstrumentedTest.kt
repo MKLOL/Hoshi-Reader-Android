@@ -55,6 +55,70 @@ class BugReportInstrumentedTest {
         }
     }
 
+    @Test fun shareDraftUsesOnlyTheChosenLogs() = runBlocking {
+        val report = BugReport("test", "device", description = "Note")
+        for (draft in listOf(report, report.edit(attachLogs = false))) {
+            val intent = reportIntent(compose.activity, draft, "Details")
+            assertEquals(draft.reportText + "\n\nDetails", intent.getStringExtra(android.content.Intent.EXTRA_TEXT))
+        }
+    }
+
+    @Test fun previewMatchesTheSentSnapshotAndOptingOutChangesTheRetry() {
+        val sent = mutableListOf<BugReport>()
+        supportLog.record(SupportEvent.SYNC_FAILED)
+        compose.setContent {
+            BugReportForm(true, { sent.add(it); ReportResult.Unconfirmed }, {})
+        }
+        label(R.string.report_attach_logs).performScrollTo().assertIsOn()
+        label(R.string.report_send).assertIsNotEnabled()
+        compose.onNode(hasSetTextAction()).performTextInput("Problem")
+        label(R.string.report_preview_logs).performScrollTo().performClick()
+        compose.onNodeWithText("SYNC_FAILED", substring = true).assertExists()
+        label(R.string.report_send).performScrollTo().performClick()
+        val first = compose.runOnIdle { sent.single() }
+        compose.onNodeWithText(first.logBlock!!.trimStart()).assertExists()
+        supportLog.record(SupportEvent.VIDEO_FAILED)
+        label(R.string.report_retry).performScrollTo().performClick()
+        compose.runOnIdle { assertSame(first, sent[1]) }
+        label(R.string.report_attach_logs).performScrollTo().performClick().assertIsOff()
+        label(R.string.report_preview_logs).assertDoesNotExist()
+        compose.onNodeWithText("SYNC_FAILED", substring = true).assertDoesNotExist()
+        label(R.string.report_send).performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals("Problem", sent[2].reportText)
+            assertNotEquals(first.id, sent[2].id)
+        }
+    }
+
+    @Test fun changingAccountRefreshesAnOpenDraftButKeepsTheNoteAndOptOut() {
+        val sent = mutableListOf<BugReport>()
+        supportLog.record(SupportEvent.MANGA_OPEN)
+        compose.setContent { BugReportForm(true, { sent.add(it); ReportResult.Unconfirmed }, {}) }
+        compose.onNode(hasSetTextAction()).performTextInput("Keep this")
+        label(R.string.report_attach_logs).performScrollTo().performClick()
+        compose.runOnIdle {
+            supportLog.connectionChanged()
+            supportLog.record(SupportEvent.SYNC_STARTED)
+        }
+        label(R.string.report_attach_logs).assertIsOff()
+        label(R.string.report_send).performScrollTo().performClick()
+        compose.runOnIdle { assertEquals("Keep this", sent.single().reportText) }
+        label(R.string.report_attach_logs).performScrollTo().performClick()
+        label(R.string.report_preview_logs).performScrollTo().performClick()
+        compose.onNodeWithText("MANGA_OPEN", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("SYNC_STARTED", substring = true).assertExists()
+    }
+
+    @Test fun logsNeitherTruncateTheNoteNorSilentlyDropWhenItFillsTheLimit() {
+        compose.setContent { BugReportForm(true, { error("No submission requested") }, {}) }
+        compose.onNode(hasSetTextAction()).performTextReplacement("a".repeat(MAX_DESCRIPTION))
+        label(R.string.report_logs_no_room).performScrollTo().assertIsDisplayed()
+        label(R.string.report_send).assertIsNotEnabled()
+        label(R.string.report_attach_logs).performScrollTo().performClick()
+        label(R.string.report_send).assertIsEnabled()
+        label(R.string.report_logs_no_room).assertDoesNotExist()
+    }
+
     @Test fun sharedScreenshotStaysRemovedWhenEditing() = withScreenshot { uri ->
         compose.setContent {
             BugReportForm(true, { error("Unexpected upload") }, {}, sharedScreenshot = uri)
@@ -82,6 +146,7 @@ class BugReportInstrumentedTest {
         label(R.string.report_copy).assertIsDisplayed()
         val report = compose.runOnIdle { sent.single() }
         assertEquals("", report.description)
+        assertTrue(report.reportText.contains("REPORT_OPEN"))
         val jpeg = requireNotNull(report.screenshot)
         val decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
         assertEquals(32, decoded.width)

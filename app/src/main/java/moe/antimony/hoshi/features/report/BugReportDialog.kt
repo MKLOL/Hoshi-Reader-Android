@@ -22,6 +22,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -36,6 +37,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -127,6 +129,14 @@ internal fun BugReportForm(
         }
     }
 
+    val connection by supportLog.connection.collectAsStateWithLifecycle()
+    LaunchedEffect(connection, busy) {
+        if (!busy && outcome != ReportResult.Sent && !report.snapshot.current) {
+            confirmVideo = false
+            edit(report.copy(snapshot = supportLog.snapshot()))
+        }
+    }
+
     fun perform(failure: Int, action: suspend () -> Unit) {
         if (busy) return
         busy = true
@@ -202,7 +212,7 @@ internal fun BugReportForm(
             BitmapFactory.decodeByteArray(screenshot, 0, screenshot.size)
         }
     }
-    val ready = !busy && report.ready && (screenshot == null || preview != null)
+    val ready = !busy && report.snapshot.current && report.ready && (screenshot == null || preview != null)
     val details = stringResource(R.string.report_details, report.version, report.area.value, report.device)
     val canClose = !busy || loadingAttachment || preparingVideo
     Dialog(onDismissRequest = { if (canClose) close() }, properties = DialogProperties(
@@ -236,7 +246,7 @@ internal fun BugReportForm(
                             Text(stringResource(if (screenshot == null && video == null) R.string.video_report_details
                                 else R.string.report_screenshot_note))
                         },
-                        isError = report.characters > MAX_DESCRIPTION,
+                        isError = report.characters > MAX_DESCRIPTION || report.logsDoNotFit,
                         supportingText = { Text(stringResource(R.string.report_count, report.characters, MAX_DESCRIPTION)) })
                     if (video != null) {
                         VideoAttachment(video, enabled = !busy) { edit(report.edit(video = null)) }
@@ -291,6 +301,7 @@ internal fun BugReportForm(
                         }
                     }
                     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    LogAttachment(report, enabled = !busy) { edit(report.edit(attachLogs = it)) }
                     SelectionContainer { Text(details, style = MaterialTheme.typography.bodyMedium) }
                     Text(stringResource(R.string.report_privacy), style = MaterialTheme.typography.bodySmall)
                     if (!available) Text(stringResource(R.string.report_setup))
@@ -317,7 +328,7 @@ internal fun BugReportForm(
                                 Intent.EXTRA_EXCLUDE_COMPONENTS,
                                 arrayOf(ComponentName(context, ScreenshotReportActivity::class.java)),
                             )
-                            context.startActivity(chooser)
+                            if (report.snapshot.current) context.startActivity(chooser)
                         }
                     }, enabled = ready) { Text(stringResource(R.string.video_draft)) }
                     TextButton({
@@ -376,6 +387,37 @@ private fun VideoAttachment(video: ReportVideo, enabled: Boolean, remove: () -> 
                 TextButton({ expanded = false }) { Text(stringResource(R.string.action_close)) }
             }
         }
+    }
+}
+
+@Composable
+private fun LogAttachment(report: BugReport, enabled: Boolean, onToggle: (Boolean) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f).heightIn(min = 48.dp).toggleable(
+                value = report.attachLogs, enabled = enabled, role = Role.Checkbox, onValueChange = onToggle,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(checked = report.attachLogs, onCheckedChange = null, enabled = enabled)
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(R.string.report_attach_logs))
+        }
+        if (report.logBlock != null) {
+            TextButton({ expanded = !expanded }, enabled = enabled) {
+                Text(stringResource(if (expanded) R.string.report_hide_logs else R.string.report_preview_logs))
+            }
+        }
+    }
+    when {
+        report.logsDoNotFit && report.characters <= MAX_DESCRIPTION ->
+            Text(stringResource(R.string.report_logs_no_room), color = MaterialTheme.colorScheme.error)
+        report.attachLogs ->
+            Text(stringResource(R.string.report_logs_hint), style = MaterialTheme.typography.bodySmall)
+    }
+    if (expanded && report.logBlock != null) {
+        SelectionContainer { Text(report.logBlock.trimStart(), style = MaterialTheme.typography.bodySmall) }
     }
 }
 
@@ -475,7 +517,7 @@ private fun CaptureShortcut(busy: Boolean, allowed: Boolean, cancel: () -> Unit,
 }
 
 /** Write a shareable file only when the user explicitly requests an email/share draft. */
-private suspend fun reportIntent(context: Context, report: BugReport, details: String): Intent = withContext(Dispatchers.IO) {
+internal suspend fun reportIntent(context: Context, report: BugReport, details: String): Intent = withContext(Dispatchers.IO) {
     val subject = context.getString(R.string.video_report_subject, report.version)
     val video = report.video
     val mime = when {
@@ -485,7 +527,7 @@ private suspend fun reportIntent(context: Context, report: BugReport, details: S
     }
     val draft = Intent(Intent.ACTION_SEND).setType(mime)
         .putExtra(Intent.EXTRA_EMAIL, arrayOf(SUPPORT_ADDRESS)).putExtra(Intent.EXTRA_SUBJECT, subject)
-        .putExtra(Intent.EXTRA_TEXT, "${report.description}\n\n$details")
+        .putExtra(Intent.EXTRA_TEXT, "${report.reportText}\n\n$details")
     if (video != null || report.screenshot != null) {
         val directory = File(context.cacheDir, "diagnostics-exports").apply { mkdirs() }
         cleanupReportFiles(context.cacheDir)

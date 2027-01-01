@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import moe.antimony.hoshi.features.report.SupportEvent
+import moe.antimony.hoshi.features.report.supportLog
 import moe.antimony.hoshi.storage.LibraryBeingReplacedException
 
 /** Where a tapped sync runs once [HttpSyncManualSync.start] has accepted it. */
@@ -98,19 +100,24 @@ class HttpSyncManualSync(
 
     /** Called by Android's transfer job/worker, including after process recreation. */
     suspend fun execute() = execution.withLock {
+        supportLog.record(SupportEvent.SYNC_STARTED)
         mutableStatus.value = SyncStatus.Running()
         try {
             // After cancel() the UI is idle; late progress from the stopping pass must not revive it.
             val result = sync { progress -> mutableStatus.update { if (it is SyncStatus.Running) SyncStatus.Running(progress) else it } }
+            supportLog.record(if (result.hasErrors) SupportEvent.SYNC_PARTIAL else SupportEvent.SYNC_FINISHED)
             mutableStatus.value = SyncStatus.Done(result)
         } catch (cancelled: CancellationException) {
+            supportLog.record(SupportEvent.SYNC_CANCELLED)
             onCancelled()
             mutableStatus.value = SyncStatus.Idle
             throw cancelled
         } catch (_: LibraryBeingReplacedException) {
+            supportLog.record(SupportEvent.SYNC_CANCELLED)
             // The restore stopped this sync. Android's own stop only arrives later.
             mutableStatus.value = SyncStatus.Idle
         } catch (error: Exception) {
+            supportLog.record(SupportEvent.SYNC_FAILED)
             mutableStatus.value = error.toSyncFailure()
         }
     }

@@ -1393,6 +1393,11 @@
     <string name="report_capture_now">截图</string>
     <string name="report_capture_blocked">此页面禁止截图</string>
     <string name="report_image_failed">无法处理此图片。请换一张截图，或只发送问题描述。</string>
+    <string name="report_attach_logs">附加日志</string>
+    <string name="report_preview_logs">预览日志</string>
+    <string name="report_hide_logs">隐藏日志</string>
+    <string name="report_logs_hint">仅包含近期应用事件和相对时间，不含标题、正文或账号信息。</string>
+    <string name="report_logs_no_room">请缩短描述，或取消勾选“附加日志”再发送。</string>
     <string name="report_privacy">请描述问题或附上截图或视频。发送前请检查有无隐私信息。书籍同步只会将此处显示的文字、附件和设备等信息发送给 Seiun 支持团队。报告会保留 30 天。</string>
     <string name="report_setup">如要在应用内提交，请在设置 → 高级 → 书籍同步中连接到 seiun.moe。也可以使用下方的邮件或 GitHub 选项。</string>
     <string name="report_credentials">请在设置 → 高级 → 书籍同步中检查访问权限，或使用下方的邮件选项。</string>

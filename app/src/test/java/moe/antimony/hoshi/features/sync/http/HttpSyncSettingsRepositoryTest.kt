@@ -15,6 +15,7 @@ import moe.antimony.hoshi.RestoredInstallMarker
 import moe.antimony.hoshi.features.podcasts.PodcastApi
 import moe.antimony.hoshi.features.podcasts.podcastAccount
 import moe.antimony.hoshi.features.report.acceptsReports
+import moe.antimony.hoshi.features.report.supportLog
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -182,6 +183,19 @@ class HttpSyncSettingsRepositoryTest {
         assertTrue(repository.settings.first().hasCompletedOnboarding)
         repository.update { it.copy(bearerToken = "") }
         assertTrue(repository.settings.first().hasCompletedOnboarding)
+    }
+
+    @Test
+    fun changingOrDisconnectingAnAccountInvalidatesOldReportLogs() = withRepository { repository ->
+        repository.update { it.copy(bearerToken = "first") }
+        val first = supportLog.snapshot()
+        repository.update { it.copy(bearerToken = " first ") }
+        assertTrue(first.current)
+        repository.update { it.copy(bearerToken = "second") }
+        assertFalse(first.current)
+        val second = supportLog.snapshot()
+        repository.update { it.copy(bearerToken = "") }
+        assertFalse(second.current)
     }
 
     @Test

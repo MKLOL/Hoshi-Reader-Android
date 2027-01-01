@@ -64,6 +64,8 @@ import moe.antimony.hoshi.features.reader.ReaderSettings
 import moe.antimony.hoshi.features.reader.applySasayakiSettingsEdit
 import moe.antimony.hoshi.features.reader.sentence.SentenceReaderScreen
 import moe.antimony.hoshi.features.report.BugReportDialog
+import moe.antimony.hoshi.features.report.SupportEvent
+import moe.antimony.hoshi.features.report.supportLog
 import moe.antimony.hoshi.features.sasayaki.SasayakiMatchView
 import moe.antimony.hoshi.features.sasayaki.SasayakiSettings
 import moe.antimony.hoshi.features.sasayaki.SasayakiSettingsView
@@ -106,6 +108,14 @@ fun AppShell(
     val sasayakiMatchRequestStore = remember { SasayakiMatchRequestStore() }
     val initialRoute = AppRoute.BooksRoute
     val backStack = rememberNavBackStack(initialRoute)
+    LaunchedEffect(backStack.lastOrNull()) {
+        when (backStack.lastOrNull()) {
+            is AppRoute.MangaReaderRoute -> supportLog.record(SupportEvent.MANGA_OPEN)
+            is AppRoute.ReaderRoute, is AppRoute.SentenceReaderRoute -> supportLog.record(SupportEvent.BOOK_OPEN)
+            is AppRoute.PodcastTranscriptRoute -> supportLog.record(SupportEvent.PODCAST_TRANSCRIPT)
+            else -> Unit
+        }
+    }
     LaunchedEffect(backStack) {
         backStack.restoreExtraParent()
         if (!BuildConfig.VIDEO_PLAYER) backStack.dropVideoRoutes()

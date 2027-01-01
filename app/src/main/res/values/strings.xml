@@ -1395,6 +1395,11 @@
     <string name="report_capture_now">Capture</string>
     <string name="report_capture_blocked">Protected screen</string>
     <string name="report_image_failed">Could not prepare that image. Try another screenshot or send a description.</string>
+    <string name="report_attach_logs">Attach logs</string>
+    <string name="report_preview_logs">Preview logs</string>
+    <string name="report_hide_logs">Hide logs</string>
+    <string name="report_logs_hint">Recent app events and timing only. No titles, text or account details.</string>
+    <string name="report_logs_no_room">Shorten your description or uncheck Attach logs to send without them.</string>
     <string name="report_privacy">Describe the issue or attach a screenshot or video. Check for private details first. Book Sync sends the text, attachment and details shown here to Seiun support only. Reports are kept for 30 days.</string>
     <string name="report_setup">To send in the app, connect to seiun.moe in Settings → Advanced → Book Sync. You can also use email or GitHub below.</string>
     <string name="report_credentials">Check your access in Settings → Advanced → Book Sync, or use email below.</string>

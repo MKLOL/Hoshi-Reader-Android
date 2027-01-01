@@ -60,12 +60,17 @@ internal data class BugReport(
     val description: String = "",
     val screenshot: ByteArray? = null,
     val video: ReportVideo? = null,
+    val attachLogs: Boolean = true,
+    val snapshot: SupportSnapshot = supportLog.snapshot(),
 ) {
     val id by lazy { ByteArray(8).also { SecureRandom().nextBytes(it) }.toHexString() }
-    val characters get() = description.codePointCount(0, description.length)
+    val characters = description.codePointCount(0, description.length)
+    val logBlock = if (attachLogs) snapshot.block(MAX_DESCRIPTION - characters) else null
+    val logsDoNotFit = attachLogs && logBlock == null
+    val reportText get() = description + logBlock.orEmpty()
     val ready get() = (description.isNotBlank() || screenshot != null || video != null) &&
         (video == null || (screenshot == null && video.bytes in 1..ADMIN_VIDEO_LIMIT && video.durationMs > 0)) &&
-        characters <= MAX_DESCRIPTION && version.length in 1..80 && device.length in 1..128 &&
+        !logsDoNotFit && characters <= MAX_DESCRIPTION && version.length in 1..80 && device.length in 1..128 &&
         (screenshot == null || screenshot.size in 1..MAX_SCREENSHOT_BYTES)
 
     fun edit(
@@ -73,10 +78,11 @@ internal data class BugReport(
         description: String = this.description,
         screenshot: ByteArray? = this.screenshot,
         video: ReportVideo? = this.video,
+        attachLogs: Boolean = this.attachLogs,
     ): BugReport = if (area == this.area && description == this.description &&
-        screenshot.contentEquals(this.screenshot) && video === this.video) {
+        screenshot.contentEquals(this.screenshot) && video === this.video && attachLogs == this.attachLogs) {
         this
-    } else copy(area = area, description = description, screenshot = screenshot, video = video)
+    } else copy(area = area, description = description, screenshot = screenshot, video = video, attachLogs = attachLogs)
 }
 
 internal enum class ReportResult(@param:StringRes val message: Int) {
@@ -107,7 +113,7 @@ private class ReportBody(
     val screenshotBase64: String? = null,
 )
 
-/** Credentials are used only for the selected video’s limit and a deliberate send. No diagnostics, sync metadata or media names. */
+/** Credentials are used only for the selected video’s limit and a deliberate send. No sync metadata or media names. */
 internal class BugReportClient(
     private val currentSettings: suspend () -> HttpSyncSettings,
     clientBuilder: () -> OkHttpClient.Builder = { OkHttpClient.Builder() },
@@ -147,12 +153,12 @@ internal class BugReportClient(
         val video = report.video
         if (video != null && !video.intact()) return@withContext ReportResult.VideoMissing
         val body = ReportBody(
-            "android", report.area.value, report.version, report.device, report.description,
+            "android", report.area.value, report.version, report.device, report.reportText,
             report.screenshot?.let { Base64.getEncoder().encodeToString(it) },
         )
         val json = Json.encodeToString(ReportBody.serializer(), body)
         val settings = currentSettings()
-        if (!settings.acceptsReports) return@withContext ReportResult.Setup
+        if (!settings.acceptsReports || !report.snapshot.current) return@withContext ReportResult.Setup
         val payload = if (video == null) {
             json.toRequestBody("application/json".toMediaType())
         } else {

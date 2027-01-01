@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import moe.antimony.hoshi.HoshiApplication
 import moe.antimony.hoshi.RestoredInstallMarker
+import moe.antimony.hoshi.features.report.supportLog
 import moe.antimony.hoshi.hasInstalledTermDictionary
 import moe.antimony.hoshi.hasPriorAppUse
 import moe.antimony.hoshi.onboardingSeed
@@ -229,6 +230,7 @@ class HttpSyncSettingsRepository(
             preferences[KEY_ONBOARDING_COMPLETED] = next.hasCompletedOnboarding
             preferences[KEY_DICTIONARY_ONBOARDING_COMPLETED] = next.hasCompletedDictionaryOnboarding
             val sameAccount = current.baseUrl == next.baseUrl && current.bearerToken == next.bearerToken
+            if (!sameAccount) supportLog.connectionChanged()
             val cursor = next.lastSyncedAt?.trim()?.takeIf { sameAccount }
             if (cursor.isNullOrEmpty()) {
                 preferences.remove(KEY_LAST_SYNCED_AT)
