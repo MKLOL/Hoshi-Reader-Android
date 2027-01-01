@@ -20,6 +20,8 @@ import moe.antimony.hoshi.RestoredInstallMarker
 import moe.antimony.hoshi.hasInstalledTermDictionary
 import moe.antimony.hoshi.hasPriorAppUse
 import moe.antimony.hoshi.onboardingSeed
+import moe.sui.booksync.HOSTED_BOOK_SYNC_BASE_URL
+import moe.sui.booksync.LEGACY_BOOK_SYNC_BASE_URL
 import java.io.IOException
 
 /**
@@ -33,7 +35,7 @@ import java.io.IOException
  *    when the server or account changes.
  */
 data class HttpSyncSettings(
-    /** Base URL of the sync server, e.g. `https://dragos.games/api/book_sync`. No trailing slash. */
+    /** Base URL of the sync server, e.g. `https://seiun.moe/api/book_sync`. No trailing slash. */
     val baseUrl: String = DEFAULT_BASE_URL,
     /** Bearer token sent in the `Authorization` header on every request. */
     val bearerToken: String = "",
@@ -80,14 +82,13 @@ data class HttpSyncSettings(
         get() = httpSyncCacheIdentity(baseUrl, bearerToken)
 
     companion object {
-        /**
-         * Default base URL the screen pre-fills with. Points at the fork owner's own server;
-         * users can still type anything else into the field and that value gets persisted to
-         * the DataStore.
-         */
-        const val DEFAULT_BASE_URL: String = "https://dragos.games/api/book_sync"
+        const val DEFAULT_BASE_URL: String = HOSTED_BOOK_SYNC_BASE_URL
     }
 }
+
+/** Only the former hosted mount moves. Never carry a custom server’s credentials to Seiun. */
+internal fun String.migratedBookSyncUrl(): String =
+    if (trim().trimEnd('/') == LEGACY_BOOK_SYNC_BASE_URL) HOSTED_BOOK_SYNC_BASE_URL else this
 
 private val Context.httpSyncSettingsDataStore by preferencesDataStore(name = "http-sync-settings")
 
@@ -129,6 +130,7 @@ class HttpSyncSettingsRepository(
         try {
             releaseResolvedRestore(dataStore.edit { preferences ->
                 preferences.seedOnboarding()
+                preferences[KEY_BASE_URL]?.let { preferences[KEY_BASE_URL] = it.migratedBookSyncUrl() }
                 val configured = preferences.toHttpSyncSettings().isConfigured
                 // A restore or OS cleanup can lose WorkManager's database independently of
                 // these preferences. KEEP verifies registration once on each process start.
@@ -212,7 +214,10 @@ class HttpSyncSettingsRepository(
             preferences.seedOnboarding()
             val current = preferences.toHttpSyncSettings()
             val edited = transform(current)
-            val next = edited.copy(baseUrl = edited.baseUrl.trim().trimEnd('/'), bearerToken = edited.bearerToken.trim())
+            val next = edited.copy(
+                baseUrl = edited.baseUrl.migratedBookSyncUrl().trim().trimEnd('/'),
+                bearerToken = edited.bearerToken.trim(),
+            )
             if (next.isConfigured) {
                 // A previous disable may have been interrupted after cancelling the work.
                 if (!current.isConfigured) preferences.remove(KEY_BOOKMARK_RECOVERY_ENABLED)
@@ -243,9 +248,8 @@ class HttpSyncSettingsRepository(
 
     private fun Preferences.toHttpSyncSettings(): HttpSyncSettings =
         HttpSyncSettings(
-            // Fall back to the default URL only when nothing was ever written — once the
-            // user has typed (even cleared the field to ""), that explicit value wins.
-            baseUrl = this[KEY_BASE_URL] ?: HttpSyncSettings.DEFAULT_BASE_URL,
+            // Workers can read before startup persists the migration. An explicit blank stays blank.
+            baseUrl = this[KEY_BASE_URL]?.migratedBookSyncUrl() ?: HttpSyncSettings.DEFAULT_BASE_URL,
             bearerToken = this[KEY_TOKEN].orEmpty(),
             lastSyncedAt = this[KEY_LAST_SYNCED_AT],
             // Default = v3 (the production engine). Devices that pinned v2 will keep that

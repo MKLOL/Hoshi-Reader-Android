@@ -146,8 +146,9 @@ an internet connection. That needs a recent device and gives simpler results.
 
 - **Book Sync** keeps books, manga, reading positions, statistics and settings the same on all your
   devices, including the [iPhone and iPad app](https://github.com/MKLOL/Seiun-iOS). You can upload
-  videos too. Set it up in **Settings → Advanced → Book Sync**. It needs an access token for a server. The
-  [protocol is documented](docs/HTTP_SYNC_KV.md) if you want to run your own.
+  videos too. [Get a token or manage your account](https://seiun.moe/book-sync?tab=sync), then
+  paste the token in **Settings → Advanced → Book Sync**. You can also
+  [run your own server](docs/HTTP_SYNC_KV.md).
 - **ッツ Sync** shares reading progress and statistics for books with
   [ッツ Ebook Reader](https://github.com/ttu-ttu/ebook-reader) through your Google Drive.
 - **Backup** saves all your books or all your dictionaries to one file. Backups from the iPhone and iPad
@@ -159,24 +160,27 @@ Open **Settings → Report an Issue**. Describe the problem, choose a saved scre
 **Capture an app screen** and go to the screen you want to show. Tap **Capture** once. In Video,
 you can attach the paused frame instead. Check the preview for private information and remove the
 picture if needed. After sending with Book Sync, copy the report ID for follow-up.
-Without Book Sync, use email or [open a public issue](https://github.com/MKLOL/Hoshi-Reader-Android/issues).
+For help with your account, visit [Book Sync support](https://seiun.moe/support).
+You can also email us or
+[open a public issue](https://github.com/MKLOL/Hoshi-Reader-Android/issues).
 
 ## Privacy
 
 Your books, manga, videos, dictionaries, reading history and settings are stored **on your
-device**. The app has no ads and no account of its own. It goes online for these things:
+device**. Seiun has no ads and works without an account. For details about the hosted service,
+see the [Book Sync privacy policy](https://seiun.moe/privacy). The app goes online for these features.
 
 - **Optional usage statistics** are off by default, including after an upgrade from the old
   default-on version or a device transfer. To help improve Seiun, turn on **Settings → Advanced →
   Share usage statistics**. After 20 hours, then at most once every 20 hours, Seiun can send a
   random installation ID, app and Android versions, device and screen details, language, library
   and dictionary counts, sync switches and reader layout to
-  `https://dragos.games/api/book_sync/v1/stats`. The ID links reports from the same installation.
+  `https://seiun.moe/api/book_sync/v1/stats`. The ID links reports from the same installation.
   Reports are separate from your account and omit sync tokens, names, titles and reading history.
   The server keeps 90 days of activity and expires installation records after 90 days of inactivity.
   Turning sharing off stops reports and deletes the local ID. If you opt in again, Seiun uses a
   new ID. Neither the ID nor your opt-in is backed up.
-- **Problem reports** go to Seiun support at `dragos.games` only when you tap **Send with Book Sync**
+- **Problem reports** go to Seiun support at `seiun.moe` only when you tap **Send with Book Sync**
   with that server configured. Reports include the area, description, app version, device model,
   Android version and optional picture shown in the form. Seiun strips photo metadata and adds no
   logs or library files. Support keeps reports for 30 days.

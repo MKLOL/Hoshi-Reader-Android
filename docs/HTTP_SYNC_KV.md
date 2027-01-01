@@ -37,8 +37,12 @@ store. All schema is client-side.
 
 ## API
 
-Four routes. That's it. All paths support nested keys via `path:` segments — the slash
-is part of the key, not a directory.
+The default base URL is `https://seiun.moe/api/book_sync`. Get a token or manage your
+account on the [Book Sync website](https://seiun.moe/book-sync?tab=sync). On Android,
+you can enter your own server address and its token in **Settings → Advanced → Book Sync**.
+
+All four routes below are relative to the base URL. They support nested keys via
+`path:` segments, with slashes forming part of the key.
 
 All requests carry `Authorization: Bearer <token>`. All responses are
 `application/json; charset=utf-8` except blob `GET` (which returns the stored content

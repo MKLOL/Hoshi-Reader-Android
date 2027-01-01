@@ -533,7 +533,7 @@
     <string name="advanced_http_sync">书籍同步</string>
     <string name="advanced_http_sync_subtitle">将书籍、阅读进度、书架和阅读器数据同步到你自己的服务器</string>
     <string name="anonymous_stats_share">共享使用统计</string>
-    <string name="anonymous_stats_share_subtitle">可选。为改进 Seiun，向 dragos.games 发送应用、设备、屏幕和语言信息、书库数量、同步开关与阅读排版。报告使用与账号无关的随机安装 ID。开启 20 小时后才会发送。随时关闭即可停止并删除本机 ID。活动记录保留 90 天，连续 90 天无报告后删除安装记录。</string>
+    <string name="anonymous_stats_share_subtitle">可选。为改进 Seiun，向 seiun.moe 发送应用、设备、屏幕和语言信息、书库数量、同步开关与阅读排版。报告使用与账号无关的随机安装 ID。开启 20 小时后才会发送。随时关闭即可停止并删除本机 ID。活动记录保留 90 天，连续 90 天无报告后删除安装记录。</string>
     <string name="http_sync_description">通过 HTTPS 将书籍内容、阅读进度、书架、阅读统计、使用记录（查词和漫画气泡）以及漫画聊天记录同步到你自己的服务器。同步也可能下载经过验证的 EPUB 句子和漫画气泡离线翻译。</string>
     <string name="audio_sources">来源</string>
     <string name="audio_add_source">添加来源</string>
@@ -617,6 +617,8 @@
     <string name="diagnostics_share">分享诊断信息</string>
     <string name="diagnostics_share_subject">Seiun 诊断信息</string>
     <string name="about_version_format">版本 %1$s（%2$d）</string>
+    <string name="about_support">书籍同步支持</string>
+    <string name="about_privacy_policy">书籍同步隐私政策</string>
     <string name="about_github_body">如果你喜欢这个应用，可以考虑在 GitHub 上给项目点星。</string>
     <string name="about_storage_cleanup">存储清理</string>
     <string name="about_storage_cleanup_confirm_title">清理存储</string>
@@ -890,6 +892,8 @@
     <string name="http_sync_bearer_token">访问令牌</string>
     <string name="http_sync_hide_token">隐藏令牌</string>
     <string name="http_sync_show_token">显示令牌</string>
+    <string name="http_sync_get_token">注册账号或获取令牌</string>
+    <string name="http_sync_manage_account">管理或删除账号</string>
     <string name="http_sync_token_hint">使用同步服务器提供的访问令牌。</string>
     <string name="http_sync_unsaved_title">保存更改？</string>
     <string name="http_sync_unsaved_message">你输入的服务器地址或令牌尚未保存。</string>
@@ -1390,7 +1394,7 @@
     <string name="report_capture_blocked">此页面禁止截图</string>
     <string name="report_image_failed">无法处理此图片。请换一张截图，或只发送问题描述。</string>
     <string name="report_privacy">请描述问题或附上截图或视频。发送前请检查有无隐私信息。书籍同步只会将此处显示的文字、附件和设备等信息发送给 Seiun 支持团队。报告会保留 30 天。</string>
-    <string name="report_setup">如要在应用内提交，请在设置 → 高级 → 书籍同步中连接到 dragos.games。也可以使用下方的邮件或 GitHub 选项。</string>
+    <string name="report_setup">如要在应用内提交，请在设置 → 高级 → 书籍同步中连接到 seiun.moe。也可以使用下方的邮件或 GitHub 选项。</string>
     <string name="report_credentials">请在设置 → 高级 → 书籍同步中检查访问权限，或使用下方的邮件选项。</string>
     <string name="report_invalid">请检查问题描述和附件，然后重试。</string>
     <string name="report_conflict">报告编号已被使用。请换用新编号，保留草稿并重试。</string>

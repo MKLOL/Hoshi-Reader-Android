@@ -15,6 +15,7 @@ Semantic Versioning.
 
 ### Changed
 
+- Book Sync, problem reports and optional usage statistics now use seiun.moe. Existing tokens keep working and custom servers stay unchanged. Open Book Sync to get a token or manage your account, and About for support and the privacy policy.
 - Translate sits at the lower right of the subtitle. Tap the same spot to close the translation. Recent subtitles include a preview of each saved translation.
 - Grammar lessons show readings above the Japanese examples and let you scroll wide tables sideways.
 

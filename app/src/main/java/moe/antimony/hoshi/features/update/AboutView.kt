@@ -6,6 +6,8 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -56,6 +58,7 @@ import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.BuildConfig
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.features.settings.SeiunWebsite
 import moe.antimony.hoshi.features.settings.SettingsDetailScaffold
 import moe.antimony.hoshi.features.settings.SettingsLoadState
 import moe.antimony.hoshi.features.settings.collectAsSettingsLoadState
@@ -70,6 +73,7 @@ import java.util.Locale
 // editing one constant.
 private const val GitHubRepositoryUrl = UpdateConfig.REPO_URL
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AboutScreen(
     onClose: () -> Unit,
@@ -258,13 +262,19 @@ fun AboutScreen(
                         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
                         headlineContent = { Text(stringResource(R.string.app_name)) },
                         supportingContent = {
-                            Text(
-                                stringResource(
-                                    R.string.about_version_format,
-                                    BuildConfig.VERSION_NAME,
-                                    BuildConfig.VERSION_CODE,
-                                ),
-                            )
+                            Column {
+                                Text(
+                                    stringResource(
+                                        R.string.about_version_format,
+                                        BuildConfig.VERSION_NAME,
+                                        BuildConfig.VERSION_CODE,
+                                    ),
+                                )
+                                FlowRow {
+                                    SeiunWebsite.Support.Link(R.string.about_support)
+                                    SeiunWebsite.Privacy.Link(R.string.about_privacy_policy)
+                                }
+                            }
                         },
                     )
                 }

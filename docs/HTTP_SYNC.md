@@ -26,7 +26,7 @@ Reader → ⚙ Settings → Advanced → **Book Sync**:
 
 | Field | Default |
 |---|---|
-| Base URL | `https://dragos.games/api/book_sync` (this fork's server; editable) |
+| Base URL | See the [current Book Sync configuration](HTTP_SYNC_KV.md#api) |
 | Bearer token | _empty — paste your token_ |
 | Enabled | off |
 

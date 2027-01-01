@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.sync.http
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.CoroutineScope
@@ -9,7 +10,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.RestoredInstallMarker
+import moe.antimony.hoshi.features.podcasts.PodcastApi
+import moe.antimony.hoshi.features.podcasts.podcastAccount
+import moe.antimony.hoshi.features.report.acceptsReports
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -63,11 +68,79 @@ class HttpSyncSettingsRepositoryTest {
     @Test
     fun defaultsDoNotEnableSyncWithoutAToken() = withRepository { repository ->
         val settings = repository.settings.first()
-        assertEquals(HttpSyncSettings.DEFAULT_BASE_URL, settings.baseUrl)
+        assertEquals("https://seiun.moe/api/book_sync", settings.baseUrl)
         assertFalse(settings.isConfigured)
         assertTrue(settings.useV3Sync)
         assertNull(settings.lastSyncedAt)
         assertFalse(settings.hasCompletedOnboarding)
+    }
+
+    @Test
+    fun hostedUpgradeKeepsPendingWorkAndCachesButUsesTheNewOrigin() = runBlocking {
+        val store = HttpSyncAppSettingsTestSupport.inMemoryPreferencesDataStore()
+        val url = stringPreferencesKey("baseUrl")
+        val cursor = "2026-09-30T00:00:00Z"
+        val oldUrl = "https://dragos.games/api/book_sync"
+        // Pre-upgrade account key for the fixture below, independent of the current hash implementation.
+        val account = "e024d793db8d0641a6285b5697cf8f3c8aba1e7e9242c39c72e1d90d68013587"
+        val pending = HttpSyncDeletedBookStateStore(Json)
+        val book = HttpSyncDeletedBookRecord("Book", HttpSyncContentType.Epub, cursor)
+        pending.recordDeletedBook(temp.root, account, "book", book)
+        store.edit {
+            it[url] = oldUrl
+            it[stringPreferencesKey("bearerToken")] = "fixture"
+            it[stringPreferencesKey("lastSyncedAt")] = cursor
+            it[booleanPreferencesKey("useV3Sync")] = false
+        }
+
+        val repo = HttpSyncSettingsRepository(store, isFreshInstall = false)
+        // A background worker can run before the first launch of the upgraded app.
+        assertEquals(account, repo.currentTransport()?.cacheIdentity)
+        val settings = repo.settings.first()
+        assertEquals("https://seiun.moe/api/book_sync", settings.baseUrl)
+        assertEquals(settings.baseUrl, store.data.first()[url])
+        assertEquals("fixture", settings.bearerToken)
+        assertEquals(cursor, settings.lastSyncedAt)
+        assertFalse(settings.useV3Sync)
+        assertTrue(settings.acceptsReports)
+        assertEquals(account, settings.account)
+        assertEquals(book, pending.load(temp.root, settings.account)["book"])
+        assertEquals(account, podcastAccount(settings))
+        val request = PodcastApi().request(settings, "/access")
+        assertEquals("https://seiun.moe/api/book_sync/v1/podcasts/access", request.url.toString())
+
+        repo.update { it.copy(baseUrl = " $oldUrl/ ") }
+        assertEquals(settings, repo.settings.first())
+        repo.update { it.copy(bearerToken = "other") }
+        val changed = repo.settings.first()
+        assertNull(changed.lastSyncedAt)
+        assertTrue(pending.load(temp.root, changed.account).isEmpty())
+    }
+
+    @Test
+    fun customServersAndBlankSettingsNeverMigrateToTheHostedAccount() = runBlocking {
+        val url = stringPreferencesKey("baseUrl")
+        val hosted = HttpSyncSettings(bearerToken = "fixture")
+        val legacy = "https://dragos.games/api/book_sync"
+        for (custom in listOf(
+            "", "https://example.org/api/book_sync", "http://dragos.games/api/book_sync",
+            "https://dragos.games:8443/api/book_sync", "https://dragos.games.example.org/api/book_sync",
+            "https://user@dragos.games/api/book_sync", "$legacy/other", "$legacy?query", "$legacy#section",
+            "https://seiun.moe/api/book_sync/other",
+        )) {
+            val store = HttpSyncAppSettingsTestSupport.inMemoryPreferencesDataStore()
+            store.edit {
+                it[url] = custom
+                it[stringPreferencesKey("bearerToken")] = hosted.bearerToken
+            }
+            val settings = HttpSyncSettingsRepository(store, isFreshInstall = false).settings.first()
+            assertEquals(custom, store.data.first()[url])
+            assertEquals(custom, settings.baseUrl)
+            assertNotEquals(hosted.account, settings.account)
+            assertFalse(settings.acceptsReports)
+        }
+        assertEquals("", tokenForEditedUrl("$legacy/other", legacy, "fixture"))
+        assertEquals("", tokenForEditedUrl(legacy, "$legacy/other", "fixture"))
     }
 
     @Test

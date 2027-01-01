@@ -158,7 +158,7 @@ Every cross-device commit must add one scenario to this harness.
 | 1 | Replace multi-pass reconciler with one-shot algorithm. Drop `lastSyncedAt`. | Med — touches the hot path; needs the test harness first. |
 | 2 | Original-archive SHA. Stop walking the book tree. | Low — additive sidecar; old payloads still work via fallback. |
 | 3 | Collapse Pusher / Reconciler push paths. | Low. |
-| 4 | If-Match on metadata writes. Server-side support too. | Med — needs server change in `dragos.games`. |
+| 4 | If-Match on metadata writes. Server-side support too. | Med — needs server change in `seiun.moe`. |
 | 5 | EPUB payload sync. | Low once the gate widens. |
 
 Each phase ships behind no flag; old protocol stays wire-compatible since the

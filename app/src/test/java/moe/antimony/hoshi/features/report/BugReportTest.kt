@@ -57,7 +57,7 @@ class BugReportTest {
         BugReportClient({ current() }) {
             OkHttpClient.Builder().addInterceptor { chain ->
                 val request = chain.request()
-                check(request.url.isHttps && request.url.host == "dragos.games" && request.url.port == 443)
+                check(request.url.isHttps && request.url.host == "seiun.moe" && request.url.port == 443)
                 check(request.url.query == null)
                 chain.proceed(request.newBuilder().url(server.url(request.url.encodedPath)).build())
             }
@@ -113,9 +113,9 @@ class BugReportTest {
             assertEquals(ReportResult.Credentials, client.send(report))
             active = settings.copy(bearerToken = " ")
             assertEquals(ReportResult.Setup, client.send(report))
-            for (address in listOf("", "http://dragos.games/api/book_sync", "https://example.com/api/book_sync",
-                "https://dragos.games:444/api/book_sync", "https://dragos.games/api/book_sync?test",
-                "https://dragos.games/api/book_sync/other", "https://dragos.games.example.com/api/book_sync")) {
+            for (address in listOf("", "http://seiun.moe/api/book_sync", "https://example.com/api/book_sync",
+                "https://seiun.moe:444/api/book_sync", "https://seiun.moe/api/book_sync?test",
+                "https://seiun.moe/api/book_sync/other", "https://seiun.moe.example.com/api/book_sync")) {
                 active = settings.copy(baseUrl = address)
                 assertEquals(ReportResult.Setup, client.send(report))
             }

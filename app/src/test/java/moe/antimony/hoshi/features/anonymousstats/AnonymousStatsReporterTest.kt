@@ -243,7 +243,7 @@ class AnonymousStatsReporterTest {
         reporter.reportIfDue()
 
         // Fixed endpoint: never the user's HTTP sync server.
-        assertEquals("https://dragos.games/api/book_sync/v1/stats", transport.urls.single())
+        assertEquals("https://seiun.moe/api/book_sync/v1/stats", transport.urls.single())
         val json = Json.parseToJsonElement(transport.bodies.single()).jsonObject
         assertEquals(CONTRACT_KEYS, json.keys)
         assertEquals(JsonPrimitive(1), json.getValue("usageConsent"))

@@ -44,6 +44,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.features.settings.SeiunWebsite
 import moe.antimony.hoshi.features.settings.SettingsDetailScaffold
 import moe.antimony.hoshi.ui.asString
 import moe.antimony.hoshi.network.HttpEndpoints
@@ -141,8 +142,10 @@ internal class HttpSyncDraft(baseUrl: String, token: String) {
         baseUrl = value
     }
 
+    val server: String get() = baseUrl.migratedBookSyncUrl().trim().trimEnd('/')
+
     fun differsFrom(settings: HttpSyncSettings): Boolean =
-        baseUrl.trim().trimEnd('/') != settings.baseUrl || token.trim() != settings.bearerToken
+        server != settings.baseUrl || token.trim() != settings.bearerToken
 
     fun isComplete(settings: HttpSyncSettings): Boolean = settings.copy(baseUrl = baseUrl, bearerToken = token).isConfigured
 
@@ -158,7 +161,7 @@ internal fun rememberHttpSyncDraft(settings: HttpSyncSettings): HttpSyncDraft =
     rememberSaveable(saver = HttpSyncDraft.Saver) { HttpSyncDraft(settings.baseUrl, settings.bearerToken) }
 
 internal fun tokenForEditedUrl(oldUrl: String, newUrl: String, token: String): String =
-    if (HttpEndpoints.sameOrigin(oldUrl.trim(), newUrl.trim())) token else ""
+    if (HttpEndpoints.sameOrigin(oldUrl.migratedBookSyncUrl().trim(), newUrl.migratedBookSyncUrl().trim())) token else ""
 
 @Composable
 internal fun HttpSyncSettingsContent(
@@ -210,6 +213,11 @@ internal fun HttpSyncSettingsContent(
             supportingText = { Text(stringResource(R.string.http_sync_token_hint)) },
             modifier = Modifier.fillMaxWidth(),
         )
+        if (draft.server == HttpSyncSettings.DEFAULT_BASE_URL) {
+            SeiunWebsite.Account.Link(
+                if (draft.token.isBlank()) R.string.http_sync_get_token else R.string.http_sync_manage_account,
+            )
+        }
         if (changed) {
             OutlinedButton(
                 onClick = { onSave(draft.baseUrl, draft.token) },

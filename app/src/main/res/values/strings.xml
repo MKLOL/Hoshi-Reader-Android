@@ -535,7 +535,7 @@
     <string name="advanced_http_sync">Book Sync</string>
     <string name="advanced_http_sync_subtitle">Sync books, reading progress, shelves, and reader data to your own server</string>
     <string name="anonymous_stats_share">Share usage statistics</string>
-    <string name="anonymous_stats_share_subtitle">Optional. Help improve Seiun by sharing app, device, screen and language details, library counts, sync on/off and reader layout with dragos.games. A random ID links reports from this installation, separate from your account. Reports start after 20 hours. Turn off anytime to stop and delete the local ID. Activity expires after 90 days and installation records after 90 days of inactivity.</string>
+    <string name="anonymous_stats_share_subtitle">Optional. Help improve Seiun by sharing app, device, screen and language details, library counts, sync on/off and reader layout with seiun.moe. A random ID links reports from this installation, separate from your account. Reports start after 20 hours. Turn off anytime to stop and delete the local ID. Activity expires after 90 days and installation records after 90 days of inactivity.</string>
     <string name="http_sync_description">Sync book content, reading progress, shelves, reading statistics, your usage log (lookups and manga bubbles) and manga chat history to your own server over HTTPS. Sync may also download validated offline translations for EPUB sentences and manga bubbles.</string>
     <string name="audio_sources">Sources</string>
     <string name="audio_add_source">Add Source</string>
@@ -619,6 +619,8 @@
     <string name="diagnostics_share">Share Diagnostics</string>
     <string name="diagnostics_share_subject">Seiun diagnostics</string>
     <string name="about_version_format">Version %1$s (%2$d)</string>
+    <string name="about_support">Book Sync support</string>
+    <string name="about_privacy_policy">Book Sync privacy policy</string>
     <string name="about_github_body">If you like this app, consider starring the project on GitHub.</string>
     <string name="about_storage_cleanup">Storage Cleanup</string>
     <string name="about_storage_cleanup_confirm_title">Clean Up Storage</string>
@@ -892,6 +894,8 @@
     <string name="http_sync_bearer_token">Bearer token</string>
     <string name="http_sync_hide_token">Hide token</string>
     <string name="http_sync_show_token">Show token</string>
+    <string name="http_sync_get_token">Create an account or get a token</string>
+    <string name="http_sync_manage_account">Manage or delete account</string>
     <string name="http_sync_token_hint">Use the access token provided by your sync server.</string>
     <string name="http_sync_unsaved_title">Save your changes?</string>
     <string name="http_sync_unsaved_message">The server address or token you entered has not been saved.</string>
@@ -1392,7 +1396,7 @@
     <string name="report_capture_blocked">Protected screen</string>
     <string name="report_image_failed">Could not prepare that image. Try another screenshot or send a description.</string>
     <string name="report_privacy">Describe the issue or attach a screenshot or video. Check for private details first. Book Sync sends the text, attachment and details shown here to Seiun support only. Reports are kept for 30 days.</string>
-    <string name="report_setup">To send in the app, connect to dragos.games in Settings → Advanced → Book Sync. You can also use email or GitHub below.</string>
+    <string name="report_setup">To send in the app, connect to seiun.moe in Settings → Advanced → Book Sync. You can also use email or GitHub below.</string>
     <string name="report_credentials">Check your access in Settings → Advanced → Book Sync, or use email below.</string>
     <string name="report_invalid">Check the description and attachment and try again.</string>
     <string name="report_conflict">This ID belongs to another report. Choose a new ID to keep your draft and try again.</string>
