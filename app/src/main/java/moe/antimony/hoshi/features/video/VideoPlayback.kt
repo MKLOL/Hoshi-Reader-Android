@@ -184,10 +184,11 @@ internal class VideoPlayback(
         private set
     var audioUnavailable by mutableStateOf(false)
         private set
-    /** Whether the next start plays by itself. Only the first one after opening the video does. */
+    /** Play intent while opening or switching decoders. A panel can temporarily own it. */
     var startPlaying = autoplay
         private set
-    val wantsToPlay get() = if (player == null && software == null) startPlaying else playing
+    private val awaitingPlayer get() = leaving || (player == null && software == null)
+    val wantsToPlay get() = if (awaitingPlayer) startPlaying else playing
     private var resumePanel = false
     private var openingExternal: Job? = null
     var miningRevision by mutableLongStateOf(0)
@@ -285,6 +286,8 @@ internal class VideoPlayback(
     private fun attachSoftware(context: Context, autoplay: Boolean, descriptor: ParcelFileDescriptor?) {
         try {
             software = VideoSoftwarePlayer(context, this, autoplay, descriptor)
+            // Panel state may have changed while the document provider was opening.
+            playing = autoplay
         } catch (_: RuntimeException) {
             softwareState(false, false, failed = true)
         } catch (_: UnsatisfiedLinkError) {
@@ -300,7 +303,7 @@ internal class VideoPlayback(
         supportLog.record(SupportEvent.VIDEO_FALLBACK)
         leaving = true
         // The audio route can disappear before this post runs or the provider opens.
-        startPlaying = old.playWhenReady && !interrupted
+        startPlaying = !blocked && old.playWhenReady && !interrupted
         old.volume = 0f
         main.post {
             if (old !== player) return@post
@@ -511,7 +514,7 @@ internal class VideoPlayback(
         cancelPanelResume()
         player?.pause()
         software?.pause()
-        if (leaving || player == null && software == null) playing = false
+        if (awaitingPlayer) playing = false
     }
 
     fun playFromPanel(ms: Long) {
@@ -523,15 +526,23 @@ internal class VideoPlayback(
         if (open == blocked) return
         blocked = open
         if (open) {
-            resumePanel = playing || (player?.let { it.playWhenReady && it.playbackState != Player.STATE_ENDED } == true)
+            // A subtitle alert can arrive before start(), or while the provider is opening.
+            // Move the intent so cancelling this panel also cancels a deferred start.
+            resumePanel = wantsToPlay || (!leaving &&
+                player?.let { it.playWhenReady && it.playbackState != Player.STATE_ENDED } == true)
+            startPlaying = false
             player?.pause()
             software?.pause()
+            if (awaitingPlayer) playing = false
         } else {
-            if (resumePanel && !failed) {
+            val resume = resumePanel && !failed
+            resumePanel = false
+            if (!resume) return
+            // Never send Play to a retiring Media3 instance or an unopened descriptor.
+            if (awaitingPlayer) startPlaying = true else {
                 player?.play()
                 software?.play()
             }
-            resumePanel = false
         }
     }
 

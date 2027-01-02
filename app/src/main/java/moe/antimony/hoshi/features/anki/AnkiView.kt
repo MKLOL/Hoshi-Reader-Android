@@ -149,7 +149,9 @@ fun AnkiView(
                             }
                         }
                         uploads?.takeIf { it.account == account }?.let { state ->
-                            StudyUploadRow(state, details = true) { viewModel.retryStudyCards(account) }
+                            StudyUploadRow(
+                                state, details = true, discard = { viewModel.discardStudyDuplicate(account, it) },
+                            ) { viewModel.retryStudyCards(account) }
                         }
                     }
                 }

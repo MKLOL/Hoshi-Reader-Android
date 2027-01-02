@@ -388,9 +388,9 @@ internal class VideoStudyStore @VisibleForTesting constructor(
         }
     }
 
-    private fun calendarDays(): Map<LocalDate, VideoStudyDay> {
+    private fun calendarDays(after: Long = Long.MIN_VALUE): Map<LocalDate, VideoStudyDay> {
         val days = mutableMapOf<LocalDate, VideoStudyDay>()
-        db.rawQuery("SELECT day,data FROM daily ORDER BY day", null).use {
+        db.rawQuery("SELECT day,data FROM daily WHERE day > ? ORDER BY day", arrayOf(after.toString())).use {
             while (it.moveToNext()) days[LocalDate.ofEpochDay(it.getLong(0))] = Json.decodeFromString(it.getString(1))
         }
         return days
@@ -432,9 +432,10 @@ internal class VideoStudyStore @VisibleForTesting constructor(
                 save(today - 1, VideoStudyDay(VideoStudyMetrics(), previous.goal))
             }
             save(today, previous?.copy(goal = minutes) ?: VideoStudyDay(VideoStudyMetrics(), minutes))
-            // Before the reset, this calendar date may already have an early-morning bucket.
-            val calendar = now.toLocalDate().toEpochDay()
-            if (calendar != today) day(calendar)?.let { save(calendar, it.copy(goal = minutes)) }
+            // Both early hours before the reset and westward travel can leave later dates on disk.
+            for ((date, row) in calendarDays(after = today)) {
+                if (row.goal != minutes) save(date.toEpochDay(), row.copy(goal = minutes))
+            }
         }
         version++
     }

@@ -1424,7 +1424,7 @@
     <string name="video_batch_hidden">Checked words hidden by this search will stay in the queue (%1$d).</string>
     <string name="video_batch_progress">Adding cards · %1$d of %2$d</string>
     <string name="video_batch_stop">Stop after this card</string>
-    <string name="video_batch_summary">Added %1$d · Waiting to sync %2$d · Not added or unconfirmed %3$d</string>
+    <string name="video_batch_summary">Added immediately %1$d · Saved locally for sync %2$d · Not added or unconfirmed %3$d</string>
     <string name="video_batch_retry">Unconfirmed and failed cards stay in the queue. Check the destination, original video and Anki settings before retrying.</string>
     <plurals name="video_batch_today">
         <item quantity="one">Today you added %1$d flashcard from Saved study! 🥳 🎉 💯</item>
@@ -1649,4 +1649,9 @@
     <string name="study_upload_retry_later">Couldn’t finish uploading. The remaining cards are saved on this device.</string>
     <string name="video_batch_duplicate_anki">This word is already in Anki.</string>
     <string name="video_batch_source_missing">Add the original video back to your library to export this word.</string>
+    <string name="study_discard_local">Discard local copy of “%1$s”…</string>
+    <string name="study_discard_title">Discard the local copy of “%1$s”?</string>
+    <string name="study_discard_detail">This removes the local copy, including its example, picture and audio. The existing Book Sync card will stay.</string>
+    <string name="study_discard_failed">Could not discard this copy. Check the current upload status.</string>
+    <string name="study_retry_duplicates">Duplicates are still on this device. Allow duplicates to keep both or discard the local copies.</string>
 </resources>

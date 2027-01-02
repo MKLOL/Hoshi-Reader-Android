@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.sync.http.CardDestination
 import moe.antimony.hoshi.ui.UiText
+import moe.sui.booksync.StudyConflict
 
 data class AnkiUiState(
     val settings: AnkiSettings = AnkiSettings(),
@@ -102,6 +103,8 @@ class AnkiViewModel(
     }
 
     internal val studyUploads get() = repository.studyUploads
+    internal fun discardStudyDuplicate(account: String, item: StudyConflict) =
+        repository.discardStudyDuplicate(account, item)
     fun retryStudyCards(account: String) = repository.retryStudyCards(account)
 
     fun setCardDestination(account: String, useBookSync: Boolean) {

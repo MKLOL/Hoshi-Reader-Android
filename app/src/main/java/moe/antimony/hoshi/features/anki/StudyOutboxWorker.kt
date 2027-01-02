@@ -1,7 +1,9 @@
 package moe.antimony.hoshi.features.anki
 
 import android.content.Context
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
@@ -36,6 +38,7 @@ class StudyOutboxWorker(context: Context, params: WorkerParameters) : CoroutineW
             try {
                 val request = OneTimeWorkRequestBuilder<StudyOutboxWorker>()
                     .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                    .setBackoffCriteria(BackoffPolicy.LINEAR, 30, TimeUnit.SECONDS)
                     .build()
                 val enqueued = WorkManager.getInstance(context)
                     .enqueueUniqueWork("seiun-study-outbox", ExistingWorkPolicy.APPEND_OR_REPLACE, request).result

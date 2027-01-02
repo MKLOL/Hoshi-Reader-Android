@@ -49,7 +49,7 @@ internal data class VideoStudyMetrics(
 ) {
     val elapsedMs get() = watchedMs + pausedMs
 
-    fun count(kind: VideoStudyEvent, source: String?, value: Double?) {
+    fun count(kind: VideoStudyEvent, source: String?, value: Double?, medium: MediaStudyKind) {
         when (kind) {
             VideoStudyEvent.pauseRequest -> pauses++
             VideoStudyEvent.wordTap -> wordTaps++
@@ -63,7 +63,8 @@ internal data class VideoStudyMetrics(
             VideoStudyEvent.seek -> seeks++
             VideoStudyEvent.translationReplay -> replays++
             VideoStudyEvent.subtitleJump -> when (source) {
-                "previous", "replay", "transcript", "keyboardPrevious", "transcriptReplay" -> replays++
+                "previous", "replay", "keyboardPrevious", "transcriptReplay" -> replays++
+                "transcript" -> if (medium == MediaStudyKind.Video) replays++
             }
             VideoStudyEvent.completed -> completions++
             VideoStudyEvent.cardSent -> cards++
@@ -148,7 +149,10 @@ internal fun rememberVideoStudy(movie: VideoMovie): VideoStudy {
 }
 
 /** Only the display metadata belongs in either journal. */
-internal data class MediaStudyItem(val id: String, val title: String, val series: VideoSeries? = null)
+internal data class MediaStudyItem(
+    val id: String, val title: String, val series: VideoSeries? = null,
+    val kind: MediaStudyKind = MediaStudyKind.Video,
+)
 
 /**
  * Driven by one player (movie or podcast) on the main thread.
@@ -176,6 +180,7 @@ internal class VideoStudy(
 
     private var revision = currentRevision()
     private var session: VideoStudySession? = null
+    val hasSession get() = session != null
     private var phase = VideoStudyEvent.suspend
     private var completed = false
     private var position = 0L
@@ -264,8 +269,10 @@ internal class VideoStudy(
         playbackAdvanced: Boolean = true,
     ) {
         checkRevision()
-        if (completed && kind in listOf(VideoStudyEvent.wordTap, VideoStudyEvent.translationOpen,
-                VideoStudyEvent.subtitleList, VideoStudyEvent.frameSelection, VideoStudyEvent.translationHistory)) {
+        val podcastJump = movie.kind == MediaStudyKind.Podcast &&
+            (kind == VideoStudyEvent.subtitleJump || kind == VideoStudyEvent.seek)
+        if (completed && (podcastJump || kind in listOf(VideoStudyEvent.wordTap, VideoStudyEvent.translationOpen,
+                VideoStudyEvent.subtitleList, VideoStudyEvent.frameSelection, VideoStudyEvent.translationHistory))) {
             completed = false
             sample(position, duration, speed, playing = false, waiting = false)
         }
@@ -394,8 +401,8 @@ internal class VideoStudy(
 
     private fun append(kind: VideoStudyEvent, wall: Long, cue: VideoCue? = null, source: String? = null, value: Double? = null) {
         val metrics = session?.metrics ?: return
-        metrics.count(kind, source, value)
-        bucket(wall).count(kind, source, value)
+        metrics.count(kind, source, value, movie.kind)
+        bucket(wall).count(kind, source, value, movie.kind)
         val label = source?.takeIf { it.length <= 40 && it.all { c ->
             c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_' || c == '-'
         } }

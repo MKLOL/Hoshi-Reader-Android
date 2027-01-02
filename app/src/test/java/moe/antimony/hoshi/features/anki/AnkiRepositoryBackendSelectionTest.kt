@@ -4,6 +4,12 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import moe.antimony.hoshi.features.sync.http.ContentAddressedKv
+import moe.sui.booksync.BookSyncMining
+import moe.sui.booksync.StudyOutbox
 import moe.antimony.hoshi.features.sasayaki.launchSasayakiMining
 import moe.antimony.hoshi.features.sync.http.HttpSyncAppSettingsTestSupport
 import moe.antimony.hoshi.features.sync.http.HttpSyncSettingsRepository
@@ -40,6 +46,47 @@ import org.junit.Test
 class AnkiRepositoryBackendSelectionTest {
     @get:Rule val appFiles = TemporaryFolder()
     @get:Rule val audioServer = MockWebServer()
+
+    @Test fun startupAndAccountSwitchDrainOnlyCurrentCardsDespiteWorkerBackoff() = runBlocking {
+        val preferences = HttpSyncAppSettingsTestSupport.inMemoryPreferencesDataStore()
+        val token = stringPreferencesKey("bearerToken")
+        val sync = HttpSyncSettingsRepository(preferences)
+        suspend fun connect(name: String): String {
+            preferences.edit { it[token] = name }
+            return checkNotNull(sync.cardDestination.first().account)
+        }
+        val second = ContentAddressedKv(connect("second"))
+        val first = ContentAddressedKv(connect("first"))
+        val queue = StudyOutbox(appFiles.root.resolve("study-outbox"), BookSyncMining())
+        for ((server, word) in listOf(first to "橋", second to "川")) {
+            val card = studyNote(AnkiMiningPayload(word), AnkiMiningContext(word), AnkiSettings(), null, null, null, null)
+            assertFalse(queue.add(server, card, tryNow = false))
+        }
+        var scheduled = 0
+        val repo = AnkiRepository(
+            context = object : ContextWrapper(null) { override fun getNoBackupFilesDir() = appFiles.root },
+            backend = RecordingBackend(), settingsRepository = InMemoryAnkiSettingsRepository(),
+            localAudioRepository = LocalAudioRepository(appFiles.root),
+            bookSync = sync, networkPresent = { true }, requestStudyFlush = { scheduled++ },
+        )
+        val observer = launch {
+            repo.recoverStudyCards {
+                if (sync.cardDestination.first().account == first.cacheIdentity) first else second
+            }
+        }
+        try {
+            withTimeout(5000) { while (first.puts == 0) delay(10) }
+            assertEquals(0, second.puts)
+            assertEquals(1, queue.status(checkNotNull(second.cacheIdentity)).queued)
+            connect("second")
+            withTimeout(5000) { while (second.puts == 0) delay(10) }
+            assertEquals(0, scheduled)
+            for (server in listOf(first, second)) {
+                assertEquals(1, server.puts)
+                assertEquals(0, queue.status(checkNotNull(server.cacheIdentity)).queued)
+            }
+        } finally { observer.cancelAndJoin() }
+    }
 
     private fun trackUrl(name: String, data: ByteArray): String {
         audioServer.enqueue(MockResponse().setBody(Buffer().write(data)))

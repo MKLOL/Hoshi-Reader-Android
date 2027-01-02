@@ -145,6 +145,46 @@ class BookSyncMiningTest {
         assertEquals(StudyPending(conflicts = 4), queue.status("test"))
         assertEquals(words.take(3), queue.status("test", includeWords = true).conflictWords)
         assertEquals(StudyPending(), queue.status("other", includeWords = true))
+        val item = queue.status("test", includeWords = true).heldDuplicates.first()
+        assertEquals(context.sentence, item.sentence)
+        assertFalse(queue.discardConflict("other", item))
+        assertFalse(queue.discardConflict("test", item.copy(id = "../" + item.id)))
+        assertFalse(queue.discardConflict("test", item.copy(word = "月")))
+        assertTrue(queue.discardConflict("test", item))
+        assertFalse(queue.discardConflict("test", item))
+        assertEquals(words.drop(1), restart().status("test", includeWords = true).conflictWords)
+        assertEquals(4, store.puts)
+        assertEquals(4, store.keys().size)
+    }
+
+    @Test fun uploadStatusReflectsEachReceiptBeforeTheNextDeliveryFinishes() = runBlocking<Unit> {
+        val store = ContentAddressedKv()
+        val queue = restart()
+        val blocked = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val remote = object : HttpSyncKvTransport by store {
+            override suspend fun getBounded(key: String, maxBytes: Int): moe.sui.booksync.HttpSyncKvFetched? {
+                if (store.puts == 1) {
+                    blocked.complete(Unit)
+                    release.await()
+                }
+                return store.getBounded(key, maxBytes)
+            }
+        }
+        val second = studyNote(payload.copy(expression = "橋"), context, defaults, null, null, null, null)
+        assertFalse(queue.add(remote, note(), tryNow = false))
+        assertFalse(queue.add(remote, second, tryNow = false))
+        val before = queue.changes.value
+        val worker = launch { assertTrue(queue.flush(remote)) }
+        try {
+            withTimeout(3000) { blocked.await() }
+            assertTrue(queue.changes.value > before)
+            assertEquals(1, queue.status("test").queued)
+        } finally {
+            release.complete(Unit)
+        }
+        worker.join()
+        assertEquals(StudyPending(), queue.status("test"))
     }
 
     @Test fun secondTapPersistsEvenWhileTheRecoveryWorkerIsStuckWithoutConnectivity() = runBlocking<Unit> {

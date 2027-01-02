@@ -117,6 +117,67 @@ class VideoPlaybackSessionTest {
         assertFalse(session(autoplay = false).startPlaying)
     }
 
+    @Test fun aDialogTemporarilyOwnsThePendingAutoplayRequest() {
+        val opening = session()
+        opening.panel(true)
+        assertFalse(opening.wantsToPlay)
+        opening.panel(true)
+        opening.panel(false)
+        assertTrue(opening.startPlaying)
+
+        val paused = session(autoplay = false)
+        paused.panel(true)
+        paused.panel(false)
+        assertFalse(paused.startPlaying)
+    }
+
+    @Test fun aPendingPanelResumeCanBeCancelledBeforeTheDescriptorOpens() {
+        for (cancel in listOf(VideoPlayback::audioOutputLost, VideoPlayback::cancelPanelResume, VideoPlayback::stop)) {
+            val opening = session()
+            opening.panel(true)
+            cancel(opening)
+            opening.panel(false)
+            assertFalse(opening.startPlaying)
+        }
+    }
+
+    @Test fun anExplicitReplayWhileWaitingForTheDecoderSurvivesPanelDismissal() {
+        val opening = session(autoplay = false)
+        opening.panel(true)
+        opening.playFromPanel(8_000L)
+        opening.panel(false)
+        assertTrue(opening.startPlaying)
+        assertEquals(8_000L, opening.position)
+        opening.audioOutputLost()
+        assertFalse(opening.startPlaying)
+    }
+
+    @Test fun aSlowOpenDoesNotConsumeTheStillFrameTimeout() {
+        for (restored in listOf(true, false)) {
+            val still = VideoStillRequest(paused = restored)
+            if (!restored) still.request(readyAt = null) // Panel opened before Playing.
+            assertFalse(still.expired(12_000))
+            still.playing(12_000)
+            assertFalse(still.expired(12_001))
+            assertTrue(still.pending)
+            still.cancel() // Picture arrived.
+            assertFalse(still.expired(25_000))
+            assertFalse(still.pending)
+        }
+    }
+
+    @Test fun aStalledDecoderTimesOutEvenIfPlayingIsRepeated() {
+        val still = VideoStillRequest(paused = true)
+        still.playing(12_000)
+        still.playing(20_000)
+        assertFalse(still.expired(21_999))
+        assertTrue(still.expired(22_001))
+        still.cancel()
+        still.request(readyAt = 30_000)
+        assertFalse(still.expired(30_001))
+        assertTrue(still.expired(40_001))
+    }
+
     private companion object {
         const val LENGTH = 180_000L
     }

@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.features.video
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -13,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -20,6 +22,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.ZonedDateTime
 import kotlinx.coroutines.CancellationException
@@ -80,6 +83,30 @@ private fun RemoveMark(mark: VideoMark, failed: () -> Unit, close: () -> Unit) {
 private data class BatchConfirmation(val destination: VideoDestination, val items: List<VideoMark>)
 
 @Composable
+internal fun VideoBatchProgress(store: VideoSavedStudy, batch: VideoBatch?, clearConfirmation: () -> Unit) {
+    val activity = LocalActivity.current
+    // Consent never survives a pause. Only stop a confirmed batch when the panel
+    // closes or becomes hidden, not during a temporary pause or host recreation.
+    LifecycleResumeEffect(store) {
+        onPauseOrDispose { clearConfirmation() }
+    }
+    LifecycleStartEffect(store, activity) {
+        onStopOrDispose {
+            if (activity?.isChangingConfigurations != true && store.batch.value?.finished == false) store.stop()
+        }
+    }
+    if (batch == null || batch.finished) return
+    AlertDialog(onDismissRequest = {}, text = {
+        Column(Modifier.keepScreenOn(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(stringResource(R.string.video_batch_progress, batch.done, batch.size))
+            LinearProgressIndicator(progress = { batch.done.toFloat() / batch.size }, modifier = Modifier.fillMaxWidth())
+        }
+    }, confirmButton = {
+        TextButton(store::stop, enabled = !batch.stopping) { Text(stringResource(R.string.video_batch_stop)) }
+    })
+}
+
+@Composable
 internal fun VideoSavedStudyView(
     library: VideoLibraryState,
     close: () -> Unit,
@@ -120,13 +147,6 @@ internal fun VideoSavedStudyView(
     }
     val running = batch?.finished == false
     val target = destination
-    // A background activity cannot consent to a changed queue or destination.
-    LifecycleResumeEffect(store) {
-        onPauseOrDispose {
-            confirmation = null
-            if (store.batch.value?.finished == false) store.stop()
-        }
-    }
     VideoStudyPanel(R.string.video_saved_study, close) {
         PrimaryTabRow(selectedTabIndex = if (words) 1 else 0) {
             Tab(!words, { tab = false }, text = { Text(stringResource(R.string.video_saved_lessons)) })
@@ -276,6 +296,7 @@ internal fun VideoSavedStudyView(
             },
             dismissButton = { TextButton({ confirmation = null }) { Text(stringResource(R.string.action_cancel)) } })
     }
+    VideoBatchProgress(store, batch) { confirmation = null }
     batch?.let { result ->
         if (result.finished) {
             val reset = reader.statisticsDayResetHour
@@ -300,15 +321,6 @@ internal fun VideoSavedStudyView(
                     }
                 },
                 confirmButton = { TextButton(store::dismiss) { Text(stringResource(R.string.action_done)) } })
-        } else {
-            AlertDialog(onDismissRequest = {}, text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(stringResource(R.string.video_batch_progress, result.done, result.size))
-                    LinearProgressIndicator(progress = { result.done.toFloat() / result.size }, modifier = Modifier.fillMaxWidth())
-                }
-            }, confirmButton = {
-                TextButton(store::stop, enabled = !result.stopping) { Text(stringResource(R.string.video_batch_stop)) }
-            })
         }
     }
 }

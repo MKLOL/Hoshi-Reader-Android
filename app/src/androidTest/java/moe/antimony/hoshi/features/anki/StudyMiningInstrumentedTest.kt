@@ -12,9 +12,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performClick
+import moe.sui.booksync.StudyConflict
 import moe.sui.booksync.StudyPending
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -64,12 +68,12 @@ class StudyMiningInstrumentedTest {
 
     @Test fun heldWordsExpandForOneAccountAndRetryCannotDoubleSubmit() {
         val state = mutableStateOf(StudyUploadState(
-            "first", StudyPending(0, 1, 1, listOf("橋"), listOf("海")), false,
+            "first", StudyPending(0, 1, 1, listOf(StudyConflict("local", "橋")), listOf("海")), false,
         ))
         val retries = AtomicInteger()
         compose.setContent {
             HoshiReaderTheme {
-                StudyUploadRow(state.value) {
+                StudyUploadRow(state.value, discard = { error("Unexpected discard") }) {
                     retries.incrementAndGet()
                     state.value = state.value.copy(retrying = true)
                 }
@@ -90,6 +94,30 @@ class StudyMiningInstrumentedTest {
         compose.onNodeWithText(failed).assertDoesNotExist()
         compose.runOnUiThread { state.value = state.value.copy(pending = StudyPending()) }
         compose.onNodeWithText(heading).assertDoesNotExist()
+    }
+
+    @Test fun discardingOneLocalCopyRequiresExplicitConfirmation() {
+        val item = StudyConflict("local", "橋", "橋を渡った。")
+        val pending = StudyPending(conflicts = 1, heldDuplicates = listOf(item))
+        val state = mutableStateOf(StudyUploadState("first", pending, false))
+        val removed = mutableListOf<StudyConflict>()
+        compose.setContent {
+            HoshiReaderTheme {
+                StudyUploadRow(state.value, details = true, discard = { removed.add(it) }) {}
+            }
+        }
+        val open = compose.activity.getString(R.string.study_discard_local, item.word)
+        val confirm = compose.activity.getString(R.string.action_discard)
+        compose.onNodeWithText(open).performClick()
+        compose.onNode(hasText(item.sentence) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        compose.onNodeWithText(compose.activity.getString(R.string.action_cancel)).performClick()
+        compose.onNodeWithText(open).performClick()
+        compose.runOnIdle { state.value = state.value.copy(account = "second") }
+        compose.onNodeWithText(confirm).assertDoesNotExist()
+        compose.runOnIdle { assertEquals(emptyList<StudyConflict>(), removed) }
+        compose.onNodeWithText(open).performClick()
+        compose.onNodeWithText(confirm).performClick()
+        compose.runOnIdle { assertEquals(listOf(item), removed) }
     }
 
     private fun exercise(stalledNetwork: Boolean) {
@@ -196,7 +224,9 @@ class StudyMiningInstrumentedTest {
             runBlocking {
                 val restart = repository()
                 assertEquals(1, restart.pendingStudyCards.first().queued)
-                val observer = launch(Dispatchers.IO) { restart.recoverStudyCards() }
+                val observer = launch(Dispatchers.IO) {
+                    restart.recoverStudyCards { throw java.io.IOException("Still offline") }
+                }
                 withTimeout(5000) { while (scheduled.get() < 2) kotlinx.coroutines.delay(25) }
                 observer.cancelAndJoin()
                 settings.update { it.copy(bearerToken = UUID.randomUUID().toString()) }

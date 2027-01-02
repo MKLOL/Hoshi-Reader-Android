@@ -16,6 +16,29 @@ import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.util.VLCVideoLayout
 
+/** Waiting for an input to open does not count against the time to decode a still. */
+internal class VideoStillRequest(paused: Boolean) {
+    var pending = paused
+        private set
+    private var decodingSince: Long? = null
+
+    fun request(readyAt: Long?) {
+        pending = true
+        decodingSince = readyAt
+    }
+
+    fun playing(now: Long) {
+        if (pending && decodingSince == null) decodingSince = now
+    }
+
+    fun cancel() {
+        pending = false
+        decodingSince = null
+    }
+
+    fun expired(now: Long) = decodingSince?.let { now - it > 10_000 } == true
+}
+
 /**
  * Used only for local files that Media3 cannot play as wanted. No second codec is retained
  * while this player is running. Media3 normally handles focus and headphone removal.
@@ -35,8 +58,8 @@ internal class VideoSoftwarePlayer(
     private var closed = false
     private var ended = false
     private var wantsPlay = startPlaying
-    private var renderStill = !startPlaying
-    private var stillSince = 0L
+    private val still = VideoStillRequest(paused = !startPlaying)
+    private val renderStill get() = still.pending
     private var pendingSeek: Long? = null
     val settling get() = pendingSeek != null || renderStill || !frames
     val currentTime get() = engine.time
@@ -59,8 +82,11 @@ internal class VideoSoftwarePlayer(
             if (closed) return@setEventListener
             when (event.type) {
                 MediaPlayer.Event.Playing -> {
+                    // VLC may have just replaced the audio output during startup.
+                    if (renderStill) engine.setVolume(0)
                     if (!initialized) {
                         initialized = true
+                        still.playing(android.os.SystemClock.elapsedRealtime())
                         engine.setSpuTrack(-1)
                         engine.rate = options.speed
                         (pendingSeek ?: initial).takeIf { it > 0 }?.let(::seek)
@@ -92,6 +118,9 @@ internal class VideoSoftwarePlayer(
                     session.softwareState(false, false, failed = !frames, ended = true)
                 }
                 MediaPlayer.Event.EncounteredError -> {
+                    wantsPlay = false
+                    still.cancel()
+                    hold.decided()
                     manager.abandonAudioFocusRequest(focus)
                     session.softwareState(false, false, failed = true)
                 }
@@ -128,18 +157,22 @@ internal class VideoSoftwarePlayer(
         if (!wantsPlay) playMuted()
     }
 
-    /** Runs the decoder until the picture to show is there. */
-    private fun playMuted() {
-        renderStill = true
-        stillSince = android.os.SystemClock.elapsedRealtime()
+    /** A pause during startup still needs a decoded image at the requested position. */
+    private fun prepareStill(position: Long) {
+        initial = position
+        still.request(if (initialized) android.os.SystemClock.elapsedRealtime() else null)
         engine.setVolume(0)
+    }
+
+    private fun playMuted() {
+        prepareStill(initial)
         engine.play()
         // After a stop, play() replaces the audio output, which starts at full volume again.
         engine.setVolume(0)
     }
 
     private fun showStill() {
-        renderStill = false
+        still.cancel()
         engine.pause()
     }
 
@@ -194,14 +227,20 @@ internal class VideoSoftwarePlayer(
     fun setSpeed(speed: Float) { engine.rate = speed }
 
     fun play() {
-        if (closed || !attached) return
+        if (closed) return
+        if (!attached) {
+            // A panel may close after construction but before Compose supplies the surface.
+            wantsPlay = true
+            session.softwareState(true, true)
+            return
+        }
         wantsPlay = manager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         if (!wantsPlay) {
             session.softwareState(false, renderStill)
             return
         }
         hold.decided()
-        renderStill = false
+        still.cancel()
         if (ended) reopen()
         // Playback goes on from the place on screen. Give the clock time to say so.
         pendingSeek = session.position
@@ -220,10 +259,23 @@ internal class VideoSoftwarePlayer(
 
     /** Keeps the audio focus request, so that the end of a call is reported. */
     private fun suspendPlayback() {
+        val needsFrame = attached && wantsPlay && !frames && !ended
         wantsPlay = false
-        // The muted decoder stops by itself once the picture is there.
-        if (attached && !renderStill && engine.isPlaying) engine.pause()
+        if (session.failed) return
+        // Playing can precede Vout. Muting the running decoder works on either side
+        // of Playing without issuing another play() or starting audio after a call.
+        if (needsFrame) prepareStill(pendingSeek ?: session.position)
+        else if (attached && !renderStill && engine.isPlaying) engine.pause()
         session.softwareState(false, renderStill)
+    }
+
+    private fun missingPicture() {
+        wantsPlay = false
+        still.cancel()
+        hold.decided()
+        manager.abandonAudioFocusRequest(focus)
+        reopen()
+        session.softwareState(false, false, failed = true)
     }
 
     fun seek(time: Long) {
@@ -259,7 +311,9 @@ internal class VideoSoftwarePlayer(
         }
         if (renderStill) {
             // The place may be missing in a damaged file. Do not play all of it unseen.
-            if (frames && android.os.SystemClock.elapsedRealtime() - stillSince > 10_000) showStill()
+            if (still.expired(now)) {
+                if (frames) showStill() else missingPicture()
+            }
             return
         }
         val time = engine.time
@@ -267,8 +321,7 @@ internal class VideoSoftwarePlayer(
         if (target != null && kotlin.math.abs(target - time) > 500 &&
             android.os.SystemClock.elapsedRealtime() - lastSeekAt < 1700) return
         if (!frames && time > 2500 && engine.videoTracksCount == 0) {
-            pause()
-            session.softwareState(false, false, failed = true)
+            missingPicture()
             return
         }
         if (session.softwareTime(time, engine.length)) pendingSeek = null

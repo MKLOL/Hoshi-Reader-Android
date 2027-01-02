@@ -1,6 +1,9 @@
 package moe.antimony.hoshi.features.video
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
@@ -10,6 +13,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import moe.antimony.hoshi.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -60,6 +64,40 @@ class VideoStudyTest {
             return VideoDashboard.build(LocalDate.parse("2026-07-03"), videoStudyDays(days, resetHour), 10,
                 sessions.toList(), true, 0, false)
         }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun aSlowPeriodicReadDoesNotDisableOrOverwriteTheGoalEdit() = runTest {
+        var stored = 10
+        var delayRead = false
+        val resume = CompletableDeferred<Unit>()
+        val state = MediaStatisticsState {
+            val goal = stored
+            if (delayRead) resume.await()
+            VideoDashboard.build(LocalDate.parse("2027-01-03"), emptyMap(), goal, emptyList(), true, 0, false)
+        }
+        state.refresh(R.string.video_stats_load_error)
+        delayRead = true
+        launch { state.refresh(R.string.video_stats_load_error) }
+        runCurrent()
+        assertFalse(state.busy)
+        assertEquals(10, state.data?.goal)
+        launch { state.refresh(R.string.video_stats_save_error) { stored = 45 } }
+        runCurrent()
+        assertTrue(state.busy)
+        resume.complete(Unit)
+        runCurrent()
+        assertFalse(state.busy)
+        assertEquals(45, stored)
+        assertEquals(45, state.data?.goal)
+    }
+
+    @Test fun videoTranscriptReplaysKeepTheirExistingClassification() {
+        val p = Player()
+        p.sample()
+        p.study.record(VideoStudyEvent.subtitleJump, VideoCue(0, 500, "Line"), "transcript")
+        p.study.finish()
+        assertEquals(1L, p.last.metrics.replays)
     }
 
     @Test fun studyingTheFinalCaptionAfterCompletionDoesNotCountIdleTimeOrASecondFinish() {

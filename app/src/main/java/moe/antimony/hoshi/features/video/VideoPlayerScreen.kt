@@ -126,7 +126,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     val study = rememberVideoStudy(movie)
     var tracking by remember { mutableStateOf(false) }
     var translateBounds by remember { mutableStateOf(Rect.Zero) }
-    var savedFromRecent by remember { mutableStateOf(false) }
+    var savedFromRecent by rememberSaveable { mutableStateOf(false) }
     var recentAnchored by remember { mutableStateOf(false) }
     var recent by remember { mutableStateOf<VideoRecent?>(null) }
     var panel by rememberSaveable { mutableStateOf<VideoPanel?>(null) }
@@ -401,7 +401,12 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
                 panel = null
             }
         VideoPanel.Recent -> if (recent == null) {
-            LaunchedEffect(Unit) { panel = null }
+            // The recent snapshot is transient. Restore the saved queue and its
+            // running batch directly if the host was recreated above that snapshot.
+            LaunchedEffect(Unit) {
+                panel = if (savedFromRecent) VideoPanel.Saved else null
+                savedFromRecent = false
+            }
         } else recent?.let { snapshot ->
             VideoRecentPanel(snapshot, options.furigana, { panel = null }, { replay(it.startMs, "recent", it) }, study, grammar,
                 translateButton = if (recentAnchored) translateBounds else null,

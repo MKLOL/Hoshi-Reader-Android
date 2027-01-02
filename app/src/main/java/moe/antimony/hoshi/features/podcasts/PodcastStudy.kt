@@ -45,17 +45,19 @@ internal class PodcastStudy(private val create: (MediaStudyItem) -> VideoStudy) 
     private var playing = false
     private var waiting = false
     private var ready = false
+    private var finished = false
     private var seeking = false
     private val visible get() = screens.values.any { it == null || it == mediaId }
 
     fun open(id: String, item: MediaStudyItem) {
         close()
-        session = Session(id, item.id, create(item))
+        session = Session(id, item.id, create(item.copy(kind = MediaStudyKind.Podcast)))
     }
 
     fun close() {
         tracker?.finish()
         session = null
+        finished = false
         timings = emptyList()
         idle()
         position = 0L
@@ -71,7 +73,11 @@ internal class PodcastStudy(private val create: (MediaStudyItem) -> VideoStudy) 
 
     fun show(owner: Any, id: String?) {
         screens[owner] = id
-        if (ready && !playing && !waiting && visible) tracker?.sample(position, duration, rate, false, false)
+        val active = tracker ?: return
+        // Only resume a finished episode when the user actually reopened study on its transcript.
+        if ((ready || (finished && active.hasSession)) && !playing && !waiting && visible) {
+            active.sample(position, duration, rate, false, false)
+        }
     }
 
     fun hide(owner: Any) {
@@ -96,13 +102,16 @@ internal class PodcastStudy(private val create: (MediaStudyItem) -> VideoStudy) 
 
     fun sample(positionMs: Long, durationMs: Long, speed: Float, isPlaying: Boolean, buffering: Boolean, ended: Boolean) {
         val tracker = this.tracker ?: return
+        // Pausing for a lookup can emit another ended callback after a new paused session opened.
+        if (ended && finished) return
+        finished = ended
         val advanced = !seeking && positionMs > position
         seeking = false
         position = positionMs
         duration = durationMs
         rate = speed
         playing = isPlaying
-        waiting = buffering
+        waiting = buffering && !ended
         ready = !ended
         if (!ended && !playing && !visible) {
             tracker.suspendTracking(playbackAdvanced = advanced)
@@ -111,6 +120,11 @@ internal class PodcastStudy(private val create: (MediaStudyItem) -> VideoStudy) 
         tracker.sample(position, duration, rate, playing, waiting || ended,
             cues = if (playing) cueAt(position) else emptyList(), playbackAdvanced = advanced)
         if (ended) tracker.complete()
+    }
+
+    fun transcriptJump(id: String, fromMs: Long, toMs: Long) {
+        target(id)?.record(VideoStudyEvent.subtitleJump,
+            source = if (toMs < fromMs) "transcriptReplay" else "transcript")
     }
 
     fun seek(id: String, previousPosition: Long) {

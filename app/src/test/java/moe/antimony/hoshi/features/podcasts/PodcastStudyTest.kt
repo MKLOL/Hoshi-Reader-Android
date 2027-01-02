@@ -73,6 +73,68 @@ class PodcastStudyTest {
         assertEquals(1L, totals.completions)
     }
 
+    @Test fun lookupAfterCompletionIgnoresThePauseCallbacksAtEnd() {
+        open()
+        tick(32_000)
+        now += 500
+        tick(33_000, playing = false, buffering = true, ended = true)
+        val target = requireNotNull(study.target(original))
+        now += 3_000
+        target.record(VideoStudyEvent.wordTap)
+        now += 50
+        tick(33_000, playing = false, ended = true)
+        now += 150
+        target.record(VideoStudyEvent.lookupResult, value = 1.0)
+        study.close()
+
+        val sessions = batches.associate { it.session.id to it.session.metrics }.values
+        assertEquals(2, sessions.size)
+        assertEquals(1L, sessions.sumOf { it.completions })
+        assertEquals(1L, sessions.sumOf { it.wordTaps })
+        assertEquals(1L, sessions.sumOf { it.lookups })
+        assertEquals(200L, sessions.sumOf { it.pausedMs })
+    }
+
+    @Test fun aFinishedTranscriptResumesOnlyWhenTheUserReopenedStudy() {
+        open()
+        tick(32_000)
+        now += 500
+        tick(33_000, playing = false, buffering = true, ended = true)
+        val target = requireNotNull(study.target(original))
+        study.hide(screen)
+        study.show(screen, original)
+        assertFalse(target.hasSession)
+        target.record(VideoStudyEvent.translationOpen)
+        now += 300
+        study.hide(screen)
+        now += 60_000
+        study.show(screen, original)
+        target.record(VideoStudyEvent.wordTap)
+        now += 200
+        study.close()
+        val reopened = batches.last().session.metrics
+        assertEquals(1L, reopened.wordTaps)
+        assertEquals(500L, reopened.pausedMs)
+        assertEquals(0L, reopened.completions)
+    }
+
+    @Test fun onlyBackwardTranscriptJumpsAreReplays() {
+        open()
+        tick(1_000)
+        study.transcriptJump(original, 1_000, 15_000)
+        study.seek(original, 1_000)
+        tick(15_000)
+        study.transcriptJump(original, 15_000, 3_000)
+        study.seek(original, 15_000)
+        tick(3_000)
+        study.close()
+        val jumps = batches.flatMap { it.actions }.filter { it.kind == VideoStudyEvent.subtitleJump }
+        assertEquals(listOf("transcript", "transcriptReplay"), jumps.map { it.source })
+        assertEquals(2L, batches.last().session.metrics.seeks)
+        assertEquals(1L, batches.last().session.metrics.replays)
+        assertEquals(1L, batches.sumOf { batch -> batch.hourly.values.sumOf { it.replays } })
+    }
+
     @Test fun anIdleOrFailedPlayerDoesNotKeepAccumulatingStudyTime() {
         open()
         tick(0, playing = false)

@@ -12,6 +12,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -59,16 +60,26 @@ class VideoPlayersInstrumentedTest {
         }
     }
 
-    private fun open(clip: String, at: Long = 0, length: Long = 0, start: Boolean = true) {
+    private fun open(clip: String, at: Long = 0, length: Long = 0, start: Boolean = true,
+        panelBeforeStart: Boolean = false, onSoftwarePlaced: (() -> Unit)? = null) {
         val file = if (clip.startsWith("qa/")) File(context.cacheDir, clip) else copy(clip)
         val movie = VideoMovie(ID, clip, file, positionMs = at, durationMs = length)
         session = VideoPlayback(movie, VideoPreferences(context, ID), start) { _, checkpoint -> saved += checkpoint }
         if (shown == null) compose.setContent {
             // Not the shape of any clip, so that a player has to letterbox.
-            Box(Modifier.size(240.dp, 200.dp)) { shown?.let { key(it) { VideoSurface(it, Modifier) } } }
+            Box(Modifier.size(240.dp, 200.dp)) {
+                shown?.let { playback -> key(playback) {
+                    val modifier = if (onSoftwarePlaced != null && playback.software != null)
+                        Modifier.onPlaced { onSoftwarePlaced() } else Modifier
+                    VideoSurface(playback, modifier)
+                } }
+            }
         }
         compose.runOnUiThread { shown = session }
-        compose.runOnUiThread { session.start(context, VideoResume(movie, null)) }
+        compose.runOnUiThread {
+            if (panelBeforeStart) session.panel(true)
+            session.start(context, VideoResume(movie, null))
+        }
     }
 
     /** Runs the session as the screen does, in real time. */
@@ -90,6 +101,60 @@ class VideoPlayersInstrumentedTest {
     }
 
     private fun onUi(action: () -> Unit) = compose.runOnUiThread(action)
+
+    @Test fun pauseBeforeVlcReportsPlayingStillYieldsACapturableSavedFrame() {
+        var paused = false
+        open("ten-bit.mkv", at = 3_000, length = 6_000) {
+            // First placement follows bind() on the same UI turn, before Playing or Vout.
+            if (!paused) {
+                paused = true
+                session.panel(true)
+                assertFalse(session.playing)
+                assertTrue(session.waiting)
+            }
+        }
+        until("paused picture from the opening seek") {
+            paused && !session.playing && !session.waiting && session.software?.settling == false
+        }
+        assertTrue("Saved place was ${session.position}", session.position in 2_500L..3_500L)
+        val bitmap = runBlocking { withTimeout(4500) { session.captureFrame() } }
+        assertNotNull(bitmap)
+        bitmap?.recycle()
+        onUi { session.panel(false) }
+        until("play after the panel closes") { session.playing && session.position > 3_500 }
+    }
+
+    @Test fun aSubtitleAlertBeforeStartPreservesAutoplayUnlessHeadphonesDisconnect() {
+        for (lost in listOf(false, true)) {
+            open("long-subtitle.mkv", panelBeforeStart = true)
+            until("ready behind the alert") { !session.waiting && !session.playing }
+            onUi {
+                if (lost) session.audioOutputLost()
+                session.panel(false)
+            }
+            if (lost) {
+                assertFalse(session.wantsToPlay)
+                assertFalse(session.playing)
+            } else until("starting after alert dismissal") { session.playing && session.position > 300 }
+            onUi { session.stop() }
+        }
+    }
+
+    @Test fun aVlcOpenFailureSurvivesAPanelAndHeadphoneLoss() {
+        // An absent local file makes both players fail before the first frame.
+        open("qa/unavailable-${SystemClock.elapsedRealtime()}.mkv")
+        until("VLC failed to open the missing file") { session.software != null && session.failed }
+        onUi {
+            session.panel(true)
+            assertTrue(session.failed)
+            assertFalse(session.waiting)
+            session.audioOutputLost()
+            session.panel(false)
+            assertTrue(session.failed)
+            assertFalse(session.waiting)
+            assertFalse(session.playing)
+        }
+    }
 
     @Test fun pausingForStudyDoesNotReopenOrResumeAfterRouteLoss() {
         open("dub.mkv")

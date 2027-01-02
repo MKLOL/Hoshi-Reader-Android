@@ -314,8 +314,10 @@ private fun TranscriptPlayer(state: TranscriptLoad.Ready, readerSettings: Reader
     fun playFrom(line: PodcastTranscriptLine) {
         val player = controller ?: return
         val startMs = (line.start * 1000).toLong()
-        study.target(mediaId)?.record(VideoStudyEvent.subtitleJump, source = "transcript")
-        if (player.currentMediaItem?.mediaId == mediaId) player.seekTo(startMs) else load(player, startMs)
+        if (player.currentMediaItem?.mediaId == mediaId) {
+            study.transcriptJump(mediaId, player.currentPosition, startMs)
+            player.seekTo(startMs)
+        } else load(player, startMs)
         dismissPopups()
         follow = true
         player.play()

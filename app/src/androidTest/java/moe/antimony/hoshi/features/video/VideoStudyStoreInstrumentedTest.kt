@@ -124,6 +124,36 @@ class VideoStudyStoreInstrumentedTest {
         }
     }
 
+    @Test fun changingGoalAfterFlyingWestUpdatesAnAlreadyRecordedTomorrow() = runBlocking {
+        check(directory.mkdir())
+        var time = java.time.ZonedDateTime.parse("2027-01-03T08:00:00+09:00[Asia/Tokyo]")
+        val store = VideoStudyStore(isolated, clock = { time })
+        try {
+            store.goal(2, 3)
+            var elapsed = 0L
+            val study = VideoStudy(movie, store::enqueue, { store.revision }, clock = { elapsed },
+                wallClock = { time.toInstant().toEpochMilli() + elapsed }, zone = { time.zone })
+            study.sample(0, 120_000, 1f, true, false)
+            repeat(60) {
+                elapsed += 1_000
+                study.sample(elapsed, 120_000, 1f, true, false)
+            }
+            study.finish()
+            assertEquals(0, store.load(3).streak.current)
+            time = time.plusHours(8).withZoneSameInstant(java.time.ZoneId.of("Pacific/Honolulu"))
+            assertEquals(2, time.dayOfMonth)
+            store.goal(1, 3)
+            time = time.plusDays(1)
+            val next = store.load(3)
+            assertEquals(1, next.goal)
+            assertEquals(next.goal, next.days.getValue(next.today).goal)
+            assertEquals(1, next.streak.current)
+        } finally {
+            store.close()
+            directory.deleteRecursively()
+        }
+    }
+
     @Test fun podcastJournalIsIndependentOfVideoGoalsHistoryAndBatchCards() = runBlocking {
         check(directory.mkdir())
         val video = VideoStudyStore(isolated)

@@ -45,6 +45,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.reader.DailyReading
@@ -92,7 +94,36 @@ internal fun mediaStatisticsTicks(resetHour: Int, clock: () -> ZonedDateTime = {
         val today = streakDate(now, resetHour)
         emit(today to now.zone)
         val reset = mediaReset(today.plusDays(1), resetHour, now.zone)
-        delay(Duration.between(now.toInstant(), reset).toMillis().coerceIn(100L, 30_000L))
+        delay(Duration.between(clock().toInstant(), reset).toMillis().coerceIn(100L, 30_000L))
+    }
+}
+
+/** A periodic read must leave the goal slider enabled. Serialize the whole read or edit-and-read
+ * so a delayed snapshot can never replace a newer edit. All requests originate on the UI thread. */
+internal class MediaStatisticsState(private val load: suspend () -> VideoDashboard) {
+    private val requests = Mutex()
+    private var pending by mutableIntStateOf(0)
+    val busy get() = pending > 0
+    var data by mutableStateOf<VideoDashboard?>(null)
+        private set
+    var message by mutableIntStateOf(0)
+
+    suspend fun refresh(@StringRes failure: Int, update: (suspend () -> Unit)? = null) {
+        val blocking = update != null || data == null
+        if (blocking) pending++
+        try {
+            requests.withLock {
+                if (blocking || message == failure) message = 0
+                update?.invoke()
+                data = load()
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            message = failure
+        } finally {
+            if (blocking) pending--
+        }
     }
 }
 
@@ -111,42 +142,26 @@ internal fun MediaStatistics(kind: MediaStudyKind, currentMovieId: String?, onDi
     val store = remember(kind) { VideoStudyStore.get(context, kind) }
     val loadError = if (podcast) R.string.podcasts_stats_load_error else R.string.video_stats_load_error
     val scope = rememberCoroutineScope()
-    var data by remember { mutableStateOf<VideoDashboard?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableIntStateOf(0) }
+    val state = remember(store) { MediaStatisticsState { store.load(resetHour) } }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var history by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
 
-    fun refresh(@StringRes failure: Int = loadError, update: suspend () -> Unit = {}) {
-        if (busy) return
-        busy = true
-        message = 0
-        scope.launch {
-            try {
-                update()
-                data = store.load(resetHour)
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (_: Exception) {
-                message = failure
-            } finally {
-                busy = false
-            }
-        }
+    fun refresh(@StringRes failure: Int = loadError, update: (suspend () -> Unit)? = null) {
+        scope.launch { state.refresh(failure, update) }
     }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-ndjson")) { uri ->
         if (uri != null) refresh(R.string.video_stats_export_error) {
-            // Done closes this screen. The file must not end in the middle.
+            // Finish the file even if the activity closes while exporting.
             withContext(NonCancellable) { store.export(uri) }
-            message = R.string.video_stats_exported
+            state.message = R.string.video_stats_exported
         }
     }
     fun back() {
-        if (busy) return
+        if (state.busy) return
         when {
-            history -> { history = false; message = 0 }
+            history -> { history = false; state.message = 0 }
             selected != null -> selected = null
             else -> onDismiss()
         }
@@ -166,10 +181,10 @@ internal fun MediaStatistics(kind: MediaStudyKind, currentMovieId: String?, onDi
             val ticks = scope.launch {
                 var first = true
                 mediaStatisticsTicks(resetHour).collect { (today, zone) ->
-                    val last = data
-                    if (!busy && (first || last == null || last.historyUnavailable || last.today != today ||
+                    val last = state.data
+                    if (!state.busy && (first || last == null || last.historyUnavailable || last.today != today ||
                             last.zone != zone || last.resetHour != resetHour || last.version != store.version)) {
-                        refresh()
+                        state.refresh(loadError)
                         first = false
                     }
                 }
@@ -181,6 +196,9 @@ internal fun MediaStatistics(kind: MediaStudyKind, currentMovieId: String?, onDi
         }
         Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+                val data = state.data
+                val busy = state.busy
+                val message = state.message
                 val dashboard = remember(data, saved) {
                     data?.let { it.includingBatchCards(saved?.dailyAdds(it.resetHour).orEmpty()) }
                 }
@@ -198,7 +216,9 @@ internal fun MediaStatistics(kind: MediaStudyKind, currentMovieId: String?, onDi
                     if (tab == 2 && !nested) IconButton(onClick = { history = true }) {
                         Icon(Icons.Rounded.Tune, stringResource(R.string.video_stats_history))
                     }
-                    TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_done)) }
+                    TextButton(onClick = onDismiss, enabled = !busy || dashboard == null) {
+                        Text(stringResource(R.string.action_done))
+                    }
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 val notice = if (message == 0 && dashboard?.historyUnavailable == true) loadError else message
@@ -337,9 +357,11 @@ private fun VideoOverview(data: VideoDashboard, busy: Boolean, goal: (Int) -> Un
 }
 
 @Composable
-private fun GoalCard(data: VideoDashboard, today: VideoStudyMetrics, busy: Boolean, onGoal: (Int) -> Unit) {
+internal fun GoalCard(data: VideoDashboard, today: VideoStudyMetrics, busy: Boolean, onGoal: (Int) -> Unit) {
     val streak = data.streak
     var slider by remember(data.goal) { mutableIntStateOf(data.goal) }
+    // Keep the draft during the write. Reconcile only once the saved value is available.
+    LaunchedEffect(busy) { if (!busy) slider = data.goal }
     var exact by rememberSaveable { mutableStateOf(false) }
     StudyCard(pluralStringResource(R.plurals.statistics_streak_days, streak.current, streak.current)) {
         Caption(listOf(pluralStringResource(R.plurals.statistics_streak_longest_days, streak.longest, streak.longest),

@@ -43,6 +43,7 @@ import moe.antimony.hoshi.features.sync.http.UnresolvedCardDestination
 import moe.sui.booksync.BookSyncMining
 import moe.sui.booksync.DuplicateStudyWord
 import moe.sui.booksync.StudyOutbox
+import moe.sui.booksync.StudyConflict
 import moe.sui.booksync.StudyPending
 import kotlinx.coroutines.withContext
 
@@ -98,16 +99,33 @@ class AnkiRepository(
 
     internal val pendingStudyCards get() = studyUploads.map { it.pending }
 
+    internal fun discardStudyDuplicate(account: String, item: StudyConflict) {
+        studyScope.launch {
+            try {
+                if (cardDestination.first().account != account) return@launch
+                if (outbox.discardConflict(account, item)) return@launch
+            } catch (_: java.io.IOException) {
+                // If the current account cannot be verified, leave the copy alone.
+            }
+            withContext(Dispatchers.Main.immediate) {
+                showMessage(UiText.Resource(R.string.study_discard_failed))
+            }
+        }
+    }
+
     // Finish an explicit retry even if the user closes the status row.
     internal fun retryStudyCards(account: String) {
         // Coalesce double taps per library. A second login can still request its own retry.
         if (account in retryingAccounts.getAndUpdate { it + account }) return
         studyScope.launch {
             try {
-                if (!flushStudyCards(retryForAccount = account) && cardDestination.first().account == account) {
-                    withContext(Dispatchers.Main.immediate) {
-                        showMessage(UiText.Resource(R.string.study_upload_retry_later))
-                    }
+                val message = when {
+                    !flushStudyCards(retryForAccount = account) -> R.string.study_upload_retry_later
+                    outbox.status(account).conflicts > 0 -> R.string.study_retry_duplicates
+                    else -> return@launch
+                }
+                if (cardDestination.first().account == account) {
+                    withContext(Dispatchers.Main.immediate) { showMessage(UiText.Resource(message)) }
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -120,9 +138,22 @@ class AnkiRepository(
     }
 
     /** Also covers process death between committing the file and requesting a worker. */
-    internal suspend fun recoverStudyCards() {
+    internal suspend fun recoverStudyCards(
+        currentTransport: suspend () -> HttpSyncKvTransport? = { bookSync?.currentTransport() },
+    ) {
         cardDestination.map { it.account }.distinctUntilChanged().collect { account ->
-            if (account != null && outbox.status(account).queued > 0) scheduleStudyFlush()
+            if (account == null || outbox.status(account).queued == 0) return@collect
+            // A previously backed-off worker can belong to another login. Drain this
+            // account immediately without retrying conflicts or cancelling an active PUT.
+            val drained = try {
+                val client = if (networkPresent()) currentTransport() else null
+                client != null && client.cacheIdentity == account && outbox.flush(client)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            if (!drained) scheduleStudyFlush()
         }
     }
 
@@ -407,14 +438,7 @@ class AnkiRepository(
         if (source != null && sentenceAudio == null) throw StudySaveFailure(R.string.study_card_video_audio_failed)
         checkCurrent()
         val online = networkPresent()
-        // A stock pronunciation provider may block in DNS or synchronous HTTP. Bound the
-        // wait independently of its thread. Required video media is already complete.
-        val recording = studyScope.async { studyPronunciation(payload, online) }
-        val wordAudio = try {
-            withTimeoutOrNull(1_800L) { recording.await() }
-        } finally {
-            recording.cancel()
-        }
+        val wordAudio = boundedStudyPronunciation(payload, online)
         val note = studyNote(payload, selection, settings, video, picture, sentenceAudio, wordAudio)
         checkCurrent()
         var durable = false
@@ -441,6 +465,22 @@ class AnkiRepository(
         }
         withContext(Dispatchers.Main.immediate) { showMessage(UiText.Resource(message)) }
         return true
+    }
+
+    /** Synchronous DNS or HTTP may outlive cancellation. Give local files and offline
+     * synthesis their own bounded attempt only if the online attempt actually timed out. */
+    private suspend fun boundedStudyPronunciation(payload: AnkiMiningPayload, online: Boolean): ByteArray? {
+        for (allowNetwork in if (online) listOf(true, false) else listOf(false)) {
+            val recording = studyScope.async { studyPronunciation(payload, allowNetwork) }
+            var audio: ByteArray? = null
+            try {
+                val completed = withTimeoutOrNull(1_800L) { audio = recording.await() }
+                if (completed != null) return audio
+            } finally {
+                recording.cancel()
+            }
+        }
+        return null
     }
 
     private suspend fun studyPronunciation(payload: AnkiMiningPayload, online: Boolean): ByteArray? =
