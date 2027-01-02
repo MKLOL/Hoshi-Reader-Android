@@ -30,6 +30,7 @@ internal fun VideoLibrary(
     var uploadOwner by rememberSaveable { mutableStateOf<String?>(null) }
     var separate by rememberSaveable { mutableStateOf(false) }
     var statistics by rememberSaveable { mutableStateOf(false) }
+    var saved by rememberSaveable { mutableStateOf(false) }
     var history by rememberSaveable { mutableStateOf(false) }
     var pickShow by rememberSaveable { mutableStateOf<String?>(null) }
     var publishShow by rememberSaveable { mutableStateOf<String?>(null) }
@@ -87,7 +88,7 @@ internal fun VideoLibrary(
         onRemove = { remove = it },
         onSetWatched = { movie, watched -> model.setWatched(movie, watched, state.owner) },
         actions = VideoLibraryActions(
-            statistics = { statistics = true }, history = { history = true }, syncPositions = model::syncPositions,
+            saved = { saved = true }, statistics = { statistics = true }, history = { history = true }, syncPositions = model::syncPositions,
             drive = { drive.launch(arrayOf("*/*")) },
             reconnect = { id -> reconnectId = id; reconnect.launch(arrayOf("*/*")) },
             folder = { external -> externalFolder = external; folder.launch(null) },
@@ -100,6 +101,7 @@ internal fun VideoLibrary(
             uploadId = movie.id
         },
     )
+    if (saved) VideoSavedStudyView(state, { saved = false })
     if (statistics) VideoStatistics { statistics = false }
     // Restored behind the file picker, the export would otherwise start before the library is loaded.
     if (history && state.ready) VideoTranslationHistory(movies = state.movies, close = { history = false }, owner = state.owner)

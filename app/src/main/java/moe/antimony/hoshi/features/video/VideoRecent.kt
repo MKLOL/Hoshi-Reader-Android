@@ -42,11 +42,15 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.ai.MarkdownText
+import moe.antimony.hoshi.features.ai.MarkdownTableAction
+import moe.antimony.hoshi.features.ai.parseMarkdown
 import moe.antimony.hoshi.features.mangareader.MangaFurigana
 import moe.antimony.hoshi.features.reader.ReaderSettings
 import moe.antimony.hoshi.features.reader.resolveVideoTranslation
@@ -76,31 +80,77 @@ internal class VideoRecent private constructor(
 }
 
 @Composable
-internal fun VideoStudyNotes(cue: VideoCue, furigana: Boolean, delay: Long = 0, grammar: VideoGrammar? = null) {
+internal fun VideoStudyNotes(
+    cue: VideoCue, furigana: Boolean, delay: Long = 0, grammar: VideoGrammar? = null,
+    subtitle: SavedSubtitle? = null, movie: VideoMovie? = null,
+) {
     val sentence by produceState(videoCaptionSentence(cue), cue, furigana) {
         if (furigana) withContext(Dispatchers.Default) {
             captionSentence(listOf(cue), MangaFurigana::annotations)
         }?.let { value = it }
     }
+    val container = LocalHoshiAppContainer.current
+    val store = container.videoSavedStudy
+    val saved by store.state.collectAsStateWithLifecycle()
+    val onLine = remember(saved, subtitle) {
+        if (subtitle == null) emptyList() else saved?.items.orEmpty().filter { it.subtitle.sameLine(subtitle) }
+    }
+    var preview by remember(cue) { mutableStateOf<CardRequest?>(null) }
+    val notes = remember(cue.translation) { cue.translation?.let { parseMarkdown(it.replace("\n", "  \n")) } }
+    val vocabulary = remember(notes, sentence.text) { notes?.videoVocabulary(sentence.text).orEmpty() }
+    val replaced by produceState(emptyMap<Int, Map<Int, String>>(), cue, vocabulary) {
+        if (vocabulary.isNotEmpty()) {
+            val text = sentence.text
+            try {
+                value = withContext(Dispatchers.Default) {
+                    vocabulary.videoDictionaryForms(text, container.dictionarySettingsRepository.settings.first(),
+                        container.dictionaryRepository::lookup)
+                }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { /* Original lesson remains available during a dictionary update. */ }
+        }
+    }
+    val queued = onLine.mapNotNull { it.word }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(videoTime(cue.startMs + delay), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(videoTime(cue.startMs + delay), color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+            if (subtitle != null) SavedLessonButton(subtitle, onLine.firstOrNull { it.word == null })
+        }
         SentenceText(sentence, null, LocalContentColor.current, androidx.compose.ui.text.font.FontFamily.SansSerif,
-            21f, 1.4f, furigana, { androidx.compose.ui.geometry.Offset.Zero }, {}, {})
-        if (cue.translation.isNullOrBlank()) {
+            21f, 1.4f, furigana, { Offset.Zero }, {}, { selection ->
+                val offset = selection.sentenceOffset
+                if (subtitle != null && offset != null) {
+                    val row = vocabulary.values.firstOrNull { row ->
+                        row.offset?.let { offset in it until it + row.surface.length } == true
+                    }
+                    preview = CardRequest(subtitle, movie, offset, row)
+                }
+            })
+        if (cue.translation.isNullOrBlank() || notes == null) {
             Text(stringResource(R.string.video_no_notes), color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             MaterialTheme(typography = MaterialTheme.typography.withJapaneseGlyphs()) {
-                MarkdownText(cue.translation.replace("\n", "  \n"))
+                MarkdownText(notes, firstColumn = { table, index ->
+                    val row = vocabulary[index]
+                    if (subtitle == null || row == null || table.parent !== notes) null else
+                        MarkdownTableAction(queued.any { it.offset == row.offset && it.matched == row.surface },
+                            replaced[index].orEmpty()) {
+                            preview = CardRequest(subtitle, movie, row = row)
+                        }
+                })
             }
             VideoGrammarLinks(grammar, sentence.text, cue.translation)
         }
     }
+    preview?.let { VideoCardPreview(it) { preview = null } }
 }
 
 @Composable
 internal fun VideoRecentPanel(
     page: VideoRecent, furigana: Boolean, close: () -> Unit, play: (VideoCue) -> Unit, study: VideoStudy,
     grammar: VideoGrammar? = null, translateButton: Rect? = null,
+    playback: VideoPlayback? = null, onSaved: (() -> Unit)? = null,
 ) {
     val settings by LocalHoshiAppContainer.current.readerSettingsRepository.settings
         .collectAsStateWithLifecycle(initialValue = ReaderSettings())
@@ -190,14 +240,18 @@ internal fun VideoRecentPanel(
                                 for (i in page.recent.indices.reversed()) {
                                     val line = page.recent[i]
                                     DropdownMenuItem(text = {
-                                        Column(Modifier.padding(vertical = 6.dp)) {
-                                            Text(videoTime(page.time(line)) + "  " + videoCaptionSentence(line).text,
-                                                maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                        // DropdownMenu measures intrinsic widths. SentenceText uses BoxWithConstraints.
+                                        Column(Modifier.width(236.dp).padding(vertical = 6.dp)) {
+                                            Text(videoTime(page.time(line)), style = MaterialTheme.typography.labelMedium)
+                                            RecentJapanese(line, furigana)
                                             RecentTranslation(line.translation)
                                         }
                                     }, onClick = { select(i) })
                                 }
                             }
+                        }
+                        if (onSaved != null) IconButton(onSaved) {
+                            Icon(Icons.Rounded.CollectionsBookmark, stringResource(R.string.video_saved_study))
                         }
                         Spacer(Modifier.weight(1f))
                         if (index == page.origin) Text(videoTime(page.position)) else TextButton(onClick = { select(page.origin) }) {
@@ -216,7 +270,7 @@ internal fun VideoRecentPanel(
                                         .background(if (index == i) MaterialTheme.colorScheme.secondaryContainer
                                         else Color.Transparent).clickable { select(i) }.padding(12.dp)) {
                                         Text(videoTime(page.time(line)), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                                        Text(videoCaptionSentence(line).text, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                        RecentJapanese(line, furigana)
                                         RecentTranslation(line.translation)
                                     }
                                 }
@@ -228,7 +282,10 @@ internal fun VideoRecentPanel(
                                 density.fontScale * (style.fontScale ?: 1.0).toFloat())) {
                                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
                                     verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                                    visible.forEach { VideoStudyNotes(it, furigana, page.delay, grammar) }
+                                    visible.forEach { cue -> key(cue) {
+                                        VideoStudyNotes(cue, furigana, page.delay, grammar,
+                                            playback?.let { SavedSubtitle.of(it, cue) }, playback?.movie)
+                                    } }
                                 }
                             }
                         }
@@ -256,7 +313,18 @@ internal fun VideoRecentPanel(
 }
 
 @Composable
-private fun RecentTranslation(markdown: String?) {
+internal fun RecentJapanese(cue: VideoCue, furigana: Boolean) {
+    key(cue, furigana) {
+        val sentence by produceState(videoCaptionSentence(cue)) {
+            if (furigana) value = withContext(Dispatchers.Default) { value.withVideoReadings() }
+        }
+        SentenceText(sentence, null, LocalContentColor.current, androidx.compose.ui.text.font.FontFamily.SansSerif,
+            16f, 1.35f, furigana, { Offset.Zero }, {}, {}, preview = true)
+    }
+}
+
+@Composable
+internal fun RecentTranslation(markdown: String?) {
     if (markdown.isNullOrBlank()) return
     key(markdown) {
         val preview by produceState<String?>(null) {

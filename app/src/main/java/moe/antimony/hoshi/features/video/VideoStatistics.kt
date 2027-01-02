@@ -55,6 +55,11 @@ import moe.antimony.hoshi.features.statistics.weekdayLabels
 import java.text.NumberFormat
 import java.time.Instant
 import java.time.LocalTime
+import java.time.ZonedDateTime
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import moe.antimony.hoshi.LocalHoshiAppContainer
+import moe.antimony.hoshi.features.statistics.streakDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -68,6 +73,7 @@ internal fun VideoStatistics(onDismiss: () -> Unit) = VideoStatistics(null, onDi
 @Composable
 internal fun VideoStatistics(currentMovieId: String?, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val reader = LocalHoshiAppContainer.current.readerSettingsRepository
     val store = remember { VideoStudyStore.get(context) }
     val scope = rememberCoroutineScope()
     var data by remember { mutableStateOf<VideoDashboard?>(null) }
@@ -85,7 +91,7 @@ internal fun VideoStatistics(currentMovieId: String?, onDismiss: () -> Unit) {
         scope.launch {
             try {
                 update()
-                data = store.load()
+                data = store.load(reader.settings.first().statisticsDayResetHour)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
@@ -102,7 +108,14 @@ internal fun VideoStatistics(currentMovieId: String?, onDismiss: () -> Unit) {
             message = R.string.video_stats_exported
         }
     }
-    LaunchedEffect(store) { refresh() }
+    LaunchedEffect(store) {
+        refresh()
+        while (true) {
+            delay(15_000)
+            val last = data ?: continue
+            if (last.today != streakDate(ZonedDateTime.now(), last.resetHour)) refresh()
+        }
+    }
     fun back() {
         if (busy) return
         when {
@@ -158,7 +171,7 @@ internal fun VideoStatistics(currentMovieId: String?, onDismiss: () -> Unit) {
                             export = { export.launch("Seiun-Video.jsonl") })
                         episode != null -> EpisodeDetail(episode)
                         tab == 0 -> VideoOverview(dashboard, busy) { goal ->
-                            refresh(R.string.video_stats_save_error) { store.goal(goal) }
+                            refresh(R.string.video_stats_save_error) { store.goal(goal, dashboard.resetHour) }
                         }
                         tab == 1 -> VideoTrends(dashboard)
                         else -> EpisodeList(dashboard, currentMovieId, query, { query = it }, { selected = it })
@@ -309,7 +322,7 @@ private fun GoalCard(data: VideoDashboard, today: VideoStudyMetrics, busy: Boole
 @Composable
 private fun TodayTimeline(data: VideoDashboard) {
     val byTitle = remember(data) {
-        val base = data.today.toEpochDay() * 24
+        val base = data.today.toEpochDay() * 24 + data.resetHour
         val rows = mutableMapOf<String, LongArray>()
         for (episode in data.episodes) {
             for (session in episode.sessions) {
@@ -335,13 +348,13 @@ private fun TodayTimeline(data: VideoDashboard) {
         if (byTitle.size <= 3) top else top + (other to LongArray(24) { hour -> byTitle.drop(3).sumOf { it.value[hour] } })
     }
     val values = remember(rows) { List(24) { hour -> rows.sumOf { it.second[hour] } } }
-    var hour by remember(values) { mutableIntStateOf(values.indexOfLast { it > 0 }.coerceAtLeast(0)) }
+    var hour by remember(values, data.today, data.resetHour) { mutableIntStateOf(values.indexOfLast { it > 0 }.coerceAtLeast(0)) }
     val time = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
     val readout = stringResource(R.string.video_stats_timeline_selected,
-        LocalTime.of(hour, 0).format(time), elapsed(values[hour]))
+        LocalTime.of((hour + data.resetHour) % 24, 0).format(time), elapsed(values[hour]))
     val grid = MaterialTheme.colorScheme.outlineVariant
     Canvas(Modifier.fillMaxWidth().height(92.dp).semantics { contentDescription = readout }
-        .pointerInput(Unit) { detectTapGestures { hour = (it.x * 24 / size.width).toInt().coerceIn(0, 23) } }) {
+        .pointerInput(values, data.today, data.resetHour) { detectTapGestures { hour = (it.x * 24 / size.width).toInt().coerceIn(0, 23) } }) {
         val width = size.width / 24f
         val peak = (values.maxOrNull() ?: 0L).coerceAtLeast(1)
         drawRect(grid.copy(alpha = 0.4f), Offset(width * hour, 0f), Size(width, size.height))
@@ -356,7 +369,7 @@ private fun TodayTimeline(data: VideoDashboard) {
         }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        listOf(0, 6, 12, 18, 23).forEach { Caption(LocalTime.of(it, 0).format(time)) }
+        listOf(0, 6, 12, 18, 23).forEach { Caption(LocalTime.of((it + data.resetHour) % 24, 0).format(time)) }
     }
     Caption(readout)
     rows.forEachIndexed { i, (title, times) ->

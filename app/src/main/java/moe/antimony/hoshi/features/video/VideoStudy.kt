@@ -132,7 +132,7 @@ internal data class VideoStudyAction(
 internal data class VideoStudyBatch(
     val session: VideoStudySession,
     val actions: List<VideoStudyAction>,
-    val daily: Map<Long, VideoStudyMetrics>,
+    val hourly: Map<Long, VideoStudyMetrics>,
     val revision: Long,
 )
 
@@ -177,7 +177,7 @@ internal class VideoStudy(
     private val heard = mutableSetOf<VideoCue>()
     private val hours = mutableListOf<VideoStudyHour>()
     private val pending = mutableListOf<VideoStudyAction>()
-    private val daily = mutableMapOf<Long, VideoStudyMetrics>()
+    private val hourly = mutableMapOf<Long, VideoStudyMetrics>()
 
     fun sample(
         positionMs: Long,
@@ -289,7 +289,7 @@ internal class VideoStudy(
     private fun checkRevision() {
         val current = currentRevision()
         if (current == revision) return
-        // The writer discards stale session detail, retaining only the daily increments.
+        // The writer discards stale session detail, retaining only the hourly increments.
         flush(clock(), wallClock())
         reset()
         revision = current
@@ -313,7 +313,7 @@ internal class VideoStudy(
         return hourKey
     }
 
-    private fun bucket(wall: Long) = daily.getOrPut(Math.floorDiv(hourAt(wall), 24L)) { VideoStudyMetrics() }
+    private fun bucket(wall: Long) = hourly.getOrPut(hourAt(wall)) { VideoStudyMetrics() }
 
     private fun settle(now: Long, wall: Long) {
         val metrics = session?.metrics ?: return
@@ -344,7 +344,7 @@ internal class VideoStudy(
                 val focused = (lastActivity + 15_000 - was).coerceIn(0, elapsed)
                 metrics.pausedMs += elapsed
                 metrics.focusedMs += focused
-                // All foreground pause time counts for the episode. Split midnight
+                // All foreground pause time counts for the episode. Split hours
                 // using the wall clock; only the live focus window earns study time.
                 var at = wall - elapsed
                 val focusEnd = at + focused
@@ -375,11 +375,11 @@ internal class VideoStudy(
         val state = session ?: return
         lastWrite = now
         nextHour = 0 // Refresh the device zone after a checkpoint.
-        if (daily.isEmpty() && pending.isEmpty()) return
+        if (hourly.isEmpty() && pending.isEmpty()) return
         val snapshot = state.copy(endedMs = wall, positionMs = position, durationMs = duration,
             metrics = state.metrics.copy(), hours = hours.map { it.copy() })
-        write(VideoStudyBatch(snapshot, pending.toList(), daily.toMap(), revision))
+        write(VideoStudyBatch(snapshot, pending.toList(), hourly.toMap(), revision))
         pending.clear()
-        daily.clear()
+        hourly.clear()
     }
 }

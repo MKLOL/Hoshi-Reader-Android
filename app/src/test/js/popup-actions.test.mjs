@@ -12,11 +12,12 @@ function popup(needsAudio = true, useBookSync = false) {
     let mineSlot;
     const played = [];
     const mined = [];
+    const payloads = [];
     const audio = [];
     const requests = [];
     const webkit = { messageHandlers: {
         playWordAudio: { postMessage: value => played.push(value.url) },
-        mineEntry: { postMessage: value => { mined.push(value.expression); audio.push(value.audio); return true; } },
+        mineEntry: { postMessage: value => { payloads.push(value); mined.push(value.expression); audio.push(value.audio); return true; } },
         duplicateCheck: { postMessage: async () => false },
     } };
     const window = {
@@ -34,7 +35,7 @@ function popup(needsAudio = true, useBookSync = false) {
             },
         }),
     };
-    const api = vm.runInNewContext(script + '\n;({playEntryAudio, mineEntryAtIndex, createButtonSlot, refreshMineButton, generation: () => renderGeneration})', {
+    const api = vm.runInNewContext(script + '\n;({playEntryAudio, miningPayload, mineEntryAtIndex, createButtonSlot, refreshMineButton, generation: () => renderGeneration})', {
         window, document, webkit, AbortController, URLSearchParams, setTimeout, requestAnimationFrame() {},
         fetch: (url, {signal}) => new Promise(resolve => requests.push({
             url, signal, complete: audioUrl => resolve({
@@ -42,14 +43,14 @@ function popup(needsAudio = true, useBookSync = false) {
             }),
         })),
     });
-    function select(expression) {
+    function select(expression, reading = expression, matched = expression) {
         window.resetPopupResults();
-        window.lookupEntries = [{expression, reading: expression, glossaries: [], frequencies: [], pitches: [], rules: ''}];
+        window.lookupEntries = [{expression, reading, matched, glossaries: [], frequencies: [], pitches: [], rules: ''}];
         window.entryCount = 1;
         // Model a connected native Add button after the initial duplicate check.
         mineSlot = api.createButtonSlot('mine', 0, true);
     }
-    return { ...api, played, mined, audio, requests, select,
+    return { ...api, played, mined, payloads, audio, requests, select,
         slot: () => mineSlot,
         async checkDuplicate(result) {
             webkit.messageHandlers.duplicateCheck.postMessage = () => result;
@@ -57,6 +58,20 @@ function popup(needsAudio = true, useBookSync = false) {
         },
     };
 }
+
+test('preview formatting has no side effects and agrees with direct Add on an inflected verb', async () => {
+    for (const [base, reading, matched] of [['閉める', 'しめる', '閉めない'], ['飼う', 'かう', '飼ってる']]) {
+        const view = popup(false);
+        view.select(base, reading, matched);
+        const preview = view.miningPayload(base, reading, [], [], '', matched, 0, '');
+        assert.equal(preview.expression, base);
+        assert.equal(preview.matched, matched);
+        assert.deepEqual(view.payloads, []);
+        assert.deepEqual(view.requests, []);
+        await view.mineEntryAtIndex(0);
+        assert.deepEqual(view.payloads, [preview]);
+    }
+});
 
 test('a dismissed word cannot play or cache audio, and its note is already on its way', async () => {
     const popupView = popup();

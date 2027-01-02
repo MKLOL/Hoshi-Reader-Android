@@ -14,6 +14,11 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import de.manhhao.hoshi.GlossaryEntry
+import de.manhhao.hoshi.LookupResult
+import de.manhhao.hoshi.TermResult
+import moe.antimony.hoshi.features.anki.AnkiMiningPayload
+import moe.antimony.hoshi.features.anki.AnkiSettings
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import moe.antimony.hoshi.HoshiApplication
@@ -33,6 +38,56 @@ import java.util.Locale
 @RunWith(AndroidJUnit4::class)
 class VideoStudyInstrumentedTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun introExpiresAfterTenSecondsAndReturnsWhilePausedOrAfterTouch() {
+        val playing = mutableStateOf(true)
+        val touch = mutableStateOf(0)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            if (!rememberIntroExpired(playing.value, touch.value, 90_000L, 1L).value) {
+                androidx.compose.material3.Text("Skip")
+            }
+        }
+        val offer = compose.onNodeWithText("Skip")
+        compose.mainClock.advanceTimeBy(9_900L)
+        offer.assertExists()
+        compose.mainClock.advanceTimeBy(200L)
+        offer.assertDoesNotExist()
+        compose.runOnIdle { touch.value++ }
+        compose.mainClock.advanceTimeBy(100L)
+        offer.assertExists()
+        compose.mainClock.advanceTimeBy(10_100L)
+        offer.assertDoesNotExist()
+        compose.runOnIdle { playing.value = false }
+        compose.mainClock.advanceTimeBy(20_000L)
+        offer.assertExists()
+        compose.runOnIdle { playing.value = true }
+        compose.mainClock.advanceTimeBy(10_100L)
+        offer.assertDoesNotExist()
+    }
+
+    @Test fun queuedCardUsesThePopupGlossaryAndOriginalSurface() = runBlocking {
+        val hit = LookupResult("飼ってる", "飼う", emptyArray(),
+            TermResult("飼う", "かう", "v5u",
+                arrayOf(GlossaryEntry("Example", """["keep as a pet"]""", "v5u", "")),
+                emptyArray(), emptyArray()), 0)
+        val raw = videoWordPayload(compose.activity, VideoWordHit(0, hit), AnkiSettings())
+        val fields = AnkiMiningPayload.fromJson(raw)
+        assertEquals("飼う", fields.expression)
+        assertEquals("飼ってる", fields.matched)
+        assertTrue(fields.glossaryFirst.contains("keep as a pet"))
+    }
+
+    @Test fun recentSubtitleReadingsFollowThePlayerSwitch() {
+        val readings = mutableStateOf(true)
+        compose.setContent {
+            MaterialTheme { RecentJapanese(VideoCue(0, 1000, "駅（えき）"), readings.value) }
+        }
+        compose.onNodeWithTag("preview-ruby-0", useUnmergedTree = true).assertExists()
+        compose.runOnIdle { readings.value = false }
+        compose.onNodeWithTag("preview-ruby-0", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("preview-text", useUnmergedTree = true).assertIsDisplayed()
+    }
 
     @Test fun recentPanelKeepsItsBoundsWithRealSoftwareKeyboard() {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 30)

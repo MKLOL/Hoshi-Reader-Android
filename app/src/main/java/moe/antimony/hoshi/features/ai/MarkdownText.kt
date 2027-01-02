@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.ai
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -86,16 +87,23 @@ fun MarkdownText(
     MarkdownText(remember(markdown) { parseMarkdown(markdown) }, modifier, color)
 }
 
+internal data class MarkdownTableAction(
+    val selected: Boolean,
+    val replacements: Map<Int, String> = emptyMap(),
+    val run: () -> Unit,
+)
+
 @Composable
 internal fun MarkdownText(
     document: Document,
     modifier: Modifier = Modifier,
     color: Color = Color.Unspecified,
+    firstColumn: ((TableBlock, Int) -> MarkdownTableAction?)? = null,
 ) {
     val codeBackground = MaterialTheme.colorScheme.surfaceVariant
     val borderColor = MaterialTheme.colorScheme.outlineVariant
     Column(modifier = modifier) {
-        RenderBlocks(document, color, codeBackground, borderColor)
+        RenderBlocks(document, color, codeBackground, borderColor, firstColumn)
     }
 }
 
@@ -167,16 +175,18 @@ internal fun parseMarkdown(markdown: String): Document =
 
 /** Walks the children of [parent], emitting one composable per block-level node. */
 @Composable
-private fun RenderBlocks(parent: Node, color: Color, codeBackground: Color, borderColor: Color) {
+private fun RenderBlocks(parent: Node, color: Color, codeBackground: Color, borderColor: Color,
+    firstColumn: ((TableBlock, Int) -> MarkdownTableAction?)? = null) {
     var child = parent.firstChild
     while (child != null) {
-        RenderBlock(child, color, codeBackground, borderColor)
+        RenderBlock(child, color, codeBackground, borderColor, firstColumn)
         child = child.next
     }
 }
 
 @Composable
-private fun RenderBlock(node: Node, color: Color, codeBackground: Color, borderColor: Color) {
+private fun RenderBlock(node: Node, color: Color, codeBackground: Color, borderColor: Color,
+    firstColumn: ((TableBlock, Int) -> MarkdownTableAction?)?) {
     when (node) {
         is Heading -> Text(
             text = inlineText(node, codeBackground),
@@ -221,7 +231,7 @@ private fun RenderBlock(node: Node, color: Color, codeBackground: Color, borderC
                 .background(borderColor),
         )
 
-        is TableBlock -> TableBlockView(node, color, codeBackground, borderColor)
+        is TableBlock -> TableBlockView(node, color, codeBackground, borderColor, firstColumn)
 
         // Anything else (HTML blocks, link reference definitions) contributes no visible output.
         else -> Spacer(Modifier.height(0.dp))
@@ -297,9 +307,21 @@ private val TABLE_CELL_VERTICAL_PADDING = 3.dp
 private val TABLE_MIN_COLUMN_CONTENT_WIDTH = 52.dp
 
 @Composable
-private fun TableBlockView(table: TableBlock, color: Color, codeBackground: Color, borderColor: Color) {
-    val rows = remember(table, codeBackground) { tableRows(table, codeBackground) }
-    if (rows.isEmpty()) return
+private fun TableBlockView(table: TableBlock, color: Color, codeBackground: Color, borderColor: Color,
+    firstColumn: ((TableBlock, Int) -> MarkdownTableAction?)?) {
+    val original = remember(table, codeBackground) { tableRows(table, codeBackground) }
+    if (original.isEmpty()) return
+    val actions = original.mapIndexed { index, row -> if (row.isHeader) null else firstColumn?.invoke(table, index) }
+    val labels = actions.map { it?.replacements }
+    // Measure the literal display values. Dictionary text must never be interpreted as Markdown.
+    val rows = remember(original, labels) {
+        original.mapIndexed { index, row ->
+            val changes = labels[index].orEmpty()
+            if (changes.isEmpty()) row else RenderedRow(row.cells.mapIndexed { column, cell ->
+                changes[column]?.let { RenderedCell(AnnotatedString(it), cell.alignment) } ?: cell
+            }, row.isHeader)
+        }
+    }
     val columnCount = rows.maxOf { it.cells.size }
     val bodyStyle = MaterialTheme.typography.bodyMedium
     val headerStyle = remember(bodyStyle) { bodyStyle.copy(fontWeight = FontWeight.Bold) }
@@ -333,9 +355,14 @@ private fun TableBlockView(table: TableBlock, color: Color, codeBackground: Colo
                 Row {
                     for (columnIndex in 0 until columnCount) {
                         val cell = row.cells.getOrNull(columnIndex)
+                        val action = if (columnIndex == 0) actions[index] else null
+                        val link = if (action == null) Modifier else Modifier
+                            .background(if (action.selected) MaterialTheme.colorScheme.tertiaryContainer
+                                else MaterialTheme.colorScheme.primaryContainer, MaterialTheme.shapes.small)
+                            .clickable(onClick = action.run)
                         Box(
                             modifier = Modifier
-                                .width(widths[columnIndex])
+                                .width(widths[columnIndex]).then(link)
                                 .padding(
                                     horizontal = TABLE_CELL_HORIZONTAL_PADDING,
                                     vertical = TABLE_CELL_VERTICAL_PADDING,
@@ -344,7 +371,11 @@ private fun TableBlockView(table: TableBlock, color: Color, codeBackground: Colo
                             Text(
                                 text = cell?.text ?: AnnotatedString(""),
                                 style = if (row.isHeader) headerStyle else bodyStyle,
-                                color = color,
+                                color = when (action?.selected) {
+                                    true -> MaterialTheme.colorScheme.onTertiaryContainer
+                                    false -> MaterialTheme.colorScheme.onPrimaryContainer
+                                    null -> color
+                                },
                                 textAlign = cell?.alignment,
                             )
                         }

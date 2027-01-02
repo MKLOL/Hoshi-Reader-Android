@@ -111,7 +111,7 @@ internal fun VideoPlayerScreen(movieId: String, exit: () -> Unit, model: VideoLi
     VideoMessages(state, model)
 }
 
-internal enum class VideoPanel { Options, Transcript, Recent, History, Frame, Statistics, Report }
+internal enum class VideoPanel { Options, Transcript, Recent, Saved, History, Frame, Statistics, Report }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
@@ -125,6 +125,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     val study = rememberVideoStudy(movie)
     var tracking by remember { mutableStateOf(false) }
     var translateBounds by remember { mutableStateOf(Rect.Zero) }
+    var savedFromRecent by remember { mutableStateOf(false) }
     var recentAnchored by remember { mutableStateOf(false) }
     var recent by remember { mutableStateOf<VideoRecent?>(null) }
     var panel by rememberSaveable { mutableStateOf<VideoPanel?>(null) }
@@ -141,6 +142,8 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     LaunchedEffect(cues, session.delayMs) { subtitleTarget = null }
     var subtitleError by remember { mutableStateOf<Int?>(null) }
     var controls by remember { mutableStateOf(true) }
+    var scrubbing by remember { mutableStateOf(false) }
+    var introTouch by remember { mutableIntStateOf(0) }
     var lastTouch by remember { mutableIntStateOf(0) }
     var captionEpoch by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
@@ -255,6 +258,13 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
             }
         }
     }
+    val intro = remember(cues) { VideoIntro.detect(cues) }
+    var skippedRevision by remember(intro) { mutableStateOf<Long?>(null) }
+    fun introTarget(): Long? {
+        if (session.failed || session.waiting || session.miningRevision == skippedRevision) return null
+        return intro?.target(session.position, session.delayMs, session.duration)
+    }
+    val offer by remember(intro, session) { derivedStateOf { introTarget() } }
     val indices by remember(cues, session) {
         derivedStateOf { VideoSubtitles.activeIndices(cues, subtitlePosition() - session.delayMs, options.keep,
             limit = VideoSubtitles.DISPLAY_LIMIT) }
@@ -390,7 +400,15 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
             LaunchedEffect(Unit) { panel = null }
         } else recent?.let { snapshot ->
             VideoRecentPanel(snapshot, options.furigana, { panel = null }, { replay(it.startMs, "recent", it) }, study, grammar,
-                translateButton = if (recentAnchored) translateBounds else null)
+                translateButton = if (recentAnchored) translateBounds else null,
+                playback = session, onSaved = { savedFromRecent = true })
+            if (savedFromRecent) VideoSavedStudyView(state, { savedFromRecent = false }, session, cues) {
+                savedFromRecent = false
+                replay(it.startMs, "saved", it)
+            }
+        }
+        VideoPanel.Saved -> VideoSavedStudyView(state, { panel = null }, session, cues) {
+            replay(it.startMs, "saved", it)
         }
         VideoPanel.History -> VideoTranslationHistory(listOf(movie), { panel = null }, cues, grammar) { index ->
             cues.getOrNull(index)?.let {
@@ -433,6 +451,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     }.pointerInput(study) {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            introTouch++
             study.record(VideoStudyEvent.input, source = "touch")
         }
     }.focusRequester(focus).onFocusChanged { focused = it.isFocused }.onPreviewKeyEvent { key ->
@@ -443,7 +462,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
             (event.keyCode == KeyEvent.KEYCODE_X || event.keyCode == KeyEvent.KEYCODE_ESCAPE)) {
             if (!card.holdsLookup) if (event.keyCode == KeyEvent.KEYCODE_X) openRecent(frozen) else clearSelection()
             true
-        } else if (blocked || !focused || event.action != KeyEvent.ACTION_DOWN) false else when (event.keyCode) {
+        } else if (blocked || scrubbing || !focused || event.action != KeyEvent.ACTION_DOWN) false else when (event.keyCode) {
             KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { toggle("key"); true }
             KeyEvent.KEYCODE_X -> if (event.hasNoModifiers()) { openRecent(); true } else false
             KeyEvent.KEYCODE_B -> if (!event.hasNoModifiers()) false else {
@@ -533,6 +552,29 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
                     headerBottomPx = if (controls) headerHeight else 0,
                     fontSize = options.size, showFurigana = options.furigana, boxOpacity = options.opacity, title = movie.title)
             }
+            if (!blocked && !scrubbing && tracking) offer?.let { target ->
+                val revision = session.miningRevision
+                val expired by rememberIntroExpired(session.playing, introTouch, target, revision)
+                if (!expired) {
+                    // Keep a lingering music caption, the translation button and the seek bar tappable.
+                    val clearance = if (caption == null) 0.dp else
+                        minOf(maxHeight * .25f, options.inset.dp) + maxOf(48.dp, (options.size * 1.8f).dp)
+                    FilledTonalButton(
+                        onClick = {
+                            if (!expired && revision == session.miningRevision && target == introTarget()) {
+                                seek(target, "skipIntro")
+                                // A decoder can report its old frame briefly after seeking.
+                                skippedRevision = session.miningRevision
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.BottomEnd).windowInsetsPadding(WindowInsets.displayCutout)
+                            .padding(end = 16.dp, bottom = bottom + clearance + 12.dp).testTag("video-skip-intro"),
+                    ) {
+                        Icon(Icons.Rounded.SkipNext, null)
+                        Text(stringResource(R.string.video_skip_intro))
+                    }
+                }
+            }
             if (frozen == null) IconButton(
                 onClick = {
                     discardLookup()
@@ -553,6 +595,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
                     if (maxWidth >= 680.dp) ({ clearSelection(); panel = VideoPanel.History }) else null,
                     { clearSelection(); panel = VideoPanel.Transcript },
                     ::step, ::discardLookup, { choose(false) }, { toggle("controls") }, ::seek,
+                    onScrubbing = { scrubbing = it },
                     onHeaderHeight = { headerHeight = it })
             } else if (session.duration > 0) {
                 LinearProgressIndicator(progress = { (session.position.toFloat() / session.duration.coerceAtLeast(1)).coerceIn(0f, 1f) },
@@ -622,6 +665,7 @@ private fun BoxScope.VideoControls(
     add: () -> Unit,
     toggle: () -> Unit,
     seek: (Long, String) -> Unit,
+    onScrubbing: (Boolean) -> Unit,
     onHeaderHeight: (Int) -> Unit,
 ) {
     val shade = Color.Black.copy(alpha = 0.86f)
@@ -647,11 +691,12 @@ private fun BoxScope.VideoControls(
             horizontalAlignment = Alignment.CenterHorizontally) {
             var preview by remember { mutableStateOf<Long?>(null) }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                DisposableEffect(Unit) { onDispose { onScrubbing(false) } }
                 val posLabel = stringResource(R.string.video_position)
                 Text(videoTime(preview ?: session.position), style = MaterialTheme.typography.labelMedium)
                 Slider(value = (preview ?: session.position).toFloat(), valueRange = 0f..session.duration.coerceAtLeast(1).toFloat(),
-                    onValueChange = { discardLookup(); preview = it.toLong() },
-                    onValueChangeFinished = { preview?.let { seek(it, "slider") }; preview = null },
+                    onValueChange = { discardLookup(); onScrubbing(true); preview = it.toLong() },
+                    onValueChangeFinished = { preview?.let { seek(it, "slider") }; preview = null; onScrubbing(false) },
                     enabled = session.duration > 0, modifier = Modifier.weight(1f).height(if (compact) 32.dp else 44.dp)
                         .semantics { contentDescription = posLabel },
                     colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White,
@@ -741,4 +786,15 @@ private fun ObserveVideoSettings(session: VideoPlayback, study: VideoStudy) {
             before = current
         }
     }
+}
+
+/** Pausing or touching the player reveals the offer again. Do not key this to the playback clock. */
+@Composable
+internal fun rememberIntroExpired(playing: Boolean, touch: Int, target: Long, revision: Long): State<Boolean> {
+    val expired = remember(playing, touch, target, revision) { mutableStateOf(false) }
+    if (playing) LaunchedEffect(expired) {
+        delay(VideoIntro.OFFER_MS)
+        expired.value = true
+    }
+    return expired
 }

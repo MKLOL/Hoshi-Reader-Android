@@ -7,6 +7,17 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- Skip an opening when the subtitles mark both ends of its music. Skip Intro stays visible for ten seconds during playback. Tap the player or pause to bring it back.
+- Bookmark lessons from Recent subtitles. Tap a word in a sentence or vocabulary table to preview both sides of a Seiun card, then queue it for Anki or Book Sync.
+- Open Saved study from Videos or the player to search lessons and add selected words with a frame and audio from each subtitle. See how many cards you added today and which are waiting to sync. Failed or unconfirmed words stay in the queue.
+
+### Changed
+
+- Recent subtitles follow your furigana setting. Vocabulary tables show verified dictionary forms such as 飼う while the original sentence keeps 飼ってる.
+- Video study totals, streaks and the timeline now follow the daily reset time in Statistics.
+
 ## [v1.2.11] - 2027-01-02
 
 ### Added

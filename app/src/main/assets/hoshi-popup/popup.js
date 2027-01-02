@@ -267,6 +267,13 @@ function createDefinitionImageCanvas(imageUrl, alt, onLoad) {
 // https://github.com/yomidevs/yomitan/blob/c0abb9e98a15aeb6b6f8f6e2d91fe5e54240b54a/ext/js/data/anki-note-data-creator.js#L177-L221
 
 function mineEntry(expression, reading, frequencies, pitches, rules, matched, entryIndex, popupSelectionText) {
+    return webkit.messageHandlers.mineEntry.postMessage(
+        miningPayload(expression, reading, frequencies, pitches, rules, matched, entryIndex, popupSelectionText)
+    );
+}
+
+// Lesson previews and direct adds must format exactly the same dictionary fields.
+function miningPayload(expression, reading, frequencies, pitches, rules, matched, entryIndex, popupSelectionText) {
     const idx = entryIndex || 0;
     const furiganaPlain = constructFuriganaPlain(expression, reading);
     currentDictionaryMedia = new Map();
@@ -283,7 +290,7 @@ function mineEntry(expression, reading, frequencies, pitches, rules, matched, en
     // Send the note at once, while this card still owns its sentence. Android looks up a
     // recording that is not known here yet, so closing the card cannot lose the note.
     const audio = audioUrls.get(idx);
-    return webkit.messageHandlers.mineEntry.postMessage({
+    return {
         expression,
         reading,
         matched,
@@ -299,7 +306,7 @@ function mineEntry(expression, reading, frequencies, pitches, rules, matched, en
         audio: typeof audio === 'string' ? audio : '',
         selectedDictionary: selectedDictionaries[idx]?.name || '',
         dictionaryMedia: JSON.stringify([...dictionaryMedia.values()])
-    });
+    };
 }
 
 // Presentation elements in Yomitan's dictionary-term-bank-v3 schema. Images use

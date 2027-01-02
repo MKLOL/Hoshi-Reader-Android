@@ -96,6 +96,7 @@ import moe.antimony.hoshi.features.video.VideoDownloads
 import moe.antimony.hoshi.features.video.VideoGrammarRepository
 import moe.antimony.hoshi.features.video.VideoProgressSync
 import moe.antimony.hoshi.features.video.VideoRepository
+import moe.antimony.hoshi.features.video.VideoSavedStudy
 import moe.antimony.hoshi.features.video.retryVideoSyncLater
 import moe.antimony.hoshi.features.video.videoTransfer
 import moe.antimony.hoshi.features.video.createVideoUploads
@@ -176,6 +177,7 @@ internal class HoshiAppContainer(context: Context) {
     val videoProgress = VideoProgressSync(
         VideoRepository(appContext), client = { httpSyncSettingsRepository.currentTransport() },
     )
+    val videoSavedStudy by lazy { VideoSavedStudy(appContext.noBackupFilesDir.resolve("saved-subtitles"), appScope) }
     val videoGrammar by lazy {
         VideoGrammarRepository(appContext.noBackupFilesDir.resolve("video-lessons"), httpSyncSettingsRepository::currentTransport)
     }

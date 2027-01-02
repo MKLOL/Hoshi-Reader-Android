@@ -86,6 +86,8 @@ internal fun SentenceText(
     /** A tap on punctuation or a space, where no word can start. */
     onTapSeparator: () -> Unit = onTapOutside,
     balanceLines: Boolean = false,
+    /** Leave a read-only preview's taps and accessibility actions to its enclosing list item. */
+    preview: Boolean = false,
     /** Optional one-line-per-authored-line sizing, including actual inline ruby widths. */
     fitFont: ((requestedSp: Float, naturalPx: Int, availablePx: Int) -> Float)? = null,
 ) {
@@ -214,7 +216,12 @@ internal fun SentenceText(
             "ruby-$index" to InlineTextContent(
                 measured.placeholder(density),
             ) {
-                Canvas(Modifier.fillMaxSize().testTag("sentence-ruby-$index").semantics {
+                val tag = when {
+                    !preview -> "sentence-ruby-$index"
+                    measured.readings.isEmpty() -> "preview-base-$index"
+                    else -> "preview-ruby-$index"
+                }
+                Canvas(Modifier.fillMaxSize().testTag(tag).semantics {
                     getTextLayoutResult { result -> result.add(measured.base); true }
                     this[SentenceRubyBaseBounds] = Rect(
                         measured.placement.baseLeft,
@@ -251,7 +258,7 @@ internal fun SentenceText(
                     LineBreak.WordBreak.Phrase) else plainStyle.lineBreak),
             onTextLayout = { layout = it },
             modifier = modifier
-                .testTag("sentence-text")
+                .testTag(if (preview) "preview-text" else "sentence-text")
                 .drawBehind {
                     val range = highlight ?: return@drawBehind
                     val paragraph = layout ?: return@drawBehind
@@ -276,7 +283,8 @@ internal fun SentenceText(
                     }
                 }
                 .onGloballyPositioned { origin = it.positionInRoot() }
-                .pointerInput(sentence) {
+                .pointerInput(sentence, preview) {
+                    if (preview) return@pointerInput
                     detectTapGestures { tap ->
                         val current = layout
                         if (current == null || sentence.text.isEmpty() || tap.y !in 0f..current.size.height.toFloat()) {

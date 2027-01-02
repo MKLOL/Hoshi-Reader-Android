@@ -14,6 +14,7 @@ internal class StudySaveFailure(val resource: Int = R.string.study_card_failed) 
 internal fun studyNote(
     payload: AnkiMiningPayload, context: AnkiMiningContext, settings: AnkiSettings,
     video: AnkiVideoFields?, picture: ByteArray?, sentenceAudio: ByteArray?, wordAudio: ByteArray?,
+    preview: Boolean = false,
 ): StudyRecord {
     val word = CoreStudyNote.normalize(payload.expression)
     val id = studyNoteId(word)
@@ -25,8 +26,8 @@ internal fun studyNote(
         media += StudyAttachment(name, if (image) "image/jpeg" else "audio/mp4", Base64.getEncoder().encodeToString(data))
         return if (image) "<img src=\"$name\">" else "[sound:$name]"
     }
-    if (video != null && picture == null) throw StudySaveFailure(R.string.anki_video_frame_failed)
-    if (video != null && sentenceAudio == null) throw StudySaveFailure(R.string.study_card_video_audio_failed)
+    if (!preview && video != null && picture == null) throw StudySaveFailure(R.string.anki_video_frame_failed)
+    if (!preview && video != null && sentenceAudio == null) throw StudySaveFailure(R.string.study_card_video_audio_failed)
     if (context.mangaBubble != null && picture == null) throw StudySaveFailure(R.string.study_card_manga_failed)
     val selection = payload.popupSelectionText.takeIf { it.isNotBlank() }?.ankiVideoText().orEmpty()
     val meaning = selection.ifBlank {

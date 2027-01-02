@@ -30,6 +30,10 @@ internal object MangaFurigana {
 
     fun prepareTokenizer() { tokenizer }
 
+    /** Share the offline tokenizer with study lookups. The dictionary must still verify every candidate. */
+    fun studyTokens(text: String): List<Token> = if (text.length > MAX_TEXT_LENGTH) emptyList()
+        else tokenizer?.tokenize(text).orEmpty()
+
     /** A candidate inside the current OCR token is only a hint until the dictionary confirms it. */
     fun containingWord(text: String, offset: Int, scan: String, limit: Int): Pair<String, String>? {
         if (text.length > MAX_TEXT_LENGTH || offset !in 1 until text.length || limit < 2) return null
@@ -122,7 +126,7 @@ internal object MangaFurigana {
 
     private data class Part(val start: Int, val text: String, val kana: Boolean)
 
-    private fun alignReading(surface: String, reading: String, start: Int): List<MangaFuriganaSpan> {
+    internal fun alignReading(surface: String, reading: String, start: Int): List<MangaFuriganaSpan> {
         fun wholeToken() = listOf(MangaFuriganaSpan(start, surface.length, reading))
         if (surface.length > MAX_ALIGNMENT_LENGTH || reading.length > MAX_ALIGNMENT_LENGTH) return wholeToken()
         val parts = mutableListOf<Part>()
@@ -192,7 +196,7 @@ internal object MangaFurigana {
         codePoint in 0x3099..0x309E || codePoint in 0x30A1..0x30FA ||
         codePoint in 0x30FC..0x30FE || codePoint in 0xFF66..0xFF9F
 
-    private fun toHiragana(text: String): String = buildString {
+    internal fun toHiragana(text: String): String = buildString {
         Normalizer.normalize(text, Normalizer.Form.NFKC).forEach { character ->
             append(when (character.code) {
                 in 0x30A1..0x30F6, in 0x30FD..0x30FE -> (character.code - 0x60).toChar()

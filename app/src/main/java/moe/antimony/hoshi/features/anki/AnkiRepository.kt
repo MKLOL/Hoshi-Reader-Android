@@ -216,12 +216,14 @@ class AnkiRepository(
         decks: List<AnkiDeck>,
         noteTypes: List<AnkiNoteType>,
         expectedAccount: String? = null,
+        batchSubmitted: (() -> Unit)? = null,
+        batchReceipt: ((uploaded: Boolean) -> Unit)? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         val settings = settings.first()
         val client = studyClient()
         // An account change or a late /me response must never silently redirect a tap in either direction.
         if (client?.cacheIdentity != expectedAccount) throw StudySaveFailure(R.string.study_card_destination_changed)
-        if (client != null) return@withContext mineIntoStudy(client, AnkiMiningPayload.fromJson(rawPayload), context, settings)
+        if (client != null) return@withContext mineIntoStudy(client, AnkiMiningPayload.fromJson(rawPayload), context, settings, batchSubmitted, batchReceipt)
         if (settings.needsNoteTypeConfirmation || settings.catalogBeforeSwitch != null) return@withContext false
         val activeBackend = activeBackendOrError(settings).getOrElse { return@withContext false }
         val availableDecks = decks.ifEmpty { activeBackend.fetchDecks() }
@@ -254,6 +256,9 @@ class AnkiRepository(
         }
         val sentenceAudio = clip?.let {
             addMediaBytes(it, "seiun_sentence_${sha1Hex(it)}.m4a", "audio/mp4", activeBackend, settings.backendKind)
+        }
+        if (batchReceipt != null && source != null && (picture.isNullOrBlank() || sentenceAudio.isNullOrBlank())) {
+            return@withContext false
         }
         val mediaContext = AnkiMiningContext(
             sentence = context.sentence,
@@ -311,6 +316,7 @@ class AnkiRepository(
 
         // A configured template may still render empty, e.g. a missing reading or audio clip.
         if (fields[noteType.fields.first()].isNullOrBlank() || !stillCurrent()) return@withContext false
+        batchSubmitted?.invoke()
         val added = activeBackend.addNote(
             deck = deck,
             noteType = noteType,
@@ -321,11 +327,12 @@ class AnkiRepository(
             checkDuplicatesAcrossAllModels = settings.checkDuplicatesAcrossAllModels,
         )
         if (added) {
+            batchReceipt?.invoke(true)
             source?.didMine()
             val wantsSentence = needsSasayakiAudio &&
                 (source != null || context.sasayakiAudioRequested || context.sasayakiAudioPath != null)
-            if (wantsSentence && mediaContext.sasayakiAudioPath.isNullOrBlank() ||
-                wantsVoice && mediaPayload.audio.isBlank()) {
+            if (batchReceipt == null && (wantsSentence && mediaContext.sasayakiAudioPath.isNullOrBlank() ||
+                wantsVoice && mediaPayload.audio.isBlank())) {
                 withContext(Dispatchers.Main.immediate) {
                     showMessage(UiText.Resource(R.string.anki_video_audio_missing))
                 }
@@ -343,6 +350,8 @@ class AnkiRepository(
         payload: AnkiMiningPayload,
         selection: AnkiMiningContext,
         settings: AnkiSettings,
+        batchSubmitted: (() -> Unit)?,
+        batchReceipt: ((Boolean) -> Unit)?,
     ): Boolean {
         val source = selection.videoMining
         suspend fun checkCurrent() {
@@ -375,9 +384,12 @@ class AnkiRepository(
         }
         val note = studyNote(payload, selection, settings, video, picture, sentenceAudio, wordAudio)
         checkCurrent()
+        batchSubmitted?.invoke()
         val uploaded = outbox.add(client, note, tryNow = online)
+        batchReceipt?.invoke(uploaded)
         if (!uploaded) scheduleStudyFlush()
         source?.didMine()
+        if (batchReceipt != null) return true
         val missing = wordAudio == null || (selection.sasayakiAudioRequested && sentenceAudio == null)
         val message = when {
             !uploaded && missing -> R.string.study_card_queued_missing

@@ -1,0 +1,183 @@
+package moe.antimony.hoshi.features.video
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.buildAnnotatedString
+import de.manhhao.hoshi.LookupResult
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.serialization.json.*
+import moe.antimony.hoshi.features.ai.appendInline
+import moe.antimony.hoshi.features.dictionary.DictionarySettings
+import moe.antimony.hoshi.features.dictionary.lookupTap
+import moe.antimony.hoshi.features.mangareader.MangaFurigana
+import moe.antimony.hoshi.features.reader.ReaderSelectionData
+import moe.antimony.hoshi.features.reader.ReaderSelectionRect
+import moe.antimony.hoshi.features.reader.sentence.sentenceLookupQuery
+import org.commonmark.ext.gfm.tables.TableBlock
+import org.commonmark.node.Document
+import org.commonmark.node.Node
+
+internal data class VocabularyRow(
+    val surface: String, val reading: String?, val meaning: String?, val offset: Int?,
+    val readingColumn: Int = -1, val meaningColumn: Int = -1, val romajiColumn: Int = -1,
+)
+
+private fun Node.children() = generateSequence(firstChild) { it.next }
+
+/** Use the renderer's actual cells. Reference only one unambiguous lesson table. */
+internal fun Document.videoVocabulary(text: String): Map<Int, VocabularyRow> {
+    val table = children().filterIsInstance<TableBlock>().singleOrNull() ?: return emptyMap()
+    val rows = table.children().flatMap { it.children() }.map { row ->
+        row.children().map { cell -> buildAnnotatedString { appendInline(cell, Color.Unspecified) }.text.trim() }.toList()
+    }.toList()
+    val headers = rows.firstOrNull()?.map(String::lowercase) ?: return emptyMap()
+    if (headers.size !in 2..4 || headers.first() !in listOf("word", "term", "expression", "japanese")) return emptyMap()
+    val reading = headers.indexOfFirst { it in listOf("reading", "reading (furigana)", "furigana", "kana") }
+    val meaning = headers.indexOfFirst { it in listOf("meaning", "gloss", "definition", "translation") }
+    val romaji = headers.indexOfFirst { it in listOf("romaji", "rōmaji", "romanization") }
+    if (reading < 0 && meaning < 0) return emptyMap()
+    var cursor = 0
+    return buildMap {
+        for (index in 1 until rows.size) {
+            val cells = rows[index]
+            val surface = cells.firstOrNull()?.takeIf { it.length in 1..128 } ?: continue
+            val offset = text.indexOf(surface, cursor).takeIf { it >= 0 }
+            if (offset != null) cursor = offset + surface.length
+            put(index, VocabularyRow(surface, cells.getOrNull(reading)?.ifBlank { null },
+                cells.getOrNull(meaning)?.ifBlank { null }, offset, reading, meaning, romaji))
+        }
+    }
+}
+
+internal data class VideoWordHit(val offset: Int, val hit: LookupResult)
+
+private fun matchesReading(row: VocabularyRow, hit: LookupResult): Boolean {
+    val expected = row.reading?.let(MangaFurigana::toHiragana) ?: return true
+    val actual = MangaFurigana.toHiragana(hit.term.reading.ifBlank { hit.term.expression })
+    if (actual == expected) return true
+    if (row.surface == hit.term.expression) return false
+    // 行って can be 行く or 行う. Compare the reading on the kanji before the ending changes.
+    val a = MangaFurigana.alignReading(row.surface, expected, 0)
+    val b = MangaFurigana.alignReading(hit.term.expression, actual, 0)
+    return a.isEmpty() || b.isEmpty() || a.map { it.reading } == b.map { it.reading }
+}
+
+/** The table identifies a span, never a dictionary definition. The result always carries the
+ * dictionary's headword/reading and a separate matched surface in the displayed sentence. */
+internal fun videoWordHit(
+    text: String, tap: Int?, row: VocabularyRow?, settings: DictionarySettings,
+    lookup: (String, Int, Int) -> List<LookupResult>,
+): VideoWordHit? {
+    val tokens = MangaFurigana.studyTokens(text)
+    val limits = settings.normalized().copy(maxResults = settings.maxResults.coerceIn(16, DictionarySettings.MAX_MAX_RESULTS),
+        scanLength = DictionarySettings.MAX_SCAN_LENGTH)
+    val direct = row?.offset
+    val starts = when {
+        direct != null -> listOf(direct)
+        row != null -> {
+            if (row.surface.length < 2 || text.contains(row.surface)) return null
+            tokens.filter { it.surface.startsWith(row.surface.first()) }.map { it.position }.takeIf { it.size <= 6 } ?: return null
+        }
+        tap != null && tap in text.indices -> {
+            val at = tokens.indexOfFirst { tap in it.position until it.position + it.surface.length }
+            // Try preceding stems for a tap on an auxiliary or okurigana. A candidate has to span the tap.
+            val token = tokens.getOrNull(at)
+            val previous = if (token != null && token.surface.all { it in 'ぁ'..'ゖ' }) 3 else 0
+            ((maxOf(0, at - previous)..at).map { tokens[it].position } + tap).distinct()
+        }
+        else -> return null
+    }
+    var found: VideoWordHit? = null
+    for (start in starts) {
+        val query = sentenceLookupQuery(text, start) ?: continue
+        if (query.startOffset != start) continue
+        val selection = ReaderSelectionData(query.text, text, ReaderSelectionRect(0.0, 0.0, 0.0, 0.0), null, start)
+        val contextual = lookupTap(selection, limits, null, lookup)
+        // A contextual lookup can absorb the next particle. Re-run the native ranking at the
+        // exact verified lesson boundary before considering a fallback to a dictionary lemma.
+        val hits = if (row != null && direct != null && query.text != row.surface &&
+            query.text.startsWith(row.surface) && contextual.none { it.matched == row.surface && it.process.isNotEmpty() }
+        ) contextual + lookupTap(selection.copy(text = row.surface), limits, null, lookup) else contextual
+        fun covers(hit: LookupResult) = hit.matched.isNotBlank() && text.startsWith(hit.matched, start) &&
+            hit.term.expression.isNotBlank() && (tap == null || tap in start until start + hit.matched.length)
+        val candidate = when {
+            row == null -> hits.firstOrNull()?.takeIf(::covers)
+            direct == null -> hits.firstOrNull {
+                covers(it) && it.term.expression == row.surface && it.process.isNotEmpty() && matchesReading(row, it)
+            }
+            else -> {
+                if (!text.startsWith(row.surface, start)) return null
+                val exact = hits.filter { covers(it) && it.matched == row.surface && matchesReading(row, it) }
+                val token = tokens.firstOrNull { it.position == start && it.isKnown && it.partOfSpeechLevel1 == "動詞" }
+                // Some dictionaries index a negative as its own entry. Prefer the verified verb.
+                val lemma = token?.baseForm?.takeIf { it.isNotBlank() && it != "*" && it != row.surface }
+                exact.firstOrNull { it.term.expression == lemma } ?: exact.firstOrNull { it.process.isNotEmpty() }
+                    ?: lemma?.let { base ->
+                        // A contracted progressive can be missing from the native trace. Require the same
+                        // verb stem plus only auxiliary tokens through the exact end of the table word.
+                        val end = start + row.surface.length
+                        val rest = tokens.dropWhile { it.position <= start }.takeWhile { it.position < end }
+                        if (rest.any { it.partOfSpeechLevel1 != "助動詞" &&
+                                !(it.partOfSpeechLevel1 == "動詞" && it.partOfSpeechLevel2 == "非自立") &&
+                                !(it.partOfSpeechLevel1 == "助詞" && it.surface in listOf("て", "で")) } ||
+                            (rest.lastOrNull()?.let { it.position + it.surface.length } ?: (start + token.surface.length)) != end
+                        ) return@let null
+                        lookup(base, limits.maxResults, limits.scanLength).firstOrNull {
+                            it.term.expression == base && it.matched == base && matchesReading(row, it)
+                        }?.let { LookupResult(row.surface, base, it.process, it.term, it.preprocessorSteps) }
+                    } ?: exact.firstOrNull()
+            }
+        } ?: continue
+        if (found != null) return null // Multiple inflections of an unmatched table headword.
+        found = VideoWordHit(start, candidate)
+        if (row == null || direct != null) return found
+    }
+    return found
+}
+
+/** A short plain label for a table cell. The review card itself uses the full popup renderer. */
+private fun String.shortGloss(): String? {
+    val content = try { Json.parseToJsonElement(this) } catch (_: IllegalArgumentException) {
+        return trim().take(180).ifBlank { null }
+    }
+    fun read(node: JsonElement, depth: Int): String {
+        if (depth > 12) return ""
+        return when (node) {
+            is JsonObject -> if ((node["tag"] as? JsonPrimitive)?.content in listOf("rt", "img", "rp")) ""
+                else node["content"]?.let { read(it, depth + 1) }.orEmpty()
+            is JsonArray -> node.asSequence().map { read(it, depth + 1) }.filter { it.isNotBlank() }
+                .take(4).joinToString(if (depth == 0) " · " else " ")
+            is JsonPrimitive -> if (node.isString) node.content else ""
+        }.trim().take(180)
+    }
+    return read(content, 0).ifBlank { null }
+}
+
+private fun videoRomaji(kana: String): String = if (android.os.Build.VERSION.SDK_INT >= 29) {
+    runCatching { android.icu.text.Transliterator.getInstance("Hiragana-Latin").transliterate(kana) }.getOrNull() ?: kana
+} else kana
+
+/** Display dictionary forms for verified inflections only. Leave the tap range, saved Markdown
+ * and source sentence intact; particles, names and contextual glosses retain their original wording. */
+internal suspend fun Map<Int, VocabularyRow>.videoDictionaryForms(
+    text: String, settings: DictionarySettings, lookup: (String, Int, Int) -> List<LookupResult>,
+    romanize: (String) -> String = ::videoRomaji,
+): Map<Int, Map<Int, String>> = buildMap {
+    for ((i, row) in this@videoDictionaryForms) {
+        currentCoroutineContext().ensureActive()
+        if (row.offset == null || row.surface.length < 2 || row.surface.last() !in 'ぁ'..'ゖ') continue
+        val hit = videoWordHit(text, null, row, settings, lookup)?.hit ?: continue
+        val term = hit.term
+        if (term.expression == row.surface || hit.matched != row.surface) continue
+        val tags = sequenceOf(term.rules) + term.glossaries.asSequence().map { it.definitionTags }
+        if (tags.none { entry -> entry.split(' ').any { it.startsWith("v") || it == "adj-i" } }) continue
+        val meaning = term.glossaries.take(4).firstNotNullOfOrNull { it.glossary.shortGloss() } ?: continue
+        val kana = term.reading.ifBlank { term.expression }
+        put(i, buildMap {
+            put(0, term.expression)
+            if (row.readingColumn >= 0) put(row.readingColumn, kana)
+            if (row.romajiColumn >= 0) put(row.romajiColumn, romanize(MangaFurigana.toHiragana(kana)))
+            if (row.meaningColumn >= 0) put(row.meaningColumn, meaning)
+        })
+    }
+}

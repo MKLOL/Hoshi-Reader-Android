@@ -68,6 +68,7 @@ internal interface VideoPick {
 @Serializable
 internal data class VideoReading(val offset: Int, val surface: String, val reading: String)
 
+@Serializable
 internal data class VideoCue(
     val startMs: Long,
     val endMs: Long,

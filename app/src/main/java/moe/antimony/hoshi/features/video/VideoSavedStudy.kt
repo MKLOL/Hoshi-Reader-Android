@@ -1,0 +1,244 @@
+package moe.antimony.hoshi.features.video
+
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.time.LocalDate
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.features.anki.AnkiMiningPayload
+
+/** A past subtitle is independent of the current decoder position and selected line. */
+@Serializable
+internal data class SavedSubtitle(
+    val movieId: String, val title: String, val cue: VideoCue, val delay: Long, val duration: Long,
+    val audio: Int, val trackCount: Int, val language: String?,
+) {
+    val start get() = cue.playbackStart(delay)
+    val range get() = videoMiningRange(cue, delay, duration)
+    val midpoint get() = start + (minOf(cue.endMs + delay, duration.takeIf { it > 0 } ?: Long.MAX_VALUE) - start) / 2
+
+    /** Replays use the current timing. Export always uses the bookmarked clip. */
+    fun replayable(movie: String, delayMs: Long, durationMs: Long): Boolean {
+        val start = cue.startMs + delayMs
+        return movie == movieId && cue.endMs + delayMs > 0L && (durationMs <= 0L || start < durationMs)
+    }
+
+    fun sameLine(other: SavedSubtitle) = movieId == other.movieId && cue == other.cue
+
+    companion object {
+        fun of(playback: VideoPlayback, cue: VideoCue): SavedSubtitle {
+            val selected = playback.audio.indexOfFirst { it.selected }
+            return SavedSubtitle(playback.movie.id, playback.movie.title, cue, playback.delayMs, playback.duration,
+                selected, playback.audio.size, playback.audio.getOrNull(selected)?.language)
+        }
+    }
+}
+
+@Serializable
+internal data class SavedWord(val expression: String, val reading: String, val matched: String, val offset: Int, val meaning: String)
+
+@Serializable
+internal data class VideoMark(
+    val subtitle: SavedSubtitle, val word: SavedWord? = null,
+    val id: String = UUID.randomUUID().toString(),
+    /** Set durably before contacting the backend. A process restart must never silently retry this word. */
+    val unconfirmed: Boolean = false,
+) {
+    fun sameChoice(other: VideoMark) = subtitle.sameLine(other.subtitle) &&
+        word?.expression == other.word?.expression && word?.reading == other.word?.reading && word?.offset == other.word?.offset
+
+    fun matches(query: String): Boolean = query.isBlank() || subtitle.title.contains(query, true) ||
+        subtitle.cue.matches(query) || subtitle.cue.translation?.contains(query, true) == true ||
+        word?.let { it.expression.contains(query, true) || it.reading.contains(query, true) || it.meaning.contains(query, true) } == true
+}
+
+@Serializable
+internal data class SavedStudyIndex(
+    val items: List<VideoMark> = emptyList(),
+    val addedDay: String = "",
+    val addedToday: Int = 0,
+) {
+    fun selected(ids: Set<String>, query: String): List<VideoMark> =
+        items.filter { it.word != null && it.id in ids && it.matches(query) }
+
+    // An uncertain add must be reselected individually, after checking the destination for duplicates.
+    fun bulkIds(query: String): Set<String> = items.asSequence()
+        .filter { it.word != null && !it.unconfirmed && it.matches(query) }.map { it.id }.toSet()
+
+    fun accepted(id: String, today: LocalDate, uploaded: Boolean): SavedStudyIndex {
+        val count = if (addedDay == today.toString()) addedToday else 0
+        return copy(items = items.filterNot { it.id == id }, addedDay = today.toString(),
+            addedToday = count + if (uploaded) 1 else 0)
+    }
+}
+
+internal enum class VideoCardResult { Added, Offline, Failed, Unconfirmed }
+
+internal data class VideoBatch(
+    val size: Int, val added: Int = 0, val offline: Int = 0, val failed: Int = 0, val today: Int = 0,
+    val stopping: Boolean = false, val finished: Boolean = false,
+) {
+    val done get() = added + offline + failed
+}
+
+/**
+ * The index and each dictionary payload live in private no-backup storage. A small atomic index
+ * owns the queue, separate from Book Sync's durable upload outbox. Never overwrite a damaged index.
+ */
+internal class VideoSavedStudy(private val dir: File, private val scope: CoroutineScope) {
+    private val lock = Mutex()
+    private val index = File(dir, "index.json")
+    private val mutable = MutableStateFlow<SavedStudyIndex?>(null)
+    val state = mutable.asStateFlow()
+    private val problem = MutableStateFlow(false)
+    val error = problem.asStateFlow()
+    private val progress = MutableStateFlow<VideoBatch?>(null)
+    val batch = progress.asStateFlow()
+
+    init {
+        scope.launch(Dispatchers.IO) {
+            try {
+                lock.withLock {
+                    val restored = if (index.exists()) Json.decodeFromString<SavedStudyIndex>(index.readText()) else SavedStudyIndex()
+                    require(restored.items.all { UUID.fromString(it.id).toString() == it.id })
+                    mutable.value = restored
+                    // An interruption between the index commit and payload cleanup leaves only an orphan.
+                    val used = restored.items.mapTo(mutableSetOf()) { it.id + ".note" }
+                    dir.listFiles()?.filter { it.extension == "note" && it.name !in used }?.forEach { it.delete() }
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) { problem.value = true }
+        }
+    }
+
+    private fun File.replaceContents(text: String) {
+        dir.mkdirs()
+        val temp = File.createTempFile("mark-", ".tmp", dir)
+        try {
+            FileOutputStream(temp).use { output ->
+                output.write(text.encodeToByteArray())
+                output.fd.sync()
+            }
+            Files.move(temp.toPath(), toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally { temp.delete() }
+    }
+
+    private fun commit(next: SavedStudyIndex) {
+        index.replaceContents(Json.encodeToString(next))
+        mutable.value = next
+    }
+
+    private fun note(id: String) = File(dir, UUID.fromString(id).toString() + ".note")
+
+    suspend fun add(mark: VideoMark, payload: String? = null): Boolean = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val current = mutable.value ?: return@withLock false
+            val existing = current.items.firstOrNull { it.sameChoice(mark) }
+            if (existing != null) return@withLock true
+            if (current.items.any { it.id == mark.id } || mark.unconfirmed) return@withLock false
+            if (mark.word != null) {
+                val raw = requireNotNull(payload)
+                val content = AnkiMiningPayload.fromJson(raw)
+                val word = mark.word
+                require(content.expression == word.expression && content.reading == word.reading &&
+                    content.matched == word.matched && word.matched.isNotBlank() &&
+                    videoCaptionSentence(mark.subtitle.cue).text.startsWith(word.matched, word.offset))
+                note(mark.id).replaceContents(raw)
+            }
+            commit(current.copy(items = listOf(mark) + current.items))
+            true
+        }
+    }
+
+    suspend fun remove(mark: VideoMark) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            check(progress.value?.finished != false)
+            val current = checkNotNull(mutable.value)
+            if (mark in current.items) {
+                commit(current.copy(items = current.items - mark))
+                note(mark.id).delete()
+            }
+        }
+    }
+
+    suspend fun payload(mark: VideoMark): String = withContext(Dispatchers.IO) { note(mark.id).readText() }
+
+    fun stop() {
+        progress.update { it?.copy(stopping = true) }
+    }
+
+    fun dismiss() {
+        if (progress.value?.finished == true) progress.value = null
+    }
+
+    /** Stop between attempts only. Sending and its receipt survive dismissing or rotating the player. */
+    fun send(
+        selected: List<VideoMark>, today: () -> LocalDate,
+        export: suspend (VideoMark, String) -> VideoCardResult,
+    ) {
+        if (selected.isEmpty() || selected.any { it.word == null } ||
+            !progress.compareAndSet(null, VideoBatch(selected.size))) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                for (mark in selected) {
+                    if (progress.value?.stopping != false) break
+                    val sending = mark.copy(unconfirmed = true)
+                    lock.withLock {
+                        val current = checkNotNull(mutable.value)
+                        check(mark in current.items)
+                        commit(current.copy(items = current.items.map { if (it.id == mark.id) sending else it }))
+                    }
+                    val result = try {
+                        export(mark, payload(mark))
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        VideoCardResult.Unconfirmed
+                    }
+                    val next = lock.withLock {
+                        val current = checkNotNull(mutable.value)
+                        val updated = when (result) {
+                            VideoCardResult.Added, VideoCardResult.Offline ->
+                                current.accepted(mark.id, today(), result == VideoCardResult.Added)
+                            VideoCardResult.Failed -> current.copy(items = current.items.map { if (it.id == mark.id) mark else it })
+                            VideoCardResult.Unconfirmed -> current
+                        }
+                        commit(updated)
+                        if (result == VideoCardResult.Added || result == VideoCardResult.Offline) note(mark.id).delete()
+                        updated
+                    }
+                    progress.update {
+                        val p = checkNotNull(it)
+                        when (result) {
+                            VideoCardResult.Added -> p.copy(added = p.added + 1, today = next.addedToday)
+                            VideoCardResult.Offline -> p.copy(offline = p.offline + 1)
+                            else -> p.copy(failed = p.failed + 1)
+                        }
+                    }
+                    if (result == VideoCardResult.Unconfirmed) break
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                problem.value = true
+            } finally {
+                progress.update { it?.copy(finished = true) }
+            }
+        }
+    }
+}

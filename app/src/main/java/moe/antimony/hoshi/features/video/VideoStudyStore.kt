@@ -22,6 +22,8 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Writer
 import java.time.LocalDate
+import java.time.ZonedDateTime
+import moe.antimony.hoshi.features.statistics.streakDate
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
@@ -35,7 +37,49 @@ internal data class VideoStudyEpisode(
 internal data class VideoStudyStreak(val current: Int, val longest: Int, val daysMet: Int)
 
 @Serializable
-internal data class VideoStudyDay(val metrics: VideoStudyMetrics, val goal: Int)
+internal data class VideoStudyDay(
+    /** Older journals kept only a calendar-day total. Preserve it even when detailed history was cleared. */
+    val metrics: VideoStudyMetrics,
+    val goal: Int,
+    val byHour: Map<Int, VideoStudyMetrics> = emptyMap(),
+)
+
+/** Reproject hourly counts when the reader changes the streak boundary, without rewriting history. */
+internal fun videoStudyDays(
+    days: Map<LocalDate, VideoStudyDay>, resetHour: Int, sessions: List<VideoStudySession> = emptyList(),
+): Map<LocalDate, VideoStudyDay> {
+    // Older daily totals can still have corresponding session hours. Recover only watch time
+    // demonstrably outside the new hourly buckets. Never assign timestamps to missing history.
+    val early = mutableMapOf<Long, Long>()
+    if (resetHour > 0 && days.values.any { it.metrics.watchedMs > 0 }) {
+        for (session in sessions) for ((key, _, watched) in session.hours) {
+            if (Math.floorMod(key, 24L) < resetHour) early[key] = early.getOrDefault(key, 0L) + watched
+        }
+    }
+    val projected = mutableMapOf<LocalDate, VideoStudyDay>()
+    for ((date, day) in days) {
+        fun add(target: LocalDate, counts: VideoStudyMetrics) {
+            val bucket = projected.getOrPut(target) { VideoStudyDay(VideoStudyMetrics(), days[target]?.goal ?: day.goal) }
+            bucket.metrics += counts
+        }
+        if (day.metrics != VideoStudyMetrics()) {
+            val old = day.metrics.copy()
+            val moved = (0 until resetHour).sumOf { hour ->
+                val watch = early[date.toEpochDay() * 24 + hour] ?: 0L
+                (watch - (day.byHour[hour]?.watchedMs ?: 0L)).coerceAtLeast(0L)
+            }.coerceAtMost(old.watchedMs)
+            if (moved > 0) {
+                val focus = minOf(moved, old.focusedMs)
+                old.watchedMs -= moved
+                old.focusedMs -= focus
+                add(date.minusDays(1), VideoStudyMetrics(watchedMs = moved, focusedMs = focus))
+            }
+            if (old != VideoStudyMetrics()) add(date, old)
+        }
+        for ((hour, counts) in day.byHour) add(if (hour < resetHour) date.minusDays(1) else date, counts)
+    }
+    return projected
+}
 
 internal data class VideoDashboard(
     val today: LocalDate,
@@ -47,12 +91,13 @@ internal data class VideoDashboard(
     val recording: Boolean,
     val bytes: Long,
     val incomplete: Boolean,
+    val resetHour: Int = 0,
 ) {
     companion object {
         /** Sessions are in insertion order, even when the wall clock changes. */
         fun build(
             today: LocalDate, days: Map<LocalDate, VideoStudyDay>, goal: Int,
-            sessions: List<VideoStudySession>, recording: Boolean, bytes: Long, incomplete: Boolean,
+            sessions: List<VideoStudySession>, recording: Boolean, bytes: Long, incomplete: Boolean, resetHour: Int = 0,
         ): VideoDashboard {
             val episodes = sessions.groupBy { it.movieId }.values.map { group ->
                 var first: Long? = null
@@ -80,7 +125,7 @@ internal data class VideoDashboard(
             val current = if (last == today || last == today.minusDays(1)) run else 0
             val recent = days.filterKeys { it <= today && it > today.minusDays(366) }
             return VideoDashboard(today, recent, totals, goal, VideoStudyStreak(current, longest, met),
-                episodes, recording, bytes, incomplete)
+                episodes, recording, bytes, incomplete, resetHour)
         }
     }
 }
@@ -238,10 +283,13 @@ internal class VideoStudyStore @VisibleForTesting constructor(
             val recording = option("enabled", 1) == 1L
             var bytes = option("bytes", 0)
             for (batch in backlog) {
-                for ((key, counts) in batch.daily) {
+                for ((hourKey, counts) in batch.hourly) {
+                    val key = Math.floorDiv(hourKey, 24L)
+                    val hour = Math.floorMod(hourKey, 24L).toInt()
                     val total = day(key) ?: VideoStudyDay(VideoStudyMetrics(), goal)
-                    total.metrics += counts
-                    save(key, total)
+                    val hours = total.byHour.toMutableMap()
+                    hours.getOrPut(hour) { VideoStudyMetrics() } += counts
+                    save(key, total.copy(byHour = hours))
                 }
                 if (!recording || batch.revision != revision) continue
                 val session = batch.session
@@ -276,7 +324,7 @@ internal class VideoStudyStore @VisibleForTesting constructor(
         }
     }
 
-    suspend fun load(): VideoDashboard = withContext(lane) {
+    suspend fun load(resetHour: Int = 3): VideoDashboard = withContext(lane) {
         flush()
         val days = mutableMapOf<LocalDate, VideoStudyDay>()
         db.rawQuery("SELECT day,data FROM daily ORDER BY day", null).use {
@@ -284,17 +332,22 @@ internal class VideoStudyStore @VisibleForTesting constructor(
         }
         val rows = mutableListOf<VideoStudySession>()
         sessions { rows.add(it) }
-        VideoDashboard.build(LocalDate.now(), days, option("goal", 10).toInt(), rows, option("enabled", 1) == 1L,
-            file.length(), incomplete || option("trimmed", 0) != 0L)
+        VideoDashboard.build(streakDate(ZonedDateTime.now(), resetHour), videoStudyDays(days, resetHour, rows),
+            option("goal", 10).toInt(), rows, option("enabled", 1) == 1L,
+            file.length(), incomplete || option("trimmed", 0) != 0L, resetHour)
     }
 
-    suspend fun goal(minutes: Int) = withContext(lane) {
+    suspend fun goal(minutes: Int, resetHour: Int = 3) = withContext(lane) {
         require(minutes in 1..600)
         flush()
         transaction {
             set("goal", minutes.toLong())
-            val today = LocalDate.now().toEpochDay()
-            day(today)?.let { save(today, it.copy(goal = minutes)) }
+            val now = ZonedDateTime.now()
+            val today = streakDate(now, resetHour).toEpochDay()
+            save(today, day(today)?.copy(goal = minutes) ?: VideoStudyDay(VideoStudyMetrics(), minutes))
+            // Before the reset, this calendar date may already have an early-morning bucket.
+            val calendar = now.toLocalDate().toEpochDay()
+            if (calendar != today) day(calendar)?.let { save(calendar, it.copy(goal = minutes)) }
         }
     }
 

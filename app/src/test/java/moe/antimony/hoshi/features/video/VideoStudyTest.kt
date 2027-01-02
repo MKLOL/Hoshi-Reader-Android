@@ -43,13 +43,17 @@ class VideoStudyTest {
             cues: List<VideoCue> = emptyList(), delay: Long = 0,
         ) = study.sample(position, 120_000, 2f, playing, waiting, cues, delay)
 
-        fun dashboard(): VideoDashboard {
+        fun dashboard(resetHour: Int = 0): VideoDashboard {
             val sessions = batches.associate { it.session.id to it.session }.values
             val days = mutableMapOf<LocalDate, VideoStudyDay>()
-            for (batch in batches) for ((key, increment) in batch.daily) {
-                days.getOrPut(LocalDate.ofEpochDay(key)) { VideoStudyDay(VideoStudyMetrics(), 10) }.metrics += increment
+            for (batch in batches) for ((key, increment) in batch.hourly) {
+                val date = LocalDate.ofEpochDay(Math.floorDiv(key, 24L))
+                val day = days.getOrPut(date) { VideoStudyDay(VideoStudyMetrics(), 10) }
+                val hours = day.byHour.toMutableMap()
+                hours.getOrPut(Math.floorMod(key, 24L).toInt()) { VideoStudyMetrics() } += increment
+                days[date] = day.copy(byHour = hours)
             }
-            return VideoDashboard.build(LocalDate.parse("2026-07-03"), days, 10,
+            return VideoDashboard.build(LocalDate.parse("2026-07-03"), videoStudyDays(days, resetHour), 10,
                 sessions.toList(), true, 0, false)
         }
     }
@@ -122,6 +126,23 @@ class VideoStudyTest {
         assertEquals(1, p.events.count { it.kind == VideoStudyEvent.resume })
     }
 
+    @Test fun legacyWatchCanMoveOnlyWhenItsRetainedSessionProvesTheHour() {
+        val p = Player("2026-07-03T02:10:00Z")
+        p.sample()
+        p.now += 1000
+        p.study.finish()
+        val date = LocalDate.parse("2026-07-03")
+        val legacy = VideoStudyMetrics(watchedMs = 2_000, focusedMs = 2_090, wordTaps = 2)
+        val hour = VideoStudyMetrics(watchedMs = 300, focusedMs = 300)
+        val input = mapOf(date to VideoStudyDay(legacy, 10, mapOf(2 to hour)))
+        val shifted = videoStudyDays(input, 3, listOf(p.last))
+        assertEquals(1_000L, shifted.getValue(date.minusDays(1)).metrics.watchedMs)
+        assertEquals(legacy.copy(watchedMs = 1_300, focusedMs = 1_390), shifted.getValue(date).metrics)
+        assertEquals(legacy, videoStudyDays(input, 3).getValue(date).metrics)
+        assertEquals(2_300L, videoStudyDays(input, 0, listOf(p.last)).getValue(date).metrics.watchedMs)
+        assertEquals(2_000L, legacy.watchedMs)
+    }
+
     @Test fun stalledTickAndClockChangesAreBounded() {
         val p = Player()
         p.sample()
@@ -147,6 +168,25 @@ class VideoStudyTest {
         p.study.finish()
         assertEquals(6L, p.last.metrics.cues)
         assertEquals(6, p.events.count { it.kind == VideoStudyEvent.cue })
+    }
+
+    @Test fun streakBoundaryReassignsTimeAndEventsWithoutChangingCalendarHoursOrTotals() {
+        val p = Player("2026-07-03T02:59:59.750Z")
+        p.sample()
+        p.study.record(VideoStudyEvent.wordTap)
+        p.now = 1_000
+        p.study.record(VideoStudyEvent.translationView)
+        p.study.finish()
+        val days = p.dashboard(3).days
+        val yesterday = days.getValue(LocalDate.parse("2026-07-02")).metrics
+        val today = days.getValue(LocalDate.parse("2026-07-03")).metrics
+        assertEquals(250L, yesterday.watchedMs)
+        assertEquals(1L, yesterday.wordTaps)
+        assertEquals(750L, today.watchedMs)
+        assertEquals(1L, today.translations)
+        assertEquals(listOf(2L, 3L), p.last.hours.map { it.key % 24 })
+        assertEquals(1_000L, p.dashboard(0).days.values.single().metrics.watchedMs)
+        assertEquals(p.dashboard(0).totals, p.dashboard(3).totals)
     }
 
     @Test fun splitsPlaybackAndPauseAtLocalMidnight() {

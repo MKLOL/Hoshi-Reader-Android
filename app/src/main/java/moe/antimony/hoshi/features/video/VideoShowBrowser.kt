@@ -56,6 +56,7 @@ internal class VideoLibraryActions(
     val statistics: () -> Unit, val history: () -> Unit, val syncPositions: () -> Unit,
     val drive: () -> Unit, val folder: (external: Boolean) -> Unit, val reconnect: (String) -> Unit,
     val artwork: VideoShowArtwork, val choose: (String) -> Unit, val publish: (String) -> Unit, val remove: (String) -> Unit,
+    val saved: () -> Unit = {},
 )
 
 /** A newly downloaded episode never outranks the one the reader actually watched last. */
@@ -171,6 +172,9 @@ internal fun VideoShowBrowser(
                             Icon(Icons.Rounded.MoreVert, stringResource(R.string.video_library_tools))
                         }
                         DropdownMenu(expanded = tools, onDismissRequest = { tools = false }) {
+                            DropdownMenuItem(text = { Text(stringResource(R.string.video_saved_study)) },
+                                leadingIcon = { Icon(Icons.Rounded.CollectionsBookmark, null) },
+                                onClick = { tools = false; actions.saved() })
                             DropdownMenuItem(text = { Text(stringResource(R.string.video_translations_archive)) },
                                 leadingIcon = { Icon(Icons.Rounded.History, null) },
                                 onClick = { tools = false; actions.history() })

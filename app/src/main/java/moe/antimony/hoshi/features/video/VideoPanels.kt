@@ -114,6 +114,7 @@ internal fun VideoOptions(session: VideoPlayback, movie: VideoMovie, cues: List<
         LaunchedEffect(focusDelay, target) { if (focusDelay) target?.let { scroll.scrollTo(it) } }
         Column(Modifier.verticalScroll(scroll).padding(horizontal = 20.dp).padding(bottom = 22.dp)) {
             Section(R.string.video_study_actions)
+            TextButton({ open(VideoPanel.Saved) }) { Text(stringResource(R.string.video_saved_study)) }
             if (cues.isNotEmpty()) {
                 TextButton({ open(VideoPanel.Recent) }, enabled = subtitlePosition - session.delayMs >= cues.first().startMs) {
                     Text(stringResource(R.string.video_recent))

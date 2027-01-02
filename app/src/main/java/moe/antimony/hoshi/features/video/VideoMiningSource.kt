@@ -164,7 +164,7 @@ internal fun videoMiningSource(
     }
 }
 
-private fun Bitmap.videoJpeg(): ByteArray? {
+internal fun Bitmap.videoJpeg(): ByteArray? {
     val scale = 1280.0 / maxOf(width, height)
     val frame = if (scale >= 1.0) this else Bitmap.createScaledBitmap(
         this, (width * scale).roundToInt().coerceAtLeast(1), (height * scale).roundToInt().coerceAtLeast(1), true,
