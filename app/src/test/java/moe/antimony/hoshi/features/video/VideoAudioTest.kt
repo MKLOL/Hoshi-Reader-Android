@@ -35,6 +35,15 @@ class VideoAudioTest {
         assertEquals(Step.Wait, focus.change(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, playing = true))
         assertEquals("Another sound during the call", Step.Nothing, focus.change(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, false))
         assertEquals(Step.Resume, focus.change(AudioManager.AUDIOFOCUS_GAIN, playing = false))
+        assertEquals("A repeated gain cannot start playback twice", Step.Nothing,
+            focus.change(AudioManager.AUDIOFOCUS_GAIN, playing = false))
+    }
+
+    @Test fun permanentLossSupersedesTheRequestToResumeAfterACall() {
+        val focus = VideoFocus()
+        assertEquals(Step.Wait, focus.change(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, true))
+        assertEquals(Step.Pause, focus.change(AudioManager.AUDIOFOCUS_LOSS, false))
+        assertEquals(Step.Nothing, focus.change(AudioManager.AUDIOFOCUS_GAIN, false))
     }
 
     @Test fun aCallDoesNotStartWhatWasPausedOrTakenOver() {

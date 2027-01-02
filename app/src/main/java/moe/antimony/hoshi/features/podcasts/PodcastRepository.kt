@@ -24,6 +24,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import moe.antimony.hoshi.features.sync.http.HttpSyncSettings
 import moe.antimony.hoshi.features.sync.http.HttpSyncSettingsRepository
+import moe.antimony.hoshi.features.video.MediaStudyKind
+import moe.antimony.hoshi.features.video.VideoStudy
+import moe.antimony.hoshi.features.video.VideoStudyStore
 
 /** Whether podcasts can be opened, and if not, what the user can do about it. */
 internal enum class PodcastConnection { NotSetUp, Checking, Unreachable, Refused, Available }
@@ -48,6 +51,10 @@ internal class PodcastRepository(
     private val validation = context.getSharedPreferences(PodcastKeys.ACCESS_PREFS, Context.MODE_PRIVATE)
     val api = PodcastApi.shared
     val files = PodcastFiles(context)
+    val study by lazy {
+        val store = VideoStudyStore.get(context, MediaStudyKind.Podcast)
+        PodcastStudy { item -> VideoStudy(item, store::enqueue, { store.revision }) }
+    }
     private val _access = MutableStateFlow(false)
     val access = _access.asStateFlow()
     private val _connection = MutableStateFlow(PodcastConnection.Checking)

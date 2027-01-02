@@ -21,6 +21,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.anki.AnkiMiningPayload
 
 /** A past subtitle is independent of the current decoder position and selected line. */
@@ -28,6 +29,7 @@ import moe.antimony.hoshi.features.anki.AnkiMiningPayload
 internal data class SavedSubtitle(
     val movieId: String, val title: String, val cue: VideoCue, val delay: Long, val duration: Long,
     val audio: Int, val trackCount: Int, val language: String?,
+    val crop: VideoCrop = VideoCrop(),
 ) {
     val start get() = cue.playbackStart(delay)
     val range get() = videoMiningRange(cue, delay, duration)
@@ -38,7 +40,7 @@ internal data class SavedSubtitle(
     fun withPlayableClip(current: SavedSubtitle?): SavedSubtitle {
         if (canExport || current == null || !sameLine(current) || !current.canExport) return this
         return copy(delay = current.delay, duration = current.duration, audio = current.audio,
-            trackCount = current.trackCount, language = current.language)
+            trackCount = current.trackCount, language = current.language, crop = current.crop)
     }
     val midpoint get() = start + (minOf(cue.endMs + delay, duration.takeIf { it > 0 } ?: Long.MAX_VALUE) - start) / 2
 
@@ -55,8 +57,9 @@ internal data class SavedSubtitle(
     companion object {
         fun of(playback: VideoPlayback, cue: VideoCue): SavedSubtitle {
             val selected = playback.audio.indexOfFirst { it.selected }
+            val picture = playback.options.picture
             return SavedSubtitle(playback.movie.id, playback.movie.title, cue, playback.delayMs, playback.duration,
-                selected, playback.audio.size, playback.audio.getOrNull(selected)?.language)
+                selected, playback.audio.size, playback.audio.getOrNull(selected)?.language, picture.crop(picture.frameAspect))
         }
     }
 }
@@ -76,7 +79,8 @@ internal data class VideoMark(
         word?.expression == other.word?.expression && word?.reading == other.word?.reading && word?.offset == other.word?.offset
 
     fun matches(query: String): Boolean = query.isBlank() || subtitle.title.contains(query, true) ||
-        subtitle.cue.matches(query) || subtitle.cue.translation?.contains(query, true) == true ||
+        subtitle.cue.matches(query) || subtitle.cue.readings.any { it.reading.contains(query, true) } ||
+        subtitle.cue.translation?.contains(query, true) == true ||
         word?.let { it.expression.contains(query, true) || it.reading.contains(query, true) || it.meaning.contains(query, true) } == true
 }
 
@@ -89,7 +93,7 @@ internal data class SavedStudyIndex(
     val addedHours: Map<Long, Int> = emptyMap(),
 ) {
     fun selected(ids: Set<String>, query: String): List<VideoMark> =
-        items.filter { it.word != null && it.subtitle.canExport && it.id in ids && it.matches(query) }
+        items.asReversed().filter { it.word != null && it.subtitle.canExport && it.id in ids && it.matches(query) }
 
     // An uncertain add must be reselected individually, after checking the destination for duplicates.
     fun bulkIds(query: String): Set<String> = items.asSequence()
@@ -115,13 +119,27 @@ internal data class SavedStudyIndex(
     }
 }
 
-internal enum class VideoCardResult { Added, Offline, Failed, Unconfirmed }
+internal sealed interface VideoCardResult {
+    data class Accepted(val uploaded: Boolean, val missingPronunciation: Boolean = false) : VideoCardResult
+    data class Failed(@param:androidx.annotation.StringRes val reason: Int = R.string.video_batch_retry) : VideoCardResult
+    data object Unconfirmed : VideoCardResult
+}
 
 internal data class VideoBatch(
-    val size: Int, val added: Int = 0, val offline: Int = 0, val failed: Int = 0, val today: Int = 0,
+    val size: Int, val added: Int = 0, val offline: Int = 0, val failed: Int = 0,
+    val missingPronunciation: Int = 0, val celebrationDay: LocalDate? = null,
     val stopping: Boolean = false, val finished: Boolean = false,
 ) {
     val done get() = added + offline + failed
+    val remaining get() = size - added - offline
+
+    /** Keep a successful receipt live as earlier queued cards arrive, but never promote
+     * a partial batch or carry yesterday’s celebration into the next study day. */
+    fun celebration(index: SavedStudyIndex?, now: ZonedDateTime, resetHour: Int): Int? {
+        val day = celebrationDay ?: return null
+        if (!finished || added != size || day != streakDate(now, resetHour)) return null
+        return index?.dailyAdds(resetHour)?.get(day)?.takeIf { it > 0 }
+    }
 }
 
 /**
@@ -139,6 +157,9 @@ internal class VideoSavedStudy(
     val error = problem.asStateFlow()
     private val progress = MutableStateFlow<VideoBatch?>(null)
     val batch = progress.asStateFlow()
+    // Resource IDs are only meaningful for this installation and must never be written into the queue.
+    private val failures = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val problems = failures.asStateFlow()
 
     private val initialLoad = scope.launch(Dispatchers.IO) {
         try {
@@ -223,6 +244,7 @@ internal class VideoSavedStudy(
             val current = checkNotNull(mutable.value)
             if (mark in current.items) {
                 commit(current.copy(items = current.items - mark))
+                failures.update { it - mark.id }
                 note(mark.id).delete()
             }
         }
@@ -240,7 +262,7 @@ internal class VideoSavedStudy(
 
     /** Stop between attempts only. Sending and its receipt survive dismissing or rotating the player. */
     fun send(
-        selected: List<VideoMark>, resetHour: Int,
+        selected: List<VideoMark>, resetHour: Int, destination: String? = null,
         export: suspend (VideoMark, String) -> VideoCardResult,
     ) {
         if (selected.isEmpty() || selected.any { it.word == null || !it.subtitle.canExport } ||
@@ -249,12 +271,15 @@ internal class VideoSavedStudy(
             try {
                 for (mark in selected) {
                     if (progress.value?.stopping != false) break
-                    val sending = mark.copy(unconfirmed = true)
+                    // If this attempt loses its reply, remember the target actually attempted,
+                    // including an explicit change of deck or account during confirmation.
+                    val sending = mark.copy(unconfirmed = true, destination = destination ?: mark.destination)
                     lock.withLock {
                         val current = checkNotNull(mutable.value)
                         check(mark in current.items)
                         commit(current.copy(items = current.items.map { if (it.id == mark.id) sending else it }))
                     }
+                    failures.update { it - mark.id }
                     val raw = try {
                         payload(mark)
                     } catch (cancel: CancellationException) {
@@ -262,7 +287,7 @@ internal class VideoSavedStudy(
                     } catch (_: Exception) {
                         null // A local read failure cannot have created a card.
                     }
-                    val result = if (raw == null) VideoCardResult.Failed else try {
+                    val result = if (raw == null) VideoCardResult.Failed(R.string.video_bad_storage) else try {
                         export(mark, raw)
                     } catch (cancel: CancellationException) {
                         throw cancel
@@ -270,26 +295,26 @@ internal class VideoSavedStudy(
                         VideoCardResult.Unconfirmed
                     }
                     val now = clock()
-                    val next = lock.withLock {
+                    lock.withLock {
                         val current = checkNotNull(mutable.value)
                         val updated = when (result) {
-                            VideoCardResult.Added, VideoCardResult.Offline ->
-                                current.accepted(mark.id, now, result == VideoCardResult.Added)
-                            VideoCardResult.Failed -> current.copy(items = current.items.map { if (it.id == mark.id) mark else it })
+                            is VideoCardResult.Accepted -> current.accepted(mark.id, now, result.uploaded)
+                            is VideoCardResult.Failed -> current.copy(items = current.items.map { if (it.id == mark.id) mark else it })
                             VideoCardResult.Unconfirmed -> current
                         }
                         commit(updated)
-                        if (result == VideoCardResult.Added || result == VideoCardResult.Offline) note(mark.id).delete()
-                        updated
+                        if (result is VideoCardResult.Accepted) note(mark.id).delete()
                     }
-                    val count = next.dailyAdds(resetHour).getOrDefault(streakDate(now, resetHour), 0)
+                    if (result is VideoCardResult.Failed) failures.update { it + (mark.id to result.reason) }
                     progress.update {
-                        val p = checkNotNull(it).copy(today = count)
-                        when (result) {
-                            VideoCardResult.Added -> p.copy(added = p.added + 1)
-                            VideoCardResult.Offline -> p.copy(offline = p.offline + 1)
-                            else -> p.copy(failed = p.failed + 1)
-                        }
+                        val p = checkNotNull(it)
+                        if (result !is VideoCardResult.Accepted) p.copy(failed = p.failed + 1)
+                        else p.copy(
+                            added = if (result.uploaded) p.added + 1 else p.added,
+                            offline = if (result.uploaded) p.offline else p.offline + 1,
+                            missingPronunciation = if (result.missingPronunciation) p.missingPronunciation + 1 else p.missingPronunciation,
+                            celebrationDay = if (result.uploaded && p.added + 1 == p.size) streakDate(now, resetHour) else null,
+                        )
                     }
                     if (result == VideoCardResult.Unconfirmed) break
                 }

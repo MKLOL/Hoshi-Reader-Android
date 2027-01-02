@@ -25,7 +25,10 @@ internal fun SavedSubtitle.picture(context: Context, movie: VideoMovie): ByteArr
             source.setDataSource(input.fd)
             val frame = source.getScaledFrameAtTime(midpoint * 1000L, MediaMetadataRetriever.OPTION_CLOSEST,
                 1280, 1280) ?: return@use null
-            try { frame.videoJpeg() } finally { frame.recycle() }
+            try {
+                val picture = frame.croppedFrame(crop)
+                try { picture.videoJpeg() } finally { if (picture !== frame) picture.recycle() }
+            } finally { frame.recycle() }
         } finally { source.release() }
     }
 }
@@ -56,6 +59,12 @@ internal data class VideoDestination(
         grammarDigest(parts.joinToString("") { part -> if (part == null) "-" else "${part.length}:$part" }.encodeToByteArray())
     }
 
+    fun requireCurrent(currentAccount: CardDestination, currentSettings: AnkiSettings) {
+        if (account != currentAccount || settings != currentSettings || !ready) {
+            throw StudySaveFailure(R.string.study_card_destination_changed)
+        }
+    }
+
     fun needsRetarget(items: List<VideoMark>) = items.any { it.destination != key }
 
     val problem: Int? get() {
@@ -83,23 +92,29 @@ internal suspend fun exportVideoMark(
     return videoSubmission { submitted, receipt ->
         val word = mark.word ?: return@videoSubmission
         val line = mark.subtitle
-        val movie = movies.firstOrNull { it.id == line.movieId && it.playable } ?: return@videoSubmission
+        val movie = movies.firstOrNull { it.id == line.movieId && it.playable }
+            ?: throw StudySaveFailure(R.string.video_batch_source_missing)
         if (!line.hasAudio) return@videoSubmission
         val range = line.range ?: return@videoSubmission
-        suspend fun current() = repository.cardDestination.first() == destination.account &&
-            repository.settings.first() == destination.settings
-        if (!current() || !destination.ready) return@videoSubmission
+        suspend fun checkDestination() =
+            destination.requireCurrent(repository.cardDestination.first(), repository.settings.first())
+        checkDestination()
         val fields = line.videoFields(word)
         val payload = AnkiMiningPayload.fromJson(raw)
         if (payload.expression != word.expression || payload.matched != word.matched || payload.reading != word.reading ||
             !fields.sentence.startsWith(word.matched, word.offset)) return@videoSubmission
         val source = object : AnkiVideoSource {
-            override suspend fun isCurrent() = current()
+            override suspend fun isCurrent(): Boolean {
+                checkDestination()
+                return true
+            }
             override fun fields() = fields
             override suspend fun frameJpeg() = line.picture(context, movie)
+                ?: throw StudySaveFailure(R.string.video_frame_retry)
             override suspend fun sentenceAudio(context: Context) =
                 exportVideoAudio(context, movie.playbackUri(), range, line.audio, line.trackCount, line.language,
                     movie.id.takeIf { movie.externalUri != null }, minOf(line.cue.endMs + line.delay, range.endMs) - range.startMs)
+                    ?: throw StudySaveFailure(R.string.study_card_video_audio_failed)
             override suspend fun didMine() = Unit
         }
         val settings = destination.settings
@@ -113,24 +128,26 @@ internal suspend fun exportVideoMark(
 /** A backend can return false after a dropped reply or throw on sync *after* a successful add.
  * Only a durable outbox receipt or positive note acknowledgement resolves an attempt. */
 internal suspend fun videoSubmission(
-    submit: suspend (beforeAdd: () -> Unit, received: (Boolean) -> Unit) -> Unit,
+    submit: suspend (beforeAdd: () -> Unit, received: (Boolean, Boolean) -> Unit) -> Unit,
 ): VideoCardResult {
     var submitted = false
     var receipt: VideoCardResult? = null
-    fun outcome() = receipt ?: if (submitted) VideoCardResult.Unconfirmed else VideoCardResult.Failed
+    fun outcome() = receipt ?: if (submitted) VideoCardResult.Unconfirmed else VideoCardResult.Failed()
     return try {
-        submit({ submitted = true }, { receipt = if (it) VideoCardResult.Added else VideoCardResult.Offline })
+        submit({ submitted = true }, { uploaded, missing ->
+            receipt = VideoCardResult.Accepted(uploaded, missing)
+        })
         outcome()
     } catch (cancel: CancellationException) {
         throw cancel
     } catch (_: DuplicateAnkiNote) {
-        VideoCardResult.Failed
+        receipt ?: VideoCardResult.Failed(R.string.video_batch_duplicate_anki)
     } catch (_: DuplicateStudyWord) {
-        VideoCardResult.Failed
+        receipt ?: VideoCardResult.Failed(R.string.study_card_duplicate)
     } catch (_: UnresolvedCardDestination) {
-        VideoCardResult.Failed
-    } catch (_: StudySaveFailure) {
-        VideoCardResult.Failed
+        receipt ?: VideoCardResult.Failed(R.string.study_card_destination_changed)
+    } catch (failure: StudySaveFailure) {
+        receipt ?: VideoCardResult.Failed(failure.resource)
     } catch (_: Exception) {
         // A dropped reply is never evidence that the note was rejected. Force sync can fail *after* addNote.
         outcome()

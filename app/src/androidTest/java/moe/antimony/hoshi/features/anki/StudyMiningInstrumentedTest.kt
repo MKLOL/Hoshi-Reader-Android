@@ -13,6 +13,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.performClick
+import moe.sui.booksync.StudyPending
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.preferencesOf
@@ -58,6 +61,36 @@ class StudyMiningInstrumentedTest {
 
     @Test fun offlinePlusSavesLocallyAndRestartsWithARecoveryRequest() = exercise(stalledNetwork = false)
     @Test fun slowDuplicateCheckAndUnresponsivePronunciationNeverBlockAQueuedCard() = exercise(stalledNetwork = true)
+
+    @Test fun heldWordsExpandForOneAccountAndRetryCannotDoubleSubmit() {
+        val state = mutableStateOf(StudyUploadState(
+            "first", StudyPending(0, 1, 1, listOf("橋"), listOf("海")), false,
+        ))
+        val retries = AtomicInteger()
+        compose.setContent {
+            HoshiReaderTheme {
+                StudyUploadRow(state.value) {
+                    retries.incrementAndGet()
+                    state.value = state.value.copy(retrying = true)
+                }
+            }
+        }
+        val heading = compose.activity.getString(R.string.study_upload_heading)
+        val duplicate = compose.activity.getString(R.string.study_upload_duplicate_words, "橋")
+        val failed = compose.activity.getString(R.string.study_upload_failed_words, "海")
+        compose.onNodeWithText(duplicate).assertDoesNotExist()
+        compose.onNodeWithText(heading).performClick()
+        compose.onNodeWithText(duplicate).assertIsDisplayed()
+        compose.onNodeWithText(failed).assertIsDisplayed()
+        compose.onNodeWithText(compose.activity.getString(R.string.action_retry)).performClick()
+        compose.onNodeWithText(compose.activity.getString(R.string.study_upload_retrying)).assertIsNotEnabled()
+        assertEquals(1, retries.get())
+        compose.runOnUiThread { state.value = state.value.copy(account = "second", retrying = false) }
+        compose.onNodeWithText(duplicate).assertDoesNotExist()
+        compose.onNodeWithText(failed).assertDoesNotExist()
+        compose.runOnUiThread { state.value = state.value.copy(pending = StudyPending()) }
+        compose.onNodeWithText(heading).assertDoesNotExist()
+    }
 
     private fun exercise(stalledNetwork: Boolean) {
         val activity = compose.activity

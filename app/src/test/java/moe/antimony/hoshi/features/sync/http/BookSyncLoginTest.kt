@@ -12,6 +12,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -79,6 +83,37 @@ class BookSyncLoginTest {
         assertNull(settings.lastSyncedAt)
         repo.update { it.copy(bearerToken = "") }
         assertNull(repo.settings.first().username)
+    }
+
+    @Test fun tokenOnlyUpgradeRecoversOnReconnectWithoutReopeningOrSwitchingLibraries() = withLibrary { repo ->
+        kotlinx.coroutines.coroutineScope {
+            val online = MutableStateFlow(false)
+            val visible = MutableStateFlow(true)
+            val calls = java.util.concurrent.atomic.AtomicInteger()
+            val upgrade = launch {
+                repo.recoverIdentity(visible, online, login {
+                    calls.incrementAndGet()
+                    200 to """{"username":"dragos"}"""
+                })
+            }
+            try {
+                withTimeout(5000) { online.subscriptionCount.first { it > 0 } }
+                assertTrue(repo.cardDestination.first().needsChoice)
+                assertEquals(0, calls.get())
+                visible.value = false
+                withTimeout(5000) { online.subscriptionCount.first { it == 0 } }
+                visible.value = true
+                withTimeout(5000) { online.subscriptionCount.first { it > 0 } }
+                online.value = true
+                val recovered = withTimeout(5000) { repo.settings.first { it.username == "dragos" } }
+                assertEquals("previous-cursor", recovered.lastSyncedAt)
+                assertEquals(CardDestination(recovered.account, true), repo.cardDestination.first())
+                withTimeout(5000) { online.subscriptionCount.first { it == 0 } }
+                assertEquals(1, calls.get())
+            } finally {
+                upgrade.cancelAndJoin()
+            }
+        }
     }
 
     @Test fun cardDestinationFollowsAuthenticatedOwnerWithoutLeakingAcrossLogins() = withLibrary { repo ->

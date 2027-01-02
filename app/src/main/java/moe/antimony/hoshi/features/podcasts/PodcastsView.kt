@@ -13,6 +13,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -33,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -100,12 +105,18 @@ internal fun PodcastsView(
         }
     }
     if (!available) return
+    var statistics by rememberSaveable { mutableStateOf(false) }
+    if (statistics) PodcastStatistics(repository.study) { statistics = false }
     LazyColumn(modifier.statusBarsPadding().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item(key = "podcasts-header") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     ExtraBackButton(onNavigateUp)
-                    Text(stringResource(R.string.main_tab_podcasts), style = MaterialTheme.typography.headlineMedium)
+                    Text(stringResource(R.string.main_tab_podcasts), style = MaterialTheme.typography.headlineMedium,
+                        modifier = Modifier.weight(1f))
+                    IconButton(onClick = { statistics = true }) {
+                        Icon(Icons.Rounded.BarChart, stringResource(R.string.podcasts_stats_title))
+                    }
                 }
                 Text(
                     stringResource(if (state.shows.size > 1) R.string.podcasts_intro_shows else R.string.podcasts_intro),
@@ -151,7 +162,7 @@ internal fun PodcastsView(
                         } },
                         update = { it.player = controller },
                         onRelease = { it.player = null },
-                        modifier = Modifier.fillMaxWidth().height(220.dp),
+                        modifier = Modifier.fillMaxWidth().height(220.dp).podcastPlayerStudy(repository.study, statistics),
                     )
                 }
                 playerError?.let { Text(stringResource(R.string.podcasts_playback_error_detail, it), color = MaterialTheme.colorScheme.error) }
@@ -268,7 +279,9 @@ internal fun PodcastsView(
                                 controller?.let { player ->
                                     if (player.currentMediaItem?.mediaId != id) {
                                         val position = podcastResumePosition(savedPosition, episode.lessonDurationSeconds)
-                                        player.setMediaItem(MediaItem.Builder().setMediaId(id).setMediaMetadata(MediaMetadata.Builder().setTitle(episode.title).build()).build(), position)
+                                        val show = state.shows.firstOrNull { it.id == episode.show }?.name
+                                        val metadata = MediaMetadata.Builder().setTitle(episode.title).setArtist(show).build()
+                                        player.setMediaItem(MediaItem.Builder().setMediaId(id).setMediaMetadata(metadata).build(), position)
                                         player.prepare()
                                     }
                                     playerError = null

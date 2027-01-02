@@ -6,6 +6,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import moe.antimony.hoshi.features.sync.http.httpSyncSettingsRepository
+import moe.antimony.hoshi.features.sync.http.bookSyncConnectivity
+import moe.antimony.hoshi.features.sync.http.recoverIdentity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -29,10 +31,15 @@ import moe.antimony.hoshi.features.update.updateDownloadStore
 class HoshiApplication : Application() {
     internal val hadPreviousAppUse by lazy { hasPriorAppUse(filesDir) }
     internal val appContainer by lazy { HoshiAppContainer(this) }
-    private val podcastForeground = kotlinx.coroutines.flow.MutableStateFlow(false)
+    private val appForeground = kotlinx.coroutines.flow.MutableStateFlow(false)
+    private val restoreIdentity by lazy {
+        appContainer.appScope.launch(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            appContainer.httpSyncSettingsRepository.recoverIdentity(appForeground, bookSyncConnectivity())
+        }
+    }
     internal val podcastRepository by lazy {
         moe.antimony.hoshi.features.podcasts.PodcastRepository(
-            this, httpSyncSettingsRepository(), podcastForeground,
+            this, httpSyncSettingsRepository(), appForeground,
         )
     }
     override fun onCreate() {
@@ -54,7 +61,7 @@ class HoshiApplication : Application() {
                     supportLog.record(SupportEvent.BACKGROUND)
                     inForeground = false
                     appContainer.httpSyncBookmarkScheduler.setForeground(false)
-                    podcastForeground.value = false
+                    appForeground.value = false
                 }
             }
 
@@ -63,7 +70,7 @@ class HoshiApplication : Application() {
                 started += 1
                 handler.removeCallbacks(leave)
                 appContainer.httpSyncBookmarkScheduler.setForeground(true)
-                podcastForeground.value = true
+                appForeground.value = true
                 // Each return from the background (not a rotation or a quick lookup round trip).
                 // Background-only starts (sync jobs, podcast playback) are not app use. The
                 // reporter waits and works on IO, gates itself and never throws.
@@ -71,7 +78,7 @@ class HoshiApplication : Application() {
                     supportLog.record(SupportEvent.FOREGROUND)
                     inForeground = true
                     appContainer.anonymousStatsReporter.onForeground()
-                    appContainer.appScope.launch { appContainer.httpSyncSettingsRepository.recoverUsername() }
+                    restoreIdentity.start()
                     if (BuildConfig.VIDEO_PLAYER) {
                         appContainer.appScope.launch { retryVideoSyncLater { appContainer.videoProgress.sync() } }
                         appContainer.appScope.launch {

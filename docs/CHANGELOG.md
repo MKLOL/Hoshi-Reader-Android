@@ -11,12 +11,20 @@ Semantic Versioning.
 
 - Skip an opening when the subtitles mark both ends of its music. Skip Intro stays visible for ten seconds during playback. Tap the player or pause to bring it back.
 - Bookmark lessons from Recent subtitles. Tap a word in a sentence or vocabulary table to preview both sides of a Seiun card, then queue it for Anki or Book Sync.
-- Open Saved study from Videos or the player to search lessons and add selected words with a frame and audio from each subtitle. Review the destination before switching libraries and repair missing clips in the original video. See how many cards you added from Saved study today and which are waiting to sync. Failed or unconfirmed words stay in the queue.
+- Open Saved study from Videos or the player to search lessons and add selected words with a frame and audio from each subtitle. Review the destination before switching libraries and repair missing clips in the original video. See how many cards you added from Saved study today and which are waiting to sync. Failed or unconfirmed words stay in the queue. Check the destination before retrying an unconfirmed add.
+- Check listening time, transcript activity, goals and episode history in Podcasts. This device tracks podcast study separately from video starting with this update.
+- Check pending uploads in Study, Saved study or Settings → Anki. Expand the counts to see example words that need attention and retry uploads.
 
 ### Changed
 
-- Recent subtitles follow your furigana setting. Vocabulary tables show verified dictionary forms such as 飼う and 来る while keeping the sentence intact. Ambiguous words keep the lesson’s wording. You can also tap words inside a longer phrase. Updating a translation keeps your bookmarks and queued words.
-- Video study totals, streaks and the timeline follow the daily reset time in Statistics. Card totals include confirmed batch additions.
+- Drag the Recent subtitles divider to adjust its width or double-tap to reset it. Recent subtitles and saved lessons follow the original video’s furigana setting. Vocabulary tables show verified dictionary forms such as 飼う and 来る while keeping the sentence intact. Ambiguous words keep the lesson’s wording. You can also tap words inside a longer phrase. Updating a translation keeps your bookmarks and queued words.
+- New video bookmarks retain your crop for card previews and exports. Older bookmarks use the full frame. Saved study shows missing recordings and explains when your Anki template may differ from the preview.
+- Video and podcast statistics follow your daily reset time, including after travel. Changing a goal preserves past streaks. Video card totals include confirmed batch additions.
+
+### Fixed
+
+- Losing headphones while a video opens or switches players cancels playback. Time spent waiting for audio or buffering no longer runs down Skip Intro.
+- Book Sync picks up cards saved during an upload and retries account identification when the connection returns.
 
 ## [v1.2.11] - 2027-01-02
 

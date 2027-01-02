@@ -12,8 +12,11 @@ import moe.antimony.hoshi.features.dictionary.lookupTap
 import moe.antimony.hoshi.features.mangareader.MangaFurigana
 import moe.antimony.hoshi.features.reader.ReaderSelectionData
 import moe.antimony.hoshi.features.reader.ReaderSelectionRect
+import moe.antimony.hoshi.features.reader.sentence.RubyAnnotation
 import moe.antimony.hoshi.features.reader.sentence.sentenceLookupQuery
 import org.commonmark.ext.gfm.tables.TableBlock
+import org.commonmark.node.AbstractVisitor
+import org.commonmark.node.CustomBlock
 import org.commonmark.node.Document
 import org.commonmark.node.Node
 
@@ -27,6 +30,14 @@ private fun Node.children() = generateSequence(firstChild) { it.next }
 /** Use the renderer's actual cells. Reference only one unambiguous lesson table. */
 internal fun Document.videoVocabulary(text: String): Map<Int, VocabularyRow> {
     val table = children().filterIsInstance<TableBlock>().singleOrNull() ?: return emptyMap()
+    var nestedTable = false
+    accept(object : AbstractVisitor() {
+        override fun visit(block: CustomBlock) {
+            if (block is TableBlock && block !== table) nestedTable = true
+            super.visit(block)
+        }
+    })
+    if (nestedTable) return emptyMap()
     val rows = table.children().flatMap { it.children() }.map { row ->
         row.children().map { cell -> buildAnnotatedString { appendInline(cell, Color.Unspecified) }.text.trim() }.toList()
     }.toList()
@@ -83,15 +94,21 @@ private fun matchesReading(row: VocabularyRow, hit: LookupResult, lemma: String?
 internal fun videoWordHit(
     text: String, tap: Int?, row: VocabularyRow?, settings: DictionarySettings,
     lookup: (String, Int, Int) -> List<LookupResult>,
+): VideoWordHit? = videoWordHit(text, tap, row, settings, emptyList(), lookup)
+
+internal fun videoWordHit(
+    text: String, tap: Int?, row: VocabularyRow?, settings: DictionarySettings,
+    ruby: List<RubyAnnotation>, lookup: (String, Int, Int) -> List<LookupResult>,
 ): VideoWordHit? {
+    if (tap != null && (tap !in text.indices || sentenceLookupQuery(text, tap)?.startOffset != tap)) return null
     // A phrase in the table can span multiple dictionary words. A sentence tap can
     // fall back to the tapped word, while a cell tap must verify the complete row.
     if (row != null && tap != null) {
-        val fromRow = videoWordHit(text, null, row, settings, lookup)
+        val fromRow = videoWordHit(text, null, row, settings, ruby, lookup)
         if (fromRow != null && tap in fromRow.offset until fromRow.offset + fromRow.hit.matched.length) return fromRow
-        return videoWordHit(text, tap, null, settings, lookup)
+        return videoWordHit(text, tap, null, settings, ruby, lookup)
     }
-    return resolveVideoWord(text, tap, row, settings, lookup, requireAgreement = false)
+    return resolveVideoWord(text, tap, row, settings, lookup, requireAgreement = false, ruby = ruby)
 }
 
 private fun List<LookupResult>.hasMultipleForms() = distinctBy {
@@ -101,6 +118,7 @@ private fun List<LookupResult>.hasMultipleForms() = distinctBy {
 private fun resolveVideoWord(
     text: String, tap: Int?, row: VocabularyRow?, settings: DictionarySettings,
     lookup: (String, Int, Int) -> List<LookupResult>, requireAgreement: Boolean,
+    ruby: List<RubyAnnotation> = emptyList(),
 ): VideoWordHit? {
     val tokens = MangaFurigana.studyTokens(text)
     val limits = settings.normalized().copy(maxResults = settings.maxResults.coerceIn(16, DictionarySettings.MAX_MAX_RESULTS),
@@ -116,7 +134,12 @@ private fun resolveVideoWord(
             val at = tokens.indexOfFirst { tap in it.position until it.position + it.surface.length }
             // Try preceding stems for a tap on an auxiliary or okurigana. A candidate has to span the tap.
             val token = tokens.getOrNull(at)
-            val previous = if (token != null && token.surface.all { it in 'ぁ'..'ゖ' }) 3 else 0
+            val previous = when {
+                token == null -> 0
+                token.surface.all { it in 'ぁ'..'ゖ' } -> 3
+                token.surface.length == 1 -> 1 // A tokenizer can split a compound such as 図書 / 館.
+                else -> 0
+            }
             ((maxOf(0, at - previous)..at).map { tokens[it].position } + tap).distinct()
         }
         else -> return null
@@ -130,11 +153,13 @@ private fun resolveVideoWord(
         // A contextual lookup can absorb the next particle. Re-run the native ranking at the
         // exact verified lesson boundary before considering a fallback to a dictionary lemma.
         val hits = if (row != null && direct != null && query.text != row.surface &&
-            query.text.startsWith(row.surface) && contextual.none { it.matched == row.surface && it.process.isNotEmpty() }
+            query.text.startsWith(row.surface) && contextual.none {
+                it.matched == row.surface && it.process.isNotEmpty() && matchesReading(row, it)
+            }
         ) contextual + lookupTap(selection.copy(text = row.surface), limits, null, lookup) else contextual
         fun covers(hit: LookupResult) = hit.matched.isNotBlank() && text.startsWith(hit.matched, start) &&
             hit.term.expression.isNotBlank() && (tap == null || tap in start until start + hit.matched.length)
-        val candidate = when {
+        val ranked = when {
             row == null -> hits.firstOrNull()?.takeIf(::covers)
             direct == null -> hits.firstOrNull {
                 covers(it) && it.term.expression == row.surface && it.process.isNotEmpty() && matchesReading(row, it)
@@ -148,7 +173,7 @@ private fun resolveVideoWord(
                 // A ranked tap can show the best result. Never silently replace the lesson
                 // when compatible inflections disagree, as with いった (言う or 行く).
                 val inflections = exact.filter { it.term.expression == lemma || it.process.isNotEmpty() }
-                if (requireAgreement && inflections.hasMultipleForms()) return null
+                if (requireAgreement && exact.hasMultipleForms()) return null
                 inflections.firstOrNull { it.term.expression == lemma } ?: inflections.firstOrNull()
                     ?: lemma?.let { base ->
                         // A contracted progressive can be missing from the native trace. Require the same
@@ -168,6 +193,18 @@ private fun resolveVideoWord(
                     } ?: exact.firstOrNull()
             }
         } ?: continue
+        // Authored ruby can distinguish homographs. An automatic reading can only break
+        // ties on the same ranked headword. Neither hint changes the selected occurrence.
+        val authored = ruby.firstOrNull { it.start == start && it.length == ranked.matched.length }?.reading
+        val hint = authored ?: tokens.firstOrNull {
+            it.isKnown && it.position == start && it.surface == ranked.matched
+        }?.reading?.takeUnless { it == "*" }
+        val candidate = if (requireAgreement || row != null && (row.reading != null || direct == null) || hint.isNullOrBlank()) ranked
+        else hits.firstOrNull {
+            it.matched == ranked.matched && covers(it) &&
+                (authored != null || it.term.expression == ranked.term.expression) &&
+                MangaFurigana.toHiragana(it.term.reading) == MangaFurigana.toHiragana(hint)
+        } ?: ranked
         if (found != null) return null // Multiple inflections of an unmatched table headword.
         found = VideoWordHit(start, candidate)
         if (row == null || direct != null) return found
@@ -175,22 +212,44 @@ private fun resolveVideoWord(
     return found
 }
 
+private val glossWhitespace = Regex("""[\s　]+""")
+
 /** A short plain label for a table cell. The review card itself uses the full popup renderer. */
-private fun String.shortGloss(): String? {
-    val content = try { Json.parseToJsonElement(this) } catch (_: IllegalArgumentException) {
-        return trim().take(180).ifBlank { null }
+internal fun String.shortGloss(): String? {
+    fun clean(text: String): String? {
+        val compact = text.trim().replace(glossWhitespace, " ")
+        if (compact.isEmpty()) return null
+        if (compact.codePointCount(0, compact.length) <= 180) return compact
+        return compact.substring(0, compact.offsetByCodePoints(0, 179)) + "…"
     }
-    fun read(node: JsonElement, depth: Int): String {
+    // A bare, single-word definition can be decoded as a non-string JSON literal.
+    if (trimStart().firstOrNull() !in listOf('[', '{', '"')) return clean(this)
+    val content = try { Json.parseToJsonElement(this) } catch (_: IllegalArgumentException) {
+        return clean(this)
+    }
+    // Structured dictionaries can include examples and metadata beside the actual definitions.
+    fun definitions(node: JsonElement, depth: Int): JsonElement? {
+        if (depth > 12) return null
+        return when (node) {
+            is JsonObject -> if (((node["data"] as? JsonObject)?.get("content") as? JsonPrimitive)?.content == "glossary") node
+                else node["content"]?.let { definitions(it, depth + 1) }
+            is JsonArray -> node.firstNotNullOfOrNull { definitions(it, depth + 1) }
+            else -> null
+        }
+    }
+    fun read(node: JsonElement, depth: Int, list: Boolean = false): String {
         if (depth > 12) return ""
         return when (node) {
-            is JsonObject -> if ((node["tag"] as? JsonPrimitive)?.content in listOf("rt", "img", "rp")) ""
-                else node["content"]?.let { read(it, depth + 1) }.orEmpty()
+            is JsonObject -> when (val tag = (node["tag"] as? JsonPrimitive)?.content) {
+                "rt", "img", "rp", "style", "script" -> ""
+                else -> node["content"]?.let { read(it, depth + 1, tag == "ul" || tag == "ol") }.orEmpty()
+            }
             is JsonArray -> node.asSequence().map { read(it, depth + 1) }.filter { it.isNotBlank() }
-                .take(4).joinToString(if (depth == 0) " · " else " ")
+                .take(4).joinToString(if (list || depth == 0) " · " else " ")
             is JsonPrimitive -> if (node.isString) node.content else ""
-        }.trim().take(180)
+        }.trim().take(362)
     }
-    return read(content, 0).ifBlank { null }
+    return clean(read(definitions(content, 0) ?: content, 0))
 }
 
 private fun videoRomaji(kana: String): String = if (android.os.Build.VERSION.SDK_INT >= 29) {

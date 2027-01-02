@@ -1,5 +1,9 @@
 package moe.antimony.hoshi.features.video
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -35,6 +39,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -54,14 +60,14 @@ import moe.antimony.hoshi.features.statistics.rollingAverageSeries
 import moe.antimony.hoshi.features.statistics.weekdayDistribution
 import moe.antimony.hoshi.features.statistics.weekdayLabels
 import java.text.NumberFormat
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZonedDateTime
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.features.statistics.streakDate
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import kotlin.math.roundToInt
@@ -70,14 +76,40 @@ import kotlin.math.roundToLong
 @Composable
 internal fun VideoStatistics(onDismiss: () -> Unit) = VideoStatistics(null, onDismiss)
 
+@Composable
+internal fun VideoStatistics(currentMovieId: String?, onDismiss: () -> Unit) =
+    MediaStatistics(MediaStudyKind.Video, currentMovieId, onDismiss)
+
+private val VideoDashboard.podcast get() = kind == MediaStudyKind.Podcast
+private val VideoDashboard.playbackLabel get() = if (podcast) R.string.podcasts_stats_listening else R.string.video_stats_watch
+private val VideoDashboard.cuesLabel get() = if (podcast) R.string.podcasts_stats_cues else R.string.video_stats_cues
+private val VideoDashboard.timeInfo get() = if (podcast) R.string.podcasts_stats_time_info else R.string.video_stats_time_info
+
+/** Podcast playback can advance while this sheet is open, even without an episode change. */
+internal fun mediaStatisticsTicks(resetHour: Int, clock: () -> ZonedDateTime = { ZonedDateTime.now() }) = flow {
+    while (true) {
+        val now = clock()
+        val today = streakDate(now, resetHour)
+        emit(today to now.zone)
+        val reset = mediaReset(today.plusDays(1), resetHour, now.zone)
+        delay(Duration.between(now.toInstant(), reset).toMillis().coerceIn(100L, 30_000L))
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun VideoStatistics(currentMovieId: String?, onDismiss: () -> Unit) {
+internal fun MediaStatistics(kind: MediaStudyKind, currentMovieId: String?, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val container = LocalHoshiAppContainer.current
     val reader = container.readerSettingsRepository
-    val saved by container.videoSavedStudy.state.collectAsStateWithLifecycle()
-    val store = remember { VideoStudyStore.get(context) }
+    val settings by reader.settings.collectAsStateWithLifecycle(initialValue = null)
+    // Reading settings opens a migration transaction. Reuse the observed value for every
+    // refresh, including a refresh that completes after the user changed their reset hour.
+    val resetHour by rememberUpdatedState(settings?.statisticsDayResetHour ?: return)
+    val podcast = kind == MediaStudyKind.Podcast
+    val saved = if (podcast) null else container.videoSavedStudy.state.collectAsStateWithLifecycle().value
+    val store = remember(kind) { VideoStudyStore.get(context, kind) }
+    val loadError = if (podcast) R.string.podcasts_stats_load_error else R.string.video_stats_load_error
     val scope = rememberCoroutineScope()
     var data by remember { mutableStateOf<VideoDashboard?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -87,14 +119,14 @@ internal fun VideoStatistics(currentMovieId: String?, onDismiss: () -> Unit) {
     var history by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
 
-    fun refresh(@StringRes failure: Int = R.string.video_stats_load_error, update: suspend () -> Unit = {}) {
+    fun refresh(@StringRes failure: Int = loadError, update: suspend () -> Unit = {}) {
         if (busy) return
         busy = true
         message = 0
         scope.launch {
             try {
                 update()
-                data = store.load(reader.settings.first().statisticsDayResetHour)
+                data = store.load(resetHour)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
@@ -111,14 +143,6 @@ internal fun VideoStatistics(currentMovieId: String?, onDismiss: () -> Unit) {
             message = R.string.video_stats_exported
         }
     }
-    LaunchedEffect(store) {
-        refresh()
-        while (true) {
-            delay(15_000)
-            val last = data ?: continue
-            if (last.today != streakDate(ZonedDateTime.now(), last.resetHour)) refresh()
-        }
-    }
     fun back() {
         if (busy) return
         when {
@@ -129,6 +153,32 @@ internal fun VideoStatistics(currentMovieId: String?, onDismiss: () -> Unit) {
     }
 
     Dialog(onDismissRequest = ::back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        // Start in the dialog composition. A fast store read in the parent can finish
+        // before this separate window subscribes, leaving its initial loading frame stale.
+        var clockGeneration by remember { mutableIntStateOf(0) }
+        LifecycleStartEffect(context, resetHour, clockGeneration) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) { clockGeneration++ }
+            }
+            val filter = IntentFilter(Intent.ACTION_TIMEZONE_CHANGED).apply { addAction(Intent.ACTION_TIME_CHANGED) }
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+            // A single lifecycle registration owns the initial load and the rollover clock.
+            val ticks = scope.launch {
+                var first = true
+                mediaStatisticsTicks(resetHour).collect { (today, zone) ->
+                    val last = data
+                    if (!busy && (first || last == null || last.historyUnavailable || last.today != today ||
+                            last.zone != zone || last.resetHour != resetHour || last.version != store.version)) {
+                        refresh()
+                        first = false
+                    }
+                }
+            }
+            onStopOrDispose {
+                ticks.cancel()
+                context.unregisterReceiver(receiver)
+            }
+        }
         Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
                 val dashboard = remember(data, saved) {
@@ -142,7 +192,7 @@ internal fun VideoStatistics(currentMovieId: String?, onDismiss: () -> Unit) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.action_back))
                     }
                     Text(if (history) stringResource(R.string.video_stats_history) else
-                        episode?.latest?.title ?: stringResource(R.string.video_stats_title),
+                        episode?.latest?.title ?: stringResource(if (podcast) R.string.podcasts_stats_title else R.string.video_stats_title),
                         style = MaterialTheme.typography.titleLarge, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     if (tab == 2 && !nested) IconButton(onClick = { history = true }) {
@@ -151,12 +201,13 @@ internal fun VideoStatistics(currentMovieId: String?, onDismiss: () -> Unit) {
                     TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_done)) }
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (message != 0) {
+                val notice = if (message == 0 && dashboard?.historyUnavailable == true) loadError else message
+                if (notice != 0) {
                     Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(message), Modifier.weight(1f),
+                        Text(stringResource(notice), Modifier.weight(1f),
                             color = if (message == R.string.video_stats_exported) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.error)
-                        if (dashboard == null) TextButton(onClick = { refresh() }) { Text(stringResource(R.string.action_retry)) }
+                        if (dashboard == null || notice == loadError) TextButton(onClick = { refresh() }) { Text(stringResource(R.string.action_retry)) }
                     }
                 }
                 if (dashboard == null) return@Column
@@ -173,10 +224,10 @@ internal fun VideoStatistics(currentMovieId: String?, onDismiss: () -> Unit) {
                         history -> HistoryOptions(dashboard, busy,
                             toggle = { refresh(R.string.video_stats_save_error) { store.recording(it) } },
                             clear = { refresh(R.string.video_stats_save_error) { store.clear(); query = "" } },
-                            export = { export.launch("Seiun-Video.jsonl") })
-                        episode != null -> EpisodeDetail(episode)
+                            export = { export.launch(if (podcast) "Seiun-Podcast.jsonl" else "Seiun-Video.jsonl") })
+                        episode != null -> EpisodeDetail(episode, dashboard)
                         tab == 0 -> VideoOverview(dashboard, busy) { goal ->
-                            refresh(R.string.video_stats_save_error) { store.goal(goal, dashboard.resetHour) }
+                            refresh(R.string.video_stats_save_error) { store.goal(goal, resetHour) }
                         }
                         tab == 1 -> VideoTrends(dashboard)
                         else -> EpisodeList(dashboard, currentMovieId, query, { query = it }, { selected = it })
@@ -216,22 +267,22 @@ private fun Value(@StringRes label: Int, value: String) {
 }
 
 @Composable
-private fun Measures(stats: VideoStudyMetrics, details: Boolean = false) {
+private fun Measures(data: VideoDashboard, stats: VideoStudyMetrics, details: Boolean = false) {
     if (details) Value(R.string.video_stats_total, elapsed(stats.elapsedMs))
-    Value(R.string.video_stats_watch, elapsed(stats.watchedMs))
+    Value(data.playbackLabel, elapsed(stats.watchedMs))
     if (details) Value(R.string.video_stats_paused, elapsed(stats.pausedMs))
     Value(R.string.video_stats_focus, elapsed(stats.focusedMs))
     Value(R.string.video_stats_taps, count(stats.wordTaps))
     Value(R.string.video_stats_lookups, count(stats.lookups))
     Value(R.string.video_stats_translations, count(stats.translations))
-    Value(R.string.video_stats_cues, count(stats.cues))
-    Value(R.string.video_stats_cards, count(stats.cards))
+    Value(data.cuesLabel, count(stats.cues))
+    if (!data.podcast) Value(R.string.video_stats_cards, count(stats.cards))
     if (details) {
         Value(R.string.video_stats_pauses, count(stats.pauses))
         Value(R.string.video_stats_inputs, count(stats.inputs))
         Value(R.string.video_stats_seeks, count(stats.seeks))
-        Value(R.string.video_stats_rewinds, count(stats.replays))
-        Value(R.string.video_stats_frames, count(stats.frames))
+        Value(if (data.podcast) R.string.podcasts_stats_replays else R.string.video_stats_rewinds, count(stats.replays))
+        if (!data.podcast) Value(R.string.video_stats_frames, count(stats.frames))
         if (stats.translationRequests > 0) Value(R.string.video_stats_requests, count(stats.translationRequests))
         if (stats.linesSaved > 0) Value(R.string.video_stats_lines_saved, count(stats.linesSaved))
         Value(R.string.video_stats_completions, count(stats.completions))
@@ -250,19 +301,19 @@ private fun VideoOverview(data: VideoDashboard, busy: Boolean, goal: (Int) -> Un
                 Caption(formatStatisticsDate(data.today.toString()))
                 Text(elapsed(today.watchedMs), style = MaterialTheme.typography.headlineLarge,
                     fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                Caption(stringResource(R.string.video_stats_watch))
+                Caption(stringResource(data.playbackLabel))
                 Value(R.string.video_stats_focus, elapsed(today.focusedMs))
                 Value(R.string.video_stats_taps, count(today.wordTaps))
                 Value(R.string.video_stats_translations, count(today.translations))
-                Value(R.string.video_stats_cues, count(today.cues))
-                if (data.recording || data.episodes.isNotEmpty()) TodayTimeline(data)
+                Value(data.cuesLabel, count(today.cues))
+                if (!data.historyUnavailable && (data.recording || data.episodes.isNotEmpty())) TodayTimeline(data)
             }
         }
         item { GoalCard(data, today, busy, goal) }
         item {
             StudyCard(stringResource(R.string.video_stats_all_time)) {
-                Measures(data.totals)
-                Caption(stringResource(R.string.video_stats_time_info))
+                Measures(data, data.totals)
+                Caption(stringResource(data.timeInfo))
             }
         }
         item {
@@ -288,7 +339,7 @@ private fun VideoOverview(data: VideoDashboard, busy: Boolean, goal: (Int) -> Un
 @Composable
 private fun GoalCard(data: VideoDashboard, today: VideoStudyMetrics, busy: Boolean, onGoal: (Int) -> Unit) {
     val streak = data.streak
-    var slider by remember(data) { mutableIntStateOf(data.goal) }
+    var slider by remember(data.goal) { mutableIntStateOf(data.goal) }
     var exact by rememberSaveable { mutableStateOf(false) }
     StudyCard(pluralStringResource(R.plurals.statistics_streak_days, streak.current, streak.current)) {
         Caption(listOf(pluralStringResource(R.plurals.statistics_streak_longest_days, streak.longest, streak.longest),
@@ -317,7 +368,7 @@ private fun GoalCard(data: VideoDashboard, today: VideoStudyMetrics, busy: Boole
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             },
             confirmButton = {
-                TextButton(enabled = minutes != null, onClick = { exact = false; minutes?.let(onGoal) }) {
+                TextButton(enabled = !busy && minutes != null, onClick = { exact = false; minutes?.let(onGoal) }) {
                     Text(stringResource(R.string.action_save))
                 }
             },
@@ -328,17 +379,7 @@ private fun GoalCard(data: VideoDashboard, today: VideoStudyMetrics, busy: Boole
 @Composable
 private fun TodayTimeline(data: VideoDashboard) {
     val byTitle = remember(data) {
-        val base = data.today.toEpochDay() * 24 + data.resetHour
-        val rows = mutableMapOf<String, LongArray>()
-        for (episode in data.episodes) {
-            for (session in episode.sessions) {
-                for ((key, _, ms) in session.hours) if (key in base until base + 24) {
-                    val row = rows.getOrPut(episode.latest.title) { LongArray(24) }
-                    row[(key - base).toInt()] += ms
-                }
-            }
-        }
-        rows.entries.sortedByDescending { it.value.sum() }
+        data.timeline().entries.sortedByDescending { it.value.sum() }
     }
     HorizontalDivider()
     Text(stringResource(R.string.statistics_today_timeline), style = MaterialTheme.typography.titleSmall)
@@ -415,14 +456,19 @@ private fun VideoTrends(data: VideoDashboard) {
                 }
             }
         }
-        item { StudyCard(stringResource(R.string.video_stats_range, range)) { Measures(totals, true) } }
-        items(VideoTrend.entries.toList()) { trend ->
+        item { StudyCard(stringResource(R.string.video_stats_range, range)) { Measures(data, totals, true) } }
+        items(VideoTrend.entries.filterNot { data.podcast && it == VideoTrend.Cards }) { trend ->
             val points = remember(data, range, trend) {
                 rollingAverageSeries(data.days.mapValues { trend.read(it.value.metrics).toDouble() }, data.today, range)
             }
             val number = remember { NumberFormat.getNumberInstance().apply { maximumFractionDigits = 1 } }
             val format: (Double) -> String = { if (trend.duration) elapsed(it.roundToLong()) else number.format(it) }
-            TrendChartCard(title = stringResource(trend.label), points = points,
+            val label = when (trend) {
+                VideoTrend.Watch -> data.playbackLabel
+                VideoTrend.Cues -> data.cuesLabel
+                else -> trend.label
+            }
+            TrendChartCard(title = stringResource(label), points = points,
                 formatValue = format, formatTick = format)
         }
     }
@@ -442,7 +488,7 @@ private fun EpisodeLabel(row: VideoStudySession) {
 
 @Composable
 private fun EpisodeList(data: VideoDashboard, currentId: String?, query: String, search: (String) -> Unit, select: (String) -> Unit) {
-    val date = remember { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withZone(ZoneId.systemDefault()) }
+    val date = remember(data.zone) { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withZone(data.zone) }
     val results = remember(data, currentId, query) {
         val term = query.trim()
         data.episodes.filter {
@@ -457,8 +503,12 @@ private fun EpisodeList(data: VideoDashboard, currentId: String?, query: String,
             OutlinedTextField(value = query, onValueChange = search, singleLine = true, modifier = Modifier.fillMaxWidth(),
                 label = { Text(stringResource(R.string.video_stats_search)) })
         }
-        if (results.isEmpty() && (data.recording || data.episodes.isNotEmpty())) item {
-            Caption(stringResource(if (data.episodes.isEmpty()) R.string.video_stats_empty else R.string.video_no_results))
+        if (!data.historyUnavailable && results.isEmpty() && (data.recording || data.episodes.isNotEmpty())) item {
+            Caption(stringResource(when {
+                data.episodes.isNotEmpty() -> R.string.video_no_results
+                data.podcast -> R.string.podcasts_stats_empty
+                else -> R.string.video_stats_empty
+            }))
         }
         items(results, key = { it.latest.movieId }) { episode ->
             val row = episode.latest
@@ -477,7 +527,7 @@ private fun EpisodeList(data: VideoDashboard, currentId: String?, query: String,
                         episode.firstFinishMs?.let(::elapsed) ?: stringResource(R.string.video_stats_unfinished))
                     Value(R.string.video_stats_total,
                         stringResource(R.string.video_stats_time_mark, elapsed(stats.elapsedMs), elapsed(stats.pausedMs)))
-                    Value(R.string.video_stats_watch, elapsed(stats.watchedMs))
+                    Value(data.playbackLabel, elapsed(stats.watchedMs))
                     Caption(stringResource(R.string.video_stats_counts, count(stats.wordTaps), count(stats.translations)))
                     Caption(stringResource(R.string.video_stats_session_count, episode.sessions.size) + " · " +
                         date.format(Instant.ofEpochMilli(row.endedMs)))
@@ -488,9 +538,9 @@ private fun EpisodeList(data: VideoDashboard, currentId: String?, query: String,
 }
 
 @Composable
-private fun EpisodeDetail(episode: VideoStudyEpisode) {
-    val date = remember { DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
-        .withZone(ZoneId.systemDefault()) }
+private fun EpisodeDetail(episode: VideoStudyEpisode, data: VideoDashboard) {
+    val date = remember(data.zone) { DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+        .withZone(data.zone) }
     LazyColumn(contentPadding = listPadding, verticalArrangement = spacing) {
         item {
             StudyCard(episode.latest.title) {
@@ -504,8 +554,8 @@ private fun EpisodeDetail(episode: VideoStudyEpisode) {
                 }
                 Value(R.string.video_stats_first_finish,
                     episode.firstFinishMs?.let(::elapsed) ?: stringResource(R.string.video_stats_unfinished))
-                Measures(episode.metrics, true)
-                Caption(stringResource(R.string.video_stats_time_info))
+                Measures(data, episode.metrics, true)
+                Caption(stringResource(data.timeInfo))
                 Caption(stringResource(R.string.video_stats_count_help))
             }
         }
@@ -517,7 +567,7 @@ private fun EpisodeDetail(episode: VideoStudyEpisode) {
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(date.format(Instant.ofEpochMilli(row.startedMs)), style = MaterialTheme.typography.titleMedium)
                     Caption(stringResource(R.string.video_stats_position, videoTime(row.startPositionMs), videoTime(row.positionMs)))
-                    if (expanded) Measures(row.metrics, true)
+                    if (expanded) Measures(data, row.metrics, true)
                     else Value(R.string.video_stats_total, stringResource(R.string.video_stats_time_mark,
                         elapsed(row.metrics.elapsedMs), elapsed(row.metrics.pausedMs)))
                 }
@@ -545,7 +595,7 @@ private fun HistoryOptions(data: VideoDashboard, busy: Boolean, toggle: (Boolean
         }
         item {
             StudyCard(stringResource(R.string.video_stats_history)) {
-                Caption(stringResource(R.string.video_stats_export_info))
+                Caption(stringResource(if (data.podcast) R.string.podcasts_stats_export_info else R.string.video_stats_export_info))
                 OutlinedButton(onClick = export, enabled = available) { Text(stringResource(R.string.video_stats_export)) }
                 TextButton(onClick = { confirm = true }, enabled = available,
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {

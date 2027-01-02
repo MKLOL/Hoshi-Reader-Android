@@ -103,6 +103,50 @@ class BookSyncMiningTest {
         assertEquals(StudyPending(), outbox.status("test"))
     }
 
+    @Test fun anActiveDrainPicksUpConcurrentAddsWithoutAnotherWorkerOrRetry() = runBlocking<Unit> {
+        val store = ContentAddressedKv()
+        val queue = restart()
+        val blocked = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val remote = object : HttpSyncKvTransport by store {
+            override suspend fun getBounded(key: String, maxBytes: Int): moe.sui.booksync.HttpSyncKvFetched? {
+                blocked.complete(Unit)
+                release.await()
+                return store.getBounded(key, maxBytes)
+            }
+        }
+        assertFalse(queue.add(remote, note(), tryNow = false))
+        val worker = launch { assertTrue(queue.flush(remote)) }
+        try {
+            withTimeout(2000) { blocked.await() }
+            val second = studyNote(payload.copy(expression = "橋"), context, defaults, null, null, null, null)
+            assertFalse(queue.add(remote, second))
+            assertEquals(2, queue.status("test").queued)
+        } finally {
+            release.complete(Unit)
+        }
+        withTimeout(3000) { worker.join() }
+        assertEquals(2, store.puts)
+        assertEquals(StudyPending(), restart().status("test"))
+    }
+
+    @Test fun heldWordDetailsAreLimitedAndAccountScopedAndNeverResendConflicts() = runBlocking<Unit> {
+        val store = ContentAddressedKv()
+        val queue = restart()
+        val words = listOf("山", "橋", "犬", "月")
+        for ((index, expression) in words.withIndex()) {
+            val remote = studyNote(payload.copy(expression = expression), context, defaults, null, null, null, null)
+            assertTrue(queue.add(store, remote))
+            assertFalse(queue.add(store, remote.copy(created = 100L + index), tryNow = false))
+        }
+        assertTrue(queue.flush(store))
+        assertTrue(queue.flush(store))
+        assertEquals(4, store.puts)
+        assertEquals(StudyPending(conflicts = 4), queue.status("test"))
+        assertEquals(words.take(3), queue.status("test", includeWords = true).conflictWords)
+        assertEquals(StudyPending(), queue.status("other", includeWords = true))
+    }
+
     @Test fun secondTapPersistsEvenWhileTheRecoveryWorkerIsStuckWithoutConnectivity() = runBlocking<Unit> {
         val store = ContentAddressedKv()
         val blocked = CompletableDeferred<Unit>()
@@ -309,6 +353,7 @@ class BookSyncMiningTest {
             }
         }
         assertTrue(restart().flush(rejecting))
+        assertEquals(listOf("猫"), restart().status("test", includeWords = true).failedWords)
         assertEquals(StudyPending(failed = 2), restart().status("test"))
         assertEquals(setOf("study/v1/notes/" + studyNoteId("本")), kv.keys())
         assertTrue(restart().flush(kv, retryConflicts = true))

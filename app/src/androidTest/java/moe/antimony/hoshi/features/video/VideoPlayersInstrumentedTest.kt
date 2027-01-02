@@ -101,7 +101,7 @@ class VideoPlayersInstrumentedTest {
         assertNotNull(bitmap)
         bitmap?.recycle()
         onUi {
-            session.cancelPanelResume()
+            session.audioOutputLost()
             session.panel(false)
             assertFalse(session.playing)
             session.panel(true)

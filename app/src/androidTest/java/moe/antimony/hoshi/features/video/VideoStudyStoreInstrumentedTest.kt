@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.features.video
 
 import android.content.ContextWrapper
+import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -88,7 +89,11 @@ class VideoStudyStoreInstrumentedTest {
         }
     }
 
-    @Test fun aNewGoalCannotChangeYesterdayWhenOnlyEarlyHoursWereWatched() = runBlocking {
+    @Test fun aNewGoalCannotChangeYesterdayWhenOnlyEarlyHoursWereWatched() = verifyEarlyHoursGoal(3)
+
+    @Test fun historicalGoalSurvivesATemporaryMidnightReset() = verifyEarlyHoursGoal(0)
+
+    private fun verifyEarlyHoursGoal(hourAtEdit: Int) = runBlocking {
         check(directory.mkdir())
         val time = java.time.ZonedDateTime.parse("2027-01-02T01:00:00Z")
         val store = VideoStudyStore(isolated, clock = { time.withHour(4) })
@@ -106,13 +111,71 @@ class VideoStudyStoreInstrumentedTest {
             val before = store.load(3)
             assertEquals(1, before.streak.current)
             assertEquals(10, before.days.getValue(previous).goal)
-            store.goal(20, 3)
+            store.goal(20, hourAtEdit)
             val updated = store.load(3)
             assertEquals(20, updated.goal)
             assertEquals(10, updated.days.getValue(previous).goal)
             assertEquals(before.streak, updated.streak)
             store.clear()
             assertEquals(updated.days, store.load(3).days)
+        } finally {
+            store.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test fun podcastJournalIsIndependentOfVideoGoalsHistoryAndBatchCards() = runBlocking {
+        check(directory.mkdir())
+        val video = VideoStudyStore(isolated)
+        val podcast = VideoStudyStore(isolated, kind = MediaStudyKind.Podcast)
+        try {
+            video.goal(5)
+            video.recording(false)
+            podcast.goal(30)
+            var elapsed = 0L
+            val tracker = VideoStudy(MediaStudyItem("podcast", "Lesson"), podcast::enqueue, clock = { elapsed })
+            tracker.sample(0, 2_000, 1f, true, false)
+            elapsed += 500
+            tracker.finish()
+            val dashboard = podcast.load()
+            assertEquals(30, dashboard.goal)
+            assertEquals(500L, dashboard.totals.watchedMs)
+            assertTrue(dashboard.recording)
+            assertEquals(1, dashboard.episodes.size)
+            assertEquals(0L, dashboard.includingBatchCards(mapOf(dashboard.today to 5)).totals.cards)
+            assertEquals(5, video.load().goal)
+            assertFalse(video.load().recording)
+            assertEquals(0L, video.load().totals.watchedMs)
+            video.clear()
+            assertEquals(dashboard.episodes, podcast.load().episodes)
+            val export = File(directory, "podcasts.jsonl")
+            podcast.export(Uri.fromFile(export))
+            val header = Json.parseToJsonElement(export.readLines().first()).jsonObject
+            assertEquals("podcast", header.getValue("medium").jsonPrimitive.content)
+        } finally {
+            video.close()
+            podcast.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test fun unreadableSessionKeepsOverviewAndDayResetWorking() = runBlocking {
+        check(directory.mkdir())
+        var time = java.time.ZonedDateTime.parse("2027-01-02T02:30:00Z")
+        val store = VideoStudyStore(isolated, clock = { time })
+        try {
+            store.goal(3)
+            SQLiteDatabase.openDatabase(File(directory, "video-study.sqlite").path, null, SQLiteDatabase.OPEN_READWRITE).use {
+                it.execSQL("INSERT INTO sessions(uid, data) VALUES('bad', '{')")
+            }
+            val before = store.load(3)
+            assertTrue(before.historyUnavailable)
+            assertEquals(time.toLocalDate().minusDays(1), before.today)
+            time = time.withHour(3)
+            val after = store.load(3)
+            assertTrue(after.historyUnavailable)
+            assertEquals(3, after.goal)
+            assertEquals(time.toLocalDate(), after.today)
         } finally {
             store.close()
             directory.deleteRecursively()

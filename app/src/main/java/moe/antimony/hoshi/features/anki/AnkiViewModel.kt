@@ -101,19 +101,8 @@ class AnkiViewModel(
         }
     }
 
-    internal val pendingStudyCards get() = repository.pendingStudyCards
-
-    fun retryStudyCards(account: String) {
-        viewModelScope.launch {
-            try {
-                repository.flushStudyCards(retryForAccount = account)
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // An unconfirmed retry remains visible in the pending count.
-            }
-        }
-    }
+    internal val studyUploads get() = repository.studyUploads
+    fun retryStudyCards(account: String) = repository.retryStudyCards(account)
 
     fun setCardDestination(account: String, useBookSync: Boolean) {
         viewModelScope.launch { repository.setCardDestination(account, useBookSync) }

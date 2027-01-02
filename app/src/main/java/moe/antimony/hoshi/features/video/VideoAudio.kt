@@ -41,8 +41,14 @@ internal class VideoFocus {
     private var waiting = false
 
     fun change(change: Int, playing: Boolean): Step = when {
-        change == AudioManager.AUDIOFOCUS_GAIN -> if (waiting) Step.Resume else Step.Nothing
-        change == AudioManager.AUDIOFOCUS_LOSS -> Step.Pause
+        change == AudioManager.AUDIOFOCUS_GAIN && waiting -> {
+            waiting = false
+            Step.Resume
+        }
+        change == AudioManager.AUDIOFOCUS_LOSS -> {
+            waiting = false
+            Step.Pause
+        }
         // A call or an alarm. Playback goes on afterwards, unless the viewer decides otherwise.
         change < 0 && playing -> {
             waiting = true

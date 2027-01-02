@@ -33,7 +33,7 @@ interface AnkiBackend {
 }
 
 enum class AnkiFetchFailure(
-    @StringRes val userMessageRes: Int,
+    @param:StringRes val userMessageRes: Int,
     val userMessage: String,
 ) {
     ApiUnavailable(
@@ -172,7 +172,10 @@ class AnkiDroidBackendAdapter(
                 duplicateScope = duplicateScope,
                 checkAllModels = checkDuplicatesAcrossAllModels,
             )
-        ) return false
+        ) {
+            if (beforeWrite != null) throw DuplicateAnkiNote()
+            return false
+        }
         val fields = order.map { fieldsByName[it].orEmpty() }.toTypedArray()
         beforeWrite?.invoke()
         return api.addNote(

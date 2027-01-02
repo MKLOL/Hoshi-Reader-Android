@@ -38,6 +38,21 @@ import moe.antimony.hoshi.features.report.BugReportDialog
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
+/** Live frame capture and bookmarked cards use the same centered crop in decoded pixels. */
+internal fun VideoCrop.pixelBounds(frameWidth: Int, frameHeight: Int): IntRect {
+    val w = (frameWidth * width).roundToInt().coerceIn(1, frameWidth)
+    val h = (frameHeight * height).roundToInt().coerceIn(1, frameHeight)
+    val x = (frameWidth - w) / 2
+    val y = (frameHeight - h) / 2
+    return IntRect(x, y, x + w, y + h)
+}
+
+internal fun Bitmap.croppedFrame(crop: VideoCrop): Bitmap {
+    val rect = crop.pixelBounds(width, height)
+    if (rect.width == width && rect.height == height) return this
+    return Bitmap.createBitmap(this, rect.left, rect.top, rect.width, rect.height)
+}
+
 /** Copy only the decoder surface. Never capture the rest of the window or a different seek. */
 internal suspend fun VideoPlayback.captureFrame(): Bitmap? = withContext(Dispatchers.Main.immediate) {
     val revision = miningRevision
@@ -58,10 +73,7 @@ internal suspend fun VideoPlayback.captureFrame(): Bitmap? = withContext(Dispatc
             }
             if (result == PixelCopy.SUCCESS && !playing && !waiting && software?.settling != true &&
                 view === surface && miningRevision == revision) {
-                val crop = options.picture.crop(aspect)
-                val width = (target.width * crop.width).roundToInt().coerceIn(1, target.width)
-                val height = (target.height * crop.height).roundToInt().coerceIn(1, target.height)
-                val image = Bitmap.createBitmap(target, (target.width - width) / 2, (target.height - height) / 2, width, height)
+                val image = target.croppedFrame(options.picture.crop(aspect))
                 if (image !== target) target.recycle()
                 return@withContext image
             }

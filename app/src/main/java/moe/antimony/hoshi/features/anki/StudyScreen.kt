@@ -48,7 +48,8 @@ private const val ORIGIN = "https://study.seiun.invalid"
 
 @Composable
 internal fun StudyScreen(
-    repository: HttpSyncSettingsRepository, isCurrent: () -> Boolean, onClose: () -> Unit, onSetup: () -> Unit,
+    repository: HttpSyncSettingsRepository, anki: AnkiRepository,
+    isCurrent: () -> Boolean, onClose: () -> Unit, onSetup: () -> Unit,
 ) {
     val active: HttpSyncSettings? by repository.settings.collectAsState(initial = null)
     val account = active ?: return
@@ -64,7 +65,10 @@ internal fun StudyScreen(
         return
     }
     val bridge = remember(account.account) { StudyBridge(repository.transportFor(account), account.account) }
-    StudyPage(bridge, isCurrent, onClose = onClose)
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        StudyUploadStatus(anki)
+        StudyPage(bridge, isCurrent, onClose = onClose)
+    }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -119,7 +123,7 @@ internal fun StudyPage(
                                 isShown && hasWindowFocus() && windowVisibility == android.view.View.VISIBLE
                             val allowed = !capturing && !reporting && activity != null && visible()
                             proxy.postMessage(JSONObject().put("id", req.optString("id")).put("result", allowed).toString())
-                            if (allowed && activity != null) scope.launch {
+                            if (allowed) scope.launch {
                                 capturing = true
                                 try {
                                     // The web menu is closed before this message. Wait for the surface to present it.

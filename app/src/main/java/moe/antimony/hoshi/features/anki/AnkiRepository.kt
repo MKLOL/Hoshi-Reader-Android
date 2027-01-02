@@ -23,6 +23,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -78,13 +82,41 @@ class AnkiRepository(
     }
 
     private val study = BookSyncMining()
-    private val optionalRecordings = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val studyScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val outbox by lazy { StudyOutbox(context.noBackupFilesDir.resolve("study-outbox"), study, onQueuedBatchDelivery) }
 
-    internal val pendingStudyCards by lazy {
+    private val retryingAccounts = MutableStateFlow(emptySet<String>())
+    internal val studyUploads by lazy {
         cardDestination.combine(outbox.changes) { destination, _ ->
-            destination.account?.let(outbox::status) ?: StudyPending()
-        }.flowOn(Dispatchers.IO)
+            val account = destination.account
+            val pending = account?.let { outbox.status(it, includeWords = true) } ?: StudyPending()
+            account to pending
+        }.flowOn(Dispatchers.IO).combine(retryingAccounts) { (account, pending), retrying ->
+            StudyUploadState(account, pending, account != null && account in retrying)
+        }
+    }
+
+    internal val pendingStudyCards get() = studyUploads.map { it.pending }
+
+    // Finish an explicit retry even if the user closes the status row.
+    internal fun retryStudyCards(account: String) {
+        // Coalesce double taps per library. A second login can still request its own retry.
+        if (account in retryingAccounts.getAndUpdate { it + account }) return
+        studyScope.launch {
+            try {
+                if (!flushStudyCards(retryForAccount = account) && cardDestination.first().account == account) {
+                    withContext(Dispatchers.Main.immediate) {
+                        showMessage(UiText.Resource(R.string.study_upload_retry_later))
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                scheduleStudyFlush()
+            } finally {
+                retryingAccounts.update { it - account }
+            }
+        }
     }
 
     /** Also covers process death between committing the file and requesting a worker. */
@@ -218,7 +250,7 @@ class AnkiRepository(
         noteTypes: List<AnkiNoteType>,
         expectedAccount: String? = null,
         batchSubmitted: (() -> Unit)? = null,
-        batchReceipt: ((uploaded: Boolean) -> Unit)? = null,
+        batchReceipt: ((uploaded: Boolean, missingPronunciation: Boolean) -> Unit)? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         val settings = settings.first()
         val client = studyClient()
@@ -328,7 +360,7 @@ class AnkiRepository(
             beforeWrite = batchSubmitted,
         )
         if (added) {
-            batchReceipt?.invoke(true)
+            batchReceipt?.invoke(true, wantsVoice && mediaPayload.audio.isBlank())
             source?.didMine()
             val wantsSentence = needsSasayakiAudio &&
                 (source != null || context.sasayakiAudioRequested || context.sasayakiAudioPath != null)
@@ -352,7 +384,7 @@ class AnkiRepository(
         selection: AnkiMiningContext,
         settings: AnkiSettings,
         batchSubmitted: (() -> Unit)?,
-        batchReceipt: ((Boolean) -> Unit)?,
+        batchReceipt: ((Boolean, Boolean) -> Unit)?,
     ): Boolean {
         val source = selection.videoMining
         suspend fun checkCurrent() {
@@ -377,7 +409,7 @@ class AnkiRepository(
         val online = networkPresent()
         // A stock pronunciation provider may block in DNS or synchronous HTTP. Bound the
         // wait independently of its thread. Required video media is already complete.
-        val recording = optionalRecordings.async { studyPronunciation(payload, online) }
+        val recording = studyScope.async { studyPronunciation(payload, online) }
         val wordAudio = try {
             withTimeoutOrNull(1_800L) { recording.await() }
         } finally {
@@ -385,9 +417,18 @@ class AnkiRepository(
         }
         val note = studyNote(payload, selection, settings, video, picture, sentenceAudio, wordAudio)
         checkCurrent()
-        val uploaded = outbox.add(client, note, tryNow = online, batch = batchReceipt != null,
-            onPersisted = batchSubmitted)
-        batchReceipt?.invoke(uploaded)
+        var durable = false
+        val uploaded = try {
+            outbox.add(client, note, tryNow = online, batch = batchReceipt != null) {
+                durable = true
+                batchSubmitted?.invoke()
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            // A popup can disappear after persist but before the first server reply.
+            if (durable) scheduleStudyFlush()
+            throw cancelled
+        }
+        batchReceipt?.invoke(uploaded, wordAudio == null)
         if (!uploaded) scheduleStudyFlush()
         source?.didMine()
         if (batchReceipt != null) return true

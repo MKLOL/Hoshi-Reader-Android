@@ -4,6 +4,10 @@ import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -28,12 +32,16 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -218,6 +226,7 @@ internal fun VideoRecentPanel(
             }
             val panelWidth = with(density) { panel.width.toDp() }
             val wide = panelWidth >= 520.dp
+            val textDensity = Density(density.density, density.fontScale * card.fontScale.toFloat())
             Surface(Modifier.absoluteOffset { panel.topLeft }
                 .size(panelWidth, with(density) { panel.height.toDp() })
                 .testTag("video-recent").onPreviewKeyEvent { e ->
@@ -236,17 +245,19 @@ internal fun VideoRecentPanel(
                         if (wide) Text(stringResource(R.string.video_recent), style = MaterialTheme.typography.titleMedium)
                         else Box {
                             IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.History, stringResource(R.string.video_recent)) }
-                            DropdownMenu(menu, { menu = false }) {
-                                for (i in page.recent.indices.reversed()) {
-                                    val line = page.recent[i]
-                                    DropdownMenuItem(text = {
-                                        // DropdownMenu measures intrinsic widths. SentenceText uses BoxWithConstraints.
-                                        Column(Modifier.width(236.dp).padding(vertical = 6.dp)) {
-                                            Text(videoTime(page.time(line)), style = MaterialTheme.typography.labelMedium)
-                                            RecentJapanese(line, furigana)
-                                            RecentTranslation(line.translation)
-                                        }
-                                    }, onClick = { select(i) })
+                            CompositionLocalProvider(LocalDensity provides textDensity) {
+                                DropdownMenu(menu, { menu = false }) {
+                                    for (i in page.recent.indices.reversed()) {
+                                        val line = page.recent[i]
+                                        DropdownMenuItem(text = {
+                                            // DropdownMenu measures intrinsic widths. SentenceText uses BoxWithConstraints.
+                                            Column(Modifier.width(236.dp).padding(vertical = 6.dp)) {
+                                                Text(videoTime(page.time(line)), style = MaterialTheme.typography.labelMedium)
+                                                RecentJapanese(line, furigana)
+                                                RecentTranslation(line.translation)
+                                            }
+                                        }, onClick = { select(i) })
+                                    }
                                 }
                             }
                         }
@@ -260,26 +271,27 @@ internal fun VideoRecentPanel(
                         TextButton(onClick = close) { Text(stringResource(R.string.action_done)) }
                     }
                     HorizontalDivider()
-                    Row(Modifier.weight(1f)) {
-                        if (wide) {
-                            LaunchedEffect(index) { list.scrollToItem(index.coerceIn(0, page.recent.lastIndex)) }
-                            LazyColumn(Modifier.width((panelWidth * .30f).coerceIn(164.dp, 360.dp)).fillMaxHeight(), state = list) {
-                                items(page.recent.size) { i ->
-                                    val line = page.recent[i]
-                                    Column(Modifier.fillMaxWidth().testTag("video-recent-item-$i")
-                                        .background(if (index == i) MaterialTheme.colorScheme.secondaryContainer
-                                        else Color.Transparent).clickable { select(i) }.padding(12.dp)) {
-                                        Text(videoTime(page.time(line)), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                                        RecentJapanese(line, furigana)
-                                        RecentTranslation(line.translation)
+                    CompositionLocalProvider(LocalDensity provides textDensity) {
+                        Row(Modifier.weight(1f)) {
+                            if (wide) {
+                                LaunchedEffect(index) { list.scrollToItem(index.coerceIn(0, page.recent.lastIndex)) }
+                                RecentSidebar(panelWidth.value, playback?.options?.recentWidth ?: 0f,
+                                    { playback?.options?.saveRecentWidth(it) }) { width ->
+                                    LazyColumn(Modifier.width(width.dp).fillMaxHeight(), state = list) {
+                                        items(page.recent.size) { i ->
+                                            val line = page.recent[i]
+                                            Column(Modifier.fillMaxWidth().testTag("video-recent-item-$i")
+                                                .background(if (index == i) MaterialTheme.colorScheme.secondaryContainer
+                                                else Color.Transparent).clickable { select(i) }.padding(12.dp)) {
+                                                Text(videoTime(page.time(line)), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                                RecentJapanese(line, furigana)
+                                                RecentTranslation(line.translation)
+                                            }
+                                        }
                                     }
                                 }
                             }
-                            VerticalDivider()
-                        }
-                        key(index) {
-                            CompositionLocalProvider(LocalDensity provides Density(density.density,
-                                density.fontScale * (style.fontScale ?: 1.0).toFloat())) {
+                            key(index) {
                                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
                                     verticalArrangement = Arrangement.spacedBy(18.dp)) {
                                     visible.forEach { cue -> key(cue) {
@@ -309,6 +321,54 @@ internal fun VideoRecentPanel(
                 }
             }
         }
+    }
+}
+
+/** Keep enough space for the lesson. A temporary narrow window never changes the saved ratio. */
+internal class RecentSubtitleWidth(width: Float, preferred: Float) {
+    val available = (width - DIVIDER).coerceAtLeast(1f)
+    val minimum = minOf(140f, available * .3f)
+    val maximum = maxOf(minimum, available - 320f)
+    val base = (if (preferred > 0f && preferred < 1f) preferred * available
+        else (width * .3f).coerceIn(164f, 360f)).coerceIn(minimum, maximum)
+
+    fun adjusted(delta: Float) = (base + delta).coerceIn(minimum, maximum)
+
+    companion object { const val DIVIDER = 24f }
+}
+
+@Composable
+internal fun RecentSidebar(panelWidth: Float, preferred: Float, save: (Float) -> Unit, content: @Composable (Float) -> Unit) {
+    val layout = remember(panelWidth, preferred) { RecentSubtitleWidth(panelWidth, preferred) }
+    val density = LocalDensity.current.density
+    var offset by remember(layout) { mutableFloatStateOf(0f) }
+    val width = layout.adjusted(offset)
+    val label = stringResource(R.string.video_recent_width)
+    val reset = stringResource(R.string.video_recent_width_reset)
+    val latestSave by rememberUpdatedState(save)
+    content(width)
+    Box(Modifier.width(RecentSubtitleWidth.DIVIDER.dp).fillMaxHeight().testTag("video-recent-divider")
+        .draggable(rememberDraggableState { offset += it / density }, Orientation.Horizontal,
+            reverseDirection = LocalLayoutDirection.current == LayoutDirection.Rtl,
+            onDragStopped = {
+                save(layout.adjusted(offset) / layout.available)
+                offset = 0f
+            })
+        .pointerInput(Unit) { detectTapGestures(onDoubleTap = { latestSave(0f) }) }
+        .semantics {
+            contentDescription = label
+            progressBarRangeInfo = ProgressBarRangeInfo(width, layout.minimum..layout.maximum)
+            setProgress { target ->
+                val adjusted = target.coerceIn(layout.minimum, layout.maximum)
+                if (adjusted == width || !adjusted.isFinite()) false
+                else { save(adjusted / layout.available); true }
+            }
+            customActions = listOf(CustomAccessibilityAction(reset) { save(0f); true })
+        }, contentAlignment = Alignment.Center) {
+        VerticalDivider()
+        Icon(Icons.Rounded.SwapHoriz, null, Modifier.size(24.dp, 44.dp)
+            .background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.large).padding(2.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

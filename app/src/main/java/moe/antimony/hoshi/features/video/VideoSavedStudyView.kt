@@ -21,10 +21,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.time.ZonedDateTime
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.features.anki.StudyUploadStatus
 import moe.antimony.hoshi.features.anki.findSelectedDeck
 import moe.antimony.hoshi.features.anki.findSelectedNoteType
 import moe.antimony.hoshi.features.anki.studyDeck
@@ -89,6 +92,7 @@ internal fun VideoSavedStudyView(
     val index by store.state.collectAsStateWithLifecycle()
     val batch by store.batch.collectAsStateWithLifecycle()
     val unavailable by store.error.collectAsStateWithLifecycle()
+    val problems by store.problems.collectAsStateWithLifecycle()
     val repository = container.ankiRepository
     val reader by container.readerSettingsRepository.settings.collectAsStateWithLifecycle(initialValue = ReaderSettings())
     val destination by remember(container) { container.videoDestinations() }.collectAsStateWithLifecycle(initialValue = null)
@@ -111,6 +115,9 @@ internal fun VideoSavedStudyView(
         index?.items.orEmpty().filter { (it.word != null) == words && it.matches(query.trim()) }
     }
     val selected = remember(index, checked, query) { index?.selected(checked, query.trim()).orEmpty() }
+    val hidden = remember(index, checked, query) {
+        index?.items.orEmpty().count { it.id in checked && !it.matches(query.trim()) }
+    }
     val running = batch?.finished == false
     val target = destination
     // A background activity cannot consent to a changed queue or destination.
@@ -150,9 +157,18 @@ internal fun VideoSavedStudyView(
                 Text(stringResource(message), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
             }
         }
-        if (matches.isEmpty() && index != null) Text(stringResource(
-            if (words) R.string.video_queue_empty else R.string.video_saved_empty), Modifier.padding(16.dp))
         LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            if (words) {
+                item { StudyUploadStatus(repository, Modifier.padding(horizontal = 16.dp)) }
+                if (hidden > 0) item {
+                    Text(stringResource(R.string.video_batch_hidden, hidden), Modifier.padding(horizontal = 16.dp),
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            if (matches.isEmpty() && index != null) item {
+                Text(stringResource(if (words) R.string.video_queue_empty else R.string.video_saved_empty),
+                    Modifier.padding(16.dp))
+            }
             items(matches, key = { it.id }) { mark ->
                 val subtitle = mark.subtitle
                 val word = mark.word
@@ -174,11 +190,14 @@ internal fun VideoSavedStudyView(
                             if (word.meaning.isNotBlank()) Text(word.meaning, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.bodySmall)
                         }
-                        RecentJapanese(subtitle.cue, player?.options?.furigana ?: true)
+                        RecentJapanese(subtitle.cue, savedVideoFurigana(subtitle.movieId, player))
                         if (word != null && !subtitle.canExport) Text(stringResource(R.string.video_clip_repair),
                             color = MaterialTheme.colorScheme.error)
                         if (word == null) RecentTranslation(subtitle.cue.translation)
                         if (mark.unconfirmed) Text(stringResource(R.string.video_batch_uncertain), color = MaterialTheme.colorScheme.error)
+                        problems[mark.id]?.let { reason ->
+                            Text(stringResource(reason), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                     IconButton({ remove = mark }, enabled = !running) {
                         Icon(Icons.Rounded.DeleteOutline, stringResource(R.string.action_delete))
@@ -203,7 +222,7 @@ internal fun VideoSavedStudyView(
                     TextButton({ play(current) }) { Text(stringResource(R.string.video_play_here)) }
                 }
                 val clip = playableLine(line)
-                VideoStudyNotes(line.cue, player?.options?.furigana ?: true, clip.delay, grammar, clip, movie)
+                VideoStudyNotes(line.cue, savedVideoFurigana(line.movieId, player), clip.delay, grammar, clip, movie)
             }
         }
     }
@@ -212,7 +231,9 @@ internal fun VideoSavedStudyView(
         val confirmed = alert.destination
         val settings = confirmed.settings
         val retarget = confirmed.needsRetarget(alert.items)
+        val retry = alert.items.any { it.unconfirmed }
         var accepted by remember(alert) { mutableStateOf(false) }
+        var checkedDestination by remember(alert) { mutableStateOf(false) }
         val label = if (confirmed.account.useBookSync) stringResource(R.string.video_batch_sync,
             confirmed.username ?: confirmed.account.activeAccount.orEmpty().take(8), settings.studyDeck)
         else stringResource(R.string.video_batch_anki, settings.backendKind.name,
@@ -224,10 +245,15 @@ internal fun VideoSavedStudyView(
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(stringResource(R.string.video_batch_info))
-                    val hidden = index?.items.orEmpty().count { it.id in checked && !it.matches(query.trim()) }
                     if (hidden > 0) Text(stringResource(R.string.video_batch_hidden, hidden))
-                    if (alert.items.any { it.unconfirmed }) Text(stringResource(R.string.video_batch_uncertain),
-                        color = MaterialTheme.colorScheme.error)
+                    if (retry) {
+                        Text(stringResource(R.string.video_batch_uncertain), color = MaterialTheme.colorScheme.error)
+                        Row(Modifier.fillMaxWidth().clickable { checkedDestination = !checkedDestination },
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checkedDestination, onCheckedChange = null, modifier = Modifier.padding(12.dp))
+                            Text(stringResource(R.string.video_batch_retry_confirmation))
+                        }
+                    }
                     if (retarget) Row(Modifier.fillMaxWidth().clickable { accepted = !accepted },
                         verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(accepted, onCheckedChange = null, modifier = Modifier.padding(12.dp))
@@ -240,23 +266,36 @@ internal fun VideoSavedStudyView(
                 TextButton({
                     confirmation = null
                     val reset = reader.statisticsDayResetHour
-                    store.send(alert.items, reset) { mark, raw ->
+                    store.send(alert.items, reset, confirmed.key) { mark, raw ->
                         exportVideoMark(context, repository, confirmed, library.movies, mark, raw)
                     }
                     checked = checked - alert.items.map { it.id }.toSet()
-                }, enabled = !changed && (!retarget || accepted)) { Text(stringResource(R.string.action_confirm)) }
+                }, enabled = !changed && (!retarget || accepted) && (!retry || checkedDestination)) {
+                    Text(stringResource(R.string.action_confirm))
+                }
             },
             dismissButton = { TextButton({ confirmation = null }) { Text(stringResource(R.string.action_cancel)) } })
     }
     batch?.let { result ->
         if (result.finished) {
+            val reset = reader.statisticsDayResetHour
+            val tally by produceState(result.celebration(index, ZonedDateTime.now(), reset), result, index, reset) {
+                do {
+                    value = result.celebration(index, ZonedDateTime.now(), reset)
+                    if (value == null) break
+                    delay(60_000)
+                } while (true)
+            }
             AlertDialog(onDismissRequest = store::dismiss,
-                title = if (result.added > 0 && result.today > 0) ({
-                    Text(pluralStringResource(R.plurals.video_batch_today, result.today, result.today))
-                }) else null,
+                title = tally?.let { count -> @Composable {
+                    Text(pluralStringResource(R.plurals.video_batch_today, count, count))
+                } },
                 text = {
-                    Column {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(stringResource(R.string.video_batch_summary, result.added, result.offline, result.failed))
+                        if (result.missingPronunciation > 0) Text(stringResource(R.string.video_batch_missing_pronunciation,
+                            result.missingPronunciation))
+                        if (result.remaining > 0) Text(stringResource(R.string.video_batch_remaining, result.remaining))
                         if (result.failed > 0) Text(stringResource(R.string.video_batch_retry))
                     }
                 },

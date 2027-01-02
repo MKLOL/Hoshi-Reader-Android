@@ -49,6 +49,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -182,7 +183,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     DisposableEffect(session, context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) session.cancelPanelResume()
+                if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) session.audioOutputLost()
             }
         }
         ContextCompat.registerReceiver(context, receiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
@@ -259,12 +260,15 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
         }
     }
     val intro = remember(cues) { VideoIntro.detect(cues) }
-    var skippedRevision by remember(intro) { mutableStateOf<Long?>(null) }
-    fun introTarget(): Long? {
-        if (session.failed || session.waiting || session.miningRevision == skippedRevision) return null
-        return intro?.target(session.position, session.delayMs, session.duration)
+    var skippedIntro by remember(cues) { mutableStateOf<VideoIntro.Offer?>(null) }
+    val offer by remember(cues, session) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            if (session.failed || session.waiting) null else
+                intro?.offer(session.position, session.delayMs, session.duration, session.miningRevision, skippedIntro)
+        }
     }
-    val offer by remember(intro, session) { derivedStateOf { introTarget() } }
+    // Keep this timer outside the layout and transport. Only input or a new offer restarts it.
+    val introExpired by rememberIntroExpired(session.advancing, introTouch, offer?.target, session.miningRevision)
     val indices by remember(cues, session) {
         derivedStateOf { VideoSubtitles.activeIndices(cues, subtitlePosition() - session.delayMs, options.keep,
             limit = VideoSubtitles.DISPLAY_LIMIT) }
@@ -451,7 +455,6 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
     }.pointerInput(study) {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            introTouch++
             study.record(VideoStudyEvent.input, source = "touch")
         }
     }.focusRequester(focus).onFocusChanged { focused = it.isFocused }.onPreviewKeyEvent { key ->
@@ -531,14 +534,12 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
                         .background(Color.Black.copy(alpha = .55f), CircleShape).padding(6.dp), tint = Color.White)
             }
             val caption = frozen ?: visible
+            val cutout = WindowInsets.displayCutout.asPaddingValues()
+            val available = (maxHeight - cutout.calculateTopPadding() - cutout.calculateBottomPadding() - bottom)
+                .coerceAtLeast(0.dp)
+            val top = minOf(128.dp, (available - 80.dp).coerceAtLeast(0.dp))
+            val inset = minOf(options.inset.dp, maxHeight * 0.25f, (available - top - 80.dp).coerceAtLeast(0.dp))
             if (caption != null) key(captionEpoch) {
-                // Preserve room for the visible caption and a full-size touch target
-                // even with a large user inset on a short landscape display.
-                val cutout = WindowInsets.displayCutout.asPaddingValues()
-                val available = (maxHeight - cutout.calculateTopPadding() - cutout.calculateBottomPadding() - bottom)
-                    .coerceAtLeast(0.dp)
-                val top = minOf(128.dp, (available - 80.dp).coerceAtLeast(0.dp))
-                val inset = minOf(options.inset.dp, maxHeight * 0.25f, (available - top - 80.dp).coerceAtLeast(0.dp))
                 VideoCaption(caption, { active ->
                     if (active) pauseForStudy()
                     frozen = if (active) caption else null
@@ -552,23 +553,21 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
                     headerBottomPx = if (controls) headerHeight else 0,
                     fontSize = options.size, showFurigana = options.furigana, boxOpacity = options.opacity, title = movie.title)
             }
-            if (!blocked && !scrubbing && tracking) offer?.let { target ->
-                val revision = session.miningRevision
-                val expired by rememberIntroExpired(session.playing, introTouch, target, revision)
-                if (!expired) {
-                    // Keep a lingering music caption, the translation button and the seek bar tappable.
-                    val clearance = if (caption == null) 0.dp else
-                        minOf(maxHeight * .25f, options.inset.dp) + maxOf(48.dp, (options.size * 1.8f).dp)
+            if (!blocked && !scrubbing && tracking && !introExpired) offer?.let { shown ->
+                // Keep space for the marker even between cues so the button never moves under a tap.
+                val marker = maxOf(76.dp, with(LocalDensity.current) { options.size.sp.toDp() } * 2f + 14.dp)
+                val clearance = if (inset >= 76.dp) 16.dp else inset + marker + 12.dp
+                if (available >= clearance + 104.dp) {
+                    val end = if (available < clearance + buttonTop + 96.dp) 68.dp else 16.dp
                     FilledTonalButton(
                         onClick = {
-                            if (!expired && revision == session.miningRevision && target == introTarget()) {
-                                seek(target, "skipIntro")
-                                // A decoder can report its old frame briefly after seeking.
-                                skippedRevision = session.miningRevision
+                            if (!introExpired && shown == offer && session.beforeIntroEnd(shown.target)) {
+                                seek(shown.target, "skipIntro")
+                                skippedIntro = shown.copy(revision = session.miningRevision)
                             }
                         },
                         modifier = Modifier.align(Alignment.BottomEnd).windowInsetsPadding(WindowInsets.displayCutout)
-                            .padding(end = 16.dp, bottom = bottom + clearance + 12.dp).testTag("video-skip-intro"),
+                            .padding(end = end, bottom = bottom + clearance).testTag("video-skip-intro"),
                     ) {
                         Icon(Icons.Rounded.SkipNext, null)
                         Text(stringResource(R.string.video_skip_intro))
@@ -579,6 +578,7 @@ private fun MoviePlayer(movie: VideoMovie, state: VideoLibraryState, model: Vide
                 onClick = {
                     discardLookup()
                     controls = !controls
+                    introTouch++ // Also covers keyboard and accessibility clicks.
                     study.record(VideoStudyEvent.gesture, source = if (controls) "controls" else "fullscreen")
                 },
                 modifier = Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.displayCutout)
@@ -790,9 +790,9 @@ private fun ObserveVideoSettings(session: VideoPlayback, study: VideoStudy) {
 
 /** Pausing or touching the player reveals the offer again. Do not key this to the playback clock. */
 @Composable
-internal fun rememberIntroExpired(playing: Boolean, touch: Int, target: Long, revision: Long): State<Boolean> {
+internal fun rememberIntroExpired(playing: Boolean, touch: Int, target: Long?, revision: Long): State<Boolean> {
     val expired = remember(playing, touch, target, revision) { mutableStateOf(false) }
-    if (playing) LaunchedEffect(expired) {
+    if (playing && target != null) LaunchedEffect(expired) {
         delay(VideoIntro.OFFER_MS)
         expired.value = true
     }

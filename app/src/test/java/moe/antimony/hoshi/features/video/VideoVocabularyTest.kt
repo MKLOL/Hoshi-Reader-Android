@@ -3,6 +3,7 @@ package moe.antimony.hoshi.features.video
 import de.manhhao.hoshi.*
 import moe.antimony.hoshi.features.ai.parseMarkdown
 import moe.antimony.hoshi.features.dictionary.DictionarySettings
+import moe.antimony.hoshi.features.reader.sentence.RubyAnnotation
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -93,6 +94,54 @@ class VideoVocabularyTest {
         assertEquals(3, videoWordHit(text, 3, phrase, DictionarySettings(), ::lookup)?.offset)
     }
 
+    @Test fun suppliedRubyMatchesOnlyTheTappedOccurrenceAndNeverWidensTheHit() {
+        val text = "橋と橋"
+        val ruby = listOf(RubyAnnotation(0, 1, "はし"), RubyAnnotation(2, 1, "キョウ"))
+        fun choose(offset: Int) = videoWordHit(text, offset, null, DictionarySettings(), ruby) { _, _, _ ->
+            listOf(hit("橋", "はし"), hit("橋", "きょう"))
+        }
+        assertEquals("はし", choose(0)?.hit?.term?.reading)
+        assertEquals("きょう", choose(2)?.hit?.term?.reading)
+        assertEquals(2, choose(2)?.offset)
+        val compound = videoWordHit("橋本", 0, null, DictionarySettings(), ruby) { _, _, _ ->
+            listOf(hit("橋本", "はしもと"), hit("橋", "はし"))
+        }
+        assertEquals("橋本", compound?.hit?.matched)
+        for (offset in listOf(-1, 1, 2, 4, 5, Int.MAX_VALUE)) {
+            assertNull(videoWordHit("𠮷 橋。", offset, null, DictionarySettings()) { _, _, _ -> error("Invalid tap") })
+        }
+    }
+
+    @Test fun aWrongReadingInContextCannotBlockTheExactRowRetry() = kotlinx.coroutines.runBlocking {
+        val row = VocabularyRow("行って", "おこなって", "perform", 0)
+        fun search(text: String, count: Int, scan: Int) = when (text) {
+            "行って" -> listOf(hit("行う", "おこなう", row.surface))
+            else -> listOf(hit("行く", "いく", row.surface))
+        }
+        val form = mapOf(1 to row).videoDictionaryForms("行ってよ", DictionarySettings(), ::search)
+        assertEquals("行う", form[1]?.get(0))
+    }
+
+    @Test fun aLiteralEntryAndAnInflectionMayCompeteWithoutRewritingTheLesson() = kotlinx.coroutines.runBlocking {
+        val row = VocabularyRow("閉めない", "しめない", "do not lock", 0)
+        val displayed = mapOf(1 to row).videoDictionaryForms(row.surface, DictionarySettings(), { _, _, _ ->
+            listOf(hit("閉める", "しめる", row.surface), hit(row.surface, "しめない"))
+        })
+        assertTrue(displayed.isEmpty())
+    }
+
+    @Test fun structuredGlossesOmitExamplesAndRubyAndKeepSeparateDefinitions() {
+        val entry = """[{"type":"structured-content","content":[
+            {"tag":"ul","data":{"content":"glossary"},"content":[
+                {"tag":"li","content":"to cross"},{"tag":"li","content":["to pass",{"tag":"rt","content":"ruby"},"over"]}]},
+            {"tag":"div","content":"Example sentence"}]}]"""
+        assertEquals("to cross · to pass over", entry.shortGloss())
+        assertEquals("bridge · crossing", """["bridge","crossing"]""".shortGloss())
+        assertEquals("Plain meaning", "  Plain   meaning  ".shortGloss())
+        assertNull("[]".shortGloss())
+        assertEquals("𠮷".repeat(179) + "…", "𠮷".repeat(182).shortGloss())
+    }
+
     @Test fun queuedDictionaryRowMatchesTheHeadwordButSurfaceRowsRespectOccurrence() {
         val word = SavedWord("食べる", "たべる", "食べた", 3, "eat")
         val row = VocabularyRow("食べる", "タベル", "eat", null)
@@ -153,5 +202,7 @@ class VideoVocabularyTest {
         assertEquals(4, rows.getValue(2).offset)
         assertEquals("わたし", rows.getValue(2).reading)
         assertTrue(parseMarkdown(markdown + "\n\n" + markdown).videoVocabulary("私").isEmpty())
+        val quoted = "> | Word | Meaning |\n> |---|---|\n> | 猫 | cat |"
+        assertTrue(parseMarkdown(markdown + "\n\n" + quoted).videoVocabulary("私").isEmpty())
     }
 }

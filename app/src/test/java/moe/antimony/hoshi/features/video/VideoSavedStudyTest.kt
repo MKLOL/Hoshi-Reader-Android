@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.anki.*
 import moe.antimony.hoshi.features.sync.http.CardDestination
 import moe.antimony.hoshi.features.sync.http.ContentAddressedKv
@@ -62,23 +63,70 @@ class VideoSavedStudyTest {
             assertEquals(raw, content)
             sent += item
             when (item) {
-                other -> VideoCardResult.Failed
-                offline -> VideoCardResult.Offline
-                else -> VideoCardResult.Added
+                other -> VideoCardResult.Failed()
+                offline -> VideoCardResult.Accepted(false)
+                else -> VideoCardResult.Accepted(true)
             }
         }
         store.send(chosen, 3) { _, _ -> error("second tap") }
-        assertEquals(VideoBatch(3, added = 1, offline = 1, failed = 1, today = 1, finished = true), store.finish())
+        assertEquals(VideoBatch(3, added = 1, offline = 1, failed = 1, finished = true), store.finish())
         assertEquals(chosen, sent)
         val next = open()
         assertEquals(listOf(hidden, other), next.state.value?.items)
-        next.send(listOf(other), 3) { _, _ -> VideoCardResult.Added }
-        assertEquals(2, next.finish().today)
+        next.send(listOf(other), 3) { _, _ -> VideoCardResult.Accepted(true) }
+        assertEquals(2, next.finish().celebration(next.state.value, clock, 3))
         next.dismiss()
         clock = clock.plusDays(1)
-        next.send(listOf(hidden), 3) { _, _ -> VideoCardResult.Added }
-        assertEquals(1, next.finish().today)
+        next.send(listOf(hidden), 3) { _, _ -> VideoCardResult.Accepted(true) }
+        assertEquals(1, next.finish().celebration(next.state.value, clock, 3))
         assertTrue(checkNotNull(open().state.value).items.isEmpty())
+    }
+
+    @Test fun completeReceiptsStayCurrentOnlyOnTheStudyDayOfConfirmation() = runBlocking {
+        val store = open()
+        clock = clock.withHour(2).withMinute(59)
+        assertTrue(store.add(mark, raw))
+        store.send(listOf(mark), 3) { _, _ -> VideoCardResult.Accepted(true) }
+        val receipt = store.finish()
+        assertEquals(1, receipt.celebration(store.state.value, clock, 3))
+        store.queuedBatchDelivered()
+        assertEquals(2, receipt.celebration(store.state.value, clock, 3))
+        assertNull(receipt.celebration(store.state.value, clock, 0))
+        clock = clock.plusMinutes(1)
+        store.queuedBatchDelivered()
+        assertNull(receipt.celebration(store.state.value, clock, 3))
+        assertEquals(mapOf(day.minusDays(1) to 2, day to 1), checkNotNull(open().state.value).dailyAdds(3))
+    }
+
+    @Test fun optionalPronunciationDoesNotChangeTheDeliveryStatus() = runBlocking {
+        val store = open()
+        val other = VideoMark(line.copy(movieId = "second"), mark.word)
+        listOf(mark, other).forEach { assertTrue(store.add(it, raw)) }
+        store.send(listOf(mark, other), 3) { item, _ ->
+            videoSubmission { submitted, receipt ->
+                submitted()
+                receipt(item == mark, true)
+            }
+        }
+        val receipt = store.finish()
+        assertEquals(2, receipt.missingPronunciation)
+        assertEquals(1, receipt.added)
+        assertEquals(1, receipt.offline)
+        assertEquals(0, receipt.remaining)
+        assertNull(receipt.celebration(store.state.value, clock, 3))
+        assertTrue(checkNotNull(open().state.value).items.isEmpty())
+    }
+
+    @Test fun savedSearchMatchesAuthoredReadingsAndSendsCheckedMatchesOldestFirst() {
+        val first = mark.copy(
+            subtitle = line.copy(cue = VideoCue(500, 2500, "朝", readings = listOf(VideoReading(0, "朝", "あさ")))),
+            word = SavedWord("朝", "ちょう", "朝", 0, "morning"),
+        )
+        val second = first.copy(id = "second")
+        val hidden = mark.copy(id = "hidden")
+        val index = SavedStudyIndex(listOf(second, hidden, first))
+        assertEquals(setOf(first.id, second.id), index.bulkIds("あさ"))
+        assertEquals(listOf(first, second), index.selected(index.bulkIds(""), "あさ"))
     }
 
     @Test fun translationAndRubyUpdatesKeepTheSameBookmarkWordAndOriginalLesson() = runBlocking {
@@ -100,6 +148,18 @@ class VideoSavedStudyTest {
         assertEquals(listOf(mark, bookmark), open().state.value?.items)
     }
 
+    @Test fun savedFramesKeepTheCuedCropAndOlderBookmarksKeepTheirEntireImage() = runBlocking {
+        val crop = VideoCrop.aspect(16f / 9f, 4f / 3f)
+        val picture = mark.copy(subtitle = line.copy(crop = crop))
+        assertTrue(open().add(picture, raw))
+        val restored = checkNotNull(open().state.value).items.single().subtitle
+        assertEquals(crop, restored.crop)
+        assertEquals(androidx.compose.ui.unit.IntRect(160, 0, 1120, 720), restored.crop.pixelBounds(1280, 720))
+        val legacy = Json.decodeFromString<SavedSubtitle>(Json.encodeToString(line))
+        assertEquals(androidx.compose.ui.unit.IntRect(0, 0, 1280, 720), legacy.crop.pixelBounds(1280, 720))
+        assertEquals(crop, line.copy(audio = -1).withPlayableClip(restored).crop)
+    }
+
     @Test fun missingLocalPayloadIsRetryableWithoutBlockingTheFollowingWord() = runBlocking {
         val store = open()
         val second = VideoMark(line.copy(movieId = "other"), mark.word)
@@ -108,9 +168,10 @@ class VideoSavedStudyTest {
         val note = temp.root.resolve("${mark.id}.note")
         assertTrue(note.renameTo(temp.root.resolve("unavailable")))
         val sent = mutableListOf<VideoMark>()
-        store.send(items, 3) { item, _ -> sent += item; VideoCardResult.Added }
-        assertEquals(VideoBatch(2, added = 1, failed = 1, today = 1, finished = true), store.finish())
+        store.send(items, 3) { item, _ -> sent += item; VideoCardResult.Accepted(true) }
+        assertEquals(VideoBatch(2, added = 1, failed = 1, finished = true), store.finish())
         assertEquals(listOf(second), sent)
+        assertEquals(mapOf(mark.id to R.string.video_bad_storage), store.problems.value)
         assertEquals(listOf(mark), open().state.value?.items)
     }
 
@@ -129,6 +190,20 @@ class VideoSavedStudyTest {
             ankiConnectUrl = "https://first.example"))
         assertNotEquals(local.key, local.copy(settings = local.settings.copy(ankiConnectUrl = "https://second.example")).key)
         assertFalse(local.key.contains("first.example"))
+    }
+
+    @Test fun destinationChangeDuringCaptureNamesTheLibraryInsteadOfTheFrame() = runBlocking {
+        val original = VideoDestination(CardDestination("first", true), AnkiSettings())
+        for (changed in listOf(
+            original.copy(account = CardDestination("second", true)),
+            original.copy(settings = original.settings.copy(selectedDeckName = "Other")),
+        )) {
+            val result = videoSubmission { _, _ ->
+                original.requireCurrent(original.account, original.settings)
+                original.requireCurrent(changed.account, changed.settings)
+            }
+            assertEquals(VideoCardResult.Failed(R.string.study_card_destination_changed), result)
+        }
     }
 
     @Test fun missingTrackCanOnlyBeRepairedFromTheSameCueAndMovie() = runBlocking {
@@ -168,13 +243,13 @@ class VideoSavedStudyTest {
         store.send(items, 3) { item, _ ->
             clock = clock.withHour(if (item == mark) 2 else 3)
             when (item) {
-                failed -> VideoCardResult.Failed
-                pending -> VideoCardResult.Offline
-                else -> VideoCardResult.Added
+                failed -> VideoCardResult.Failed()
+                pending -> VideoCardResult.Accepted(false)
+                else -> VideoCardResult.Accepted(true)
             }
         }
         val result = store.finish()
-        assertEquals(1, result.today)
+        assertNull(result.celebration(store.state.value, clock, 3))
         assertEquals(2, result.added)
         val index = checkNotNull(open().state.value)
         val counts = index.dailyAdds(3)
@@ -204,7 +279,7 @@ class VideoSavedStudyTest {
         assertTrue(store.add(mark, raw))
         store.send(listOf(mark), 3) { _, _ ->
             videoSubmission { started, receipt ->
-                receipt(outbox.add(kv, record, tryNow = false, batch = true, onPersisted = started))
+                receipt(outbox.add(kv, record, tryNow = false, batch = true, onPersisted = started), false)
             }
         }
         assertEquals(1, store.finish().offline)
@@ -220,8 +295,8 @@ class VideoSavedStudyTest {
         assertEquals(mapOf(day.plusDays(1) to 1), checkNotNull(open().state.value).dailyAdds(3))
         val next = open()
         assertTrue(next.add(mark, raw))
-        next.send(listOf(mark), 3) { _, _ -> VideoCardResult.Added }
-        assertEquals(2, next.finish().today)
+        next.send(listOf(mark), 3) { _, _ -> VideoCardResult.Accepted(true) }
+        assertEquals(2, next.finish().celebration(next.state.value, clock, 3))
     }
 
     @Test fun ankiDroidPreflightDuplicateDoesNotInterruptTheNextWrite() = runBlocking {
@@ -245,11 +320,16 @@ class VideoSavedStudyTest {
                 val value = if (item == mark) "duplicate" else "new"
                 if (backend.addNote(AnkiDeck(1, "Mining"), AnkiNoteType(2, "Basic", listOf("Front")),
                         mapOf("Front" to value), emptySet(), false, AnkiDuplicateScope.Collection, false, submitted)
-                ) receipt(true)
+                ) receipt(true, false)
             }
         }
-        assertEquals(VideoBatch(2, added = 1, failed = 1, today = 1, finished = true), store.finish())
+        assertEquals(VideoBatch(2, added = 1, failed = 1, finished = true), store.finish())
         assertEquals(1, writes)
+        assertEquals(mapOf(mark.id to R.string.video_batch_duplicate_anki), store.problems.value)
+        store.dismiss()
+        store.send(listOf(mark), 3) { _, _ -> VideoCardResult.Failed(R.string.video_frame_retry) }
+        assertEquals(1, store.finish().failed)
+        assertEquals(mapOf(mark.id to R.string.video_frame_retry), store.problems.value)
         assertEquals(listOf(mark), open().state.value?.items)
     }
 
@@ -258,11 +338,11 @@ class VideoSavedStudyTest {
             val backend = AnkiConnectBackend("https://test.example", { _, _, _ -> response })
             if (backend.addNote(AnkiDeck(1, "Mining"), AnkiNoteType(2, "Basic", listOf("Front")),
                     mapOf("Front" to "word"), emptySet(), false, AnkiDuplicateScope.Collection, false, submitted)
-            ) receipt(true)
+            ) receipt(true, false)
         }
-        assertEquals(VideoCardResult.Failed, send("""{"result":null,"error":"cannot create note because it is a duplicate"}"""))
+        assertEquals(VideoCardResult.Failed(R.string.video_batch_duplicate_anki), send("""{"result":null,"error":"cannot create note because it is a duplicate"}"""))
         assertEquals(VideoCardResult.Unconfirmed, send(""))
-        assertEquals(VideoCardResult.Added, send("""{"result":42,"error":null}"""))
+        assertEquals(VideoCardResult.Accepted(true), send("""{"result":42,"error":null}"""))
     }
 
     @Test fun lostReplySurvivesRestartAndStopsBeforeTheNextWord() = runBlocking {
@@ -282,17 +362,28 @@ class VideoSavedStudyTest {
         assertEquals(listOf(mark.copy(unconfirmed = true)), index.selected(setOf(mark.id), ""))
     }
 
+    @Test fun aLostReplyRemembersTheActualDestinationAndIsExcludedFromBulkRetries() = runBlocking {
+        val store = open()
+        val original = mark.copy(destination = "before")
+        assertTrue(store.add(original, raw))
+        store.send(listOf(original), 3, destination = "after") { _, _ -> VideoCardResult.Unconfirmed }
+        assertEquals(1, store.finish().remaining)
+        val restored = checkNotNull(open().state.value)
+        assertTrue(restored.bulkIds("").isEmpty())
+        assertEquals(original.copy(unconfirmed = true, destination = "after"), restored.items.single())
+    }
+
     @Test fun preflightRejectionLostReplyAndSyncFailureAreDifferentOutcomes() = runBlocking {
-        assertEquals(VideoCardResult.Failed, videoSubmission { _, _ -> throw java.io.IOException() })
-        assertEquals(VideoCardResult.Failed, videoSubmission { _, _ -> })
+        assertEquals(VideoCardResult.Failed(), videoSubmission { _, _ -> throw java.io.IOException() })
+        assertEquals(VideoCardResult.Failed(), videoSubmission { _, _ -> })
         assertEquals(VideoCardResult.Unconfirmed, videoSubmission { send, _ -> send() })
         assertEquals(VideoCardResult.Unconfirmed, videoSubmission { send, _ -> send(); throw java.io.IOException() })
-        assertEquals(VideoCardResult.Added, videoSubmission { send, receipt ->
+        assertEquals(VideoCardResult.Accepted(true), videoSubmission { send, receipt ->
             send()
-            receipt(true)
+            receipt(true, false)
             throw java.io.IOException()
         })
-        assertEquals(VideoCardResult.Offline, videoSubmission { send, receipt -> send(); receipt(false) })
+        assertEquals(VideoCardResult.Accepted(false), videoSubmission { send, receipt -> send(); receipt(false, false) })
     }
 
     @Test fun stopFinishesOnlyTheInFlightWord() = runBlocking {
@@ -302,9 +393,12 @@ class VideoSavedStudyTest {
         store.add(other, raw)
         store.send(listOf(mark, other), 3) { _, _ ->
             store.stop()
-            VideoCardResult.Added
+            VideoCardResult.Accepted(true)
         }
-        assertEquals(1, store.finish().added)
+        val receipt = store.finish()
+        assertEquals(1, receipt.added)
+        assertEquals(1, receipt.remaining)
+        assertNull(receipt.celebration(store.state.value, clock, 3))
         assertEquals(listOf(other), open().state.value?.items)
     }
 

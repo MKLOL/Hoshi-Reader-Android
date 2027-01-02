@@ -2,6 +2,12 @@ package moe.antimony.hoshi.features.video
 
 /** Music captions must bracket the entire opening. A lyric, a gap, or a time estimate alone is unsafe. */
 internal data class VideoIntro(val startMs: Long, val endMs: Long, val nextSpeechMs: Long) {
+    data class Offer(val revision: Long, val target: Long)
+
+    /** Suppress only a stale frame from this exact skip. A timing correction may move the end. */
+    fun offer(position: Long, delay: Long, duration: Long, revision: Long, skipped: Offer?): Offer? =
+        target(position, delay, duration)?.let { Offer(revision, it) }?.takeUnless { it == skipped }
+
     fun target(position: Long, delay: Long, duration: Long): Long? {
         if (position < 0 || duration < 180_000 || delay !in -600_000L..600_000L) return null
         val start = startMs + delay

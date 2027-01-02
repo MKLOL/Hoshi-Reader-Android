@@ -16,6 +16,24 @@ import org.junit.rules.TemporaryFolder
 class VideoStudyParityTest {
     @get:Rule val temp = TemporaryFolder()
 
+    @Test fun recentSidebarKeepsThePreferredFractionWhenTheWindowNarrows() {
+        val wide = RecentSubtitleWidth(1024f, .55f)
+        assertEquals(550f, wide.base, .001f)
+        assertEquals(140f, wide.adjusted(-900f), .001f)
+        assertEquals(680f, wide.adjusted(900f), .001f)
+        val fraction = wide.adjusted(50f) / wide.available
+        val context = MemoryPreferences()
+        VideoPreferences(context, "episode1").saveRecentWidth(fraction)
+        val next = VideoPreferences(context, "episode2")
+        assertEquals(176f, RecentSubtitleWidth(520f, next.recentWidth).base, .001f)
+        assertEquals(600f, RecentSubtitleWidth(1024f, next.recentWidth).base, .001f)
+        next.saveRecentWidth(0f)
+        assertEquals(300f, RecentSubtitleWidth(1000f, VideoPreferences(context, "episode1").recentWidth).base, .001f)
+        for (value in listOf(Float.NaN, Float.POSITIVE_INFINITY, -1f, 0f, 1f)) {
+            assertEquals(300f, RecentSubtitleWidth(1000f, value).base, .001f)
+        }
+    }
+
     @Test fun translationAvoidsTheFingerOnPhonesAndTablets() {
         for (w in listOf(320, 385, 760, 1280)) for (h in listOf(290, 360, 800, 1024)) {
             val area = IntSize(w, h)

@@ -19,6 +19,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import moe.antimony.hoshi.MainActivity
+import moe.antimony.hoshi.R
+import moe.antimony.hoshi.features.video.MediaStudyItem
+import moe.antimony.hoshi.features.video.VideoSeries
+import moe.antimony.hoshi.features.video.VideoStudyEvent
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PodcastPlaybackService : MediaSessionService() {
@@ -33,16 +37,44 @@ class PodcastPlaybackService : MediaSessionService() {
         val player = ExoPlayer.Builder(this).setSeekBackIncrementMs(15_000).setSeekForwardIncrementMs(15_000)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), true)
             .setHandleAudioBecomingNoisy(true).setWakeMode(C.WAKE_MODE_LOCAL).build()
+        val study = repository.study
         player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val id = mediaItem?.mediaId
+                val ref = id?.let(::parsePodcastMediaId)
+                if (mediaItem == null || id == null || ref == null) {
+                    study.close()
+                    return
+                }
+                val title = podcastDisplayText(mediaItem.mediaMetadata.title?.toString())
+                    ?: getString(R.string.podcasts_stats_recording)
+                val label = if (ref.original) R.string.podcasts_stats_original else R.string.podcasts_stats_lesson
+                val show = podcastDisplayText(mediaItem.mediaMetadata.artist?.toString())
+                study.open(id, MediaStudyItem(ref.studyId(), getString(label, title), show?.let { VideoSeries(it) }))
+            }
+            override fun onEvents(player: Player, events: Player.Events) {
+                sampleStudy(player)
+            }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
+                    player.currentMediaItem?.mediaId?.let { study.target(it)?.record(VideoStudyEvent.pauseRequest) }
+                }
+            }
             override fun onPlaybackStateChanged(playbackState: Int) { savePosition() }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 positionUpdates?.cancel()
                 savePosition()
                 if (isPlaying) positionUpdates = scope.launch {
-                    while (true) { delay(5_000); savePosition() }
+                    while (true) {
+                        repeat(10) { delay(500); sampleStudy(player) }
+                        savePosition()
+                    }
                 }
             }
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) newPosition.mediaItem?.mediaId?.let {
+                    study.seek(it, oldPosition.positionMs)
+                }
                 // A seek within the lesson must remember where it landed, not where it left.
                 if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) savePosition()
                 else oldPosition.mediaItem?.mediaId?.let { positions.edit().putLong(it, oldPosition.positionMs).apply() }
@@ -57,10 +89,11 @@ class PodcastPlaybackService : MediaSessionService() {
                         val ref = parsePodcastMediaId(item.mediaId)
                         if (account == null || ref == null || ref.account != account) return@mapNotNull null
                         val file = if (ref.original) repository.files.original(account, ref.episode) else repository.files.audio(account, ref.episode)
-                        // Only the id and title come from the controller; the file and everything else are ours.
+                        // Accept only the id and display metadata. Always resolve the file ourselves.
                         if (!file.isFile) null
                         else MediaItem.Builder().setMediaId(item.mediaId).setUri(android.net.Uri.fromFile(file))
-                            .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(item.mediaMetadata.title).build()).build()
+                            .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(item.mediaMetadata.title)
+                                .setArtist(item.mediaMetadata.artist).build()).build()
                     }
                     return Futures.immediateFuture(accepted)
                 }
@@ -77,6 +110,14 @@ class PodcastPlaybackService : MediaSessionService() {
         }
     }
 
+    private fun sampleStudy(player: Player) {
+        if (player.currentMediaItem == null) return
+        if (player.playbackState == Player.STATE_IDLE) return repository.study.idle()
+        repository.study.sample(player.currentPosition, player.duration, player.playbackParameters.speed,
+            isPlaying = player.isPlaying, buffering = !player.isPlaying && player.playWhenReady,
+            ended = player.playbackState == Player.STATE_ENDED)
+    }
+
     private fun savePosition() {
         val player = session?.player ?: return
         val id = player.currentMediaItem?.mediaId ?: return
@@ -89,6 +130,7 @@ class PodcastPlaybackService : MediaSessionService() {
     override fun onDestroy() {
         savePosition()
         scope.cancel()
+        repository.study.close()
         session?.run { player.release(); release() }
         session = null
         super.onDestroy()

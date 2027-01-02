@@ -12,6 +12,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
 import moe.antimony.hoshi.features.report.SupportEvent
 import moe.antimony.hoshi.features.report.supportLog
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -26,6 +27,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import java.util.Locale
 import kotlin.math.abs
 
@@ -63,8 +65,18 @@ internal fun adjacentPosition(cues: List<VideoCue>, position: Long, delay: Long,
     return cues.getOrNull(index)?.playbackStart(delay)
 }
 
+private fun Context.videoPreferences() = getSharedPreferences("video-viewer", Context.MODE_PRIVATE)
+
+/** Saved study may show many movies, even while a different episode is playing. */
+@Composable
+internal fun savedVideoFurigana(movieId: String, player: VideoPlayback?): Boolean {
+    if (player != null && player.movie.id == movieId) return player.options.furigana
+    val context = LocalContext.current
+    return remember(context, movieId) { context.videoPreferences().getBoolean("furigana.$movieId", true) }
+}
+
 internal class VideoPreferences(context: Context, private val id: String) {
-    private val prefs = context.getSharedPreferences("video-viewer", Context.MODE_PRIVATE)
+    private val prefs = context.videoPreferences()
     var keep by mutableStateOf(prefs.getBoolean("keep", true))
     var furigana by mutableStateOf(prefs.getBoolean("furigana.$id", true))
     var size by mutableFloatStateOf(prefs.getFloat("size.$id", 28f))
@@ -74,6 +86,14 @@ internal class VideoPreferences(context: Context, private val id: String) {
     var speed by mutableFloatStateOf(prefs.getFloat("speed.$id", 1f))
     val picture = VideoPicturePreferences(context, id)
     var audioIndex by mutableIntStateOf(prefs.getInt("audio.$id", -1))
+    var recentWidth by mutableFloatStateOf(prefs.getFloat("recentWidth", 0f))
+        private set
+
+    fun saveRecentWidth(fraction: Float) {
+        recentWidth = fraction
+        prefs.edit { putFloat("recentWidth", fraction) }
+    }
+
     fun save() {
         picture.save()
         prefs.edit {
@@ -147,6 +167,9 @@ internal class VideoPlayback(
     var delayMs by mutableLongStateOf(movie.delayMs)
     var playing by mutableStateOf(false)
         private set
+    /** Media3 keeps playWhenReady set while another app temporarily holds audio focus. */
+    private var interrupted by mutableStateOf(false)
+    val advancing get() = playing && !waiting && !interrupted
     var waiting by mutableStateOf(true)
         private set
     var failed by mutableStateOf(false)
@@ -191,9 +214,10 @@ internal class VideoPlayback(
         supply.reset()
         app = context.applicationContext
         failed = false
+        interrupted = false
         waiting = true
         if (useSoftware) {
-            startSoftware(startPlaying && !blocked)
+            startSoftware()
             return
         }
         val engine = ExoPlayer.Builder(context,
@@ -202,6 +226,12 @@ internal class VideoPlayback(
             }.build()
         player = engine
         engine.addListener(this)
+        engine.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioUnderrun(eventTime: AnalyticsListener.EventTime, bufferSize: Int,
+                bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
+                if (player === engine && !leaving) supportLog.record(SupportEvent.VIDEO_AUDIO_UNDERRUN)
+            }
+        })
         engine.setAudioAttributes(AudioAttributes.DEFAULT, true)
         engine.setHandleAudioBecomingNoisy(true)
         engine.trackSelectionParameters = engine.trackSelectionParameters.buildUpon()
@@ -215,7 +245,7 @@ internal class VideoPlayback(
         engine.playWhenReady = startPlaying && !blocked
     }
 
-    private fun startSoftware(autoplay: Boolean) {
+    private fun startSoftware() {
         val context = app ?: return
         miningRevision++
         useSoftware = true
@@ -224,9 +254,10 @@ internal class VideoPlayback(
         pictureAspect = 0f
         audio = emptyList()
         waiting = true
-        playing = autoplay
+        interrupted = false
+        playing = startPlaying && !blocked
         if (movie.externalUri == null) {
-            attachSoftware(context, autoplay, null)
+            attachSoftware(context, playing, null)
             return
         }
         // The document provider can block. VLC needs the descriptor to stay
@@ -240,7 +271,7 @@ internal class VideoPlayback(
                     }
                 }
                 if (isActive && fd != null) {
-                    attachSoftware(context, autoplay && !blocked, fd)
+                    attachSoftware(context, startPlaying && !blocked, fd)
                     if (software != null) fd = null
                 } else if (isActive) softwareState(false, false, failed = true)
             } catch (_: Exception) {
@@ -268,14 +299,15 @@ internal class VideoPlayback(
         if (leaving) return
         supportLog.record(SupportEvent.VIDEO_FALLBACK)
         leaving = true
-        val autoplay = old.playWhenReady
+        // The audio route can disappear before this post runs or the provider opens.
+        startPlaying = old.playWhenReady && !interrupted
         old.volume = 0f
         main.post {
             if (old !== player) return@post
             old.removeListener(this)
             player = null
             old.release()
-            startSoftware(autoplay && !blocked)
+            startSoftware()
         }
     }
 
@@ -368,8 +400,22 @@ internal class VideoPlayback(
             (!tracks.isTypeSupported(C.TRACK_TYPE_VIDEO) || needsSoftwareAudio(audio, options.audioIndex))) fallback()
     }
 
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
+            supportLog.record(SupportEvent.VIDEO_AUDIO_FOCUS_LOST)
+            startPlaying = false
+            cancelPanelResume()
+        }
+    }
+
     override fun onEvents(player: Player, events: Player.Events) {
         if (this.player !== player || leaving) return
+        val suppressed = player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+        if (interrupted != suppressed) {
+            interrupted = suppressed
+            if (suppressed) supportLog.record(SupportEvent.VIDEO_AUDIO_INTERRUPTED)
+            else if (player.playWhenReady) supportLog.record(SupportEvent.VIDEO_AUDIO_RESUMED)
+        }
         // Media3 answers every seek in a file without an index by starting over.
         if (player.cannotSeek() ||
             player.playbackState == Player.STATE_READY && !player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
@@ -453,6 +499,20 @@ internal class VideoPlayback(
     }
 
     fun cancelPanelResume() { resumePanel = false }
+
+    /** A tap on the last frame can beat the next UI tick. Never seek back into the opening. */
+    fun beforeIntroEnd(target: Long) = !leaving &&
+        (!advancing || (player?.currentPosition ?: software?.currentTime ?: position) < target)
+
+    /** Cancel every deferred start, including the gap between releasing Media3 and binding VLC. */
+    fun audioOutputLost() {
+        supportLog.record(SupportEvent.VIDEO_AUDIO_OUTPUT_LOST)
+        startPlaying = false
+        cancelPanelResume()
+        player?.pause()
+        software?.pause()
+        if (leaving || player == null && software == null) playing = false
+    }
 
     fun playFromPanel(ms: Long) {
         seek(ms)

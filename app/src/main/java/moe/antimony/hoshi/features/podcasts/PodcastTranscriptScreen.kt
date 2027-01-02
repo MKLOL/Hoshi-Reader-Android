@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.CircularProgressIndicator
@@ -96,6 +97,7 @@ import moe.antimony.hoshi.features.reader.ReaderSelectionRect
 import moe.antimony.hoshi.features.reader.ReaderSettings
 import moe.antimony.hoshi.features.reader.sentence.sentenceLookupQuery
 import moe.antimony.hoshi.ui.theme.LocalPlatformDensity
+import moe.antimony.hoshi.features.video.VideoStudyEvent
 
 /** How often the highlighted line follows the player; well under one spoken word. */
 private const val POSITION_TICK_MS = 200L
@@ -103,7 +105,7 @@ private const val POSITION_TICK_MS = 200L
 private sealed interface TranscriptLoad {
     data object Loading : TranscriptLoad
     data object Missing : TranscriptLoad
-    data class Ready(val account: String, val episodeId: String, val title: String, val transcript: PodcastTranscript) : TranscriptLoad
+    data class Ready(val account: String, val episodeId: String, val title: String, val show: String?, val transcript: PodcastTranscript) : TranscriptLoad
 }
 
 /** Both halves from disk, the episode's title from the saved catalogue, and a ready dictionary. */
@@ -112,8 +114,10 @@ private fun loadTranscript(repository: PodcastRepository, dictionary: Dictionary
     val transcript = runCatching { repository.files.transcript(account, episodeId).readText() }.getOrNull()
         ?.let { parsePodcastTranscript(it, episodeId) } ?: return TranscriptLoad.Missing
     runCatching { dictionary.ensureLookupQueryReady() }
-    val title = repository.files.loadCatalogue(account)?.episodes?.firstOrNull { it.id == episodeId }?.title.orEmpty()
-    return TranscriptLoad.Ready(account, episodeId, title, transcript)
+    val catalogue = repository.files.loadCatalogue(account)
+    val episode = catalogue?.episodes?.firstOrNull { it.id == episodeId }
+    val show = catalogue?.shows?.firstOrNull { it.id == episode?.show }?.name
+    return TranscriptLoad.Ready(account, episodeId, episode?.title.orEmpty(), show, transcript)
 }
 
 /**
@@ -162,6 +166,10 @@ private fun TranscriptPlayer(state: TranscriptLoad.Ready, readerSettings: Reader
     val scope = rememberCoroutineScope()
     val lines = state.transcript.lines
     val mediaId = podcastMediaId(state.account, state.episodeId, original = true)
+    val study = appContainer.podcastRepository.study
+    var statistics by rememberSaveable { mutableStateOf(false) }
+    if (statistics) PodcastStatistics(study) { statistics = false }
+    else PodcastStudyControls(study, mediaId)
     var controller by remember { mutableStateOf<MediaController?>(null) }
     var positionMs by remember { mutableLongStateOf(0L) }
     // Whether the player is on this recording; another episode playing highlights nothing.
@@ -178,7 +186,7 @@ private fun TranscriptPlayer(state: TranscriptLoad.Ready, readerSettings: Reader
 
     fun load(player: Player, startMs: Long) {
         player.setMediaItem(
-            MediaItem.Builder().setMediaId(mediaId).setMediaMetadata(MediaMetadata.Builder().setTitle(state.title).build()).build(),
+            MediaItem.Builder().setMediaId(mediaId).setMediaMetadata(MediaMetadata.Builder().setTitle(state.title).setArtist(state.show).build()).build(),
             startMs,
         )
         player.prepare()
@@ -223,6 +231,15 @@ private fun TranscriptPlayer(state: TranscriptLoad.Ready, readerSettings: Reader
         }
     }
     val current = if (ours) podcastTranscriptLineAt(lines, positionMs) else -1
+    // The controller can optimistically report the new item before the service accepts it.
+    LaunchedEffect(mediaId, lines, ours, study.tracker) {
+        if (ours) study.transcript(mediaId, lines)
+    }
+    LaunchedEffect(mediaId, current, showEnglish, study.tracker) {
+        if (showEnglish && !statistics && !lines.getOrNull(current)?.english.isNullOrBlank()) {
+            study.target(mediaId)?.record(VideoStudyEvent.translationView, source = "english")
+        }
+    }
 
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect { if (it is DragInteraction.Start) follow = false }
@@ -271,10 +288,15 @@ private fun TranscriptPlayer(state: TranscriptLoad.Ready, readerSettings: Reader
 
     fun lookUp(index: Int, selection: ReaderSelectionData) {
         // Looking a word up is a pause in listening; playback waits for the reader.
+        val target = study.target(mediaId)
+        target?.record(VideoStudyEvent.wordTap)
         controller?.pause()
         lookupJob?.cancel()
         lookupJob = scope.launch {
             val lookup = withContext(Dispatchers.IO) { createLookupPopupItem(selection = selection, options = lookupOptions) }
+            if (target != null && study.target(mediaId) === target) {
+                target.record(VideoStudyEvent.lookupResult, value = if (lookup == null) 0.0 else 1.0)
+            }
             if (lookup == null) {
                 popups = emptyList()
                 highlight = null
@@ -292,6 +314,7 @@ private fun TranscriptPlayer(state: TranscriptLoad.Ready, readerSettings: Reader
     fun playFrom(line: PodcastTranscriptLine) {
         val player = controller ?: return
         val startMs = (line.start * 1000).toLong()
+        study.target(mediaId)?.record(VideoStudyEvent.subtitleJump, source = "transcript")
         if (player.currentMediaItem?.mediaId == mediaId) player.seekTo(startMs) else load(player, startMs)
         dismissPopups()
         follow = true
@@ -303,6 +326,7 @@ private fun TranscriptPlayer(state: TranscriptLoad.Ready, readerSettings: Reader
         Modifier
             .fillMaxSize()
             .onGloballyPositioned { screenOrigin = it.positionInRoot() }
+            .podcastStudyInputs(study, mediaId)
             .pointerInput(Unit) { detectTapGestures { dismissPopups() } },
     ) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars)) {
@@ -317,8 +341,14 @@ private fun TranscriptPlayer(state: TranscriptLoad.Ready, readerSettings: Reader
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                IconButton(onClick = { statistics = true }) {
+                    Icon(Icons.Rounded.BarChart, stringResource(R.string.podcasts_stats_title))
+                }
                 if (hasEnglish) {
-                    IconButton(onClick = { showEnglish = !showEnglish }) {
+                    IconButton(onClick = {
+                        showEnglish = !showEnglish
+                        if (showEnglish) study.target(mediaId)?.record(VideoStudyEvent.translationOpen)
+                    }) {
                         Icon(
                             Icons.Rounded.Translate,
                             contentDescription = stringResource(

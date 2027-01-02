@@ -1,9 +1,6 @@
 package moe.antimony.hoshi.features.video
 
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -11,7 +8,8 @@ import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
-import androidx.core.content.ContextCompat
+import moe.antimony.hoshi.features.report.SupportEvent
+import moe.antimony.hoshi.features.report.supportLog
 import java.util.concurrent.Executors
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
@@ -25,7 +23,7 @@ import org.videolan.libvlc.util.VLCVideoLayout
 internal class VideoSoftwarePlayer(
     private val context: Context,
     private val session: VideoPlayback,
-    private val startPlaying: Boolean,
+    startPlaying: Boolean,
     private val descriptor: ParcelFileDescriptor? = null,
 ) {
     private val vlc = LibVLC(context, mutableListOf("--android-display-chroma=RV32", "--no-video-title-show", "--no-sub-autodetect-file",
@@ -41,20 +39,15 @@ internal class VideoSoftwarePlayer(
     private var stillSince = 0L
     private var pendingSeek: Long? = null
     val settling get() = pendingSeek != null || renderStill || !frames
+    val currentTime get() = engine.time
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
         .setOnAudioFocusChangeListener { if (!closed) focusChanged(it) }
         .build()
     private val hold = VideoFocus()
-    private val receiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && !closed) {
-                session.cancelPanelResume()
-                pause()
-            }
-        }
-    }
+    private var lastAudioSample = 0L
+    private var lostAudioBuffers = 0
     private var frames = false
     private var appliedAudio = false
     private var lastSeekAt = 0L
@@ -62,8 +55,6 @@ internal class VideoSoftwarePlayer(
     private val options = session.options
 
     init {
-        ContextCompat.registerReceiver(context, receiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
-            ContextCompat.RECEIVER_NOT_EXPORTED)
         engine.setEventListener { event ->
             if (closed) return@setEventListener
             when (event.type) {
@@ -132,7 +123,7 @@ internal class VideoSoftwarePlayer(
             media.release()
         }
         engine.videoScale = MediaPlayer.ScaleType.SURFACE_BEST_FIT
-        if (startPlaying) play()
+        if (wantsPlay) play()
         // Decode a still after returning from the background, or during a call.
         if (!wantsPlay) playMuted()
     }
@@ -170,9 +161,18 @@ internal class VideoSoftwarePlayer(
 
     private fun focusChanged(change: Int) {
         when (hold.change(change, wantsPlay)) {
-            VideoFocus.Step.Pause -> pause()
-            VideoFocus.Step.Resume -> play()
-            VideoFocus.Step.Wait -> suspendPlayback()
+            VideoFocus.Step.Pause -> {
+                supportLog.record(SupportEvent.VIDEO_AUDIO_FOCUS_LOST)
+                pause()
+            }
+            VideoFocus.Step.Resume -> {
+                play()
+                if (wantsPlay) supportLog.record(SupportEvent.VIDEO_AUDIO_RESUMED)
+            }
+            VideoFocus.Step.Wait -> {
+                supportLog.record(SupportEvent.VIDEO_AUDIO_INTERRUPTED)
+                suspendPlayback()
+            }
             VideoFocus.Step.Nothing -> Unit
         }
     }
@@ -245,6 +245,18 @@ internal class VideoSoftwarePlayer(
 
     fun tick() {
         if (closed || !initialized || !attached || ended) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (wantsPlay && now - lastAudioSample >= 1000L) {
+            lastAudioSample = now
+            // getMedia retains its result. Keep only the counter, never a device or track name.
+            engine.media?.let { media ->
+                try {
+                    val lost = media.stats?.lostAbuffers ?: return@let
+                    if (lost > lostAudioBuffers) supportLog.record(SupportEvent.VIDEO_AUDIO_BUFFERS_LOST)
+                    lostAudioBuffers = lost
+                } finally { media.release() }
+            }
+        }
         if (renderStill) {
             // The place may be missing in a damaged file. Do not play all of it unseen.
             if (frames && android.os.SystemClock.elapsedRealtime() - stillSince > 10_000) showStill()
@@ -265,7 +277,6 @@ internal class VideoSoftwarePlayer(
     fun close() {
         if (closed) return
         closed = true
-        context.unregisterReceiver(receiver)
         manager.abandonAudioFocusRequest(focus)
         engine.setEventListener(null)
         if (attached) engine.detachViews()

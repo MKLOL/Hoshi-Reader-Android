@@ -147,13 +147,16 @@ internal fun rememberVideoStudy(movie: VideoMovie): VideoStudy {
     return study
 }
 
+/** Only the display metadata belongs in either journal. */
+internal data class MediaStudyItem(val id: String, val title: String, val series: VideoSeries? = null)
+
 /**
- * Owned by one MoviePlayer. This uses its existing ticks, not another timer.
+ * Driven by one player (movie or podcast) on the main thread.
  * The UI thread never performs I/O. Record only timings, controls and numeric
  * attributes, never caption bodies, tapped words, provider settings or file URIs.
  */
 internal class VideoStudy(
-    private val movie: VideoMovie,
+    private val movie: MediaStudyItem,
     private val write: (VideoStudyBatch) -> Unit,
     private val currentRevision: () -> Long = { 0L },
     private val clock: () -> Long = SystemClock::elapsedRealtime,
@@ -161,6 +164,16 @@ internal class VideoStudy(
     private val zone: () -> ZoneId = ZoneId::systemDefault,
     private val sessionId: () -> String = { UUID.randomUUID().toString() },
 ) {
+    constructor(
+        movie: VideoMovie,
+        write: (VideoStudyBatch) -> Unit,
+        currentRevision: () -> Long = { 0L },
+        clock: () -> Long = SystemClock::elapsedRealtime,
+        wallClock: () -> Long = System::currentTimeMillis,
+        zone: () -> ZoneId = ZoneId::systemDefault,
+        sessionId: () -> String = { UUID.randomUUID().toString() },
+    ) : this(MediaStudyItem(movie.id, movie.title, movie.series), write, currentRevision, clock, wallClock, zone, sessionId)
+
     private var revision = currentRevision()
     private var session: VideoStudySession? = null
     private var phase = VideoStudyEvent.suspend
@@ -174,6 +187,7 @@ internal class VideoStudy(
     private var lastHourStart = 0L
     private var nextHour = 0L
     private var hourKey = 0L
+    private var hourZone: ZoneId? = null
     private val heard = mutableSetOf<VideoCue>()
     private val hours = mutableListOf<VideoStudyHour>()
     private val pending = mutableListOf<VideoStudyAction>()
@@ -187,6 +201,7 @@ internal class VideoStudy(
         waiting: Boolean,
         cues: List<VideoCue> = emptyList(),
         delayMs: Long = 0,
+        playbackAdvanced: Boolean = true,
     ) {
         // An open player can outlive clearing or toggling history. Never write its old session back.
         checkRevision()
@@ -212,7 +227,7 @@ internal class VideoStudy(
             )
             duration = 0
         }
-        settle(now, wall)
+        settle(now, wall, playbackAdvanced)
         position = positionMs.coerceAtLeast(0)
         if (durationMs > 0) duration = durationMs
         this.speed = speed.takeIf { it.isFinite() && it > 0 } ?: 1f
@@ -238,7 +253,16 @@ internal class VideoStudy(
 
     fun resetCues() = heard.clear()
 
-    fun record(kind: VideoStudyEvent, cue: VideoCue? = null, source: String? = null, value: Double? = null) {
+    fun checkpoint() {
+        checkRevision()
+        // Opening statistics must not grant listening time before the next confirmed sample.
+        flush(clock(), wallClock())
+    }
+
+    fun record(
+        kind: VideoStudyEvent, cue: VideoCue? = null, source: String? = null, value: Double? = null,
+        playbackAdvanced: Boolean = true,
+    ) {
         checkRevision()
         if (completed && kind in listOf(VideoStudyEvent.wordTap, VideoStudyEvent.translationOpen,
                 VideoStudyEvent.subtitleList, VideoStudyEvent.frameSelection, VideoStudyEvent.translationHistory)) {
@@ -249,18 +273,18 @@ internal class VideoStudy(
             kind != VideoStudyEvent.cardSent && kind != VideoStudyEvent.cardFailure) return
         val now = clock()
         val wall = wallClock()
-        settle(now, wall)
+        settle(now, wall, playbackAdvanced)
         if (kind.renewsFocus(source)) lastActivity = now
         append(kind, wall, cue, source, value?.takeIf(Double::isFinite))
         if (pending.size >= 64 || phase == VideoStudyEvent.suspend) flush(now, wall)
     }
 
-    fun suspendTracking() {
+    fun suspendTracking(playbackAdvanced: Boolean = true) {
         checkRevision()
         if (session == null || phase == VideoStudyEvent.suspend) return
         val now = clock()
         val wall = wallClock()
-        settle(now, wall)
+        settle(now, wall, playbackAdvanced)
         phase = VideoStudyEvent.suspend
         append(phase, wall)
         flush(now, wall)
@@ -303,11 +327,18 @@ internal class VideoStudy(
     }
 
     private fun hourAt(wall: Long): Long {
-        if (nextHour == 0L || wall < lastHourStart || wall >= nextHour) {
-            val time = Instant.ofEpochMilli(wall).atZone(zone())
-            val start = time.withMinute(0).withSecond(0).withNano(0)
-            lastHourStart = start.toInstant().toEpochMilli()
-            nextHour = start.plusHours(1).toInstant().toEpochMilli()
+        val currentZone = zone()
+        if (hourZone != currentZone || wall < lastHourStart || wall >= nextHour) {
+            hourZone = currentZone
+            val instant = Instant.ofEpochMilli(wall)
+            val time = instant.atZone(currentZone)
+            val hour = time.toOffsetDateTime().withMinute(0).withSecond(0).withNano(0).toInstant()
+            // A half-hour DST transition can shorten either end of a local hour.
+            val rules = currentZone.rules
+            lastHourStart = if (rules.getOffset(hour) == time.offset) hour.toEpochMilli()
+                else rules.previousTransition(instant.plusMillis(1))?.instant?.toEpochMilli() ?: wall
+            nextHour = minOf(hour.toEpochMilli() + 3_600_000,
+                rules.nextTransition(instant)?.instant?.toEpochMilli() ?: Long.MAX_VALUE)
             hourKey = time.toLocalDate().toEpochDay() * 24 + time.hour
         }
         return hourKey
@@ -315,13 +346,14 @@ internal class VideoStudy(
 
     private fun bucket(wall: Long) = hourly.getOrPut(hourAt(wall)) { VideoStudyMetrics() }
 
-    private fun settle(now: Long, wall: Long) {
+    private fun settle(now: Long, wall: Long, playbackAdvanced: Boolean = true) {
         val metrics = session?.metrics ?: return
         val was = lastTick
         lastTick = now
         if (now <= was) return
         when (phase) {
             VideoStudyEvent.playing -> {
+                if (!playbackAdvanced) return
                 // A stalled UI cannot turn one displayed frame into minutes watched.
                 val elapsed = minOf(1_000L, now - was)
                 metrics.watchedMs += elapsed
@@ -330,7 +362,7 @@ internal class VideoStudy(
                 while (at < wall) {
                     val hour = hourAt(at)
                     val delta = minOf(wall, maxOf(at + 1, nextHour)) - at
-                    val day = bucket(at)
+                    val day = hourly.getOrPut(hour) { VideoStudyMetrics() }
                     day.watchedMs += delta
                     day.focusedMs += delta
                     val previous = hours.lastOrNull()
@@ -374,7 +406,6 @@ internal class VideoStudy(
     private fun flush(now: Long, wall: Long) {
         val state = session ?: return
         lastWrite = now
-        nextHour = 0 // Refresh the device zone after a checkpoint.
         if (hourly.isEmpty() && pending.isEmpty()) return
         val snapshot = state.copy(endedMs = wall, positionMs = position, durationMs = duration,
             metrics = state.metrics.copy(), hours = hours.map { it.copy() })

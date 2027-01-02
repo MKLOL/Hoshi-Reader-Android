@@ -120,6 +120,7 @@ internal suspend fun VideoBarDetection.sample(view: SurfaceView): Boolean {
 }
 
 /** Fractions of the original frame retained around the center. Independent of screen rotation. */
+@kotlinx.serialization.Serializable
 internal data class VideoCrop(val width: Float = 1f, val height: Float = 1f) {
     companion object {
         fun aspect(frame: Float, target: Float): VideoCrop = when {

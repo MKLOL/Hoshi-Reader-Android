@@ -21,11 +21,22 @@ import kotlinx.serialization.json.putJsonArray
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Writer
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.ZonedDateTime
 import moe.antimony.hoshi.features.statistics.streakDate
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
+
+internal enum class MediaStudyKind(val key: String) { Video("video"), Podcast("podcast") }
+
+/** Resolve each local reset independently. A study day can be shorter or longer than 24 hours. */
+internal fun mediaReset(date: LocalDate, hour: Int, zone: ZoneId): Instant {
+    val local = date.atTime(hour.coerceIn(0, 23), 0)
+    val gap = zone.rules.getTransition(local)?.takeIf { it.isGap }
+    return gap?.instant ?: local.atZone(zone).toInstant()
+}
 
 internal data class VideoStudyEpisode(
     val latest: VideoStudySession,
@@ -99,10 +110,37 @@ internal data class VideoDashboard(
     val bytes: Long,
     val incomplete: Boolean,
     val resetHour: Int = 0,
+    val zone: ZoneId = ZoneId.systemDefault(),
+    val kind: MediaStudyKind = MediaStudyKind.Video,
+    val historyUnavailable: Boolean = false,
+    val version: Long = 0,
 ) {
+    /** Daily totals keep the local date where they were earned. The timeline shows
+     * actual playback instants in the current zone, including a repeated hour. */
+    fun timeline(): Map<String, LongArray> {
+        val start = mediaReset(today, resetHour, zone).toEpochMilli()
+        val end = mediaReset(today.plusDays(1), resetHour, zone).toEpochMilli()
+        val rows = mutableMapOf<String, LongArray>()
+        for (episode in episodes) for (session in episode.sessions) for (hour in session.hours) {
+            var at = maxOf(start, hour.startMs)
+            val until = minOf(end, hour.startMs + hour.watchedMs.coerceIn(0, 3_600_000))
+            while (at < until) {
+                val instant = Instant.ofEpochMilli(at)
+                val time = instant.atZone(zone)
+                val nextHour = time.toOffsetDateTime().withMinute(0).withSecond(0).withNano(0).plusHours(1)
+                val next = minOf(until, nextHour.toInstant().toEpochMilli(),
+                    zone.rules.nextTransition(instant)?.instant?.toEpochMilli() ?: Long.MAX_VALUE)
+                val row = rows.getOrPut(session.title) { LongArray(24) }
+                row[(time.hour + 24 - resetHour) % 24] += next - at
+                at = next
+            }
+        }
+        return rows
+    }
+
     /** A batch can span many movies, with no player open. Do not attribute it to a playback session. */
     fun includingBatchCards(counts: Map<LocalDate, Int>): VideoDashboard {
-        if (counts.isEmpty()) return this
+        if (kind != MediaStudyKind.Video || counts.isEmpty()) return this
         val recent = days.toMutableMap()
         for ((date, added) in counts) {
             if (date > today || date <= today.minusDays(366)) continue
@@ -151,7 +189,7 @@ internal data class VideoDashboard(
 
 /** One JSON object per line, using the same time units and envelopes as iOS. */
 internal object VideoHistoryExport {
-    val header = """{"type":"format","version":1,"medium":"video","dates":"unixMilliseconds","times":"seconds"}"""
+    fun header(kind: MediaStudyKind) = """{"type":"format","version":1,"medium":"${kind.key}","dates":"unixMilliseconds","times":"seconds"}"""
 
     fun session(value: VideoStudySession): JsonObject = buildJsonObject {
         put("type", "session")
@@ -236,10 +274,11 @@ internal object VideoHistoryExport {
 internal class VideoStudyStore @VisibleForTesting constructor(
     private val context: Context, private val eventLimit: Long = 24L * 1024 * 1024,
     private val clock: () -> ZonedDateTime = { ZonedDateTime.now() },
+    private val kind: MediaStudyKind = MediaStudyKind.Video,
 ) {
     private val lane = Dispatchers.IO.limitedParallelism(1)
     private val scope = CoroutineScope(lane + SupervisorJob())
-    private val file by lazy { context.noBackupFilesDir.resolve("video-study.sqlite") }
+    private val file by lazy { context.noBackupFilesDir.resolve("${kind.key}-study.sqlite") }
     private val db by lazy {
         SQLiteDatabase.openOrCreateDatabase(file, null).also { connection ->
             connection.execSQL("CREATE TABLE IF NOT EXISTS options (name TEXT PRIMARY KEY, value INTEGER NOT NULL)")
@@ -253,6 +292,10 @@ internal class VideoStudyStore @VisibleForTesting constructor(
 
     @Volatile
     var revision = 0L
+        private set
+
+    @Volatile
+    var version = 0L
         private set
 
     private fun option(key: String, default: Long): Long =
@@ -336,6 +379,7 @@ internal class VideoStudyStore @VisibleForTesting constructor(
             set("bytes", bytes)
         }
         backlog.clear()
+        version++
     }
 
     private fun sessions(read: (VideoStudySession) -> Unit) {
@@ -356,10 +400,22 @@ internal class VideoStudyStore @VisibleForTesting constructor(
         flush()
         val days = calendarDays()
         val rows = mutableListOf<VideoStudySession>()
-        sessions { rows.add(it) }
-        VideoDashboard.build(streakDate(clock(), resetHour), videoStudyDays(days, resetHour, rows),
+        // A damaged timeline must not hide totals, stop the reset clock or permit a partial export.
+        val historyUnavailable = try {
+            sessions { rows.add(it) }
+            false
+        } catch (_: android.database.SQLException) {
+            rows.clear()
+            true
+        } catch (_: IllegalArgumentException) {
+            rows.clear()
+            true
+        }
+        val now = clock()
+        VideoDashboard.build(streakDate(now, resetHour), videoStudyDays(days, resetHour, rows),
             option("goal", 10).toInt(), rows, option("enabled", 1) == 1L,
             file.length(), incomplete || option("trimmed", 0) != 0L, resetHour)
+            .copy(zone = now.zone, kind = kind, historyUnavailable = historyUnavailable, version = version)
     }
 
     suspend fun goal(minutes: Int, resetHour: Int = 3) = withContext(lane) {
@@ -371,8 +427,8 @@ internal class VideoStudyStore @VisibleForTesting constructor(
             val today = streakDate(now, resetHour).toEpochDay()
             val previous = day(today)
             // A day watched exclusively after midnight has no calendar row of its own.
-            // Preserve its original goal before replacing the row that supplies its fallback.
-            if (resetHour > 0 && previous != null && day(today - 1) == null) {
+            // Preserve its fallback even if the user temporarily chose a midnight reset.
+            if (previous != null && day(today - 1) == null) {
                 save(today - 1, VideoStudyDay(VideoStudyMetrics(), previous.goal))
             }
             save(today, previous?.copy(goal = minutes) ?: VideoStudyDay(VideoStudyMetrics(), minutes))
@@ -380,12 +436,14 @@ internal class VideoStudyStore @VisibleForTesting constructor(
             val calendar = now.toLocalDate().toEpochDay()
             if (calendar != today) day(calendar)?.let { save(calendar, it.copy(goal = minutes)) }
         }
+        version++
     }
 
     suspend fun recording(enabled: Boolean) = withContext(lane) {
         flush()
         set("enabled", if (enabled) 1L else 0L)
         revision++
+        version++
     }
 
     suspend fun clear() = withContext(lane) {
@@ -406,6 +464,7 @@ internal class VideoStudyStore @VisibleForTesting constructor(
             set("trimmed", 0)
         }
         revision++
+        version++
         incomplete = false
         // Compact only after explicit deletion, outside the transaction.
         runCatching { db.execSQL("VACUUM") }
@@ -415,7 +474,7 @@ internal class VideoStudyStore @VisibleForTesting constructor(
     suspend fun export(uri: Uri) = withContext(lane) {
         flush()
         requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use { out ->
-            out.appendLine(VideoHistoryExport.header)
+            out.appendLine(VideoHistoryExport.header(kind))
             sessions { row ->
                 ensureActive()
                 out.appendLine(VideoHistoryExport.session(row).toString())
@@ -436,10 +495,10 @@ internal class VideoStudyStore @VisibleForTesting constructor(
     }
 
     companion object {
-        @Volatile private var shared: VideoStudyStore? = null
+        private val shared = mutableMapOf<MediaStudyKind, VideoStudyStore>()
 
-        fun get(context: Context): VideoStudyStore = shared ?: synchronized(this) {
-            shared ?: VideoStudyStore(context.applicationContext).also { shared = it }
+        fun get(context: Context, kind: MediaStudyKind = MediaStudyKind.Video): VideoStudyStore = synchronized(this) {
+            shared.getOrPut(kind) { VideoStudyStore(context.applicationContext, kind = kind) }
         }
     }
 }

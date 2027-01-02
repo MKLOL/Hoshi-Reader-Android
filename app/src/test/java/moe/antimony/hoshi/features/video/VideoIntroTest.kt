@@ -48,6 +48,14 @@ class VideoIntroTest {
         )) assertNull(VideoIntro.detect(unsafe))
     }
 
+    @Test fun lateFramesDoNotReofferASkipButASeekOrNewSubtitleTimingCan() {
+        val intro = checkNotNull(VideoIntro.detect(pair()))
+        val skipped = VideoIntro.Offer(7, 120_000)
+        assertNull(intro.offer(119_900, 0, 1_200_000, 7, skipped))
+        assertEquals(VideoIntro.Offer(8, 120_000), intro.offer(45_000, 0, 1_200_000, 8, skipped))
+        assertEquals(VideoIntro.Offer(7, 121_000), intro.offer(120_000, 1000, 1_200_000, 7, skipped))
+    }
+
     @Test fun mismatchedMovieCannotOfferAnIntro() {
         val track = pair().take(2) + VideoCue(2_000_000, 2_002_000, "ええ")
         assertNull(checkNotNull(VideoIntro.detect(track)).target(40_000, 0, 1_200_000))

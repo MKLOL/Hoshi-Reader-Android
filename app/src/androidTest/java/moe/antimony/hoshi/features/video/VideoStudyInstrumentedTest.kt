@@ -6,13 +6,20 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.flow.filterNotNull
@@ -47,9 +54,12 @@ class VideoStudyInstrumentedTest {
     @Test fun introExpiresAfterTenSecondsAndReturnsWhilePausedOrAfterTouch() {
         val playing = mutableStateOf(true)
         val touch = mutableStateOf(0)
+        val visible = mutableStateOf(true)
+        val revision = mutableStateOf(1L)
         compose.mainClock.autoAdvance = false
         compose.setContent {
-            if (!rememberIntroExpired(playing.value, touch.value, 90_000L, 1L).value) {
+            val expired = rememberIntroExpired(playing.value, touch.value, 90_000L, revision.value)
+            if (visible.value && !expired.value) {
                 androidx.compose.material3.Text("Skip")
             }
         }
@@ -57,6 +67,11 @@ class VideoStudyInstrumentedTest {
         compose.mainClock.advanceTimeBy(9_900L)
         offer.assertExists()
         compose.mainClock.advanceTimeBy(200L)
+        offer.assertDoesNotExist()
+        compose.runOnIdle { visible.value = false }
+        compose.mainClock.advanceTimeBy(100L)
+        compose.runOnIdle { visible.value = true }
+        compose.mainClock.advanceTimeBy(100L)
         offer.assertDoesNotExist()
         compose.runOnIdle { touch.value++ }
         compose.mainClock.advanceTimeBy(100L)
@@ -69,6 +84,69 @@ class VideoStudyInstrumentedTest {
         compose.runOnIdle { playing.value = true }
         compose.mainClock.advanceTimeBy(10_100L)
         offer.assertDoesNotExist()
+        compose.runOnIdle { revision.value++ }
+        compose.mainClock.advanceTimeBy(100L)
+        offer.assertExists()
+    }
+
+    @Test fun outputLossBeforeTheDecoderIsReadyCancelsAutoplay() {
+        val movie = VideoMovie("headphones", "Example", File("video"))
+        compose.runOnUiThread {
+            val session = VideoPlayback(movie, VideoPreferences(compose.activity, movie.id)) { _, _ -> }
+            assertTrue(session.wantsToPlay)
+            session.audioOutputLost()
+            assertFalse(session.wantsToPlay)
+        }
+    }
+
+    @Test fun recentDividerDragsResetsAndAcceptsAccessibilityAdjustments() {
+        val ratio = mutableStateOf(0f)
+        compose.setContent {
+            MaterialTheme {
+                Row {
+                    RecentSidebar(640f, ratio.value, { ratio.value = it }) { Spacer(Modifier.width(it.dp)) }
+                }
+            }
+        }
+        val divider = compose.onNodeWithTag("video-recent-divider")
+        val initial = divider.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.center.x
+        divider.performTouchInput { swipe(center, center + Offset(width * 2f, 0f)) }
+        compose.waitForIdle()
+        assertTrue(divider.fetchSemanticsNode().boundsInRoot.center.x > initial)
+        divider.performTouchInput { doubleClick() }
+        compose.waitForIdle()
+        assertEquals(initial, divider.fetchSemanticsNode().boundsInRoot.center.x, 1f)
+        divider.performSemanticsAction(SemanticsActions.SetProgress) { it(150f) }
+        compose.runOnIdle { assertEquals(150f / 616f, ratio.value, .001f) }
+    }
+
+    @Test fun savedLessonsReadFuriganaFromTheirOwnMovieOrItsLivePlayer() {
+        val id = java.util.UUID.randomUUID().toString()
+        val settings = compose.activity.getSharedPreferences("video-viewer", android.content.Context.MODE_PRIVATE)
+        val movie = VideoMovie(id, "Example", File("video"))
+        val live = mutableStateOf<VideoPlayback?>(null)
+        val show = mutableStateOf(id)
+        try {
+            settings.edit().putBoolean("furigana.$id", false).apply()
+            compose.setContent {
+                RecentJapanese(VideoCue(0, 1000, "駅（えき）"), savedVideoFurigana(show.value, live.value))
+            }
+            val ruby = compose.onNodeWithTag("preview-ruby-0", useUnmergedTree = true)
+            ruby.assertDoesNotExist()
+            compose.runOnIdle {
+                val options = VideoPreferences(compose.activity, id)
+                options.furigana = true
+                live.value = VideoPlayback(movie, options) { _, _ -> }
+            }
+            ruby.assertExists()
+            compose.runOnIdle {
+                live.value?.options?.furigana = false
+                show.value = "$id-other"
+            }
+            ruby.assertExists()
+        } finally {
+            settings.edit().remove("furigana.$id").apply()
+        }
     }
 
     @Test fun queuedCardUsesThePopupGlossaryAndOriginalSurface() = runBlocking {

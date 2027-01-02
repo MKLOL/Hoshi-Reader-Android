@@ -103,7 +103,8 @@ private suspend fun preparePreview(
     request: CardRequest, context: Context, container: HoshiAppContainer, settings: AnkiSettings,
 ): Preview? = withContext(Dispatchers.IO) {
     val subtitle = request.subtitle
-    val text = videoCaptionSentence(subtitle.cue).text
+    val sentence = videoCaptionSentence(subtitle.cue)
+    val text = sentence.text
     val existing = request.existing
     val raw: String
     val mark: VideoMark
@@ -112,10 +113,11 @@ private suspend fun preparePreview(
         mark = existing
     } else {
         val hit = videoWordHit(text, request.offset, request.row,
-            container.dictionarySettingsRepository.settings.first(), container.dictionaryRepository::lookup)
+            container.dictionarySettingsRepository.settings.first(), sentence.ruby, container.dictionaryRepository::lookup)
             ?: return@withContext null
         raw = videoWordPayload(context, hit, settings)
-        val meaning = Json.parseToJsonElement(raw).jsonObject["summary"]?.jsonPrimitive?.content.orEmpty()
+        val meaning = hit.hit.term.glossaries.take(4).firstNotNullOfOrNull { it.glossary.shortGloss() }
+            ?: Json.parseToJsonElement(raw).jsonObject["summary"]?.jsonPrimitive?.content.orEmpty()
         mark = VideoMark(subtitle, SavedWord(hit.hit.term.expression, hit.hit.term.reading,
             hit.hit.matched, hit.offset, meaning))
     }
@@ -133,12 +135,17 @@ private suspend fun preparePreview(
 
 @Composable
 internal fun VideoCardPreview(request: CardRequest, close: () -> Unit) {
+    val container = LocalHoshiAppContainer.current
+    val destination by remember(container) { container.videoDestinations() }.collectAsStateWithLifecycle(initialValue = null)
+    key(request, destination) { CardDialog(request, destination, close) }
+}
+
+@Composable
+private fun CardDialog(request: CardRequest, target: VideoDestination?, close: () -> Unit) {
     val context = LocalContext.current
     val container = LocalHoshiAppContainer.current
     val store = container.videoSavedStudy
     val index by store.state.collectAsStateWithLifecycle()
-    val destination by remember(container) { container.videoDestinations() }.collectAsStateWithLifecycle(initialValue = null)
-    val target = destination
     val scope = rememberCoroutineScope()
     var preview by remember(request) { mutableStateOf<Preview?>(null) }
     var error by remember(request) { mutableStateOf<Int?>(null) }
@@ -147,8 +154,9 @@ internal fun VideoCardPreview(request: CardRequest, close: () -> Unit) {
     var ready by remember { mutableStateOf<WebView?>(null) }
     var rendered by remember { mutableStateOf(false) }
     LaunchedEffect(request) {
+        if (target == null) return@LaunchedEffect
         try {
-            preview = preparePreview(request, context, container, container.ankiRepository.settings.first())
+            preview = preparePreview(request, context, container, target.settings)
             if (preview == null) error = R.string.video_caption_no_match
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { error = R.string.video_preview_failed }
@@ -196,6 +204,10 @@ internal fun VideoCardPreview(request: CardRequest, close: () -> Unit) {
                         }))
                     }
                     TextButton(close, enabled = !saving) { Text(stringResource(R.string.action_done)) }
+                }
+                if (target?.account?.useBookSync == false) {
+                    Text(stringResource(R.string.video_preview_anki), Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                     if (card != null) AndroidView(

@@ -1,5 +1,9 @@
 package moe.antimony.hoshi.features.video
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -20,7 +24,7 @@ import java.time.ZoneId
 class VideoStudyTest {
     private class Player(
         start: String = "2026-07-02T09:00:00Z",
-        zone: ZoneId = ZoneId.of("UTC"),
+        var zone: ZoneId = ZoneId.of("UTC"),
     ) {
         private val origin = Instant.parse(start).toEpochMilli()
         var now = 0L
@@ -214,6 +218,61 @@ class VideoStudyTest {
         val later = paused.dashboard().days[LocalDate.parse("2026-07-03")]!!.metrics
         assertEquals(29_000L, later.pausedMs)
         assertEquals(4000L, later.focusedMs)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun anOpenDashboardWakesAtResetRatherThanTheNextPoll() = runTest {
+        val origin = Instant.parse("2027-03-14T06:59:59.500Z")
+        val zone = ZoneId.of("America/New_York")
+        val ticks = mediaStatisticsTicks(3) {
+            origin.plusMillis(testScheduler.currentTime).atZone(zone)
+        }.take(2).toList()
+        assertEquals(listOf(LocalDate.parse("2027-03-13") to zone, LocalDate.parse("2027-03-14") to zone), ticks)
+        assertEquals(500L, testScheduler.currentTime)
+    }
+
+    @Test fun studyDayResetsAtTheLocalHourAcrossBothDaylightSavingChanges() {
+        val zone = ZoneId.of("America/New_York")
+        for ((date, hours) in listOf("2027-03-13" to 23L, "2027-11-06" to 25L)) {
+            val day = LocalDate.parse(date)
+            val start = mediaReset(day, 3, zone)
+            val end = mediaReset(day.plusDays(1), 3, zone)
+            assertEquals(hours * 3600L, end.epochSecond - start.epochSecond)
+            assertEquals(3, end.atZone(zone).hour)
+        }
+    }
+
+    @Test fun travelChangesTheTimelineImmediatelyWithoutMovingEarlierDailyTotals() {
+        val p = Player("2026-07-02T23:15:00Z")
+        p.sample()
+        p.now += 500
+        p.sample()
+        p.zone = ZoneId.of("Asia/Tokyo")
+        p.now += 500
+        p.study.record(VideoStudyEvent.wordTap)
+        p.study.finish()
+        val dashboard = p.dashboard(3).copy(zone = p.zone, resetHour = 3)
+        assertEquals(500L, dashboard.days.getValue(dashboard.today.minusDays(1)).metrics.watchedMs)
+        assertEquals(500L, dashboard.days.getValue(dashboard.today).metrics.watchedMs)
+        assertEquals(1L, dashboard.days.getValue(dashboard.today).metrics.wordTaps)
+        val timeline = dashboard.timeline().getValue("A")
+        assertEquals(1_000L, timeline[8 - 3]) // both instants are in the current Tokyo morning
+        assertEquals(1_000L, timeline.sum())
+    }
+
+    @Test fun resetSplitsOnlyElapsedPlaybackAcrossTheBoundary() {
+        val p = Player("2026-07-03T02:59:59.250Z")
+        p.sample()
+        p.now += 1_000
+        p.sample()
+        p.study.record(VideoStudyEvent.translationView)
+        p.study.finish()
+        val dashboard = p.dashboard(3).copy(zone = p.zone, resetHour = 3)
+        assertEquals(750L, dashboard.days.getValue(dashboard.today.minusDays(1)).metrics.watchedMs)
+        assertEquals(250L, dashboard.days.getValue(dashboard.today).metrics.watchedMs)
+        assertEquals(1L, dashboard.days.getValue(dashboard.today).metrics.translations)
+        assertEquals(250L, dashboard.timeline().getValue("A").sum())
+        assertEquals(1_000L, dashboard.totals.watchedMs)
     }
 
     @Test fun repeatedFallHourExportsActualInstantsEvenAfterTravel() {

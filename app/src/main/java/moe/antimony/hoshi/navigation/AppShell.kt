@@ -334,6 +334,7 @@ fun AppShell(
                         )
                     }
                     AppRoute.StudyRoute -> StudyScreen(
+                        anki = appContainer.ankiRepository,
                         isCurrent = { backStack.lastOrNull() == AppRoute.StudyRoute },
                         repository = appContainer.httpSyncSettingsRepository,
                         onClose = ::popRoute,
