@@ -7,6 +7,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [v1.2.11] - 2027-01-02
+
 ### Added
 
 - Review Book Sync flashcards from the library. Vocabulary cards show the word and furigana. English prompts and kanji keywords stay on the question side. Choose readings, example sentences and duplicates in Study settings. Wait for **Ready offline** before disconnecting, then reopen Study when connected to sync saved answers.
