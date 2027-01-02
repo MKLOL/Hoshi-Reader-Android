@@ -12,6 +12,7 @@ interface AnkiVideoSource {
     fun pronounced(automatic: Boolean) {}
     suspend fun isCurrent(): Boolean
     fun fields(): AnkiVideoFields
+    fun studyFields(matched: String, sentenceOffset: Int?): AnkiVideoFields = fields()
     suspend fun frameJpeg(): ByteArray?
     suspend fun sentenceAudio(context: Context): ByteArray?
     suspend fun didMine()

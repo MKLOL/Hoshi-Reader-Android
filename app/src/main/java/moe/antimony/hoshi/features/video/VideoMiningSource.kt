@@ -31,17 +31,34 @@ internal fun miningCue(shown: List<VideoCue>, sentenceOffset: Int?): VideoCue? {
     return null
 }
 
-internal fun ReaderSentence.ankiReadings(): String = buildString {
+internal fun ReaderSentence.ankiReadings(matched: String = "", sentenceOffset: Int? = null): String = buildString {
+    // The lookup offset is in visible UTF-16 text. Emphasize only the tapped occurrence,
+    // splitting at ruby boundaries so readings and markup never count toward the match.
+    val from = sentenceOffset?.takeIf { matched.isNotBlank() && text.startsWith(matched, it) }
+    fun appendSurface(start: Int, end: Int) {
+        if (start >= end) return
+        if (from == null || end <= from || start >= from + matched.length) {
+            append(text.substring(start, end).ankiVideoText())
+            return
+        }
+        val left = maxOf(start, from)
+        val right = minOf(end, from + matched.length)
+        append(text.substring(start, left).ankiVideoText())
+        append("<b>").append(text.substring(left, right).ankiVideoText()).append("</b>")
+        append(text.substring(right, end).ankiVideoText())
+    }
+
     var start = 0
     for (entry in ruby) {
         if (entry.start !in start until text.length || entry.length !in 1..(text.length - entry.start)) continue
         val end = entry.start + entry.length
-        append(text.substring(start, entry.start).ankiVideoText())
-        append("<ruby>").append(text.substring(entry.start, end).ankiVideoText())
+        appendSurface(start, entry.start)
+        append("<ruby>")
+        appendSurface(entry.start, end)
         append("<rt>").append(entry.reading.ankiVideoText()).append("</rt></ruby>")
         start = end
     }
-    append(text.substring(start).ankiVideoText())
+    appendSurface(start, text.length)
 }
 
 private val translationRenderer = HtmlRenderer.builder().extensions(MARKDOWN_EXTENSIONS)
@@ -111,13 +128,15 @@ internal fun videoMiningSource(
 
         override suspend fun isCurrent() = withContext(Dispatchers.Main.immediate) { current() }
 
-        override fun fields(): AnkiVideoFields {
+        override fun fields() = studyFields("", null)
+
+        override fun studyFields(matched: String, sentenceOffset: Int?): AnkiVideoFields {
             val line = videoCaptionSentence(cue)
             val annotated = runCatching { line.withVideoReadings() }.getOrDefault(line)
             return AnkiVideoFields(
                 sentence = line.text,
                 sourceTitle = movie.title.ankiVideoText() + " · " + videoTime(position),
-                readings = annotated.ankiReadings(),
+                readings = annotated.ankiReadings(matched, sentenceOffset),
                 translation = ankiTranslation(cue.translation.orEmpty()),
             )
         }

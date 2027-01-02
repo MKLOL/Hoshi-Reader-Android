@@ -1,6 +1,8 @@
 package moe.antimony.hoshi.features.video
 
 import moe.antimony.hoshi.features.anki.ankiVideoText
+import moe.antimony.hoshi.features.reader.ReaderSelectionData
+import moe.antimony.hoshi.features.reader.ReaderSelectionRect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -30,6 +32,34 @@ class VideoMiningTest {
             sentence.ankiReadings(),
         )
         assertEquals("&quot;&amp;&lt;&gt;&#39;<br>", "\"&<>'\r\n".ankiVideoText())
+    }
+
+    @Test fun bookSyncMarksOnlyTheTappedOccurrenceInTheSpeakersVisibleText() {
+        val lines = listOf(VideoCue(0, 1000, "先(さき)"), VideoCue(0, 1000, "🌊橋(はし)と橋(はし)へ<&"))
+        val shown = lines.joinToString("\n") { videoCaptionSentence(it).text }
+        val selection = ReaderSelectionData(
+            "橋へ", shown, ReaderSelectionRect(0.0, 0.0, 1.0, 1.0), null, shown.lastIndexOf("橋"),
+        ).inLine(lines)
+        val line = videoCaptionSentence(lines.last())
+        val offset = selection.sentenceOffset
+        assertEquals("🌊橋と".length, offset)
+        assertEquals(
+            "🌊<ruby>橋<rt>はし</rt></ruby>と<ruby><b>橋</b><rt>はし</rt></ruby><b>へ</b>&lt;&amp;",
+            line.ankiReadings("橋へ", offset),
+        )
+        val original = "🌊<ruby>橋<rt>はし</rt></ruby>と<ruby>橋<rt>はし</rt></ruby>へ&lt;&amp;"
+        assertEquals(original, line.ankiReadings()) // External Anki keeps its original field.
+        assertEquals(original, line.ankiReadings("橋へ", null))
+        assertEquals(original, line.ankiReadings("橋", offset!! + 1))
+    }
+
+    @Test fun bookSyncMarksPartialRubyBasesAndEscapesEveryPieceOfTheMatch() {
+        val line = videoCaptionSentence(VideoCue(0, 1000, "東京(とうきょう)<&大阪(おおさか)[x]"))
+        assertEquals(
+            "<ruby>東<b>京</b><rt>とうきょう</rt></ruby><b>&lt;&amp;</b>" +
+                "<ruby><b>大</b>阪<rt>おおさか</rt></ruby>&#91;x]",
+            line.ankiReadings("京<&大", 1),
+        )
     }
 
     @Test fun clipUsesSourceTimeAndClipsOnlyAtTheEndsOfTheMovie() {

@@ -214,6 +214,9 @@ class StudyScreenInstrumentedTest {
         js("document.querySelector('#buttons .primary').click()")
         waitFor("document.querySelector('.answer')?.textContent.includes('book') && document.querySelectorAll('.grade').length === 4")
         waitFor("document.querySelector('.answer img')?.naturalWidth === 13")
+        // Leave activation to the focused button. A document shortcut must never grade Good here.
+        assertEquals("true", js("document.querySelector('button.grade.g3').dispatchEvent(" +
+            "new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))"))
         js("document.querySelector('button.grade.g3').click()")
         waitFor("document.querySelector('.overview') && document.getElementById('notice').textContent.includes('offline')")
         assertEquals(0, server.saved.get())
@@ -461,13 +464,14 @@ class StudyScreenInstrumentedTest {
         override suspend fun putIfUnchanged(
             key: String, contentType: String, body: ByteArray, expectedEtag: String?,
         ): HttpSyncKvWriteResponse {
-            check(!offline && expectedEtag == null && key.startsWith("study/v1/notes/"))
+            check(!offline && expectedEtag == null)
+            check(key.startsWith("study/v1/notes/") || key.startsWith("study/v1/events/"))
             check(values.putIfAbsent(key, body) == null)
             saved.incrementAndGet()
             return HttpSyncKvWriteResponse(key, "", "sha256:" + CoreStudyNote.hash(body), body.size.toLong(), contentType)
         }
         override suspend fun put(key: String, contentType: String, body: ByteArray): HttpSyncKvWriteResponse {
-            check(!offline && (key.startsWith("study/v1/events/") || key == "study/v1/duplicates"))
+            check(!offline && key == "study/v1/duplicates")
             values[key] = body
             saved.incrementAndGet()
             return HttpSyncKvWriteResponse(key, "", "sha256:" + CoreStudyNote.hash(body), body.size.toLong(), contentType)

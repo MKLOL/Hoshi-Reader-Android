@@ -28,13 +28,18 @@ internal fun studyNote(
     if (video != null && picture == null) throw StudySaveFailure(R.string.anki_video_frame_failed)
     if (video != null && sentenceAudio == null) throw StudySaveFailure(R.string.study_card_video_audio_failed)
     if (context.mangaBubble != null && picture == null) throw StudySaveFailure(R.string.study_card_manga_failed)
+    val selection = payload.popupSelectionText.takeIf { it.isNotBlank() }?.ankiVideoText().orEmpty()
+    val meaning = selection.ifBlank {
+        AnkiHandlebarRenderer.render("{selected-glossary}", payload, context)
+            .ifBlank { payload.glossaryFirst }.ifBlank { payload.glossary }
+    }
     val fields = linkedMapOf(
         "Expression" to word.ankiVideoText(),
         "ExpressionReading" to payload.reading.ankiVideoText(),
         "ExpressionFurigana" to payload.furiganaPlain.ankiVideoText(),
-        "Glossary" to payload.glossary,
-        "MainDefinition" to payload.glossaryFirst,
-        "SelectionText" to payload.popupSelectionText.ankiVideoText(),
+        "Glossary" to payload.glossary.ifBlank { payload.glossaryFirst },
+        "MainDefinition" to meaning,
+        "SelectionText" to selection,
         "Sentence" to AnkiHandlebarRenderer.render("{sentence}", payload, context.copy(videoFields = video)),
         "SentenceFurigana" to video?.readings.orEmpty(),
         "SentenceTranslation" to video?.translation.orEmpty(),
@@ -55,7 +60,7 @@ internal fun studyNote(
             else -> "reader"
         },
         word = word, reading = payload.reading,
-        meaning = payload.popupSelectionText.ifBlank { payload.glossaryFirst.ifBlank { payload.glossary } },
+        meaning = meaning,
         sentence = video?.sentence ?: context.sentence, fields = fields, media = media,
     )
 }

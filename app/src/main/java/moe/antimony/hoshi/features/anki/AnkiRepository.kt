@@ -357,7 +357,7 @@ class AnkiRepository(
             else -> null
         }
         checkCurrent()
-        val video = source?.fields()
+        val video = source?.studyFields(payload.matched, selection.sentenceOffset)
         val clip = if (source != null) source.sentenceAudio(context) else {
             selection.sasayakiAudioPath?.let(::File)?.takeIf { it.isFile && it.length() in 1L..8_388_608L }?.readBytes()
         }

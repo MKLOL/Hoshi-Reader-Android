@@ -10,6 +10,8 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import moe.sui.booksync.BookSyncMining
 import moe.sui.booksync.DuplicateStudyWord
+import moe.sui.booksync.HttpSyncException
+import moe.sui.booksync.StudyBridge
 import moe.sui.booksync.StudyRecord
 import moe.sui.booksync.StudyOutbox
 import moe.sui.booksync.StudyPending
@@ -145,6 +147,89 @@ class BookSyncMiningTest {
         assertTrue(rejectedKey in kv.keys())
     }
 
+    @Test fun largerRemoteNoteDoesNotBlockAQueuedSuccessorAfterRestart() = runBlocking<Unit> {
+        val store = ContentAddressedKv()
+        store.failPuts = { true }
+        val first = note().copy(created = 101)
+        assertFalse(restart().add(store, first)) // The destination is already journaled.
+        store.failPuts = { false }
+        val key = "study/v1/notes/" + first.id
+        val remote = ByteArray(STUDY_NOTE_BYTES + 1)
+        store.put(key, "application/json", remote)
+        val next = studyNote(payload.copy(expression = "橋"), context, defaults, null, null, null, null)
+        assertFalse(restart().add(store, next.copy(created = 102), tryNow = false))
+
+        assertTrue(restart().flush(store))
+        assertEquals(StudyPending(conflicts = 1), restart().status("test"))
+        assertArrayEquals(remote, store.body(key))
+        assertTrue("study/v1/notes/" + next.id in store.keys())
+    }
+
+    @Test fun competingAndAcknowledgedNoteCreatesHandleBothConflictCodes() = runBlocking<Unit> {
+        for (status in listOf(409, 412)) for (same in listOf(false, true)) {
+            val store = ContentAddressedKv()
+            val racing = object : HttpSyncKvTransport by store {
+                override suspend fun putIfUnchanged(
+                    key: String, contentType: String, body: ByteArray, expectedEtag: String?,
+                ): HttpSyncKvWriteResponse {
+                    assertNull(expectedEtag)
+                    store.put(key, contentType, if (same) body else ByteArray(STUDY_NOTE_BYTES + 1))
+                    throw HttpSyncException("conflict", status)
+                }
+            }
+            val outcome = runCatching { restart().add(racing, note()) }
+            if (same) assertTrue(outcome.getOrThrow())
+            else assertTrue(outcome.exceptionOrNull() is DuplicateStudyWord)
+            assertEquals(1, store.puts)
+            assertEquals(StudyPending(), restart().status("test"))
+        }
+    }
+
+    @Test fun reviewRetriesOnlyConfirmTheSameEventAndDoNotOverwriteAnotherRating() = runBlocking<Unit> {
+        val id = "b7ac9780-96ee-4080-9df7-66fcd14ea941"
+        val key = "study/v1/events/" + id
+        val grade = """{"v":1,"id":"$id","type":"rate","card":"a","time":10,"rating":3}"""
+        for (status in listOf(409, 412)) {
+            val store = ContentAddressedKv(opaqueEtags = true)
+            val transport = object : HttpSyncKvTransport by store {
+                override suspend fun putIfUnchanged(
+                    key: String, contentType: String, body: ByteArray, expectedEtag: String?,
+                ): HttpSyncKvWriteResponse {
+                    assertNull(expectedEtag)
+                    if (key in store.keys()) throw HttpSyncException("conflict", status)
+                    store.putIfUnchanged(key, contentType, body, expectedEtag)
+                    throw java.io.IOException("lost reply")
+                }
+            }
+            val bridge = StudyBridge(transport, "test")
+            assertTrue(runCatching { bridge.run("put", key, grade) }.exceptionOrNull() is java.io.IOException)
+            assertEquals(true, bridge.run("put", key, grade))
+            val changed = grade.replace("\"rating\":3", "\"rating\":1")
+            assertTrue(runCatching { bridge.run("put", key, changed) }.isFailure)
+            assertEquals(1, store.puts)
+            assertArrayEquals(grade.toByteArray(), store.body(key))
+        }
+    }
+
+    @Test fun duplicatePreferenceRemainsMutableAndNewReviewsVerifyTheirReceipts() = runBlocking<Unit> {
+        val kv = ContentAddressedKv(opaqueEtags = true)
+        val bridge = StudyBridge(kv, "test")
+        val policy = "study/v1/duplicates"
+        for (value in listOf("true", "false")) assertEquals(true, bridge.run("put", policy, value))
+        assertEquals("false", kv.body(policy).decodeToString())
+        val id = "db7b4025-4385-437f-8756-6865a6677efd"
+        val key = "study/v1/events/" + id
+        val event = """{"v":1,"id":"$id","type":"undo","time":20,"target":"a"}"""
+        assertEquals(true, bridge.run("put", key, event))
+        assertArrayEquals(event.toByteArray(), kv.body(key))
+        val falseReceipt = object : HttpSyncKvTransport by kv {
+            override suspend fun putIfUnchanged(key: String, contentType: String, body: ByteArray, expectedEtag: String?) =
+                HttpSyncKvWriteResponse(key, "", "opaque", body.size.toLong(), contentType)
+        }
+        val other = event.replace("\"time\":20", "\"time\":30")
+        assertTrue(runCatching { StudyBridge(falseReceipt, "test").run("put", key, other) }.isFailure)
+    }
+
     @Test fun malformedOrOversizedCardsAndOnlineDuplicatesNeverEnterQueue() = runBlocking<Unit> {
         val kv = ContentAddressedKv()
         for (bad in listOf(note().copy(source = "video"), note().copy(source = "manga"),
@@ -179,6 +264,26 @@ class BookSyncMiningTest {
         assertFalse(cloud.popupSettings.allowDupes)
         assertFalse(cloud.popupSettings.useAnkiConnect)
         assertFalse(cloud.copy(cardDestination = CardDestination("fixture", false)).popupSettings.isConfigured)
+    }
+
+    @Test fun studyMeaningUsesTheEscapedExcerptThenChosenDictionaryBeforeFallingBack() {
+        val chosen = payload.copy(
+            selectedDictionary = "B [2026-01-01]",
+            singleGlossaries = mapOf("A" to "first", "B" to "<em>chosen</em>", "C" to "  "),
+        )
+        fun card(input: AnkiMiningPayload) = studyNote(input, context, defaults, null, null, null, null)
+        val excerpt = card(chosen.copy(popupSelectionText = "a < b & c\n[sound:test.mp3]"))
+        assertEquals("a &lt; b &amp; c<br>&#91;sound:test.mp3]", excerpt.meaning)
+        assertEquals(excerpt.meaning, excerpt.fields["MainDefinition"])
+        assertEquals(excerpt.meaning, excerpt.fields["SelectionText"])
+        assertEquals(payload.glossary, excerpt.fields["Glossary"])
+        val dictionary = card(chosen.copy(popupSelectionText = " \n"))
+        assertEquals("<em>chosen</em>", dictionary.meaning)
+        assertEquals(dictionary.meaning, dictionary.fields["MainDefinition"])
+        assertFalse("SelectionText" in dictionary.fields)
+        assertEquals(payload.glossary, dictionary.fields["Glossary"])
+        assertEquals(payload.glossaryFirst, card(chosen.copy(selectedDictionary = "C")).meaning)
+        assertEquals(payload.glossary, card(chosen.copy(selectedDictionary = "missing", glossaryFirst = " ")).meaning)
     }
 
     @Test fun bothVideoMediaRequiredAndMappedWithTheSameSentence() {
