@@ -134,7 +134,7 @@ internal fun VideoStudyNotes(
                 MarkdownText(notes, firstColumn = { table, index ->
                     val row = vocabulary[index]
                     if (subtitle == null || row == null || table.parent !== notes) null else
-                        MarkdownTableAction(queued.any { it.offset == row.offset && it.matched == row.surface },
+                        MarkdownTableAction(queued.any(row::queued),
                             replaced[index].orEmpty()) {
                             preview = CardRequest(subtitle, movie, row = row)
                         }

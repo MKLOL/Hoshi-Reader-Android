@@ -24,6 +24,86 @@ class VideoVocabularyTest {
         assertEquals(sentence.indexOf("閉"), word.offset)
     }
 
+    @Test fun irregularKuruInflectionsKeepTheHeadwordAndCheckCompoundReadings() = kotlinx.coroutines.runBlocking {
+        for ((surface, reading) in listOf("来た" to "きた", "来て" to "きて", "来ない" to "こない",
+                "持って来た" to "もってきた")) {
+            val compound = surface.startsWith("持")
+            val base = if (compound) "持って来る" else "来る"
+            val kana = if (compound) "もってくる" else "くる"
+            val row = VocabularyRow(surface, reading, "come", 0, readingColumn = 1)
+            val native = hit(base, kana, surface)
+            native.term.glossaries[0] = GlossaryEntry("dict", """["to come"]""", "vk", "")
+            fun search(text: String, count: Int, scan: Int) =
+                if (text == surface) listOf(native) else emptyList()
+            val chosen = requireNotNull(videoWordHit(surface, null, row, DictionarySettings(), ::search))
+            assertEquals(base, chosen.hit.term.expression)
+            assertEquals(surface, chosen.hit.matched)
+            val display = mapOf(1 to row).videoDictionaryForms(surface, DictionarySettings(), ::search)
+            assertEquals(base, display.getValue(1)[0])
+            assertEquals(kana, display.getValue(1)[1])
+            val wrong = row.copy(reading = "み" + reading.drop(1))
+            assertNull(videoWordHit(surface, null, wrong, DictionarySettings(), ::search))
+            assertNull(videoWordHit(surface, null, row.copy(reading = reading + "な"), DictionarySettings(), ::search))
+        }
+        val row = VocabularyRow("行って", "いって", "go", 0)
+        assertNull(videoWordHit(row.surface, null, row, DictionarySettings()) { input, _, _ ->
+            if (input == row.surface) listOf(hit("行う", "おこなう", row.surface)) else emptyList()
+        })
+    }
+
+    @Test fun ambiguousInflectionsKeepTheLessonTextAndAllowRankedTaps() = kotlinx.coroutines.runBlocking {
+        fun verb(base: String, kana: String, surface: String) = hit(base, kana, surface).apply {
+            term.glossaries[0] = GlossaryEntry("dict", """["dictionary gloss"]""", "v5u", "")
+        }
+        val settings = DictionarySettings()
+        val said = VocabularyRow("いった", "いった", "said", 2, 1, 2)
+        val sentence = "そういった"
+        fun kana(text: String, count: Int, scan: Int) = listOf(
+            verb("行く", "いく", "いった"), verb("言う", "いう", "いった"),
+        )
+        assertTrue(mapOf(1 to said).videoDictionaryForms(sentence, settings, ::kana).isEmpty())
+        assertNotNull(videoWordHit(sentence, null, said, settings, ::kana))
+        assertNotNull(videoWordHit(sentence, 2, said, settings, ::kana))
+
+        val row = VocabularyRow("行って", null, "go", 0)
+        fun kanji(text: String, count: Int, scan: Int) = listOf(
+            verb("行う", "おこなう", text), verb("行く", "いく", text), verb("行く", "イク", text),
+        )
+        assertTrue(mapOf(1 to row).videoDictionaryForms(row.surface, settings, ::kanji).isEmpty())
+        assertNotNull(videoWordHit(row.surface, null, row, settings, ::kanji))
+        val known = mapOf(1 to row.copy(reading = "いって")).videoDictionaryForms(row.surface, settings, ::kanji)
+        assertEquals("行く", known[1]?.get(0))
+        val twoReadings = mapOf(1 to row).videoDictionaryForms(row.surface, settings, { text, _, _ ->
+            listOf(verb("行く", "いく", text), verb("行く", "ゆく", text))
+        })
+        assertTrue(twoReadings.isEmpty())
+    }
+
+    @Test fun aSentenceTapCanSelectInsideAPhraseButCellTapsRequireTheFullPhrase() {
+        val text = "学校の先生"
+        val phrase = VocabularyRow(text, "がっこうのせんせい", "school teacher", 0)
+        fun lookup(query: String, count: Int, scan: Int) = when {
+            query.startsWith("学校") -> listOf(hit("学校", "がっこう"))
+            query.startsWith("先生") -> listOf(hit("先生", "せんせい"))
+            else -> emptyList()
+        }
+        assertNull(videoWordHit(text, null, phrase, DictionarySettings(), ::lookup))
+        assertEquals("学校", videoWordHit(text, 0, phrase, DictionarySettings(), ::lookup)?.hit?.term?.expression)
+        assertEquals("先生", videoWordHit(text, 3, phrase, DictionarySettings(), ::lookup)?.hit?.term?.expression)
+        assertEquals(3, videoWordHit(text, 3, phrase, DictionarySettings(), ::lookup)?.offset)
+    }
+
+    @Test fun queuedDictionaryRowMatchesTheHeadwordButSurfaceRowsRespectOccurrence() {
+        val word = SavedWord("食べる", "たべる", "食べた", 3, "eat")
+        val row = VocabularyRow("食べる", "タベル", "eat", null)
+        assertTrue(row.queued(word))
+        assertTrue(row.copy(reading = null).queued(word))
+        assertFalse(row.copy(reading = "ちがう").queued(word))
+        assertFalse(row.copy(surface = "見る").queued(word))
+        assertTrue(row.copy(surface = "食べた", offset = 3).queued(word))
+        assertFalse(row.copy(surface = "食べた", offset = 0).queued(word))
+    }
+
     @Test fun contractedProgressiveCanUseVerifiedHeadwordWhenOnlyTheStemMatched() {
         val sentence = "（小鞠） タヌキ 飼ってるの？"
         val row = VocabularyRow("飼ってる", "かってる", "keep as a pet", sentence.indexOf("飼"))

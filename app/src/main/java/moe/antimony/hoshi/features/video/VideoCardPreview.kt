@@ -32,7 +32,6 @@ import moe.antimony.hoshi.features.anki.*
 import moe.antimony.hoshi.features.dictionary.LookupPopupAssets
 import moe.antimony.hoshi.features.dictionary.LookupPopupHtml
 import moe.antimony.hoshi.features.dictionary.currentDictionaryStyles
-import moe.antimony.hoshi.features.sync.http.CardDestination
 
 private const val PREVIEW_ORIGIN = "https://preview.seiun.invalid/"
 
@@ -138,7 +137,8 @@ internal fun VideoCardPreview(request: CardRequest, close: () -> Unit) {
     val container = LocalHoshiAppContainer.current
     val store = container.videoSavedStudy
     val index by store.state.collectAsStateWithLifecycle()
-    val target by container.ankiRepository.cardDestination.collectAsStateWithLifecycle(initialValue = CardDestination())
+    val destination by remember(container) { container.videoDestinations() }.collectAsStateWithLifecycle(initialValue = null)
+    val target = destination
     val scope = rememberCoroutineScope()
     var preview by remember(request) { mutableStateOf<Preview?>(null) }
     var error by remember(request) { mutableStateOf<Int?>(null) }
@@ -189,7 +189,11 @@ internal fun VideoCardPreview(request: CardRequest, close: () -> Unit) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.video_card_preview), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     TextButton({ answer = !answer }, enabled = rendered) {
-                        Text(stringResource(if (answer) R.string.video_front else R.string.video_back_of_card))
+                        Text(stringResource(when {
+                            !answer -> R.string.video_back_of_card
+                            target?.account?.useBookSync == true -> R.string.video_default_front
+                            else -> R.string.video_front
+                        }))
                     }
                     TextButton(close, enabled = !saving) { Text(stringResource(R.string.action_done)) }
                 }
@@ -214,25 +218,34 @@ internal fun VideoCardPreview(request: CardRequest, close: () -> Unit) {
                         }
                     } else if (!rendered) CircularProgressIndicator()
                 }
-                if (card != null && request.existing == null) {
-                    val queued = index?.items?.any { it.sameChoice(card.mark) } == true
-                    val timing = card.mark.subtitle.range != null
-                    if (!timing) Text(stringResource(R.string.video_card_timing), Modifier.padding(horizontal = 16.dp))
+                val queued = card?.let { item -> index?.items?.firstOrNull { it.sameChoice(item.mark) } }
+                val repair = queued?.takeIf { !it.subtitle.canExport && request.subtitle.canExport }
+                if (card != null && (request.existing == null || !request.existing.subtitle.canExport)) {
+                    val issue = when {
+                        request.subtitle.range == null -> R.string.video_card_timing
+                        !request.subtitle.hasAudio -> R.string.video_card_audio
+                        else -> null
+                    }
+                    if (issue != null) Text(stringResource(issue), Modifier.padding(horizontal = 16.dp))
                     Button(onClick = {
                         saving = true
                         scope.launch {
                             try {
-                                if (store.add(card.mark, card.raw)) close() else error = R.string.video_bad_storage
+                                val saved = if (repair != null) store.repair(repair, request.subtitle) else
+                                    store.add(card.mark.copy(destination = checkNotNull(target).key), card.raw)
+                                if (saved) close() else error = R.string.video_bad_storage
                             } catch (cancel: CancellationException) { throw cancel }
                             catch (_: Exception) { error = R.string.video_bad_storage }
                             finally { saving = false }
                         }
-                    }, enabled = rendered && !saving && !queued && timing && index != null && !target.needsChoice,
+                    }, enabled = rendered && !saving && issue == null && index != null &&
+                        (repair != null || queued == null && request.existing == null && target?.account?.needsChoice == false),
                         modifier = Modifier.padding(10.dp).fillMaxWidth().testTag("video-queue-card")) {
                         Text(stringResource(when {
-                            queued -> R.string.video_queued
-                            target.needsChoice -> R.string.study_card_choose
-                            target.useBookSync -> R.string.video_queue_sync
+                            repair != null -> R.string.video_update_clip
+                            queued != null -> R.string.video_queued
+                            target == null || target.account.needsChoice -> R.string.study_card_choose
+                            target.account.useBookSync -> R.string.video_queue_sync
                             else -> R.string.video_queue_anki
                         }))
                     }

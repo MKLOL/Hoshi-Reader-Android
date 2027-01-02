@@ -1403,6 +1403,12 @@
     <string name="video_clear_matching">Deselect matches</string>
     <string name="video_card_preview">Seiun card preview</string>
     <string name="video_preview_failed">Could not display this card.</string>
+    <string name="video_default_front">Default front</string>
+    <string name="video_card_audio">Open this video and select an audio track before queuing this word.</string>
+    <string name="video_clip_repair">Open the original video, check the subtitle timing and audio track, then tap this word to update its clip.</string>
+    <string name="video_update_clip">Update clip</string>
+    <string name="video_batch_sync">Book Sync · %1$s · %2$s</string>
+    <string name="video_batch_retarget">Some words were queued for a different or unknown destination. Send them to %1$s.</string>
     <string name="video_front">Show front</string>
     <string name="video_back_of_card">Show answer</string>
     <string name="video_card_timing">This subtitle needs a playable clip up to 60 seconds long. Check the subtitle delay.</string>
@@ -1421,8 +1427,8 @@
     <string name="video_batch_summary">Added %1$d · Waiting to sync %2$d · Not added or unconfirmed %3$d</string>
     <string name="video_batch_retry">Unconfirmed and failed cards stay in the queue. Check the destination, original video and Anki settings before retrying.</string>
     <plurals name="video_batch_today">
-        <item quantity="one">Today you added %1$d flashcard! 🥳 🎉 💯</item>
-        <item quantity="other">Today you added %1$d flashcards! 🥳 🎉 💯</item>
+        <item quantity="one">Today you added %1$d flashcard from Saved study! 🥳 🎉 💯</item>
+        <item quantity="other">Today you added %1$d flashcards from Saved study! 🥳 🎉 💯</item>
     </plurals>
     <string name="video_skip_intro">Skip Intro</string>
     <string name="video_recent">Recent subtitles</string>
@@ -1523,14 +1529,14 @@
     <string name="video_stats_cues">Subtitle lines played</string>
     <string name="video_stats_rewinds">Subtitle replays</string>
     <string name="video_stats_seeks">Seeks</string>
-    <string name="video_stats_cards">Cards sent to Anki</string>
+    <string name="video_stats_cards">Cards added</string>
     <string name="video_stats_frames">Frame scans</string>
     <string name="video_stats_completions">Finishes</string>
     <string name="video_stats_timeline_empty">No playback recorded today.</string>
     <string name="video_stats_timeline_selected">%1$s · %2$s</string>
     <string name="video_stats_timeline_other">Other episodes</string>
     <string name="video_stats_all_time">All time</string>
-    <string name="video_stats_goal_info">Only playback counts toward the goal. Each day starts at local midnight.</string>
+    <string name="video_stats_goal_info">Only playback counts toward the goal. The study day starts at %1$s local time.</string>
     <string name="video_stats_set_goal">Set exact goal</string>
     <string name="video_stats_minutes">Minutes (1–600)</string>
     <string name="video_stats_time_info">Total time includes rewatches and pauses while the player is open. Focused study includes playback and up to 15 seconds after each interaction while paused.</string>

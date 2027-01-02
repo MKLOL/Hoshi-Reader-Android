@@ -101,7 +101,7 @@ internal fun VideoLibrary(
             uploadId = movie.id
         },
     )
-    if (saved) VideoSavedStudyView(state, { saved = false })
+    if (saved && state.ready) VideoSavedStudyView(state, { saved = false })
     if (statistics) VideoStatistics { statistics = false }
     // Restored behind the file picker, the export would otherwise start before the library is loaded.
     if (history && state.ready) VideoTranslationHistory(movies = state.movies, close = { history = false }, owner = state.owner)

@@ -4,8 +4,10 @@ import java.util.Base64
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import moe.sui.booksync.BookSyncMining
@@ -33,6 +35,73 @@ class BookSyncMiningTest {
     @get:org.junit.Rule val temp = org.junit.rules.TemporaryFolder()
 
     private fun restart() = StudyOutbox(temp.root, BookSyncMining())
+
+    @Test fun persistenceCallbackRunsOnlyAfterThePendingFileIsDurableEvenOffline() = runBlocking<Unit> {
+        val kv = ContentAddressedKv()
+        var callbacks = 0
+        val blocked = StudyOutbox(temp.newFile(), BookSyncMining())
+        val failure = runCatching { blocked.add(kv, note(), onPersisted = { callbacks++ }) }
+        assertTrue(failure.isFailure)
+        assertEquals(0, callbacks)
+        assertFalse(restart().add(kv, note(), tryNow = false, onPersisted = {
+            assertEquals(StudyPending(queued = 1), restart().status("test"))
+            callbacks++
+        }))
+        assertEquals(1, callbacks)
+        assertEquals(0, kv.gets)
+        assertTrue(restart().flush(kv))
+        assertEquals(1, callbacks)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun confirmedImmediateBatchDeliverySurvivesTimeoutDuringReceiptHandling() = runTest {
+        val kv = ContentAddressedKv()
+        val clock = testScheduler
+        val racing = object : HttpSyncKvTransport by kv {
+            override suspend fun putIfUnchanged(
+                key: String, contentType: String, body: ByteArray, expectedEtag: String?,
+            ): HttpSyncKvWriteResponse {
+                delay(2_499)
+                val receipt = kv.putIfUnchanged(key, contentType, body, expectedEtag)
+                // Cross the timeout during synchronous work after a successful PUT.
+                clock.advanceTimeBy(2)
+                return receipt
+            }
+        }
+        var delayed = 0
+        val outbox = StudyOutbox(temp.root, BookSyncMining()) { delayed++ }
+        assertTrue(outbox.add(racing, note(), batch = true))
+        assertEquals(StudyPending(), outbox.status("test"))
+        assertTrue(outbox.flush(kv))
+        assertEquals(0, delayed)
+        assertEquals(1, kv.puts)
+    }
+
+    @Test fun undeletedBatchReceiptCountsOnceOnRecovery() = runBlocking<Unit> {
+        val kv = ContentAddressedKv()
+        val racing = object : HttpSyncKvTransport by kv {
+            override suspend fun putIfUnchanged(
+                key: String, contentType: String, body: ByteArray, expectedEtag: String?,
+            ): HttpSyncKvWriteResponse {
+                val receipt = kv.putIfUnchanged(key, contentType, body, expectedEtag)
+                val file = temp.root.walk().single { it.extension == "pending" }
+                // Keep the journal intact but make deletion by its current path fail.
+                assertTrue(file.renameTo(file.resolveSibling(file.name + ".held")))
+                return receipt
+            }
+        }
+        var delayed = 0
+        val outbox = StudyOutbox(temp.root, BookSyncMining()) { delayed++ }
+        assertFalse(outbox.add(racing, note(), batch = true))
+        assertEquals(0, delayed)
+        val held = temp.root.walk().single { it.extension == "held" }
+        assertTrue(held.renameTo(held.resolveSibling(held.nameWithoutExtension)))
+        assertTrue(outbox.flush(kv))
+        assertTrue(outbox.flush(kv))
+        assertEquals(1, delayed)
+        assertEquals(1, kv.puts)
+        assertEquals(StudyPending(), outbox.status("test"))
+    }
 
     @Test fun secondTapPersistsEvenWhileTheRecoveryWorkerIsStuckWithoutConnectivity() = runBlocking<Unit> {
         val store = ContentAddressedKv()
@@ -119,6 +188,106 @@ class BookSyncMiningTest {
         val original = Json.decodeFromString<StudyRecord>(kv.body("study/v1/notes/" + other.id).decodeToString())
         assertEquals(other, original)
         assertEquals(2, kv.keys().count { it.startsWith("study/v1/notes/") })
+    }
+
+    @Test fun permittedCanonicalCollisionAfterRestartFallsBackOnceAndJournalsTheCopyBeforePut() = runBlocking<Unit> {
+        val kv = ContentAddressedKv()
+        kv.put("study/v1/duplicates", "application/json", "true".toByteArray())
+        val local = note().copy(meaning = "offline")
+        kv.failPuts = { true }
+        assertFalse(restart().add(kv, local))
+        kv.failPuts = { false }
+        val other = note().copy(meaning = "remote")
+        assertTrue(restart().add(kv, other))
+        val canonical = "study/v1/notes/" + other.id
+        val lost = object : HttpSyncKvTransport by kv {
+            override suspend fun putIfUnchanged(
+                key: String, contentType: String, body: ByteArray, expectedEtag: String?,
+            ): HttpSyncKvWriteResponse {
+                assertNotEquals(canonical, key)
+                val journal = temp.root.walk().single { it.extension == "pending" }
+                assertEquals(key.substringAfterLast('/'), journal.nameWithoutExtension.substringAfter('.'))
+                kv.putIfUnchanged(key, contentType, body, expectedEtag)
+                throw java.io.IOException("lost duplicate acknowledgement")
+            }
+        }
+        assertFalse(restart().flush(lost))
+        val writes = kv.puts
+        assertTrue(restart().flush(kv))
+        assertEquals(writes, kv.puts)
+        assertEquals(StudyPending(), restart().status("test"))
+        val copy = kv.keys().single { it.startsWith("study/v1/notes/") && it != canonical }
+        assertEquals(other, Json.decodeFromString<StudyRecord>(kv.body(canonical).decodeToString()))
+        assertEquals(local.copy(id = copy.substringAfterLast('/')), Json.decodeFromString<StudyRecord>(kv.body(copy).decodeToString()))
+    }
+
+    @Test fun immediateAllowedCollisionRetriesCanonicalKeyOnceButNeverRerollsACopy() = runBlocking<Unit> {
+        for (status in listOf(409, 412)) for (collisionOnCopy in listOf(false, true)) {
+            val kv = ContentAddressedKv()
+            kv.put("study/v1/duplicates", "application/json", "true".toByteArray())
+            val canonical = "study/v1/notes/" + note().id
+            val calls = mutableListOf<String>()
+            val racing = object : HttpSyncKvTransport by kv {
+                override suspend fun putIfUnchanged(
+                    key: String, contentType: String, body: ByteArray, expectedEtag: String?,
+                ): HttpSyncKvWriteResponse {
+                    calls += key
+                    assertTrue(calls.size <= 2)
+                    assertNull(expectedEtag)
+                    if (key == canonical || collisionOnCopy) {
+                        kv.put(key, contentType, "remote".toByteArray())
+                        throw HttpSyncException("conflict", status)
+                    }
+                    return kv.putIfUnchanged(key, contentType, body, expectedEtag)
+                }
+            }
+            val result = runCatching { restart().add(racing, note()) }
+            if (collisionOnCopy) assertTrue(result.exceptionOrNull() is DuplicateStudyWord)
+            else assertTrue(result.getOrThrow())
+            assertEquals(2, calls.size)
+            assertEquals(canonical, calls.first())
+            assertNotEquals(canonical, calls.last())
+            assertEquals("remote", kv.body(canonical).decodeToString())
+            assertEquals(StudyPending(), restart().status("test"))
+        }
+    }
+
+    @Test fun preferenceReadErrorsKeepTheWholeBacklogPending() = runBlocking<Unit> {
+        val kv = ContentAddressedKv()
+        assertFalse(restart().add(kv, note(), tryNow = false))
+        val second = studyNote(payload.copy(expression = "橋"), context, defaults, null, null, null, null)
+        assertFalse(restart().add(kv, second, tryNow = false))
+        for (status in listOf(400, 413, 422)) {
+            var reads = 0
+            val unavailable = object : HttpSyncKvTransport by kv {
+                override suspend fun getBounded(key: String, maxBytes: Int): Nothing {
+                    assertEquals("study/v1/duplicates", key)
+                    reads++
+                    throw HttpSyncException("failed preference read", status)
+                }
+            }
+            assertFalse(restart().flush(unavailable))
+            assertEquals(1, reads)
+            assertEquals(StudyPending(queued = 2), restart().status("test"))
+        }
+        assertTrue(restart().flush(kv))
+        assertEquals(2, kv.puts)
+    }
+
+    @Test fun readFailureWhileVerifyingAnOpaqueReceiptNeverRejectsTheCommittedNote() = runBlocking<Unit> {
+        val kv = ContentAddressedKv(opaqueEtags = true)
+        assertFalse(restart().add(kv, note(), tryNow = false))
+        val unavailable = object : HttpSyncKvTransport by kv {
+            override suspend fun getBounded(key: String, maxBytes: Int): moe.sui.booksync.HttpSyncKvFetched? {
+                if (kv.puts > 0) throw HttpSyncException("failed verification read", 422)
+                return kv.getBounded(key, maxBytes)
+            }
+        }
+        assertFalse(restart().flush(unavailable))
+        assertEquals(StudyPending(queued = 1), restart().status("test"))
+        assertTrue(restart().flush(kv))
+        assertEquals(1, kv.puts)
+        assertEquals(StudyPending(), restart().status("test"))
     }
 
     @Test fun aCorruptOrRejectedItemDoesNotBlockTheRestOfTheQueue() = runBlocking<Unit> {

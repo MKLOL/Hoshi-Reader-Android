@@ -263,6 +263,7 @@ class AnkiRepositoryFetchTest {
             allowDupes: Boolean,
             duplicateScope: AnkiDuplicateScope,
             checkDuplicatesAcrossAllModels: Boolean,
+            beforeWrite: (() -> Unit)?,
         ): Boolean = true
 
         override fun addMediaFromUri(uriString: String, preferredName: String, mimeType: String): String? = null

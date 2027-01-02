@@ -35,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -73,7 +74,9 @@ internal fun VideoStatistics(onDismiss: () -> Unit) = VideoStatistics(null, onDi
 @Composable
 internal fun VideoStatistics(currentMovieId: String?, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val reader = LocalHoshiAppContainer.current.readerSettingsRepository
+    val container = LocalHoshiAppContainer.current
+    val reader = container.readerSettingsRepository
+    val saved by container.videoSavedStudy.state.collectAsStateWithLifecycle()
     val store = remember { VideoStudyStore.get(context) }
     val scope = rememberCoroutineScope()
     var data by remember { mutableStateOf<VideoDashboard?>(null) }
@@ -128,7 +131,9 @@ internal fun VideoStatistics(currentMovieId: String?, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = ::back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-                val dashboard = data
+                val dashboard = remember(data, saved) {
+                    data?.let { it.includingBatchCards(saved?.dailyAdds(it.resetHour).orEmpty()) }
+                }
                 val episode = dashboard?.episodes?.firstOrNull { it.latest.movieId == selected }
                 val nested = episode != null || history
                 Row(Modifier.widthIn(max = 780.dp).fillMaxWidth().padding(horizontal = 12.dp),
@@ -298,7 +303,8 @@ private fun GoalCard(data: VideoDashboard, today: VideoStudyMetrics, busy: Boole
             onValueChangeFinished = { if (slider != data.goal) onGoal(slider) }, valueRange = 1f..120f,
             steps = 118, enabled = !busy)
         TextButton(onClick = { exact = true }, enabled = !busy) { Text(stringResource(R.string.video_stats_set_goal)) }
-        Caption(stringResource(R.string.video_stats_goal_info))
+        Caption(stringResource(R.string.video_stats_goal_info,
+            LocalTime.of(data.resetHour, 0).format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT))))
     }
     if (exact) {
         var text by rememberSaveable { mutableStateOf(data.goal.toString()) }

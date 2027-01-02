@@ -127,6 +127,7 @@ class AnkiConnectBackend(
         allowDupes: Boolean,
         duplicateScope: AnkiDuplicateScope,
         checkDuplicatesAcrossAllModels: Boolean,
+        beforeWrite: (() -> Unit)?,
     ): Boolean =
         runCatching {
             val note = ankiConnectNote(
@@ -153,6 +154,7 @@ class AnkiConnectBackend(
                     )
                 }
             }
+            beforeWrite?.invoke()
             val noteId = request(
                 "addNote",
                 buildJsonObject {
@@ -160,7 +162,12 @@ class AnkiConnectBackend(
                 },
             )
             noteId?.jsonPrimitive?.longOrNull?.let { it > 0 } == true
-        }.getOrDefault(false)
+        }.getOrElse { error ->
+            if (beforeWrite != null && error is AnkiConnectRequestException &&
+                error.message?.contains("duplicate", ignoreCase = true) == true
+            ) throw DuplicateAnkiNote()
+            false
+        }
 
     override fun addMediaFromUri(uriString: String, preferredName: String, mimeType: String): String? = null
 

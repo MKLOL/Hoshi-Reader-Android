@@ -430,6 +430,7 @@ internal class HoshiAppContainer(context: Context) {
         backend = AnkiDroidBackendAdapter(AndroidAnkiContentApi(appContext)),
         settingsRepository = ankiSettingsRepository,
         bookSync = httpSyncSettingsRepository,
+        onQueuedBatchDelivery = { videoSavedStudy.queuedBatchDelivered() },
         showMessage = { Toast.makeText(appContext, it.resolve(appContext.resources), Toast.LENGTH_LONG).show() },
     )
     init {

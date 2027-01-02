@@ -90,6 +90,7 @@ class BookSyncLoginTest {
             200 to """{"username":"dragos"}"""
         })
         assertEquals(CardDestination(owner, true), repo.cardDestination.first())
+        assertEquals(CardDestination(owner, true) to "dragos", repo.namedCardDestination.first())
         assertEquals(owner, repo.currentStudyTransport()?.cacheIdentity)
         repo.setCardDestination(owner, false)
         assertNull(repo.currentStudyTransport())
@@ -99,6 +100,7 @@ class BookSyncLoginTest {
         repo.recoverUsername(login { 200 to """{"username":"student"}""" })
         val student = repo.settings.first().account
         assertEquals(CardDestination(student, false), repo.cardDestination.first())
+        assertEquals(CardDestination(student, false) to "student", repo.namedCardDestination.first())
         repo.setCardDestination(owner, true) // stale settings callback
         assertFalse(repo.cardDestination.first().useBookSync)
         repo.setCardDestination(student, true)

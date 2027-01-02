@@ -5,6 +5,8 @@ import android.media.MediaMetadataRetriever
 import java.io.FileInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
+import moe.antimony.hoshi.HoshiAppContainer
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.anki.*
 import moe.antimony.hoshi.features.sync.http.CardDestination
@@ -37,7 +39,25 @@ internal fun SavedSubtitle.videoFields(word: SavedWord): AnkiVideoFields {
     )
 }
 
-internal data class VideoDestination(val account: CardDestination, val settings: AnkiSettings) {
+internal fun HoshiAppContainer.videoDestinations() =
+    httpSyncSettingsRepository.namedCardDestination.combine(ankiRepository.settings) { (account, name), settings ->
+        VideoDestination(account, settings, name)
+    }
+
+internal data class VideoDestination(
+    val account: CardDestination, val settings: AnkiSettings, val username: String? = null,
+) {
+    // Bind a queued word to the selected library and deck without saving a URL or credentials.
+    val key: String by lazy {
+        val parts = if (account.useBookSync) listOf("sync", account.activeAccount, settings.studyDeck) else
+            listOf(settings.backendKind.name, settings.ankiConnectUrl.takeIf { settings.backendKind == AnkiBackendKind.AnkiConnect },
+                settings.selectedDeckId?.toString(), settings.selectedDeckName, settings.selectedNoteTypeId?.toString(),
+                settings.selectedNoteTypeName)
+        grammarDigest(parts.joinToString("") { part -> if (part == null) "-" else "${part.length}:$part" }.encodeToByteArray())
+    }
+
+    fun needsRetarget(items: List<VideoMark>) = items.any { it.destination != key }
+
     val problem: Int? get() {
         if (account.needsChoice) return R.string.study_card_choose
         if (account.useBookSync) return if (account.activeAccount == null) R.string.study_card_choose else null
@@ -64,6 +84,7 @@ internal suspend fun exportVideoMark(
         val word = mark.word ?: return@videoSubmission
         val line = mark.subtitle
         val movie = movies.firstOrNull { it.id == line.movieId && it.playable } ?: return@videoSubmission
+        if (!line.hasAudio) return@videoSubmission
         val range = line.range ?: return@videoSubmission
         suspend fun current() = repository.cardDestination.first() == destination.account &&
             repository.settings.first() == destination.settings
@@ -102,6 +123,8 @@ internal suspend fun videoSubmission(
         outcome()
     } catch (cancel: CancellationException) {
         throw cancel
+    } catch (_: DuplicateAnkiNote) {
+        VideoCardResult.Failed
     } catch (_: DuplicateStudyWord) {
         VideoCardResult.Failed
     } catch (_: UnresolvedCardDestination) {

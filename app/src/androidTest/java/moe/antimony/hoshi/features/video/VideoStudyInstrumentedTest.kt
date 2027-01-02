@@ -14,6 +14,11 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import moe.antimony.hoshi.features.anki.AnkiDeck
+import moe.antimony.hoshi.features.anki.AnkiNoteType
 import de.manhhao.hoshi.GlossaryEntry
 import de.manhhao.hoshi.LookupResult
 import de.manhhao.hoshi.TermResult
@@ -76,6 +81,76 @@ class VideoStudyInstrumentedTest {
         assertEquals("飼う", fields.expression)
         assertEquals("飼ってる", fields.matched)
         assertTrue(fields.glossaryFirst.contains("keep as a pet"))
+    }
+
+    @Test fun savedPreviewRequiresConsentToChangeDeckAndInvalidatesItWhenSettingsChange() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("disposableVideoGate") == "true")
+        val container = (compose.activity.application as HoshiApplication).appContainer
+        val queue = container.videoSavedStudy
+        val settings = container.ankiSettingsRepository
+        val original = runBlocking { settings.settings.first() }
+        val testSettings = AnkiSettings(
+            selectedDeckId = 1, selectedDeckName = "Sample deck", availableDecks = listOf(AnkiDeck(1, "Sample deck")),
+            selectedNoteTypeId = 2, selectedNoteTypeName = "Basic",
+            availableNoteTypes = listOf(AnkiNoteType(2, "Basic", listOf("Front", "Back"))),
+            fieldMappings = mapOf("Front" to "{expression}", "Back" to "{video-screenshot}{sasayaki-audio}"),
+        )
+        val cue = VideoCue(200, 1400, "駅です")
+        val line = SavedSubtitle("example", "Lesson", cue, 0, 2000, 0, 1, "ja")
+        val mark = VideoMark(line, SavedWord("駅", "えき", "駅", 0, "station"), destination = "old")
+        val raw = """{"expression":"駅","reading":"えき","matched":"駅","glossaryFirst":"station"}"""
+        val context = compose.activity
+        fun ready(tag: String) = compose.waitUntil(15_000) {
+            compose.onAllNodes(hasTestTag(tag) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        try {
+            runBlocking {
+                check(withTimeout(5000) { queue.state.filterNotNull().first() }.items.isEmpty())
+                settings.update { testSettings }
+                assertTrue(queue.add(mark, raw))
+            }
+            compose.setContent {
+                CompositionLocalProvider(LocalHoshiAppContainer provides container) {
+                    MaterialTheme { VideoSavedStudyView(VideoLibraryState(ready = true), {}) }
+                }
+            }
+            compose.onNodeWithText("station").performClick()
+            val front = context.getString(R.string.video_front)
+            compose.waitUntil(15_000) {
+                compose.onAllNodes(hasText(front) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText(front).performClick()
+            compose.onNodeWithText(context.getString(R.string.video_back_of_card)).assertExists()
+            androidx.test.espresso.Espresso.pressBack()
+            compose.onNodeWithText(context.getString(R.string.video_select_matching)).performClick()
+            ready("video-batch-add")
+            compose.onNodeWithTag("video-batch-add").performClick()
+            val confirm = compose.onNodeWithText(context.getString(R.string.action_confirm))
+            confirm.assertIsNotEnabled()
+            val label = context.getString(R.string.video_batch_anki, testSettings.backendKind.name, "Sample deck", "Basic")
+            compose.onNodeWithText(context.getString(R.string.video_batch_retarget, label)).performClick()
+            confirm.assertIsEnabled()
+            runBlocking { settings.update { it.copy(tags = "changed") } }
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithText(context.getString(R.string.study_card_destination_changed)).fetchSemanticsNodes().isNotEmpty()
+            }
+            confirm.assertIsNotEnabled()
+            compose.onNodeWithText(context.getString(R.string.action_cancel)).performClick()
+            assertEquals(listOf(mark), queue.state.value?.items)
+        } finally {
+            runBlocking {
+                settings.update { original }
+                queue.remove(mark)
+            }
+        }
+    }
+
+    @Test fun theDailyBatchCountNamesTheSourceOfTheCards() {
+        val resources = compose.activity.resources
+        for (count in listOf(1, 2)) {
+            val summary = resources.getQuantityString(R.plurals.video_batch_today, count, count)
+            assertTrue(summary.contains(resources.getString(R.string.video_saved_study)))
+        }
     }
 
     @Test fun recentSubtitleReadingsFollowThePlayerSwitch() {

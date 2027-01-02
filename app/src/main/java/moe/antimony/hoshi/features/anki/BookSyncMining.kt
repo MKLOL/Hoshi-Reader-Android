@@ -11,6 +11,8 @@ import moe.sui.booksync.studyNoteId
 
 internal class StudySaveFailure(val resource: Int = R.string.study_card_failed) : Exception()
 
+internal val AnkiSettings.studyDeck get() = selectedDeckName.orEmpty().ifBlank { "Mining" }
+
 internal fun studyNote(
     payload: AnkiMiningPayload, context: AnkiMiningContext, settings: AnkiSettings,
     video: AnkiVideoFields?, picture: ByteArray?, sentenceAudio: ByteArray?, wordAudio: ByteArray?,
@@ -53,7 +55,7 @@ internal fun studyNote(
     ).filterValues { it.isNotBlank() }
     return StudyRecord(
         v = 1, id = id, created = System.currentTimeMillis(),
-        deck = settings.selectedDeckName.orEmpty().ifBlank { "Mining" },
+        deck = settings.studyDeck,
         model = "Seiun",
         source = when {
             video != null -> "video"

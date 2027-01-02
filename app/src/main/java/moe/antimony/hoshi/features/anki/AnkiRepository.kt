@@ -63,6 +63,7 @@ class AnkiRepository(
     private val studyClient: suspend () -> HttpSyncKvTransport? = { bookSync?.currentStudyTransport() },
     private val networkPresent: () -> Boolean = { HttpSyncBackgroundSync.currentNetwork(context) != HttpSyncNetwork.None },
     private val requestStudyFlush: () -> Unit = { StudyOutboxWorker.schedule(context) },
+    private val onQueuedBatchDelivery: suspend () -> Unit = {},
     private val showMessage: (UiText) -> Unit = {},
 ) {
     val settings: Flow<AnkiSettings> = settingsRepository.settings
@@ -78,7 +79,7 @@ class AnkiRepository(
 
     private val study = BookSyncMining()
     private val optionalRecordings = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val outbox by lazy { StudyOutbox(context.noBackupFilesDir.resolve("study-outbox"), study) }
+    private val outbox by lazy { StudyOutbox(context.noBackupFilesDir.resolve("study-outbox"), study, onQueuedBatchDelivery) }
 
     internal val pendingStudyCards by lazy {
         cardDestination.combine(outbox.changes) { destination, _ ->
@@ -316,7 +317,6 @@ class AnkiRepository(
 
         // A configured template may still render empty, e.g. a missing reading or audio clip.
         if (fields[noteType.fields.first()].isNullOrBlank() || !stillCurrent()) return@withContext false
-        batchSubmitted?.invoke()
         val added = activeBackend.addNote(
             deck = deck,
             noteType = noteType,
@@ -325,6 +325,7 @@ class AnkiRepository(
             allowDupes = settings.allowDupes,
             duplicateScope = settings.duplicateScope,
             checkDuplicatesAcrossAllModels = settings.checkDuplicatesAcrossAllModels,
+            beforeWrite = batchSubmitted,
         )
         if (added) {
             batchReceipt?.invoke(true)
@@ -384,8 +385,8 @@ class AnkiRepository(
         }
         val note = studyNote(payload, selection, settings, video, picture, sentenceAudio, wordAudio)
         checkCurrent()
-        batchSubmitted?.invoke()
-        val uploaded = outbox.add(client, note, tryNow = online)
+        val uploaded = outbox.add(client, note, tryNow = online, batch = batchReceipt != null,
+            onPersisted = batchSubmitted)
         batchReceipt?.invoke(uploaded)
         if (!uploaded) scheduleStudyFlush()
         source?.didMine()

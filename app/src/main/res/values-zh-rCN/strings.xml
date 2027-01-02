@@ -1401,6 +1401,12 @@
     <string name="video_clear_matching">取消选择匹配项</string>
     <string name="video_card_preview">Seiun 卡片预览</string>
     <string name="video_preview_failed">无法显示此卡片。</string>
+    <string name="video_default_front">默认正面</string>
+    <string name="video_card_audio">请先打开此视频并选择音轨，再将此词加入队列。</string>
+    <string name="video_clip_repair">请打开原视频，检查字幕时间和音轨，然后点按此词更新片段。</string>
+    <string name="video_update_clip">更新片段</string>
+    <string name="video_batch_sync">书籍同步 · %1$s · %2$s</string>
+    <string name="video_batch_retarget">部分单词原先的添加目标不同或未知。确认将这些单词发送到 %1$s。</string>
     <string name="video_front">查看正面</string>
     <string name="video_back_of_card">查看答案</string>
     <string name="video_card_timing">此字幕需要一段不超过 60 秒的可播放片段。请检查字幕延迟。</string>
@@ -1419,8 +1425,8 @@
     <string name="video_batch_summary">已添加 %1$d · 等待同步 %2$d · 未添加或未确认 %3$d</string>
     <string name="video_batch_retry">未确认和添加失败的卡片会保留在队列中。重试前请检查目标牌组、原视频和 Anki 设置。</string>
     <plurals name="video_batch_today">
-        <item quantity="one">今天添加了 %1$d 张闪卡！🥳 🎉 💯</item>
-        <item quantity="other">今天添加了 %1$d 张闪卡！🥳 🎉 💯</item>
+        <item quantity="one">今天从已保存的学习内容添加了 %1$d 张闪卡！🥳 🎉 💯</item>
+        <item quantity="other">今天从已保存的学习内容添加了 %1$d 张闪卡！🥳 🎉 💯</item>
     </plurals>
     <string name="video_skip_intro">跳过片头</string>
     <string name="video_recent">最近字幕</string>
@@ -1521,14 +1527,14 @@
     <string name="video_stats_cues">播放的字幕行数</string>
     <string name="video_stats_rewinds">字幕重播次数</string>
     <string name="video_stats_seeks">跳转次数</string>
-    <string name="video_stats_cards">发送到 Anki 的卡片</string>
+    <string name="video_stats_cards">已添加的卡片</string>
     <string name="video_stats_frames">画面识别次数</string>
     <string name="video_stats_completions">看完次数</string>
     <string name="video_stats_timeline_empty">今天还没有播放记录。</string>
     <string name="video_stats_timeline_selected">%1$s · %2$s</string>
     <string name="video_stats_timeline_other">其他分集</string>
     <string name="video_stats_all_time">累计</string>
-    <string name="video_stats_goal_info">每日目标只计算播放时长，按本地时间午夜重置。</string>
+    <string name="video_stats_goal_info">每日目标只计算播放时长，按本地时间 %1$s 重置。</string>
     <string name="video_stats_set_goal">设置具体目标</string>
     <string name="video_stats_minutes">分钟（1–600）</string>
     <string name="video_stats_time_info">总用时包括重看以及播放器在前台时的暂停时间。专注学习时长包括播放时间和暂停时每次操作后的最多 15 秒。</string>

@@ -51,11 +51,27 @@ internal fun Document.videoVocabulary(text: String): Map<Int, VocabularyRow> {
 
 internal data class VideoWordHit(val offset: Int, val hit: LookupResult)
 
-private fun matchesReading(row: VocabularyRow, hit: LookupResult): Boolean {
+internal fun VocabularyRow.queued(word: SavedWord): Boolean {
+    if (offset != null) return word.offset == offset && word.matched == surface
+    return word.expression == surface && (reading == null ||
+        MangaFurigana.toHiragana(reading) == MangaFurigana.toHiragana(word.reading.ifBlank { word.expression }))
+}
+
+private fun matchesReading(row: VocabularyRow, hit: LookupResult, lemma: String? = null): Boolean {
     val expected = row.reading?.let(MangaFurigana::toHiragana) ?: return true
     val actual = MangaFurigana.toHiragana(hit.term.reading.ifBlank { hit.term.expression })
     if (actual == expected) return true
     if (row.surface == hit.term.expression) return false
+    // The irregular 来る stem changes from く to き or こ. Require a verified verb
+    // and keep every preceding character and reading of a compound intact.
+    if ((hit.process.isNotEmpty() || hit.term.expression == lemma) && hit.term.expression.endsWith("来る") &&
+        actual.endsWith("くる") && row.surface.startsWith(hit.term.expression.dropLast(1))
+    ) {
+        val prefix = actual.dropLast(2)
+        val ending = MangaFurigana.toHiragana(row.surface.drop(hit.term.expression.length - 1))
+        return expected == prefix + "き" + ending || expected == prefix + "こ" + ending ||
+            expected == prefix + "く" + ending
+    }
     // 行って can be 行く or 行う. Compare the reading on the kanji before the ending changes.
     val a = MangaFurigana.alignReading(row.surface, expected, 0)
     val b = MangaFurigana.alignReading(hit.term.expression, actual, 0)
@@ -67,6 +83,24 @@ private fun matchesReading(row: VocabularyRow, hit: LookupResult): Boolean {
 internal fun videoWordHit(
     text: String, tap: Int?, row: VocabularyRow?, settings: DictionarySettings,
     lookup: (String, Int, Int) -> List<LookupResult>,
+): VideoWordHit? {
+    // A phrase in the table can span multiple dictionary words. A sentence tap can
+    // fall back to the tapped word, while a cell tap must verify the complete row.
+    if (row != null && tap != null) {
+        val fromRow = videoWordHit(text, null, row, settings, lookup)
+        if (fromRow != null && tap in fromRow.offset until fromRow.offset + fromRow.hit.matched.length) return fromRow
+        return videoWordHit(text, tap, null, settings, lookup)
+    }
+    return resolveVideoWord(text, tap, row, settings, lookup, requireAgreement = false)
+}
+
+private fun List<LookupResult>.hasMultipleForms() = distinctBy {
+    it.term.expression to MangaFurigana.toHiragana(it.term.reading.ifBlank { it.term.expression })
+}.size > 1
+
+private fun resolveVideoWord(
+    text: String, tap: Int?, row: VocabularyRow?, settings: DictionarySettings,
+    lookup: (String, Int, Int) -> List<LookupResult>, requireAgreement: Boolean,
 ): VideoWordHit? {
     val tokens = MangaFurigana.studyTokens(text)
     val limits = settings.normalized().copy(maxResults = settings.maxResults.coerceIn(16, DictionarySettings.MAX_MAX_RESULTS),
@@ -107,11 +141,15 @@ internal fun videoWordHit(
             }
             else -> {
                 if (!text.startsWith(row.surface, start)) return null
-                val exact = hits.filter { covers(it) && it.matched == row.surface && matchesReading(row, it) }
                 val token = tokens.firstOrNull { it.position == start && it.isKnown && it.partOfSpeechLevel1 == "動詞" }
                 // Some dictionaries index a negative as its own entry. Prefer the verified verb.
                 val lemma = token?.baseForm?.takeIf { it.isNotBlank() && it != "*" && it != row.surface }
-                exact.firstOrNull { it.term.expression == lemma } ?: exact.firstOrNull { it.process.isNotEmpty() }
+                val exact = hits.filter { covers(it) && it.matched == row.surface && matchesReading(row, it, lemma) }
+                // A ranked tap can show the best result. Never silently replace the lesson
+                // when compatible inflections disagree, as with いった (言う or 行く).
+                val inflections = exact.filter { it.term.expression == lemma || it.process.isNotEmpty() }
+                if (requireAgreement && inflections.hasMultipleForms()) return null
+                inflections.firstOrNull { it.term.expression == lemma } ?: inflections.firstOrNull()
                     ?: lemma?.let { base ->
                         // A contracted progressive can be missing from the native trace. Require the same
                         // verb stem plus only auxiliary tokens through the exact end of the table word.
@@ -122,9 +160,11 @@ internal fun videoWordHit(
                                 !(it.partOfSpeechLevel1 == "助詞" && it.surface in listOf("て", "で")) } ||
                             (rest.lastOrNull()?.let { it.position + it.surface.length } ?: (start + token.surface.length)) != end
                         ) return@let null
-                        lookup(base, limits.maxResults, limits.scanLength).firstOrNull {
-                            it.term.expression == base && it.matched == base && matchesReading(row, it)
-                        }?.let { LookupResult(row.surface, base, it.process, it.term, it.preprocessorSteps) }
+                        val compatible = lookup(base, limits.maxResults, limits.scanLength).filter {
+                            it.term.expression == base && it.matched == base && matchesReading(row, it, base)
+                        }
+                        if (requireAgreement && compatible.hasMultipleForms()) return null
+                        compatible.firstOrNull()?.let { LookupResult(row.surface, base, it.process, it.term, it.preprocessorSteps) }
                     } ?: exact.firstOrNull()
             }
         } ?: continue
@@ -166,7 +206,7 @@ internal suspend fun Map<Int, VocabularyRow>.videoDictionaryForms(
     for ((i, row) in this@videoDictionaryForms) {
         currentCoroutineContext().ensureActive()
         if (row.offset == null || row.surface.length < 2 || row.surface.last() !in 'ぁ'..'ゖ') continue
-        val hit = videoWordHit(text, null, row, settings, lookup)?.hit ?: continue
+        val hit = resolveVideoWord(text, null, row, settings, lookup, requireAgreement = true)?.hit ?: continue
         val term = hit.term
         if (term.expression == row.surface || hit.matched != row.surface) continue
         val tags = sequenceOf(term.rules) + term.glossaries.asSequence().map { it.definitionTags }

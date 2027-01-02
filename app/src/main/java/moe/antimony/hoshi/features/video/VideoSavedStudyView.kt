@@ -21,16 +21,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import java.time.ZonedDateTime
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.anki.findSelectedDeck
 import moe.antimony.hoshi.features.anki.findSelectedNoteType
+import moe.antimony.hoshi.features.anki.studyDeck
 import moe.antimony.hoshi.features.reader.ReaderSettings
-import moe.antimony.hoshi.features.statistics.streakDate
 
 @Composable
 internal fun SavedLessonButton(subtitle: SavedSubtitle, current: VideoMark?) {
@@ -93,9 +91,11 @@ internal fun VideoSavedStudyView(
     val unavailable by store.error.collectAsStateWithLifecycle()
     val repository = container.ankiRepository
     val reader by container.readerSettingsRepository.settings.collectAsStateWithLifecycle(initialValue = ReaderSettings())
-    val destination by remember(repository) {
-        repository.cardDestination.combine(repository.settings, ::VideoDestination)
-    }.collectAsStateWithLifecycle(initialValue = null)
+    val destination by remember(container) { container.videoDestinations() }.collectAsStateWithLifecycle(initialValue = null)
+    fun playableLine(line: SavedSubtitle): SavedSubtitle {
+        if (line.canExport || player == null || line.movieId != player.movie.id || cues.none(line::sameCue)) return line
+        return line.withPlayableClip(SavedSubtitle.of(player, line.cue))
+    }
     val context = LocalContext.current.applicationContext
     var tab by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val words = tab ?: (batch != null || index?.items?.any { it.word != null } == true)
@@ -141,7 +141,7 @@ internal fun VideoSavedStudyView(
                     Text(stringResource(if (all) R.string.video_clear_matching else R.string.video_select_matching))
                 }
                 Button({ target?.let { confirmation = BatchConfirmation(it, selected) } },
-                    enabled = !running && selected.isNotEmpty() && target?.ready == true,
+                    enabled = !running && library.ready && selected.isNotEmpty() && target?.ready == true,
                     modifier = Modifier.weight(1f).testTag("video-batch-add")) {
                     Text(stringResource(R.string.video_batch_add, selected.size))
                 }
@@ -160,9 +160,9 @@ internal fun VideoSavedStudyView(
                 Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (word != null) Checkbox(mark.id in checked, {
                         checked = if (it) checked + mark.id else checked - mark.id
-                    }, enabled = !running)
+                    }, enabled = !running && subtitle.canExport)
                     Column(Modifier.weight(1f).clickable {
-                        if (word != null) preview = CardRequest(subtitle, movie, existing = mark)
+                        if (word != null) preview = CardRequest(playableLine(subtitle), movie, existing = mark)
                         else lesson = mark
                     }.padding(horizontal = 6.dp, vertical = 10.dp)) {
                         Text(subtitle.title + " · " + videoTime(subtitle.start), maxLines = 1,
@@ -174,7 +174,9 @@ internal fun VideoSavedStudyView(
                             if (word.meaning.isNotBlank()) Text(word.meaning, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.bodySmall)
                         }
-                        RecentJapanese(subtitle.cue, true)
+                        RecentJapanese(subtitle.cue, player?.options?.furigana ?: true)
+                        if (word != null && !subtitle.canExport) Text(stringResource(R.string.video_clip_repair),
+                            color = MaterialTheme.colorScheme.error)
                         if (word == null) RecentTranslation(subtitle.cue.translation)
                         if (mark.unconfirmed) Text(stringResource(R.string.video_batch_uncertain), color = MaterialTheme.colorScheme.error)
                     }
@@ -195,11 +197,13 @@ internal fun VideoSavedStudyView(
         VideoStudyPanel(R.string.video_saved_lessons, { lesson = null }) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
                 Text(line.title, style = MaterialTheme.typography.titleLarge)
-                if (play != null && player != null && line.cue in cues &&
+                val current = cues.firstOrNull(line::sameCue)
+                if (play != null && player != null && current != null &&
                     line.replayable(player.movie.id, player.delayMs, player.duration)) {
-                    TextButton({ play(line.cue) }) { Text(stringResource(R.string.video_play_here)) }
+                    TextButton({ play(current) }) { Text(stringResource(R.string.video_play_here)) }
                 }
-                VideoStudyNotes(line.cue, true, line.delay, grammar, line, movie)
+                val clip = playableLine(line)
+                VideoStudyNotes(line.cue, player?.options?.furigana ?: true, clip.delay, grammar, clip, movie)
             }
         }
     }
@@ -207,7 +211,10 @@ internal fun VideoSavedStudyView(
     confirmation?.let { alert ->
         val confirmed = alert.destination
         val settings = confirmed.settings
-        val label = if (confirmed.account.useBookSync) stringResource(R.string.video_sync)
+        val retarget = confirmed.needsRetarget(alert.items)
+        var accepted by remember(alert) { mutableStateOf(false) }
+        val label = if (confirmed.account.useBookSync) stringResource(R.string.video_batch_sync,
+            confirmed.username ?: confirmed.account.activeAccount.orEmpty().take(8), settings.studyDeck)
         else stringResource(R.string.video_batch_anki, settings.backendKind.name,
             settings.findSelectedDeck(settings.availableDecks)?.name.orEmpty(),
             settings.findSelectedNoteType(settings.availableNoteTypes)?.name.orEmpty())
@@ -221,6 +228,11 @@ internal fun VideoSavedStudyView(
                     if (hidden > 0) Text(stringResource(R.string.video_batch_hidden, hidden))
                     if (alert.items.any { it.unconfirmed }) Text(stringResource(R.string.video_batch_uncertain),
                         color = MaterialTheme.colorScheme.error)
+                    if (retarget) Row(Modifier.fillMaxWidth().clickable { accepted = !accepted },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(accepted, onCheckedChange = null, modifier = Modifier.padding(12.dp))
+                        Text(stringResource(R.string.video_batch_retarget, label))
+                    }
                     if (changed) Text(stringResource(R.string.study_card_destination_changed), color = MaterialTheme.colorScheme.error)
                 }
             },
@@ -228,18 +240,18 @@ internal fun VideoSavedStudyView(
                 TextButton({
                     confirmation = null
                     val reset = reader.statisticsDayResetHour
-                    store.send(alert.items, { streakDate(ZonedDateTime.now(), reset) }) { mark, raw ->
+                    store.send(alert.items, reset) { mark, raw ->
                         exportVideoMark(context, repository, confirmed, library.movies, mark, raw)
                     }
                     checked = checked - alert.items.map { it.id }.toSet()
-                }, enabled = !changed) { Text(stringResource(R.string.action_confirm)) }
+                }, enabled = !changed && (!retarget || accepted)) { Text(stringResource(R.string.action_confirm)) }
             },
             dismissButton = { TextButton({ confirmation = null }) { Text(stringResource(R.string.action_cancel)) } })
     }
     batch?.let { result ->
         if (result.finished) {
             AlertDialog(onDismissRequest = store::dismiss,
-                title = if (result.added > 0) ({
+                title = if (result.added > 0 && result.today > 0) ({
                     Text(pluralStringResource(R.plurals.video_batch_today, result.today, result.today))
                 }) else null,
                 text = {

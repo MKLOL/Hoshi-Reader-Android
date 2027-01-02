@@ -5,6 +5,8 @@ import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.LocalDate
+import java.time.ZonedDateTime
+import moe.antimony.hoshi.features.statistics.streakDate
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -29,6 +31,15 @@ internal data class SavedSubtitle(
 ) {
     val start get() = cue.playbackStart(delay)
     val range get() = videoMiningRange(cue, delay, duration)
+    val hasAudio get() = audio in 0 until trackCount
+    val canExport get() = hasAudio && range != null
+
+    /** Only an unusable snapshot can be repaired, using this cue from the same movie. */
+    fun withPlayableClip(current: SavedSubtitle?): SavedSubtitle {
+        if (canExport || current == null || !sameLine(current) || !current.canExport) return this
+        return copy(delay = current.delay, duration = current.duration, audio = current.audio,
+            trackCount = current.trackCount, language = current.language)
+    }
     val midpoint get() = start + (minOf(cue.endMs + delay, duration.takeIf { it > 0 } ?: Long.MAX_VALUE) - start) / 2
 
     /** Replays use the current timing. Export always uses the bookmarked clip. */
@@ -37,7 +48,9 @@ internal data class SavedSubtitle(
         return movie == movieId && cue.endMs + delayMs > 0L && (durationMs <= 0L || start < durationMs)
     }
 
-    fun sameLine(other: SavedSubtitle) = movieId == other.movieId && cue == other.cue
+    // A new translation or revised ruby must not undo a bookmark or duplicate a queued word.
+    fun sameCue(other: VideoCue) = cue.startMs == other.startMs && cue.endMs == other.endMs && cue.text == other.text
+    fun sameLine(other: SavedSubtitle) = movieId == other.movieId && sameCue(other.cue)
 
     companion object {
         fun of(playback: VideoPlayback, cue: VideoCue): SavedSubtitle {
@@ -57,6 +70,7 @@ internal data class VideoMark(
     val id: String = UUID.randomUUID().toString(),
     /** Set durably before contacting the backend. A process restart must never silently retry this word. */
     val unconfirmed: Boolean = false,
+    val destination: String? = null,
 ) {
     fun sameChoice(other: VideoMark) = subtitle.sameLine(other.subtitle) &&
         word?.expression == other.word?.expression && word?.reading == other.word?.reading && word?.offset == other.word?.offset
@@ -69,20 +83,35 @@ internal data class VideoMark(
 @Serializable
 internal data class SavedStudyIndex(
     val items: List<VideoMark> = emptyList(),
+    // Earlier versions retained just the last study day's count. Keep its original label.
     val addedDay: String = "",
     val addedToday: Int = 0,
+    val addedHours: Map<Long, Int> = emptyMap(),
 ) {
     fun selected(ids: Set<String>, query: String): List<VideoMark> =
-        items.filter { it.word != null && it.id in ids && it.matches(query) }
+        items.filter { it.word != null && it.subtitle.canExport && it.id in ids && it.matches(query) }
 
     // An uncertain add must be reselected individually, after checking the destination for duplicates.
     fun bulkIds(query: String): Set<String> = items.asSequence()
-        .filter { it.word != null && !it.unconfirmed && it.matches(query) }.map { it.id }.toSet()
+        .filter { it.word != null && it.subtitle.canExport && !it.unconfirmed && it.matches(query) }.map { it.id }.toSet()
 
-    fun accepted(id: String, today: LocalDate, uploaded: Boolean): SavedStudyIndex {
-        val count = if (addedDay == today.toString()) addedToday else 0
-        return copy(items = items.filterNot { it.id == id }, addedDay = today.toString(),
-            addedToday = count + if (uploaded) 1 else 0)
+    fun confirmed(now: ZonedDateTime): SavedStudyIndex {
+        val key = now.toLocalDate().toEpochDay() * 24 + now.hour
+        return copy(addedHours = addedHours + (key to (addedHours.getOrDefault(key, 0) + 1)))
+    }
+
+    /** Record each confirmed addition in the same atomic write that consumes the queued word. */
+    fun accepted(id: String, now: ZonedDateTime, uploaded: Boolean): SavedStudyIndex {
+        val next = if (uploaded) confirmed(now) else this
+        return next.copy(items = items.filterNot { it.id == id })
+    }
+
+    fun dailyAdds(resetHour: Int): Map<LocalDate, Int> = buildMap {
+        if (addedToday > 0) runCatching { LocalDate.parse(addedDay) }.getOrNull()?.let { put(it, addedToday) }
+        for ((hour, count) in addedHours) {
+            val day = LocalDate.ofEpochDay(Math.floorDiv(hour - resetHour, 24L))
+            put(day, getOrDefault(day, 0) + count)
+        }
     }
 }
 
@@ -99,7 +128,9 @@ internal data class VideoBatch(
  * The index and each dictionary payload live in private no-backup storage. A small atomic index
  * owns the queue, separate from Book Sync's durable upload outbox. Never overwrite a damaged index.
  */
-internal class VideoSavedStudy(private val dir: File, private val scope: CoroutineScope) {
+internal class VideoSavedStudy(
+    private val dir: File, private val scope: CoroutineScope, private val clock: () -> ZonedDateTime = { ZonedDateTime.now() },
+) {
     private val lock = Mutex()
     private val index = File(dir, "index.json")
     private val mutable = MutableStateFlow<SavedStudyIndex?>(null)
@@ -109,20 +140,28 @@ internal class VideoSavedStudy(private val dir: File, private val scope: Corouti
     private val progress = MutableStateFlow<VideoBatch?>(null)
     val batch = progress.asStateFlow()
 
-    init {
-        scope.launch(Dispatchers.IO) {
-            try {
-                lock.withLock {
-                    val restored = if (index.exists()) Json.decodeFromString<SavedStudyIndex>(index.readText()) else SavedStudyIndex()
-                    require(restored.items.all { UUID.fromString(it.id).toString() == it.id })
-                    mutable.value = restored
-                    // An interruption between the index commit and payload cleanup leaves only an orphan.
-                    val used = restored.items.mapTo(mutableSetOf()) { it.id + ".note" }
-                    dir.listFiles()?.filter { it.extension == "note" && it.name !in used }?.forEach { it.delete() }
-                }
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (_: Exception) { problem.value = true }
+    private val initialLoad = scope.launch(Dispatchers.IO) {
+        try {
+            lock.withLock {
+                val restored = if (index.exists()) Json.decodeFromString<SavedStudyIndex>(index.readText()) else SavedStudyIndex()
+                require(restored.items.all { UUID.fromString(it.id).toString() == it.id })
+                mutable.value = restored
+                // An interruption between the index commit and payload cleanup leaves only an orphan.
+                val used = restored.items.mapTo(mutableSetOf()) { it.id + ".note" }
+                dir.listFiles()?.filter { it.extension == "note" && it.name !in used }?.forEach { it.delete() }
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) { problem.value = true }
+    }
+
+    /** The Book Sync worker may run before anyone opens the video library. */
+    suspend fun queuedBatchDelivered() = withContext(Dispatchers.IO) {
+        initialLoad.join()
+        lock.withLock {
+            val current = mutable.value ?: return@withLock
+            try { commit(current.confirmed(clock())) }
+            catch (_: java.io.IOException) { problem.value = true }
         }
     }
 
@@ -152,6 +191,7 @@ internal class VideoSavedStudy(private val dir: File, private val scope: Corouti
             if (existing != null) return@withLock true
             if (current.items.any { it.id == mark.id } || mark.unconfirmed) return@withLock false
             if (mark.word != null) {
+                if (!mark.subtitle.canExport) return@withLock false
                 val raw = requireNotNull(payload)
                 val content = AnkiMiningPayload.fromJson(raw)
                 val word = mark.word
@@ -161,6 +201,18 @@ internal class VideoSavedStudy(private val dir: File, private val scope: Corouti
                 note(mark.id).replaceContents(raw)
             }
             commit(current.copy(items = listOf(mark) + current.items))
+            true
+        }
+    }
+
+    suspend fun repair(mark: VideoMark, replacement: SavedSubtitle): Boolean = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val current = mutable.value ?: return@withLock false
+            val repaired = mark.subtitle.withPlayableClip(replacement)
+            if (progress.value?.finished == false || mark.word == null || mark !in current.items ||
+                repaired == mark.subtitle
+            ) return@withLock false
+            commit(current.copy(items = current.items.map { if (it == mark) it.copy(subtitle = repaired) else it }))
             true
         }
     }
@@ -188,10 +240,10 @@ internal class VideoSavedStudy(private val dir: File, private val scope: Corouti
 
     /** Stop between attempts only. Sending and its receipt survive dismissing or rotating the player. */
     fun send(
-        selected: List<VideoMark>, today: () -> LocalDate,
+        selected: List<VideoMark>, resetHour: Int,
         export: suspend (VideoMark, String) -> VideoCardResult,
     ) {
-        if (selected.isEmpty() || selected.any { it.word == null } ||
+        if (selected.isEmpty() || selected.any { it.word == null || !it.subtitle.canExport } ||
             !progress.compareAndSet(null, VideoBatch(selected.size))) return
         scope.launch(Dispatchers.IO) {
             try {
@@ -203,18 +255,26 @@ internal class VideoSavedStudy(private val dir: File, private val scope: Corouti
                         check(mark in current.items)
                         commit(current.copy(items = current.items.map { if (it.id == mark.id) sending else it }))
                     }
-                    val result = try {
-                        export(mark, payload(mark))
+                    val raw = try {
+                        payload(mark)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        null // A local read failure cannot have created a card.
+                    }
+                    val result = if (raw == null) VideoCardResult.Failed else try {
+                        export(mark, raw)
                     } catch (cancel: CancellationException) {
                         throw cancel
                     } catch (_: Exception) {
                         VideoCardResult.Unconfirmed
                     }
+                    val now = clock()
                     val next = lock.withLock {
                         val current = checkNotNull(mutable.value)
                         val updated = when (result) {
                             VideoCardResult.Added, VideoCardResult.Offline ->
-                                current.accepted(mark.id, today(), result == VideoCardResult.Added)
+                                current.accepted(mark.id, now, result == VideoCardResult.Added)
                             VideoCardResult.Failed -> current.copy(items = current.items.map { if (it.id == mark.id) mark else it })
                             VideoCardResult.Unconfirmed -> current
                         }
@@ -222,10 +282,11 @@ internal class VideoSavedStudy(private val dir: File, private val scope: Corouti
                         if (result == VideoCardResult.Added || result == VideoCardResult.Offline) note(mark.id).delete()
                         updated
                     }
+                    val count = next.dailyAdds(resetHour).getOrDefault(streakDate(now, resetHour), 0)
                     progress.update {
-                        val p = checkNotNull(it)
+                        val p = checkNotNull(it).copy(today = count)
                         when (result) {
-                            VideoCardResult.Added -> p.copy(added = p.added + 1, today = next.addedToday)
+                            VideoCardResult.Added -> p.copy(added = p.added + 1)
                             VideoCardResult.Offline -> p.copy(offline = p.offline + 1)
                             else -> p.copy(failed = p.failed + 1)
                         }

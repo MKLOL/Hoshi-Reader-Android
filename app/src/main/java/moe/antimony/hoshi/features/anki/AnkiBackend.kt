@@ -3,6 +3,8 @@ package moe.antimony.hoshi.features.anki
 import androidx.annotation.StringRes
 import moe.antimony.hoshi.R
 
+internal class DuplicateAnkiNote : Exception()
+
 interface AnkiBackend {
     fun isAvailable(): Boolean
     fun fetchDecks(): List<AnkiDeck>
@@ -22,6 +24,8 @@ interface AnkiBackend {
         allowDupes: Boolean,
         duplicateScope: AnkiDuplicateScope,
         checkDuplicatesAcrossAllModels: Boolean,
+        // Mark an ambiguous result only once a write could have reached the provider.
+        beforeWrite: (() -> Unit)? = null,
     ): Boolean
     fun addMediaFromUri(uriString: String, preferredName: String, mimeType: String): String?
     fun addMediaFromBytes(bytes: ByteArray, preferredName: String, mimeType: String): String? = null
@@ -152,6 +156,7 @@ class AnkiDroidBackendAdapter(
         allowDupes: Boolean,
         duplicateScope: AnkiDuplicateScope,
         checkDuplicatesAcrossAllModels: Boolean,
+        beforeWrite: (() -> Unit)?,
     ): Boolean {
         val order = currentFieldOrder(noteType, fieldsByName.keys) ?: return false
         val duplicateKey = order.firstOrNull()?.let(fieldsByName::get).orEmpty()
@@ -169,6 +174,7 @@ class AnkiDroidBackendAdapter(
             )
         ) return false
         val fields = order.map { fieldsByName[it].orEmpty() }.toTypedArray()
+        beforeWrite?.invoke()
         return api.addNote(
             modelId = noteType.id,
             deckId = deck.id,

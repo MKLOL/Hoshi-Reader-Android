@@ -214,7 +214,12 @@ class HttpSyncSettingsRepository(
         return CardDestination(account, settings.username == "dragos", needsChoice = settings.username.isNullOrBlank())
     }
 
-    internal val cardDestination = dataStore.data.map { it.cardDestination(it.toHttpSyncSettings()) }.distinctUntilChanged()
+    // Keep the confirmation label and account identity from the same preferences snapshot.
+    internal val namedCardDestination = dataStore.data.map {
+        val settings = it.toHttpSyncSettings()
+        it.cardDestination(settings) to settings.username?.takeIf { name -> name.isNotBlank() }
+    }.distinctUntilChanged()
+    internal val cardDestination = namedCardDestination.map { it.first }.distinctUntilChanged()
 
     internal suspend fun setCardDestination(account: String, useBookSync: Boolean) {
         dataStore.edit { current ->

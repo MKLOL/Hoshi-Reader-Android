@@ -157,6 +157,7 @@ class AnkiLocalAudioDeviceTest {
             allowDupes: Boolean,
             duplicateScope: AnkiDuplicateScope,
             checkDuplicatesAcrossAllModels: Boolean,
+            beforeWrite: (() -> Unit)?,
         ): Boolean {
             addedFields = fieldsByName
             return true

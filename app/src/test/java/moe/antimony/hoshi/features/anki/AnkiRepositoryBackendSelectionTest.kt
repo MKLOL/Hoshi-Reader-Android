@@ -1267,7 +1267,9 @@ class AnkiRepositoryBackendSelectionTest {
             allowDupes: Boolean,
             duplicateScope: AnkiDuplicateScope,
             checkDuplicatesAcrossAllModels: Boolean,
+            beforeWrite: (() -> Unit)?,
         ): Boolean {
+            beforeWrite?.invoke()
             addNoteCalled = true
             lastFields = fieldsByName
             return addNoteResult

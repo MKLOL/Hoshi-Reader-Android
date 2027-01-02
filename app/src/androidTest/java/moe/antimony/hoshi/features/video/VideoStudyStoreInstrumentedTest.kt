@@ -88,6 +88,37 @@ class VideoStudyStoreInstrumentedTest {
         }
     }
 
+    @Test fun aNewGoalCannotChangeYesterdayWhenOnlyEarlyHoursWereWatched() = runBlocking {
+        check(directory.mkdir())
+        val time = java.time.ZonedDateTime.parse("2027-01-02T01:00:00Z")
+        val store = VideoStudyStore(isolated, clock = { time.withHour(4) })
+        try {
+            var elapsed = 0L
+            val study = VideoStudy(movie, store::enqueue, { store.revision }, clock = { elapsed },
+                wallClock = { time.toInstant().toEpochMilli() + elapsed }, zone = { time.zone })
+            study.sample(0, 1_000_000, 1f, true, false)
+            repeat(600) {
+                elapsed += 1000
+                study.sample(elapsed, 1_000_000, 1f, true, false)
+            }
+            study.finish()
+            val previous = time.toLocalDate().minusDays(1)
+            val before = store.load(3)
+            assertEquals(1, before.streak.current)
+            assertEquals(10, before.days.getValue(previous).goal)
+            store.goal(20, 3)
+            val updated = store.load(3)
+            assertEquals(20, updated.goal)
+            assertEquals(10, updated.days.getValue(previous).goal)
+            assertEquals(before.streak, updated.streak)
+            store.clear()
+            assertEquals(updated.days, store.load(3).days)
+        } finally {
+            store.close()
+            directory.deleteRecursively()
+        }
+    }
+
     @Test fun retentionDropsOnlyEventBlocksAndClearRejectsLateWriters() = runBlocking {
         check(directory.mkdir())
         val store = VideoStudyStore(isolated, eventLimit = 1000)
