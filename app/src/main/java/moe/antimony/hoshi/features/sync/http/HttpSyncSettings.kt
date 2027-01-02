@@ -13,6 +13,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
@@ -77,7 +78,7 @@ data class HttpSyncSettings(
     val hasCompletedOnboarding: Boolean = false,
     /** Independent from token setup: people without sync can still add the defaults. */
     val hasCompletedDictionaryOnboarding: Boolean = false,
-    /** Display only. The existing server/token pair continues to identify the library. */
+    /** Authenticated display name and initial card preference. Server/token still identify the library. */
     val username: String? = null,
 ) {
     val isConfigured: Boolean
@@ -113,6 +114,14 @@ fun Context.httpSyncSettingsRepository(): HttpSyncSettingsRepository {
         configureBookmarkRecovery = { enabled -> HttpSyncStatisticsFlushWorker.configureBookmarkRecovery(app, enabled) },
     )
 }
+
+internal class UnresolvedCardDestination : Exception()
+
+data class CardDestination(val account: String? = null, val useBookSync: Boolean = false, val needsChoice: Boolean = false) {
+    val activeAccount: String? get() = account?.takeIf { useBookSync }
+}
+
+private fun destinationKey(account: String) = booleanPreferencesKey("mineIntoStudy.$account")
 
 class HttpSyncSettingsRepository(
     private val dataStore: DataStore<Preferences>,
@@ -196,6 +205,33 @@ class HttpSyncSettingsRepository(
         }
     }
 
+    // Local to this device and login. Never export the destination in the Anki field mappings.
+    private fun Preferences.cardDestination(settings: HttpSyncSettings): CardDestination {
+        if (!settings.isConfigured) return CardDestination()
+        val account = settings.account
+        this[destinationKey(account)]?.let { return CardDestination(account, it) }
+        if (settings.baseUrl != HttpSyncSettings.DEFAULT_BASE_URL) return CardDestination(account)
+        return CardDestination(account, settings.username == "dragos", needsChoice = settings.username.isNullOrBlank())
+    }
+
+    internal val cardDestination = dataStore.data.map { it.cardDestination(it.toHttpSyncSettings()) }.distinctUntilChanged()
+
+    internal suspend fun setCardDestination(account: String, useBookSync: Boolean) {
+        dataStore.edit { current ->
+            val settings = current.toHttpSyncSettings()
+            if (settings.isConfigured && settings.account == account) current[destinationKey(account)] = useBookSync
+        }
+    }
+
+    internal suspend fun currentStudyTransport(): HttpSyncKvClient? {
+        val snapshot = dataStore.data.first()
+        val settings = snapshot.toHttpSyncSettings()
+        val destination = snapshot.cardDestination(settings)
+        // A migrated login can still be waiting for /me. Never send that tap to the other app.
+        if (destination.needsChoice) throw UnresolvedCardDestination()
+        return if (destination.useBookSync) transportFor(settings) else null
+    }
+
     /** Frequent per-episode checks must not run onboarding edits each time. */
     internal suspend fun currentTransport(): HttpSyncKvClient? =
         dataStore.data.first().toHttpSyncSettings().takeIf { it.isConfigured }?.let(::transportFor)
@@ -224,10 +260,10 @@ class HttpSyncSettingsRepository(
         try {
             val snapshot = dataStore.data.first()
             val saved = snapshot.toHttpSyncSettings()
-            if (saved.username != null || !saved.isConfigured || saved.baseUrl != HttpSyncSettings.DEFAULT_BASE_URL) return
+            if (!saved.username.isNullOrBlank() || !saved.isConfigured || saved.baseUrl != HttpSyncSettings.DEFAULT_BASE_URL) return
             val name = login.username(saved.bearerToken)
             dataStore.edit { current ->
-                if (current.sameConnection(snapshot) && current[KEY_USERNAME] == null) current[KEY_USERNAME] = name
+                if (current.sameConnection(snapshot) && current[KEY_USERNAME].isNullOrBlank()) current[KEY_USERNAME] = name
             }
         } catch (error: CancellationException) {
             throw error

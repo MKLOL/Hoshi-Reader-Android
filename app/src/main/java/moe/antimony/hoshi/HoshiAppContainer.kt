@@ -427,8 +427,19 @@ internal class HoshiAppContainer(context: Context) {
         context = appContext,
         backend = AnkiDroidBackendAdapter(AndroidAnkiContentApi(appContext)),
         settingsRepository = ankiSettingsRepository,
+        bookSync = httpSyncSettingsRepository,
         showMessage = { Toast.makeText(appContext, it.resolve(appContext.resources), Toast.LENGTH_LONG).show() },
     )
+    init {
+        appScope.launch(Dispatchers.IO) {
+            try {
+                ankiRepository.recoverStudyCards()
+            } catch (_: java.io.IOException) {
+                // Keep local cards in place for the next launch or a manual retry.
+            }
+        }
+    }
+
     val updateDownloadManager: AndroidUpdateDownloadManager = AndroidUpdateDownloadManager(
         context = appContext,
         store = updateDownloadStore,

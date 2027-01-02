@@ -47,6 +47,9 @@ sealed interface AppRoute : NavKey {
     data object StatisticsRoute : AppRoute
 
     @Serializable
+    data object StudyRoute : AppRoute
+
+    @Serializable
     data class StatisticsBookRoute(
         val bookId: String,
     ) : AppRoute

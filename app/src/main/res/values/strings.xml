@@ -1561,4 +1561,27 @@
     <string name="report_video_missing">The prepared video is no longer available. Choose it again.</string>
     <string name="report_video_confirm">Send this video, including any sound, and the report details to Seiun support through Book Sync?</string>
     <string name="report_video_send">Send video</string>
+    <string name="study_card_choose">Waiting for your Book Sync username. Connect to the internet or choose where to save cards in Settings → Anki.</string>
+    <string name="study_card_use_anki">Use Anki</string>
+    <string name="study_card_destination_label">Save new cards to Book Sync</string>
+    <string name="study_card_external">New cards use the AnkiDroid or AnkiConnect settings below. You can still review Book Sync cards from the library.</string>
+    <string name="study_card_destination_failed">Could not change where new cards are saved. Try again.</string>
+    <string name="study_card_destination_changed">Your card destination changed. Check your Anki settings and tap + again.</string>
+    <string name="study_card_destination">New cards include the manga bubble or paused video frame and sentence audio. Offline cards upload when you reconnect.</string>
+    <string name="study_card_queued">Saved on this device. Waiting to upload to Book Sync.</string>
+    <string name="study_card_queued_missing">Saved on this device without some audio. Waiting to upload to Book Sync.</string>
+    <string name="study_card_pending">Waiting %1$d · Duplicates %2$d · Failed %3$d</string>
+    <string name="study_card_failed_hint">These cards could not be read or the server declined them. Local copies are kept for retry.</string>
+    <string name="study_card_retry_hint">Queued cards stay on this device until Book Sync confirms the upload. Check your login and connection.</string>
+    <string name="study_card_conflict_hint">Duplicate cards are held on this device. To keep both, allow duplicates in Study and tap Retry.</string>
+    <string name="study_card_saved">Saved to Book Sync.</string>
+    <string name="study_card_saved_missing">Saved to Book Sync. Some audio was unavailable.</string>
+    <string name="study_card_failed">Could not confirm saving to Book Sync. Check your connection and try again.</string>
+    <string name="study_card_duplicate">This word is already in Book Sync.</string>
+    <string name="study_card_video_audio_failed">Could not extract the sentence audio. Keep the video paused and try again.</string>
+    <string name="study_card_manga_failed">Could not capture the original manga bubble. Select the word again.</string>
+    <string name="study_decks">Study cards</string>
+    <string name="study_connect">Connect Book Sync to study your cards.</string>
+    <string name="study_update_webview">Update Android System WebView to study cards.</string>
+    <string name="study_setup">Set up Book Sync</string>
 </resources>

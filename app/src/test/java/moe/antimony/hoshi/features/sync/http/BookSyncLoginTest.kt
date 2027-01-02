@@ -81,6 +81,49 @@ class BookSyncLoginTest {
         assertNull(repo.settings.first().username)
     }
 
+    @Test fun cardDestinationFollowsAuthenticatedOwnerWithoutLeakingAcrossLogins() = withLibrary { repo ->
+        val owner = repo.settings.first().account
+        assertEquals(CardDestination(owner, false, needsChoice = true), repo.cardDestination.first())
+        assertTrue(runCatching { repo.currentStudyTransport() }.exceptionOrNull() is UnresolvedCardDestination)
+        repo.recoverUsername(login { request ->
+            assertEquals("/api/book_sync/v1/me", request.url.encodedPath)
+            200 to """{"username":"dragos"}"""
+        })
+        assertEquals(CardDestination(owner, true), repo.cardDestination.first())
+        assertEquals(owner, repo.currentStudyTransport()?.cacheIdentity)
+        repo.setCardDestination(owner, false)
+        assertNull(repo.currentStudyTransport())
+        // Using Anki for new cards does not disconnect Study or its reviewer.
+        assertEquals(owner, repo.currentTransport()?.cacheIdentity)
+        repo.update { it.copy(bearerToken = "different") }
+        repo.recoverUsername(login { 200 to """{"username":"student"}""" })
+        val student = repo.settings.first().account
+        assertEquals(CardDestination(student, false), repo.cardDestination.first())
+        repo.setCardDestination(owner, true) // stale settings callback
+        assertFalse(repo.cardDestination.first().useBookSync)
+        repo.setCardDestination(student, true)
+        assertEquals(student, repo.currentStudyTransport()?.cacheIdentity)
+        repo.update { it.copy(bearerToken = "existing") }
+        repo.recoverUsername(login { 200 to """{"username":"dragos"}""" })
+        assertEquals(CardDestination(owner, false), repo.cardDestination.first())
+        repo.update { it.copy(bearerToken = "") }
+        assertEquals(CardDestination(), repo.cardDestination.first())
+        assertNull(repo.currentStudyTransport())
+    }
+
+    @Test fun explicitCardDestinationTakesPriorityOverLateRecoveryAndCustomServerUsesAnki() = withLibrary { repo ->
+        val owner = repo.settings.first().account
+        repo.setCardDestination(owner, false)
+        repo.recoverUsername(login { 200 to """{"username":"dragos"}""" })
+        assertEquals("dragos", repo.settings.first().username)
+        assertNull(repo.currentStudyTransport())
+        repo.setCardDestination(owner, true)
+        assertEquals(owner, repo.currentStudyTransport()?.cacheIdentity)
+        repo.update { it.copy(baseUrl = "https://private.example/library") }
+        assertFalse(repo.cardDestination.first().useBookSync)
+        assertNull(repo.currentStudyTransport())
+    }
+
     @Test fun legacyTokenMigratesOnceWithoutChangingItsCursorIdentityOrOnboarding() = withLibrary { repo ->
         val before = repo.settings.first()
         var calls = 0

@@ -7,9 +7,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.features.sync.http.CardDestination
 import moe.antimony.hoshi.ui.UiText
 
 data class AnkiUiState(
@@ -22,7 +24,10 @@ data class AnkiUiState(
     val ankiConnectMessage: UiText? = null,
     val errorMessage: UiText? = null,
     val errorAction: AnkiErrorAction? = null,
+    val cardDestination: CardDestination = CardDestination(),
 ) {
+    val studyEnabled: Boolean get() = cardDestination.activeAccount != null
+
     val availableDecks: List<AnkiDeck>
         get() = decks.ifEmpty { settings.availableDecks }
 
@@ -39,11 +44,11 @@ data class AnkiUiState(
 
     val popupSettings: AnkiPopupSettings
         get() = AnkiPopupSettings(
-            isConfigured = isConfigured,
-            useAnkiConnect = settings.backendKind == AnkiBackendKind.AnkiConnect,
-            needsAudio = settings.fieldMappings.referencesAnkiHandlebar("{audio}"),
-            needsSasayakiAudio = settings.fieldMappings.referencesAnkiHandlebar("{sasayaki-audio}"),
-            allowDupes = settings.allowDupes,
+            isConfigured = !cardDestination.needsChoice && (studyEnabled || isConfigured),
+            useAnkiConnect = !studyEnabled && settings.backendKind == AnkiBackendKind.AnkiConnect,
+            needsAudio = studyEnabled || settings.fieldMappings.referencesAnkiHandlebar("{audio}"),
+            needsSasayakiAudio = studyEnabled || settings.fieldMappings.referencesAnkiHandlebar("{sasayaki-audio}"),
+            allowDupes = !studyEnabled && settings.allowDupes,
             compactGlossaries = settings.compactGlossaries,
         )
 }
@@ -62,15 +67,16 @@ class AnkiViewModel(
 
     init {
         viewModelScope.launch {
-            repository.settings.collectLatest { settings ->
+            repository.settings.combine(repository.cardDestination, ::Pair).collectLatest { (settings, destination) ->
                 val state = _uiState.value
                 if (!state.settings.sameProviderAs(settings)) {
                     attemptedRestoreFetch = false
                     attemptedAnkiConnectPing = false
-                    _uiState.value = AnkiUiState(settings = settings)
+                    _uiState.value = AnkiUiState(settings = settings, cardDestination = destination)
                 } else {
-                    _uiState.value = state.copy(settings = settings)
+                    _uiState.value = state.copy(settings = settings, cardDestination = destination)
                 }
+                if (destination.useBookSync || destination.needsChoice) return@collectLatest
                 if (
                     !attemptedRestoreFetch &&
                     settings.catalogBeforeSwitch == null &&
@@ -92,6 +98,24 @@ class AnkiViewModel(
                 }
             }
         }
+    }
+
+    internal val pendingStudyCards get() = repository.pendingStudyCards
+
+    fun retryStudyCards(account: String) {
+        viewModelScope.launch {
+            try {
+                repository.flushStudyCards(retryForAccount = account)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // An unconfirmed retry remains visible in the pending count.
+            }
+        }
+    }
+
+    fun setCardDestination(account: String, useBookSync: Boolean) {
+        viewModelScope.launch { repository.setCardDestination(account, useBookSync) }
     }
 
     fun fetchConfiguration() {
@@ -252,6 +276,7 @@ class AnkiViewModel(
     }
 
     fun mineEntryAsync(rawPayload: String, context: AnkiMiningContext, onResult: (Boolean) -> Unit) {
+        val expectedAccount = _uiState.value.cardDestination.activeAccount
         viewModelScope.launch {
             context.videoMining?.attempted()
             // Closing the screen must not drop a note the user already asked for.
@@ -260,6 +285,7 @@ class AnkiViewModel(
                     runCatching {
                         repository.mineEntry(
                             rawPayload = rawPayload,
+                            expectedAccount = expectedAccount,
                             context = context,
                             decks = _uiState.value.decks,
                             noteTypes = _uiState.value.noteTypes,

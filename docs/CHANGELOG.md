@@ -9,6 +9,8 @@ Semantic Versioning.
 
 ### Added
 
+- Review Book Sync flashcards from the library, including offline after syncing. Use Study settings to show furigana or example sentences and choose whether to allow duplicates.
+- Choose Book Sync or your existing Anki setup under Settings → Anki. Book Sync cards can include a manga bubble or a video frame with sentence audio.
 - Tap the manga page counter to hide the controls. Tap outside a bubble or press Back to bring them back.
 - Swipe a downloaded episode or open its menu to mark it watched or unwatched. A checkmark shows completed episodes. Removing an episode still requires confirmation.
 - Preview recent Seiun events before sending or sharing a bug report. Uncheck **Attach logs** to leave them out.

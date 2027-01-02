@@ -1,0 +1,320 @@
+package moe.antimony.hoshi.features.anki
+
+import java.util.Base64
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import moe.sui.booksync.BookSyncMining
+import moe.sui.booksync.DuplicateStudyWord
+import moe.sui.booksync.StudyRecord
+import moe.sui.booksync.StudyOutbox
+import moe.sui.booksync.StudyPending
+import moe.sui.booksync.STUDY_NOTE_BYTES
+import moe.sui.booksync.studyNoteId
+import moe.sui.booksync.STUDY_PICTURE_BYTES
+import moe.sui.booksync.STUDY_SOUND_BYTES
+import moe.antimony.hoshi.features.sync.http.CardDestination
+import moe.antimony.hoshi.features.sync.http.ContentAddressedKv
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvWriteResponse
+import moe.antimony.hoshi.mokuro.MokuroBook
+import moe.antimony.hoshi.mokuro.MokuroPage
+import moe.antimony.hoshi.mokuro.MokuroTextBox
+import org.junit.Assert.*
+import org.junit.Test
+
+class BookSyncMiningTest {
+    @get:org.junit.Rule val temp = org.junit.rules.TemporaryFolder()
+
+    private fun restart() = StudyOutbox(temp.root, BookSyncMining())
+
+    @Test fun durableCompleteCardUploadsAfterRestartOnlyForTheOriginalAccount() = runBlocking<Unit> {
+        val account = ContentAddressedKv("first")
+        val offline = object : HttpSyncKvTransport by account {
+            override suspend fun getBounded(key: String, maxBytes: Int): Nothing = throw java.io.IOException("offline")
+        }
+        val card = studyNote(payload, context, defaults, video, byteArrayOf(6), byteArrayOf(7), null)
+        assertFalse(restart().add(offline, card))
+        assertEquals(StudyPending(queued = 1), restart().status("first"))
+        assertTrue(account.keys().isEmpty())
+        val other = ContentAddressedKv("other")
+        assertTrue(restart().flush(other))
+        assertTrue(other.keys().isEmpty())
+        assertFalse(restart().flush(offline))
+        assertTrue(restart().flush(account))
+        val uploaded = Json.decodeFromString<StudyRecord>(account.body("study/v1/notes/" + card.id).decodeToString())
+        assertEquals(card, uploaded)
+        assertEquals(StudyPending(), restart().status("first"))
+        assertTrue(restart().flush(account))
+        assertEquals(1, account.puts)
+    }
+
+    @Test fun lostAcknowledgementFollowedByProcessDeathKeepsTheSameRandomDuplicateId() = runBlocking<Unit> {
+        val kv = ContentAddressedKv()
+        kv.put("study/v1/duplicates", "application/json", "true".toByteArray())
+        assertTrue(restart().add(kv, note()))
+        val lost = object : HttpSyncKvTransport by kv {
+            override suspend fun putIfUnchanged(key: String, contentType: String, body: ByteArray, expectedEtag: String?): HttpSyncKvWriteResponse {
+                kv.putIfUnchanged(key, contentType, body, expectedEtag)
+                throw java.io.IOException("interrupted after write")
+            }
+        }
+        assertFalse(restart().add(lost, note().copy(meaning = "another sense")))
+        // The prior write really succeeded, so a policy change should never cause a conflict or a third card.
+        kv.put("study/v1/duplicates", "application/json", "false".toByteArray())
+        assertTrue(restart().flush(kv))
+        assertEquals(StudyPending(), restart().status("test"))
+        assertEquals(2, kv.keys().count { it.startsWith("study/v1/notes/") })
+        assertEquals(2, kv.putKeys.count { it.startsWith("study/v1/notes/") })
+    }
+
+    @Test fun offlineCollisionStaysVisibleUntilAnExplicitRetryWithPermission() = runBlocking<Unit> {
+        val kv = ContentAddressedKv()
+        kv.failPuts = { true }
+        assertFalse(restart().add(kv, note().copy(meaning = "offline")))
+        kv.failPuts = { false }
+        val other = note().copy(meaning = "remote")
+        assertTrue(restart().add(kv, other))
+        assertTrue(restart().flush(kv))
+        assertEquals(StudyPending(conflicts = 1), restart().status("test"))
+        assertTrue(restart().flush(kv, retryConflicts = true))
+        assertEquals(StudyPending(conflicts = 1), restart().status("test"))
+        kv.put("study/v1/duplicates", "application/json", "true".toByteArray())
+        assertTrue(restart().flush(kv))
+        assertEquals(StudyPending(conflicts = 1), restart().status("test"))
+        assertTrue(restart().flush(kv, retryConflicts = true))
+        assertEquals(StudyPending(), restart().status("test"))
+        val original = Json.decodeFromString<StudyRecord>(kv.body("study/v1/notes/" + other.id).decodeToString())
+        assertEquals(other, original)
+        assertEquals(2, kv.keys().count { it.startsWith("study/v1/notes/") })
+    }
+
+    @Test fun aCorruptOrRejectedItemDoesNotBlockTheRestOfTheQueue() = runBlocking<Unit> {
+        val kv = ContentAddressedKv()
+        kv.failPuts = { true }
+        assertFalse(restart().add(kv, note().copy(created = 101)))
+        val corrupted = temp.root.walk().single { it.extension == "pending" }
+        corrupted.writeText(corrupted.readText().replace("to come", "changed"))
+        for ((time, word) in listOf(102L to "猫", 103L to "本")) {
+            val next = studyNote(payload.copy(expression = word), context, defaults, null, null, null, null)
+            assertFalse(restart().add(kv, next.copy(created = time)))
+        }
+        kv.failPuts = { false }
+        val rejectedKey = "study/v1/notes/" + studyNoteId("猫")
+        val rejecting = object : HttpSyncKvTransport by kv {
+            override suspend fun putIfUnchanged(key: String, contentType: String, body: ByteArray, expectedEtag: String?): HttpSyncKvWriteResponse {
+                if (key == rejectedKey) throw moe.sui.booksync.HttpSyncException("invalid attachment", 422)
+                return kv.putIfUnchanged(key, contentType, body, expectedEtag)
+            }
+        }
+        assertTrue(restart().flush(rejecting))
+        assertEquals(StudyPending(failed = 2), restart().status("test"))
+        assertEquals(setOf("study/v1/notes/" + studyNoteId("本")), kv.keys())
+        assertTrue(restart().flush(kv, retryConflicts = true))
+        assertEquals(StudyPending(failed = 1), restart().status("test"))
+        assertTrue(rejectedKey in kv.keys())
+    }
+
+    @Test fun malformedOrOversizedCardsAndOnlineDuplicatesNeverEnterQueue() = runBlocking<Unit> {
+        val kv = ContentAddressedKv()
+        for (bad in listOf(note().copy(source = "video"), note().copy(source = "manga"),
+            note().copy(meaning = "x".repeat(STUDY_NOTE_BYTES)))) {
+            assertTrue(runCatching { restart().add(kv, bad) }.isFailure)
+        }
+        assertTrue(kv.keys().isEmpty())
+        assertTrue(restart().add(kv, note()))
+        assertTrue(runCatching { restart().add(kv, note()) }.exceptionOrNull() is DuplicateStudyWord)
+        assertEquals(StudyPending(), restart().status("test"))
+        assertEquals(1, kv.puts)
+    }
+
+    private val payload = AnkiMiningPayload(
+        expression = "来る", reading = "くる", matched = "来た", glossaryFirst = "to come", glossary = "to arrive",
+    )
+    private val context = AnkiMiningContext("猫が来た", sentenceOffset = 2)
+    private val video = AnkiVideoFields("猫が来た", "video", "猫[ねこ]が 来[き]た", "A cat came.")
+    private val defaults = AnkiSettings()
+    private fun note() = studyNote(payload, context, defaults, null, null, null, null)
+
+    @Test fun stableIdTrimsAndNormalizesComposedJapanese() {
+        assertEquals("e3b21956ce958d2599e4e122f5395b8bb776552bd4ceae0c6bec80e4f73a2905", studyNoteId(" か\u3099 "))
+        assertEquals(studyNoteId("か\u3099"), studyNoteId("が"))
+    }
+
+    @Test fun studyDoesNotRequireAnkiDroidOrAnkiConnectCatalog() {
+        val cloud = AnkiUiState(settings = defaults.copy(allowDupes = true), cardDestination = CardDestination("fixture", true))
+        assertTrue(cloud.popupSettings.isConfigured)
+        assertTrue(cloud.popupSettings.needsSasayakiAudio)
+        assertTrue(cloud.popupSettings.needsAudio)
+        assertFalse(cloud.popupSettings.allowDupes)
+        assertFalse(cloud.popupSettings.useAnkiConnect)
+        assertFalse(cloud.copy(cardDestination = CardDestination("fixture", false)).popupSettings.isConfigured)
+    }
+
+    @Test fun bothVideoMediaRequiredAndMappedWithTheSameSentence() {
+        val frame = byteArrayOf(5, 10)
+        val clip = byteArrayOf(6, 11)
+        val voice = byteArrayOf(7, 12)
+        val card = studyNote(payload, context, defaults, video, frame, clip, voice)
+        assertEquals("video", card.source)
+        assertEquals("video", card.fields["DocumentTitle"])
+        assertEquals("猫が<b>来た</b>", card.fields["Sentence"])
+        assertEquals(video.translation, card.fields["SentenceTranslation"])
+        assertEquals(video.readings, card.fields["SentenceFurigana"])
+        assertEquals(3, card.media.size)
+        for ((field, expected) in mapOf("Picture" to frame, "SentenceAudio" to clip, "ExpressionAudio" to voice)) {
+            val attachment = card.media.single { it.name in card.fields.getValue(field) }
+            assertArrayEquals(expected, Base64.getDecoder().decode(attachment.data))
+            assertEquals(if (field == "Picture") "image/jpeg" else "audio/mp4", attachment.mime)
+        }
+        assertThrows(StudySaveFailure::class.java) { studyNote(payload, context, defaults, video, null, clip, voice) }
+        assertThrows(StudySaveFailure::class.java) { studyNote(payload, context, defaults, video, frame, null, voice) }
+        assertThrows(StudySaveFailure::class.java) {
+            studyNote(payload, context, defaults, video, frame, ByteArray(STUDY_SOUND_BYTES + 1), voice)
+        }
+    }
+
+    @Test fun originalMangaBoxFollowsSourceIndexNotFilteredArrayOrDisplayedSize() {
+        val box = MokuroTextBox(3, 40, 60, 80, 70, true, listOf("来た"), blockIndex = 7, originalFontSize = 15)
+        val page = MokuroPage(2, "images/3.jpg", 100, 130, listOf(box))
+        val book = MokuroBook("Book", listOf(page), null)
+        assertEquals(BubbleCrop("images/3.jpg", 0, 25, 78, 130, 100, 130), bubbleCrop(book, "p2b7"))
+        assertNull(bubbleCrop(book, "p2b0"))
+        assertNull(bubbleCrop(book, "../p2b7"))
+        val manga = context.copy(mangaBubble = { null })
+        assertThrows(StudySaveFailure::class.java) { studyNote(payload, manga, defaults, null, null, null, null) }
+        assertThrows(StudySaveFailure::class.java) {
+            studyNote(payload, manga, defaults, null, ByteArray(STUDY_PICTURE_BYTES + 1), null, null)
+        }
+        val card = studyNote(payload, manga, defaults, null, byteArrayOf(1), null, null)
+        assertEquals("manga", card.source)
+        assertTrue(card.media.single().name in card.fields.getValue("Picture"))
+    }
+
+    @Test fun duplicateAcrossDevicesOrConcurrentCreateNeverReplacesTheFirstCard() = runBlocking<Unit> {
+        val transport = ContentAddressedKv()
+        val client = BookSyncMining()
+        val first = note()
+        assertFalse(client.isDuplicate(transport, first.word))
+        client.save(transport, first)
+        val key = "study/v1/notes/" + first.id
+        assertEquals(first, Json.decodeFromString<StudyRecord>(transport.body(key).decodeToString()))
+        assertTrue(client.isDuplicate(transport, first.word))
+        val secondDevice = BookSyncMining()
+        assertTrue(secondDevice.isDuplicate(transport, first.word))
+        val error = runCatching { secondDevice.save(transport, first.copy(meaning = "replacement")) }.exceptionOrNull()
+        assertTrue(error is DuplicateStudyWord)
+        assertEquals(1, transport.puts)
+        assertEquals(first, Json.decodeFromString<StudyRecord>(transport.body(key).decodeToString()))
+    }
+
+    @Test fun knownImportedWordsStayWithTheirOwnAccountAndCannotBeMinedTwice() = runBlocking<Unit> {
+        val client = BookSyncMining()
+        val first = ContentAddressedKv("one")
+        val second = ContentAddressedKv("two")
+        val card = note()
+        first.put("study/v1/known", "application/json", ("[\"" + card.id + "\"]").toByteArray())
+        assertTrue(client.isDuplicate(first, card.word))
+        assertTrue(client.isDuplicate(first, card.word))
+        assertEquals(2, first.gets) // Imported set and duplicate preference, both cached.
+        assertFalse(client.isDuplicate(second, card.word))
+        assertTrue(runCatching { client.save(first, card) }.exceptionOrNull() is DuplicateStudyWord)
+        assertEquals(setOf("study/v1/known"), first.keys())
+        client.save(second, card)
+        assertTrue(client.isDuplicate(second, card.word))
+    }
+
+    @Test fun verifiesThePersistedBodyForOpaqueReceiptsAndRejectsFalseAcknowledgement() = runBlocking<Unit> {
+        val client = BookSyncMining()
+        val opaque = ContentAddressedKv(opaqueEtags = true)
+        client.save(opaque, note())
+        assertEquals(1, opaque.keys().size)
+        val lost = object : HttpSyncKvTransport by ContentAddressedKv("other") {
+            override suspend fun putIfUnchanged(key: String, contentType: String, body: ByteArray, expectedEtag: String?) =
+                HttpSyncKvWriteResponse(key, "", "opaque", body.size.toLong(), contentType)
+        }
+        assertTrue(runCatching { client.save(lost, note()) }.exceptionOrNull() is IllegalStateException)
+        assertFalse(client.isDuplicate(lost, note().word))
+    }
+
+    @Test fun freshPreflightProtectsAgainstAnOldServerIgnoringCreationConditions() = runBlocking<Unit> {
+        val kv = ContentAddressedKv()
+        val client = BookSyncMining()
+        val card = note()
+        assertFalse(client.isDuplicate(kv, card.word))
+        val key = "study/v1/notes/" + card.id
+        kv.put(key, "application/json", byteArrayOf(3))
+        val old = object : HttpSyncKvTransport by kv {
+            override suspend fun putIfUnchanged(key: String, contentType: String, body: ByteArray, expectedEtag: String?) =
+                kv.put(key, contentType, body)
+        }
+        assertTrue(runCatching { client.save(old, card) }.exceptionOrNull() is DuplicateStudyWord)
+        assertArrayEquals(byteArrayOf(3), kv.body(key))
+    }
+
+    @Test fun duplicatePermissionAppliesToImportedAndPreviouslyMinedWords() = runBlocking<Unit> {
+        val kv = ContentAddressedKv()
+        val client = BookSyncMining()
+        kv.put("study/v1/duplicates", "application/json", "true".toByteArray())
+        val first = note()
+        client.save(kv, first)
+        assertTrue("study/v1/notes/" + first.id in kv.keys())
+        assertFalse(client.isDuplicate(kv, first.word))
+        val second = note().copy(meaning = "another sense")
+        client.save(kv, second)
+        client.save(kv, second) // a retry is not an explicit new Add
+        val keys = kv.keys().filter { it.startsWith("study/v1/notes/") }
+        assertEquals(2, keys.size)
+        val other = keys.single { it != "study/v1/notes/" + first.id }
+        assertTrue(other.substringAfterLast('/').matches(Regex("[a-f0-9]{64}")))
+        val extra = Json.decodeFromString<StudyRecord>(kv.body(other).decodeToString())
+        assertEquals(other.substringAfterLast('/'), extra.id)
+        assertEquals("another sense", extra.meaning)
+        // Server policy wins even during the advisory popup cache window.
+        kv.put("study/v1/duplicates", "application/json", "false".toByteArray())
+        assertTrue(runCatching { client.save(kv, note()) }.exceptionOrNull() is DuplicateStudyWord)
+        val imported = ContentAddressedKv("other")
+        imported.put("study/v1/known", "application/json", ("[\"" + first.id + "\"]").toByteArray())
+        imported.put("study/v1/duplicates", "application/json", "true".toByteArray())
+        assertFalse(client.isDuplicate(imported, first.word))
+        client.save(imported, note())
+        val key = imported.keys().single { it.startsWith("study/v1/notes/") }
+        assertNotEquals(first.id, key.substringAfterLast('/'))
+    }
+
+    @Test fun losingDuplicateAcknowledgementRetriesTheSameKey() = runBlocking<Unit> {
+        val client = BookSyncMining()
+        val kv = ContentAddressedKv()
+        kv.put("study/v1/duplicates", "application/json", "true".toByteArray())
+        client.save(kv, note())
+        val lostAck = object : HttpSyncKvTransport by kv {
+            override suspend fun putIfUnchanged(key: String, contentType: String, body: ByteArray, expectedEtag: String?): HttpSyncKvWriteResponse {
+                kv.putIfUnchanged(key, contentType, body, expectedEtag)
+                error("lost acknowledgement")
+            }
+        }
+        val second = note()
+        assertTrue(runCatching { client.save(lostAck, second) }.isFailure)
+        client.save(kv, second)
+        assertEquals(2, kv.keys().count { it.startsWith("study/v1/notes/") })
+        assertEquals(2, kv.putKeys.count { it.startsWith("study/v1/notes/") })
+    }
+
+    @Test fun malformedDuplicatePermissionNeverAuthorizesAnUpload() = runBlocking<Unit> {
+        val kv = ContentAddressedKv()
+        kv.put("study/v1/duplicates", "application/json", "TRUE".toByteArray())
+        assertTrue(runCatching { BookSyncMining().save(kv, note()) }.isFailure)
+        assertEquals(setOf("study/v1/duplicates"), kv.keys())
+    }
+
+    @Test fun interruptedPutLeavesRetryAvailable() = runBlocking<Unit> {
+        val client = BookSyncMining()
+        val kv = ContentAddressedKv()
+        val card = note()
+        kv.failPuts = { true }
+        assertTrue(runCatching { client.save(kv, card) }.isFailure)
+        assertFalse(client.isDuplicate(kv, card.word))
+        kv.failPuts = { false }
+        client.save(kv, card)
+        assertTrue(client.isDuplicate(kv, card.word))
+    }
+}

@@ -167,6 +167,8 @@ import moe.antimony.hoshi.features.ai.offline.OfflineTranslationSettings
 import moe.antimony.hoshi.features.ai.offline.offlineTranslationSettingsRepository
 import moe.antimony.hoshi.features.ai.buildAiChatDictionaryLookup
 import moe.antimony.hoshi.features.dictionary.DictionarySettings
+import moe.antimony.hoshi.features.anki.bubbleCrop
+import moe.antimony.hoshi.features.anki.bubblePicture
 import moe.antimony.hoshi.features.dictionary.LookupPopupItem
 import moe.antimony.hoshi.features.dictionary.LookupPopupOptions
 import moe.antimony.hoshi.features.dictionary.LookupPopupAndroidStack
@@ -858,7 +860,16 @@ internal fun MangaReaderScreen(
             }
             if (!isActive || sourceWebView !== webView) return@launch
             if (popup != null) {
-                lookupPopups.value = listOf(popup)
+                val block = selection.mangaBlockId
+                val item = if (block == null) popup else {
+                    val context = popup.state.ankiContext.copy(mangaBubble = {
+                        bubbleCrop(book, block)?.let { crop ->
+                            mangaImageResolver.resolveDeclaredImageFile(crop.path)?.let { bubblePicture(it, crop) }
+                        }
+                    })
+                    popup.copy(state = popup.state.copy(ankiContext = context))
+                }
+                lookupPopups.value = listOf(item)
                 lastDictionaryPage = pageIndex
             } else {
                 lookupPopups.value = emptyList()

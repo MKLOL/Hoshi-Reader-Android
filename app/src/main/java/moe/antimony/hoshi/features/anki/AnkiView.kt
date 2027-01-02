@@ -62,6 +62,7 @@ import moe.antimony.hoshi.ui.hoshiOutlinedTextFieldColors
 import moe.antimony.hoshi.ui.hoshiSingleLineTextFieldLineLimits
 import moe.antimony.hoshi.ui.rememberSyncedTextFieldState
 import moe.sui.anki.AnkiFieldMapper
+import moe.sui.booksync.StudyPending
 
 @Composable
 fun AnkiView(
@@ -80,6 +81,7 @@ fun AnkiView(
         },
     )
     val uiState by viewModel.uiState.collectAsState()
+    val pending by viewModel.pendingStudyCards.collectAsState(initial = StudyPending())
     val handlebarOptions by produceState(
         initialValue = AnkiHandlebarOptions.forTermDictionaries(emptyList()),
         key1 = appContainer.dictionaryRepository,
@@ -127,6 +129,50 @@ fun AnkiView(
                 .padding(innerPadding),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
         ) {
+            uiState.cardDestination.account?.let { account ->
+                item {
+                    AnkiCard {
+                        AnkiSwitchRow(
+                            label = stringResource(R.string.study_card_destination_label),
+                            supportingText = stringResource(
+                                when {
+                                    uiState.cardDestination.needsChoice -> R.string.study_card_choose
+                                    uiState.studyEnabled -> R.string.study_card_destination
+                                    else -> R.string.study_card_external
+                                },
+                            ),
+                            checked = uiState.studyEnabled,
+                            onCheckedChange = { viewModel.setCardDestination(account, it) },
+                        )
+                        if (uiState.cardDestination.needsChoice) {
+                            TextButton(onClick = { viewModel.setCardDestination(account, false) }) {
+                                Text(stringResource(R.string.study_card_use_anki))
+                            }
+                        }
+                        if (pending.queued + pending.conflicts + pending.failed > 0) {
+                            AnkiDivider()
+                            ListItem(
+                                headlineContent = {
+                                    Text(stringResource(R.string.study_card_pending, pending.queued, pending.conflicts, pending.failed))
+                                },
+                                supportingContent = {
+                                    Column {
+                                        if (pending.queued > 0) Text(stringResource(R.string.study_card_retry_hint))
+                                        if (pending.conflicts > 0) Text(stringResource(R.string.study_card_conflict_hint))
+                                        if (pending.failed > 0) Text(stringResource(R.string.study_card_failed_hint))
+                                    }
+                                },
+                                trailingContent = {
+                                    TextButton(onClick = { viewModel.retryStudyCards(account) }) {
+                                        Text(stringResource(R.string.action_retry))
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            if (uiState.studyEnabled || uiState.cardDestination.needsChoice) return@LazyColumn
             item {
                 AnkiCard {
                     ListItem(

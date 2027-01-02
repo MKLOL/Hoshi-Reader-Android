@@ -20,6 +20,7 @@ data class ReaderSelectionData(
     internal val mangaContext: String? = null,
     /** Verified OCR text and UTF-16 tap offset. Only the manga dictionary worker tokenizes it. */
     internal val mangaOcrTap: Pair<String, Int>? = null,
+    internal val mangaBlockId: String? = null,
 ) {
     /** JS and Compose report UTF-16 offsets into the base sentence, excluding ruby. */
     internal fun precedingContext(): String {

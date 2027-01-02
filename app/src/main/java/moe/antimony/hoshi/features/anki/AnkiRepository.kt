@@ -19,6 +19,19 @@ import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import moe.antimony.hoshi.features.sync.http.CardDestination
+import moe.antimony.hoshi.features.sync.http.HttpSyncKvTransport
+import moe.antimony.hoshi.features.sync.http.HttpSyncSettingsRepository
+import moe.antimony.hoshi.features.sync.http.UnresolvedCardDestination
+import moe.sui.booksync.BookSyncMining
+import moe.sui.booksync.DuplicateStudyWord
+import moe.sui.booksync.StudyOutbox
+import moe.sui.booksync.StudyPending
 import kotlinx.coroutines.withContext
 
 private class AnkiVideoFrameFailure : Exception()
@@ -38,9 +51,49 @@ class AnkiRepository(
     },
     private val synthesizeWord: suspend (String) -> ByteArray? = { japaneseWordAudio(context, it) },
     private val validRecording: (ByteArray) -> Boolean = ::hasAudioSample,
+    private val bookSync: HttpSyncSettingsRepository? = null,
     private val showMessage: (UiText) -> Unit = {},
 ) {
     val settings: Flow<AnkiSettings> = settingsRepository.settings
+    val cardDestination = bookSync?.cardDestination ?: flowOf(CardDestination())
+
+    suspend fun setCardDestination(account: String, useBookSync: Boolean) {
+        try {
+            bookSync?.setCardDestination(account, useBookSync)
+        } catch (_: java.io.IOException) {
+            showMessage(UiText.Resource(R.string.study_card_destination_failed))
+        }
+    }
+
+    private val study = BookSyncMining()
+    private val outbox by lazy { StudyOutbox(context.noBackupFilesDir.resolve("study-outbox"), study) }
+
+    internal val pendingStudyCards by lazy {
+        cardDestination.combine(outbox.changes) { destination, _ ->
+            destination.account?.let(outbox::status) ?: StudyPending()
+        }.flowOn(Dispatchers.IO)
+    }
+
+    /** Also covers process death between committing the file and requesting a worker. */
+    internal suspend fun recoverStudyCards() {
+        cardDestination.map { it.account }.distinctUntilChanged().collect { account ->
+            if (account != null && outbox.status(account).queued > 0) scheduleStudyFlush()
+        }
+    }
+
+    private fun scheduleStudyFlush() {
+        // A work scheduler outage must never turn a durable save into a failed tap.
+        runCatching { StudyOutboxWorker.schedule(context) }
+    }
+
+    /** Destination switches affect future taps. Outstanding cards stay with their original library. */
+    internal suspend fun flushStudyCards(retryForAccount: String? = null): Boolean = withContext(Dispatchers.IO) {
+        val transport = bookSync?.currentTransport() ?: return@withContext true
+        if (retryForAccount != null && retryForAccount != transport.cacheIdentity) return@withContext true
+        val done = outbox.flush(transport, retryConflicts = retryForAccount != null)
+        if (!done && retryForAccount != null) scheduleStudyFlush()
+        done
+    }
 
     suspend fun updateSettings(transform: (AnkiSettings) -> AnkiSettings) {
         settingsRepository.update(transform)
@@ -150,8 +203,13 @@ class AnkiRepository(
         context: AnkiMiningContext,
         decks: List<AnkiDeck>,
         noteTypes: List<AnkiNoteType>,
+        expectedAccount: String? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         val settings = settings.first()
+        val client = bookSync?.currentStudyTransport()
+        // An account change or a late /me response must never silently redirect a tap in either direction.
+        if (client?.cacheIdentity != expectedAccount) throw StudySaveFailure(R.string.study_card_destination_changed)
+        if (client != null) return@withContext mineIntoStudy(client, AnkiMiningPayload.fromJson(rawPayload), context, settings)
         if (settings.needsNoteTypeConfirmation || settings.catalogBeforeSwitch != null) return@withContext false
         val activeBackend = activeBackendOrError(settings).getOrElse { return@withContext false }
         val availableDecks = decks.ifEmpty { activeBackend.fetchDecks() }
@@ -268,9 +326,81 @@ class AnkiRepository(
         added
     }
 
+    private suspend fun mineIntoStudy(
+        client: HttpSyncKvTransport,
+        payload: AnkiMiningPayload,
+        selection: AnkiMiningContext,
+        settings: AnkiSettings,
+    ): Boolean {
+        val source = selection.videoMining
+        suspend fun checkCurrent() {
+            if (source != null && !source.isCurrent()) throw StudySaveFailure(R.string.anki_video_frame_failed)
+        }
+        checkCurrent()
+        // Freeze the actual player frame before audio resolution or a network lookup. The
+        // video source pins cue, delay, revision and language for the entire operation.
+        val picture = when {
+            source != null -> source.frameJpeg()?.let(::studyFrame) ?: throw StudySaveFailure(R.string.anki_video_frame_failed)
+            selection.mangaBubble != null -> selection.mangaBubble.invoke() ?: throw StudySaveFailure(R.string.study_card_manga_failed)
+            else -> null
+        }
+        checkCurrent()
+        val video = source?.fields()
+        val clip = if (source != null) source.sentenceAudio(context) else {
+            selection.sasayakiAudioPath?.let(::File)?.takeIf { it.isFile && it.length() in 1L..8_388_608L }?.readBytes()
+        }
+        val sentenceAudio = clip?.let { compactStudyAudio(context, it) }
+        if (source != null && sentenceAudio == null) throw StudySaveFailure(R.string.study_card_video_audio_failed)
+        checkCurrent()
+        val wordAudio = try {
+            val audio = loadAudioSettings()
+            val reading = payload.reading.ifBlank { payload.expression }
+            val urls = sequence {
+                if (payload.audio.isNotBlank()) yield(payload.audio)
+                for (provider in audio.audioSources.filter { it.isEnabled }) {
+                    val single = audio.copy(audioSources = listOf(provider))
+                    runCatching { findWordAudio(single, payload.expression, reading) }.getOrNull()
+                        ?.takeIf(String::isNotBlank)?.let { yield(it) }
+                }
+            }
+            var recorded: ByteArray? = null
+            for (url in urls.distinct()) {
+                val data = runCatching {
+                    readAnkiAudioBytes(url, localAudioRepository::loadAudio, audio::readRemoteAudio)
+                }.getOrNull() ?: continue
+                recorded = compactStudyAudio(context, data)
+                if (recorded != null) break
+            }
+            recorded ?: pronunciationText(payload.expression, payload.reading)?.let { synthesizeWord(it) }
+                ?.let { compactStudyAudio(context, it) }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        val note = studyNote(payload, selection, settings, video, picture, sentenceAudio, wordAudio)
+        checkCurrent()
+        val uploaded = outbox.add(client, note)
+        if (!uploaded) scheduleStudyFlush()
+        source?.didMine()
+        val missing = wordAudio == null || (selection.sasayakiAudioRequested && sentenceAudio == null)
+        val message = when {
+            !uploaded && missing -> R.string.study_card_queued_missing
+            !uploaded -> R.string.study_card_queued
+            missing -> R.string.study_card_saved_missing
+            else -> R.string.study_card_saved
+        }
+        withContext(Dispatchers.Main.immediate) { showMessage(UiText.Resource(message)) }
+        return true
+    }
+
     /** Tells the user why [mineEntry] added nothing. The card itself only offers its button again. */
     suspend fun reportMiningFailure(error: Throwable?) {
         val message = withContext(Dispatchers.IO) {
+            if (error is UnresolvedCardDestination) return@withContext R.string.study_card_choose
+            if (error is DuplicateStudyWord) return@withContext R.string.study_card_duplicate
+            if (error is StudySaveFailure) return@withContext error.resource
+            if (cardDestination.first().useBookSync) return@withContext R.string.study_card_failed
             val settings = settings.first()
             val available = activeBackendOrError(settings).mapCatching { it.isAvailable() }.getOrDefault(false)
             when {
@@ -293,6 +423,7 @@ class AnkiRepository(
         decks: List<AnkiDeck>,
         noteTypes: List<AnkiNoteType>,
     ): Boolean = withContext(Dispatchers.IO) {
+        bookSync?.currentStudyTransport()?.let { return@withContext study.isDuplicate(it, expression) }
         val settings = settings.first()
         if (settings.needsNoteTypeConfirmation || settings.catalogBeforeSwitch != null) return@withContext false
         val activeBackend = activeBackendOrError(settings).getOrElse { return@withContext false }
@@ -510,7 +641,7 @@ internal fun ankiInlineMediaReference(addMediaResult: String): String {
         ?.groupValues
         ?.getOrNull(1)
     if (!imageSrc.isNullOrBlank()) return imageSrc
-    val soundFile = Regex("""\[sound:([^\]]+)]""")
+    val soundFile = Regex("""\[sound:([^\]]+)\]""")
         .find(addMediaResult)
         ?.groupValues
         ?.getOrNull(1)

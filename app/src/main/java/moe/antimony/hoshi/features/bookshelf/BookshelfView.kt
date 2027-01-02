@@ -60,6 +60,7 @@ import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Photo
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material.icons.rounded.Settings
@@ -182,6 +183,7 @@ fun BookshelfView(
     onPendingImportConsumed: () -> Unit = {},
     onOpenReader: (bookId: String, contentType: ContentType) -> Unit,
     onOpenSasayakiMatch: (SasayakiMatchRequest) -> Unit,
+    onOpenStudy: () -> Unit = {},
     onOpenStatistics: () -> Unit = {},
     refreshKey: Int = 0,
     layoutSpec: MainShellLayoutSpec,
@@ -424,6 +426,7 @@ fun BookshelfView(
         onImport = ::launchBookImporter,
         onImportEpubFolder = ::launchEpubFolderImporter,
         onImportMangaFolder = ::launchMangaFolderImporter,
+        onOpenStudy = onOpenStudy,
         onOpenStatistics = onOpenStatistics,
         onOpenBook = booksViewModel::openBook,
         contextMenuTarget = contextMenuTarget,
@@ -812,6 +815,7 @@ private fun BooksTab(
     onImport: () -> Unit,
     onImportEpubFolder: () -> Unit,
     onImportMangaFolder: () -> Unit,
+    onOpenStudy: () -> Unit,
     onOpenStatistics: () -> Unit,
     onOpenBook: (BookEntry) -> Unit,
     contextMenuTarget: BookContextMenuTarget?,
@@ -853,6 +857,7 @@ private fun BooksTab(
                 onImport = onImport,
                 onImportEpubFolder = onImportEpubFolder,
                 onImportMangaFolder = onImportMangaFolder,
+                onOpenStudy = onOpenStudy,
                 onOpenStatistics = onOpenStatistics,
             )
         },
@@ -1084,6 +1089,7 @@ private fun BooksTopAppBar(
     onImport: () -> Unit,
     onImportEpubFolder: () -> Unit,
     onImportMangaFolder: () -> Unit,
+    onOpenStudy: () -> Unit,
     onOpenStatistics: () -> Unit,
 ) {
     var moveMenuExpanded by remember { mutableStateOf(false) }
@@ -1188,6 +1194,9 @@ private fun BooksTopAppBar(
                     )
                 }
             } else {
+                IconButton(onClick = onOpenStudy, enabled = enabled) {
+                    Icon(Icons.Rounded.Style, contentDescription = stringResource(R.string.study_decks))
+                }
                 IconButton(onClick = onOpenStatistics, enabled = enabled) {
                     Icon(
                         imageVector = Icons.Rounded.QueryStats,

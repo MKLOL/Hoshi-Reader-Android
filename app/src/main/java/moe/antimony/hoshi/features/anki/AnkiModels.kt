@@ -191,10 +191,12 @@ data class AnkiMiningContext(
     val videoFields: AnkiVideoFields? = null,
     /** A matched audiobook cue can fail to export before it has a file path. */
     val sasayakiAudioRequested: Boolean = false,
+    /** Resolved from immutable native page metadata only when Add is pressed. */
+    val mangaBubble: (() -> ByteArray?)? = null,
 )
 
 object AnkiHandlebarRenderer {
-    private val handlebarRegex = Regex("""\[sound:(\{(?:sasayaki-)?audio})]|\{[^}]*}""")
+    private val handlebarRegex = Regex("""\[sound:(\{(?:sasayaki-)?audio\})\]|\{[^}]*\}""")
     private const val SingleGlossaryPrefix = "{single-glossary-"
 
     fun render(
@@ -251,7 +253,7 @@ object AnkiHandlebarRenderer {
     }
 
     private fun String.normalizedDictionaryName(): String =
-        trim().replace(Regex("""\s*\[[^]]+]\s*$"""), "")
+        trim().replace(Regex("""\s*\[[^\]]+\]\s*$"""), "")
 
     private fun sentenceValue(payload: AnkiMiningPayload, context: AnkiMiningContext): String {
         val sentence = context.sentence

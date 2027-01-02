@@ -1559,4 +1559,27 @@
     <string name="report_video_missing">已处理的视频已不可用。请重新选择。</string>
     <string name="report_video_confirm">通过书籍同步将此视频（含声音）和报告详情发送给 Seiun 支持团队？</string>
     <string name="report_video_send">发送视频</string>
+    <string name="study_card_choose">正在等待书籍同步用户名。请连接网络或在设置 → Anki 中选择卡片的保存位置。</string>
+    <string name="study_card_use_anki">使用 Anki</string>
+    <string name="study_card_destination_label">将新卡片保存到书籍同步</string>
+    <string name="study_card_external">新卡片使用下方的 AnkiDroid 或 AnkiConnect 设置。你仍然可以从书库复习书籍同步中的卡片。</string>
+    <string name="study_card_destination_failed">无法更改新卡片的保存位置，请重试。</string>
+    <string name="study_card_destination_changed">卡片的保存位置已更改，请检查 Anki 设置后再次点按 +。</string>
+    <string name="study_card_destination">新卡片会附带漫画对话框或暂停的视频画面及原句音频。离线添加的卡片将在重新联网后上传。</string>
+    <string name="study_card_queued">已保存到本机，正在等待上传至书籍同步。</string>
+    <string name="study_card_queued_missing">已保存到本机，部分音频缺失。正在等待上传至书籍同步。</string>
+    <string name="study_card_pending">等待上传 %1$d · 重复 %2$d · 失败 %3$d</string>
+    <string name="study_card_failed_hint">部分卡片无法读取或被服务器拒绝，已保留本地副本以便重试。</string>
+    <string name="study_card_retry_hint">书籍同步确认上传前，卡片将保存在本机。请检查登录状态和网络连接。</string>
+    <string name="study_card_conflict_hint">重复卡片暂存在本机。如需同时保留两张卡片，请在复习设置中允许重复，然后点按重试。</string>
+    <string name="study_card_saved">已保存至书籍同步。</string>
+    <string name="study_card_saved_missing">已保存至书籍同步，部分音频不可用。</string>
+    <string name="study_card_failed">无法确认是否已保存至书籍同步，请检查网络后重试。</string>
+    <string name="study_card_duplicate">书籍同步中已有此词。</string>
+    <string name="study_card_video_audio_failed">无法提取原句音频，请保持视频暂停后重试。</string>
+    <string name="study_card_manga_failed">无法截取原始漫画对话框，请重新选词。</string>
+    <string name="study_decks">复习卡片</string>
+    <string name="study_connect">连接书籍同步以复习卡片。</string>
+    <string name="study_update_webview">请更新 Android System WebView 以复习卡片。</string>
+    <string name="study_setup">设置书籍同步</string>
 </resources>

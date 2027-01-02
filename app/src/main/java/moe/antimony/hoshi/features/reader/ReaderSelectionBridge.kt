@@ -44,6 +44,7 @@ internal object ReaderSelectionBridgePayload {
             mangaLookupGlyphRect = payload.mangaLookupGlyphRect?.toSelectionRect(),
             mangaLoadSequence = payload.mangaLoadSequence,
             mangaSelectionSequence = payload.mangaSelectionSequence,
+            mangaBlockId = payload.mangaBlockId,
         )
         // Only the native lesson cache can supply a definition. Web content supplies
         // a position, never a word, reading or gloss to display.

@@ -36,6 +36,7 @@ import moe.antimony.hoshi.BuildConfig
 import moe.antimony.hoshi.LocalHoshiAppContainer
 import moe.antimony.hoshi.features.ai.AiChatSettingsScreen
 import moe.antimony.hoshi.features.anki.AnkiView
+import moe.antimony.hoshi.features.anki.StudyScreen
 import moe.antimony.hoshi.features.bookshelf.BookshelfView
 import moe.antimony.hoshi.features.bookshelf.ExtraTab
 import moe.antimony.hoshi.features.bookshelf.HoshiMainShell
@@ -235,6 +236,7 @@ fun AppShell(
                         onOpenReader = ::openReader,
                         onOpenSasayakiMatch = ::openSasayakiMatch,
                         bookshelfRefreshKey = bookshelfRefreshKey,
+                        onOpenStudy = { backStack.add(AppRoute.StudyRoute) },
                         onOpenStatistics = { backStack.openStatisticsRoute() },
                         onSelectedTabChange = { selectTopLevelRoute(it.toRoute()) },
                     )
@@ -331,6 +333,11 @@ fun AppShell(
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
+                    AppRoute.StudyRoute -> StudyScreen(
+                        repository = appContainer.httpSyncSettingsRepository,
+                        onClose = ::popRoute,
+                        onSetup = { openSettingsDetail(SettingsDetailSection.HttpSync) },
+                    )
                     AppRoute.StatisticsRoute -> StatisticsScreen(
                         onOpenBook = { bookId -> backStack.openBookStatisticsRoute(bookId) },
                         onClose = ::popRoute,
@@ -447,6 +454,7 @@ private fun TopLevelRouteContent(
     bookshelfRefreshKey: Int,
     onSelectedTabChange: (MainTab) -> Unit,
     onSettingsDestination: (SettingsDestination) -> Unit = {},
+    onOpenStudy: () -> Unit = {},
     onOpenStatistics: () -> Unit = {},
     pendingNewsUrl: String? = null,
     onPendingNewsUrlConsumed: () -> Unit = {},
@@ -481,6 +489,7 @@ private fun TopLevelRouteContent(
                 onPendingImportConsumed = onPendingImportConsumed,
                 onOpenReader = onOpenReader,
                 onOpenSasayakiMatch = onOpenSasayakiMatch,
+                onOpenStudy = onOpenStudy,
                 onOpenStatistics = onOpenStatistics,
                 refreshKey = bookshelfRefreshKey,
                 layoutSpec = layoutSpec,
