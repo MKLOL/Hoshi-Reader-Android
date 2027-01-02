@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CancellationException
@@ -15,7 +16,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.sync.Mutex
 import moe.antimony.hoshi.HoshiApplication
+import moe.antimony.hoshi.R
 import moe.antimony.hoshi.RestoredInstallMarker
 import moe.antimony.hoshi.features.report.supportLog
 import moe.antimony.hoshi.hasInstalledTermDictionary
@@ -29,7 +32,7 @@ import java.io.IOException
  * Settings + runtime cursor for the v2 KV HTTP sync (see [HttpSyncReconciler] and
  * `docs/HTTP_SYNC_KV.md`):
  *
- *  - [baseUrl] and [bearerToken] — what the user pastes once. Sync (including the
+ *  - [baseUrl] and [bearerToken] — the saved connection. Sync (including the
  *    reader-side auto-push hooks, [HttpSyncReaderHooks]) is active whenever both are set.
  *  - [lastSyncedAt] — RFC 3339 cursor for the inbound `list?since=` filter. Managed by
  *    [HttpSyncReconciler], not the UI; persisted with the connection settings and reset
@@ -74,6 +77,8 @@ data class HttpSyncSettings(
     val hasCompletedOnboarding: Boolean = false,
     /** Independent from token setup: people without sync can still add the defaults. */
     val hasCompletedDictionaryOnboarding: Boolean = false,
+    /** Display only. The existing server/token pair continues to identify the library. */
+    val username: String? = null,
 ) {
     val isConfigured: Boolean
         get() = bearerToken.isNotBlank() && HttpEndpoints.configured(baseUrl.trim()) != null
@@ -81,6 +86,8 @@ data class HttpSyncSettings(
     /** Names this account in files on the device without storing its token. */
     val account: String
         get() = httpSyncCacheIdentity(baseUrl, bearerToken)
+
+    override fun toString(): String = "HttpSyncSettings(configured=$isConfigured, useV3Sync=$useV3Sync)"
 
     companion object {
         const val DEFAULT_BASE_URL: String = HOSTED_BOOK_SYNC_BASE_URL
@@ -209,8 +216,52 @@ class HttpSyncSettingsRepository(
         } else current
     }
 
-    suspend fun update(transform: (HttpSyncSettings) -> HttpSyncSettings) {
+    private val usernameLookup = Mutex()
+
+    /** A failed or interrupted lookup leaves the working library untouched. Retry on next foreground. */
+    internal suspend fun recoverUsername(login: BookSyncLogin = BookSyncLogin.hosted) {
+        if (!usernameLookup.tryLock()) return
+        try {
+            val snapshot = dataStore.data.first()
+            val saved = snapshot.toHttpSyncSettings()
+            if (saved.username != null || !saved.isConfigured || saved.baseUrl != HttpSyncSettings.DEFAULT_BASE_URL) return
+            val name = login.username(saved.bearerToken)
+            dataStore.edit { current ->
+                if (current.sameConnection(snapshot) && current[KEY_USERNAME] == null) current[KEY_USERNAME] = name
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // No authentication failure or offline launch should disconnect an existing user.
+        } finally {
+            usernameLookup.unlock()
+        }
+    }
+
+    internal suspend fun signIn(name: String, password: String, login: BookSyncLogin = BookSyncLogin.hosted) {
+        val snapshot = dataStore.data.first()
+        val session = login.signIn(name, password)
+        save(snapshot, session.username) {
+            it.copy(baseUrl = HttpSyncSettings.DEFAULT_BASE_URL, bearerToken = session.token, hasCompletedOnboarding = true)
+        }
+    }
+
+    // Check the generation too. Signing out and reconnecting the same token invalidates old replies.
+    private fun Preferences.sameConnection(previous: Preferences): Boolean =
+        this[KEY_CONNECTION_REVISION] == previous[KEY_CONNECTION_REVISION] &&
+            this[KEY_BASE_URL] == previous[KEY_BASE_URL] && this[KEY_TOKEN] == previous[KEY_TOKEN]
+
+    suspend fun update(transform: (HttpSyncSettings) -> HttpSyncSettings) = save(null, null, transform)
+
+    private suspend fun save(
+        expected: Preferences?,
+        authenticatedUsername: String?,
+        transform: (HttpSyncSettings) -> HttpSyncSettings,
+    ) {
         val saved = dataStore.edit { preferences ->
+            if (expected != null && !preferences.sameConnection(expected)) {
+                throw BookSyncLoginFailure(R.string.http_sync_login_changed)
+            }
             // A step must start from its seed, not from toHttpSyncSettings' unseeded fallback.
             preferences.seedOnboarding()
             val current = preferences.toHttpSyncSettings()
@@ -230,7 +281,12 @@ class HttpSyncSettingsRepository(
             preferences[KEY_ONBOARDING_COMPLETED] = next.hasCompletedOnboarding
             preferences[KEY_DICTIONARY_ONBOARDING_COMPLETED] = next.hasCompletedDictionaryOnboarding
             val sameAccount = current.baseUrl == next.baseUrl && current.bearerToken == next.bearerToken
-            if (!sameAccount) supportLog.connectionChanged()
+            if (!sameAccount) {
+                preferences[KEY_CONNECTION_REVISION] = (preferences[KEY_CONNECTION_REVISION] ?: 0L) + 1
+                preferences.remove(KEY_USERNAME)
+                supportLog.connectionChanged()
+            }
+            if (authenticatedUsername != null) preferences[KEY_USERNAME] = authenticatedUsername
             val cursor = next.lastSyncedAt?.trim()?.takeIf { sameAccount }
             if (cursor.isNullOrEmpty()) {
                 preferences.remove(KEY_LAST_SYNCED_AT)
@@ -253,6 +309,7 @@ class HttpSyncSettingsRepository(
             // Workers can read before startup persists the migration. An explicit blank stays blank.
             baseUrl = this[KEY_BASE_URL]?.migratedBookSyncUrl() ?: HttpSyncSettings.DEFAULT_BASE_URL,
             bearerToken = this[KEY_TOKEN].orEmpty(),
+            username = this[KEY_USERNAME],
             lastSyncedAt = this[KEY_LAST_SYNCED_AT],
             // Default = v3 (the production engine). Devices that pinned v2 will keep that
             // setting; everyone else gets v3 on next launch. Flip back to v2 only as a
@@ -265,6 +322,8 @@ class HttpSyncSettingsRepository(
     private companion object {
         val KEY_BASE_URL = stringPreferencesKey("baseUrl")
         val KEY_TOKEN = stringPreferencesKey("bearerToken")
+        val KEY_USERNAME = stringPreferencesKey("syncUsername")
+        val KEY_CONNECTION_REVISION = longPreferencesKey("syncConnectionRevision")
         val KEY_BOOKMARK_RECOVERY_ENABLED = booleanPreferencesKey("bookmarkRecoveryEnabled")
         val KEY_LAST_SYNCED_AT = stringPreferencesKey("lastSyncedAt")
         val KEY_USE_V3_SYNC = booleanPreferencesKey("useV3Sync")

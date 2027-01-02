@@ -22,7 +22,7 @@ Seiun（星雲，日语“星云”）是一款 Android 日语沉浸学习应用
   <img src="Pictures/readme/web-lookup.jpg" alt="在网页中查词" width="165">
 </p>
 
-**[下载最新版本](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest)** ·
+**[下载最新版本](https://seiun.moe/android)** ·
 [该下载哪个文件？](#下载与安装) · [开始使用](#开始使用) · [更新日志](docs/CHANGELOG.md)
 
 ## 功能
@@ -56,7 +56,7 @@ Seiun 读取由 [mokuro](https://github.com/kha-white/mokuro) 处理过的漫画
 
 ### 播客、新闻与网页
 
-- **播客：** 播放时日语文稿会同步跟随。点击词语即可暂停并查词，点击时间可以重听该句，需要时再显示英文翻译。播客由提供该功能的[书籍同步](#同步与备份)服务器提供，因此需要访问令牌。
+- **播客：** 播放时日语文稿会同步跟随。点击词语即可暂停并查词，点击时间可以重听该句，需要时再显示英文翻译。播客由提供该功能的[书籍同步](#同步与备份)服务器提供，需要登录后使用。
 - **新闻：** 阅读 NHK Easier、Slow Communication 和 MATCHA Easy Japanese 的文章，也可以添加自己的 RSS 订阅。把文章保存到书库，就能像读书一样阅读。
 - **网页：** 打开网页或搜索，点击日语文字即可查词。可以把文章保存到书库，离线阅读。
 
@@ -93,16 +93,16 @@ Seiun 读取由 [mokuro](https://github.com/kha-white/mokuro) 处理过的漫画
 
 需要 Android 9 或更高版本，以及 64 位 ARM 设备。大多数 Android 手机、平板和电子书阅读器都符合要求。
 
-1. 打开[最新版本](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest)页面，下载其中一个文件：
-   - `Hoshi-Manga-vX.Y.Z.apk`（51 MB）：包含全部功能。如果不确定，请选择这个。
-   - `Hoshi-Manga-vX.Y.Z-no-video.apk`（29 MB）：更小，不含视频播放器，适合墨水屏设备。
+1. 在 [Android 下载页面](https://seiun.moe/android) 选择是否包含视频播放器，也可以打开[最新版本](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest)页面，下载其中一个文件：
+   - `Hoshi-Manga-vX.Y.Z.apk`：包含全部功能。如果不确定，请选择这个。
+   - `Hoshi-Manga-vX.Y.Z-no-video.apk`：更小，不含视频播放器，适合墨水屏设备。
 2. 打开文件。如果 Android 提示，请允许浏览器或文件管理器安装应用。
 
-两个文件是同一个应用，可以互相覆盖安装。之后可在 **设置 → 关于** 中通过 **包含视频播放器** 切换，书库和设置都会保留。Seiun 也会检查新版本，并提示安装。
+两个文件是同一个应用，可以互相覆盖安装。之后可在 **设置 → 关于** 中通过 **包含视频播放器** 切换，书库和设置都会保留。后续更新会沿用当前安装的版本，除非你更改勾选状态或手动安装另一版本。
 
 ## 开始使用
 
-1. 首次打开时，Seiun 会先询问同步令牌，没有的话直接跳过即可。然后按提示下载两部辞典。
+1. 首次打开时，登录书籍同步或选择 **暂时跳过**。然后按提示下载两部辞典。
 2. 在 **书库** 中点击 **+** 添加漫画或 EPUB；在 **视频** 中添加视频和字幕。新闻、播客、查词和网页在 **更多** 中。
 3. 点击任意一个词。
 4. 如果要保存单词，请安装 AnkiDroid，然后打开 **设置 → Anki**，选择牌组和笔记类型。
@@ -113,7 +113,7 @@ Seiun 读取由 [mokuro](https://github.com/kha-white/mokuro) 处理过的漫画
 
 ### 同步与备份
 
-- **书籍同步**（Book Sync）在你的所有设备之间同步书籍、漫画、阅读进度、统计和设置，包括 [iPhone 和 iPad 版](https://github.com/MKLOL/Seiun-iOS)，也可以上传视频。可在 [seiun.moe 获取令牌或管理账号](https://seiun.moe/book-sync?tab=sync)，然后将令牌粘贴到 **设置 → 高级 → 书籍同步** 中。如果想自己搭建服务器，请参阅[协议文档](docs/HTTP_SYNC_KV.md)。
+- **书籍同步**（Book Sync）在你的所有设备之间同步书籍、漫画、阅读进度、统计和设置，包括 [iPhone 和 iPad 版](https://github.com/MKLOL/Seiun-iOS)，也可以上传视频。可在 [seiun.moe 创建或管理账号](https://seiun.moe/book-sync?tab=sync)，然后前往 **设置 → 高级 → 书籍同步**，输入用户名和密码登录。密码栏也接受已有的书库令牌，已连接的设备无需重新登录。如果想自己搭建服务器，请参阅[协议文档](docs/HTTP_SYNC_KV.md)。
 - **ッツ 同步** 通过你的 Google Drive，与 [ッツ Ebook Reader](https://github.com/ttu-ttu/ebook-reader) 同步书籍的阅读进度和统计。
 - **备份** 可以把全部书籍或全部辞典保存为一个文件，也可以恢复 iPhone 和 iPad 版的备份。
 

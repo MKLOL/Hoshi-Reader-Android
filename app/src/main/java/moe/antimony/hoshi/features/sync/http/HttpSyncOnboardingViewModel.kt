@@ -18,6 +18,8 @@ internal enum class HttpSyncOnboardingStep { Loading, Token, Later, Dictionaries
 internal data class HttpSyncOnboardingUiState(
     val step: HttpSyncOnboardingStep = HttpSyncOnboardingStep.Loading,
     val saving: Boolean = false,
+    val customServer: Boolean = false,
+    val loginError: Int? = null,
     val saveFailed: Boolean = false,
     val installingDictionaries: Boolean = false,
     val dictionaryProgress: UiText? = null,
@@ -40,11 +42,14 @@ internal class HttpSyncOnboardingViewModel(
     val state = mutableState.asStateFlow()
     private var dictionarySetupCompleted = false
     private var startedSync = false
+    private var customServer = false
+    private var startedAccount: String? = null
 
     init {
         viewModelScope.launch {
             val settings = repository.settings.first()
             dictionarySetupCompleted = settings.hasCompletedDictionaryOnboarding
+            customServer = settings.baseUrl.isNotBlank() && settings.baseUrl != HttpSyncSettings.DEFAULT_BASE_URL
             show(
                 if (settings.hasCompletedOnboarding || settings.isConfigured) {
                     HttpSyncOnboardingStep.Dictionaries
@@ -65,6 +70,23 @@ internal class HttpSyncOnboardingViewModel(
         }
     }
 
+    fun signIn(name: String, password: String) {
+        val current = state.value
+        if (current.step != HttpSyncOnboardingStep.Token || current.saving || customServer ||
+            name.isBlank() || password.isEmpty()) return
+        save(HttpSyncOnboardingStep.Dictionaries) {
+            repository.signIn(name, password)
+            startSavedSync()
+        }
+    }
+
+    private suspend fun startSavedSync() {
+        // The durable credentials must be available before the manual sync reads them.
+        startedAccount = repository.settings.first().account
+        startSync()
+        startedSync = true
+    }
+
     fun useToken(token: String) {
         val current = state.value
         if (current.step != HttpSyncOnboardingStep.Token || current.saving || token.isBlank()) return
@@ -76,9 +98,7 @@ internal class HttpSyncOnboardingViewModel(
                     hasCompletedOnboarding = true,
                 )
             }
-            // The durable credentials must be available before the manual sync reads them.
-            startSync()
-            startedSync = true
+            startSavedSync()
         }
     }
 
@@ -96,7 +116,7 @@ internal class HttpSyncOnboardingViewModel(
         val savedHere = startedSync
         save(HttpSyncOnboardingStep.Dictionaries) {
             repository.update {
-                val refused = savedHere && syncStatus.value.rejectsToken
+                val refused = savedHere && startedAccount == it.account && syncStatus.value.rejectsToken
                 it.copy(bearerToken = if (refused) "" else it.bearerToken, hasCompletedOnboarding = true)
             }
             startedSync = false
@@ -139,17 +159,19 @@ internal class HttpSyncOnboardingViewModel(
         val download = dictionaries.status.value
         if (download is DefaultDictionaryDownload.Status.Installed) dictionarySetupCompleted = true
         val next = if (step == HttpSyncOnboardingStep.Dictionaries && dictionarySetupCompleted) afterDictionaries() else step
-        mutableState.value = HttpSyncOnboardingUiState(next).following(download)
+        mutableState.value = HttpSyncOnboardingUiState(next, customServer = customServer).following(download)
     }
 
     private fun save(nextStep: HttpSyncOnboardingStep, action: suspend () -> Unit) {
-        mutableState.value = state.value.copy(saving = true, saveFailed = false)
+        mutableState.value = state.value.copy(saving = true, saveFailed = false, loginError = null)
         viewModelScope.launch {
             try {
                 action()
                 show(nextStep)
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (failure: BookSyncLoginFailure) {
+                mutableState.update { it.copy(saving = false, loginError = failure.messageResource) }
             } catch (_: Exception) {
                 mutableState.update { it.copy(saving = false, saveFailed = true) }
             }

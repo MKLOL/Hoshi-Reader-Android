@@ -16,11 +16,14 @@ Semantic Versioning.
 
 ### Changed
 
-- Book Sync, problem reports and optional usage statistics now use seiun.moe. Existing tokens keep working and custom servers stay unchanged. Open Book Sync to get a token or manage your account, and About for support and the privacy policy.
+- Sign in to Book Sync with your username and password. Existing tokens still work in the password field. Already connected devices stay signed in and show your username when online. Custom servers keep their own settings.
+- Book Sync, problem reports and optional usage statistics now use seiun.moe. Open About for support and the privacy policy.
 - Translate sits at the lower right of the subtitle. Tap the same spot to close the translation. Recent subtitles include a preview of each saved translation.
 - Grammar lessons show readings above the Japanese examples and let you scroll wide tables sideways.
 
 ### Fixed
+
+- After manually installing the Android app with or without video, future updates follow the installed edition. Change **Include the video player** in **Settings → About** to switch again.
 
 - Video subtitles account for furigana when fitting long lines on narrow screens. Opening the keyboard keeps the translation and fullscreen progress bar in place.
 - Generated readings distinguish standalone 私 from formal 私ども and respect explicit readings.

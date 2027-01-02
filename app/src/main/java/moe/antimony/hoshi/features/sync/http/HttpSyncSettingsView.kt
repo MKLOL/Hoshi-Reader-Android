@@ -50,8 +50,7 @@ import moe.antimony.hoshi.ui.asString
 import moe.antimony.hoshi.network.HttpEndpoints
 
 /**
- * Settings screen for Book Sync (the v2 KV HTTP sync) — base URL, bearer token, and a manual
- * "Sync now" button. Sync (including auto-push) is active whenever both fields are set.
+ * Hosted sign-in keeps the token private. The advanced editor remains available for custom servers.
  * Lives under Settings → Advanced → Book Sync alongside (but independent of) the
  * iOS-shared Google Drive sync.
  */
@@ -68,8 +67,30 @@ fun HttpSyncSettingsView(
 
     val status by manualSync.status.collectAsStateWithLifecycle()
 
+    val saved = settings ?: return
+    var custom by rememberSaveable(saved.baseUrl, saved.isConfigured) {
+        mutableStateOf(saved.baseUrl != HttpSyncSettings.DEFAULT_BASE_URL && saved.baseUrl.isNotBlank())
+    }
+    if (!custom) {
+        BookSyncAccountScreen(
+            settings = saved,
+            status = status,
+            onLogin = { name, password ->
+                repository.signIn(name, password)
+                manualSync.start()
+            },
+            onDisconnect = { repository.update { it.copy(bearerToken = "") } },
+            onSync = { manualSync.start() },
+            onStop = manualSync::cancel,
+            onCustom = { custom = true },
+            onClose = onClose,
+            modifier = modifier,
+        )
+        return
+    }
     HttpSyncSettingsScreen(
-        settings = settings,
+        settings = saved,
+        onUseSeiun = { custom = false },
         status = status,
         onSave = { baseUrl, token ->
             scope.launch { repository.update { it.copy(baseUrl = baseUrl, bearerToken = token) } }
@@ -97,6 +118,7 @@ internal fun HttpSyncSettingsScreen(
     onStop: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    onUseSeiun: (() -> Unit)? = null,
 ) {
     val draft = settings?.let { rememberHttpSyncDraft(it) }
     var leaving by rememberSaveable { mutableStateOf(false) }
@@ -106,7 +128,7 @@ internal fun HttpSyncSettingsScreen(
         modifier = modifier,
     ) { innerPadding ->
         if (settings == null || draft == null) return@SettingsDetailScaffold
-        HttpSyncSettingsContent(settings, status, onSave, onSync, onStop, innerPadding, draft)
+        HttpSyncSettingsContent(settings, status, onSave, onSync, onStop, innerPadding, draft, onUseSeiun)
         if (leaving) AlertDialog(
             onDismissRequest = { leaving = false },
             title = { Text(stringResource(R.string.http_sync_unsaved_title)) },
@@ -172,6 +194,7 @@ internal fun HttpSyncSettingsContent(
     onStop: () -> Unit,
     innerPadding: PaddingValues = PaddingValues(),
     draft: HttpSyncDraft = rememberHttpSyncDraft(settings),
+    onUseSeiun: (() -> Unit)? = null,
 ) {
     var tokenVisible by remember { mutableStateOf(false) }
     val changed = draft.differsFrom(settings)
@@ -213,7 +236,9 @@ internal fun HttpSyncSettingsContent(
             supportingText = { Text(stringResource(R.string.http_sync_token_hint)) },
             modifier = Modifier.fillMaxWidth(),
         )
-        if (draft.server == HttpSyncSettings.DEFAULT_BASE_URL) {
+        if (!settings.isConfigured && onUseSeiun != null) {
+            TextButton(onClick = onUseSeiun) { Text(stringResource(R.string.http_sync_use_seiun)) }
+        } else if (draft.server == HttpSyncSettings.DEFAULT_BASE_URL) {
             SeiunWebsite.Account.Link(
                 if (draft.token.isBlank()) R.string.http_sync_get_token else R.string.http_sync_manage_account,
             )
@@ -244,7 +269,7 @@ internal fun HttpSyncSettingsContent(
 }
 
 @Composable
-private fun SyncNowButton(
+internal fun SyncNowButton(
     enabled: Boolean,
     running: Boolean,
     onClick: () -> Unit,

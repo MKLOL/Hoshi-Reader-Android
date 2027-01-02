@@ -20,7 +20,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -57,6 +57,7 @@ internal fun HttpSyncOnboarding() {
         state = state,
         status = status,
         onUseToken = model::useToken,
+        onLogin = model::signIn,
         onWithoutToken = model::withoutToken,
         onFinishLater = model::finishLater,
         onDismissStatus = model::dismissStatus,
@@ -75,6 +76,7 @@ internal fun HttpSyncOnboardingContent(
     state: HttpSyncOnboardingUiState,
     status: SyncStatus,
     onUseToken: (String) -> Unit,
+    onLogin: (String, String) -> Unit,
     onWithoutToken: () -> Unit,
     onFinishLater: () -> Unit,
     onDismissStatus: () -> Unit,
@@ -83,44 +85,63 @@ internal fun HttpSyncOnboardingContent(
     onDownloadDictionaries: () -> Unit = {},
     onSkipDictionaries: () -> Unit = {},
 ) {
-    var token by rememberSaveable { mutableStateOf("") }
-    var tokenVisible by rememberSaveable { mutableStateOf(false) }
+    var token by remember { mutableStateOf("") }
+    var tokenVisible by remember { mutableStateOf(false) }
+    // Drop the password as soon as the login step is no longer on screen.
+    val credentials = remember(state.step) { BookSyncCredentials() }
     when (state.step) {
         HttpSyncOnboardingStep.Token -> AlertDialog(
             onDismissRequest = { if (!state.saving) onWithoutToken() },
-            title = { Text(stringResource(R.string.http_sync_onboarding_title)) },
+            title = { Text(stringResource(
+                if (state.customServer) R.string.http_sync_custom_title else R.string.http_sync_onboarding_title,
+            )) },
             text = {
                 Column(
                     Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(stringResource(R.string.http_sync_onboarding_description))
-                    OutlinedTextField(
-                        value = token,
-                        onValueChange = { token = it },
-                        enabled = !state.saving,
-                        label = { Text(stringResource(R.string.http_sync_bearer_token)) },
-                        singleLine = true,
-                        visualTransformation = if (tokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        trailingIcon = {
-                            IconButton(onClick = { tokenVisible = !tokenVisible }) {
-                                Icon(
-                                    if (tokenVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                    contentDescription = stringResource(
-                                        if (tokenVisible) R.string.http_sync_hide_token else R.string.http_sync_show_token,
-                                    ),
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    if (state.customServer) {
+                        Text(stringResource(R.string.http_sync_token_hint))
+                        OutlinedTextField(
+                            value = token,
+                            onValueChange = { token = it },
+                            enabled = !state.saving,
+                            label = { Text(stringResource(R.string.http_sync_bearer_token)) },
+                            singleLine = true,
+                            visualTransformation = if (tokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            trailingIcon = {
+                                IconButton(onClick = { tokenVisible = !tokenVisible }) {
+                                    Icon(
+                                        if (tokenVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = stringResource(
+                                            if (tokenVisible) R.string.http_sync_hide_token else R.string.http_sync_show_token,
+                                        ),
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        Text(stringResource(R.string.http_sync_onboarding_description))
+                        BookSyncLoginFields(credentials, !state.saving)
+                        state.loginError?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+                    }
                     if (state.saveFailed) OnboardingSaveError()
                 }
             },
             confirmButton = {
-                TextButton(onClick = { onUseToken(token) }, enabled = token.isNotBlank() && !state.saving) {
-                    Text(stringResource(R.string.http_sync_now))
+                TextButton(
+                    onClick = {
+                        if (state.customServer) onUseToken(token) else onLogin(credentials.username, credentials.password)
+                    },
+                    enabled = !state.saving && (if (state.customServer) token.isNotBlank() else credentials.complete),
+                ) {
+                    Text(stringResource(when {
+                        state.customServer -> R.string.http_sync_now
+                        state.saving -> R.string.http_sync_signing_in
+                        else -> R.string.http_sync_sign_in
+                    }))
                 }
             },
             dismissButton = {

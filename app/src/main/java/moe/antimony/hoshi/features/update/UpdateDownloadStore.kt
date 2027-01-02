@@ -64,11 +64,12 @@ internal enum class UpdateDownloadPauseReason { Network, Wifi, Retry, Unknown }
 private val Context.updateDownloadDataStore by preferencesDataStore(name = "update-downloads")
 
 internal fun Context.updateDownloadStore(): UpdateDownloadStore =
-    UpdateDownloadStore(updateDownloadDataStore)
+    UpdateDownloadStore(updateDownloadDataStore, installation = packageManager.getPackageInfo(packageName, 0).lastUpdateTime)
 
 internal class UpdateDownloadStore(
     private val dataStore: DataStore<Preferences>,
     val installedEdition: AppEdition = AppEdition.installed,
+    private val installation: Long = 0,
 ) {
     /**
      * The edition this device wants: the installed one until the user chooses. The choice lives
@@ -84,12 +85,17 @@ internal class UpdateDownloadStore(
     /** Saves the choice and forgets an update of the other edition in the same write. */
     suspend fun chooseEdition(edition: AppEdition) {
         dataStore.edit { preferences ->
+            preferences[KEY_CHOICE_INSTALLATION] = installation
             preferences[KEY_VIDEO_PLAYER] = edition == AppEdition.WithVideo
             if (preferences.toRecord()?.edition != edition) preferences.removeRecord()
         }
     }
 
-    private fun Preferences.edition(): AppEdition = this[KEY_VIDEO_PLAYER]?.let(AppEdition::of) ?: installedEdition
+    // A checkbox requests a switch on this installation only. After any APK install (including
+    // a manual download of the same version) the installed player is the new source of truth.
+    private fun Preferences.edition(): AppEdition =
+        if (this[KEY_CHOICE_INSTALLATION] == installation) this[KEY_VIDEO_PLAYER]?.let(AppEdition::of) ?: installedEdition
+        else installedEdition
 
     /** The persisted record, whichever edition it is for, so that its transfer can be cleaned up. */
     suspend fun load(): UpdateDownloadRecord? = dataStore.data.map { it.toRecord() }.first()
@@ -239,6 +245,7 @@ internal class UpdateDownloadStore(
     }
 
     companion object {
+        private val KEY_CHOICE_INSTALLATION = longPreferencesKey("editionChoiceInstallation")
         private val KEY_VIDEO_PLAYER = booleanPreferencesKey("videoPlayer")
         private val KEY_VERSION_NAME = stringPreferencesKey("versionName")
         private val KEY_RELEASE_URL = stringPreferencesKey("releaseUrl")

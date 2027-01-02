@@ -25,7 +25,7 @@ It is free and open source. Once your dictionaries are downloaded, looking up wo
   <img src="Pictures/readme/web-lookup.jpg" alt="A word looked up on a web page" width="165">
 </p>
 
-**[Download the latest version](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest)** ·
+**[Download the latest version](https://seiun.moe/android)** ·
 [Which file do I need?](#install) · [First steps](#first-steps) · [What's new](docs/CHANGELOG.md)
 
 ## What you can do
@@ -69,8 +69,7 @@ won't open.
 
 - **Podcasts:** follow the Japanese transcript while an episode plays. Tap a word to pause and
   look it up, tap a time to hear a line again, and show the English only when you want it.
-  Podcasts come from a [Book Sync](#sync-and-backup) server that offers them, so you need an
-  access token for one.
+  To access podcasts on a [Book Sync](#sync-and-backup) server that offers them, sign in.
 - **News:** read articles from NHK Easier, Slow Communication and MATCHA Easy Japanese, or add
   your own RSS feeds. Save an article to your library to read it like a book.
 - **Web:** open a page or search the web, and tap Japanese text to look it up. Save an article to
@@ -118,20 +117,20 @@ buttons turn the pages. There is a [smaller download](#install) without the vide
 You need Android 9 or later on a 64-bit ARM device. That covers most Android phones, tablets and
 e-readers.
 
-1. Go to the [latest release](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest) and
-   download one of these files:
-   - `Hoshi-Manga-vX.Y.Z.apk` (51 MB) has everything. Choose this one if you are not sure.
-   - `Hoshi-Manga-vX.Y.Z-no-video.apk` (29 MB) is smaller and has no video player. It
+1. Choose whether to include the video player on the [Android download page](https://seiun.moe/android).
+   You can also download either file from the [latest release](https://github.com/MKLOL/Hoshi-Reader-Android/releases/latest).
+   - `Hoshi-Manga-vX.Y.Z.apk` has everything. Choose this one if you are not sure.
+   - `Hoshi-Manga-vX.Y.Z-no-video.apk` is smaller and has no video player. It
      suits e-ink devices.
 2. Open it. If Android asks, allow your browser or file manager to install apps.
 
 Both files are the same app and install over each other. To switch later, turn **Include the video
-player** on or off in **Settings → About**. Your library and settings stay in place. Seiun also checks
-for new versions and offers to install them.
+player** on or off in **Settings → About**. Your library and settings stay in place. Future updates
+follow the edition you installed until you change the checkbox or install the other APK.
 
 ## First steps
 
-1. On first start, Seiun asks for a sync token. Choose **I don't have a token** if you don't have one.
+1. On first start, sign in to Book Sync or choose **Skip for now**.
    Then let it download the two dictionaries.
 2. In **Books**, tap **+** to add manga or EPUB books. In **Video**, add a video and its subtitles.
    News, Podcasts, Dictionary and Web are under **Extra**.
@@ -146,8 +145,9 @@ an internet connection. That needs a recent device and gives simpler results.
 
 - **Book Sync** keeps books, manga, reading positions, statistics and settings the same on all your
   devices, including the [iPhone and iPad app](https://github.com/MKLOL/Seiun-iOS). You can upload
-  videos too. [Get a token or manage your account](https://seiun.moe/book-sync?tab=sync), then
-  paste the token in **Settings → Advanced → Book Sync**. You can also
+  videos too. [Create or manage your account](https://seiun.moe/book-sync?tab=sync), then
+  sign in under **Settings → Advanced → Book Sync**. Your username works with either your password
+  or your existing library token. Devices that already use a token stay connected. You can also
   [run your own server](docs/HTTP_SYNC_KV.md).
 - **ッツ Sync** shares reading progress and statistics for books with
   [ッツ Ebook Reader](https://github.com/ttu-ttu/ebook-reader) through your Google Drive.

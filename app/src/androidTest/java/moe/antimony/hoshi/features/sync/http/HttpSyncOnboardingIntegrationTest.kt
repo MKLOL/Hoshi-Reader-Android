@@ -54,7 +54,7 @@ class HttpSyncOnboardingIntegrationTest {
                     }
                 }
                 compose.waitUntil(5_000) {
-                    compose.onAllNodesWithText("Do you have a sync token?").fetchSemanticsNodes().isNotEmpty()
+                    compose.onAllNodesWithText("Connect to your server").fetchSemanticsNodes().isNotEmpty()
                 }
                 compose.onNodeWithText("Bearer token").performTextReplacement(server.token)
                 compose.onNodeWithText("Sync now").performClick()

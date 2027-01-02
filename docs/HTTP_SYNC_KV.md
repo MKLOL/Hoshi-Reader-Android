@@ -37,9 +37,20 @@ store. All schema is client-side.
 
 ## API
 
-The default base URL is `https://seiun.moe/api/book_sync`. Get a token or manage your
-account on the [Book Sync website](https://seiun.moe/book-sync?tab=sync). On Android,
-you can enter your own server address and its token in **Settings → Advanced → Book Sync**.
+The default base URL is `https://seiun.moe/api/book_sync`. Create or manage your account on the
+[Book Sync website](https://seiun.moe/book-sync?tab=sync). Sign in under **Settings → Advanced →
+Book Sync** with a username and password. An existing library token can go in the password field.
+Devices that already have a token use `GET /v1/me` to fill in the username once. Sync continues
+to use the same token even if the username lookup fails or the device is offline.
+
+Hosted sign-in uses `POST /v1/login`. The client sends the username and two derived proofs.
+After a password sign-in, Android saves the returned library token. When the server confirms
+a token proof instead, the client checks the owner with `GET /v1/me` before saving that token.
+The sync engine never receives a password or proof.
+
+Self-hosted servers need only their usual bearer token. Choose **Use a custom server** while
+signed out and enter the server address and token. Android never forwards credentials from
+a custom server to the hosted sign-in or username lookup routes.
 
 All four routes below are relative to the base URL. They support nested keys via
 `path:` segments, with slashes forming part of the key.

@@ -96,6 +96,23 @@ class AppEditionTest {
         }
     }
 
+    @Test fun installingAnApkFromTheWebsiteSupersedesAPreviousCheckboxInBothDirections() = runBlocking {
+        for (first in AppEdition.entries) {
+            val other = AppEdition.entries.single { it != first }
+            val file = File(temp.newFolder(), "state.preferences_pb")
+            device(first, file).use { it.coordinator.chooseEdition(other) }
+            // A restart before installing anything keeps the user's pending choice.
+            device(first, file).use { assertEquals(other, it.store.edition.first()) }
+            device(other, file, installation = 2).use { assertEquals(other, it.store.edition.first()) }
+            // The user now manually downloads the first edition from the website.
+            device(first, file, installation = 3).use { device ->
+                assertEquals(first, device.store.edition.first())
+                val service = device.service("1.3.0") { release("1.4.0", WithVideo, WithoutVideo) }
+                assertEquals(first, (service.check() as UpdateCheckOutcome.Available).update.edition)
+            }
+        }
+    }
+
     @Test fun changingTheChoiceOffersTheOtherEditionOfTheInstalledVersion() = runBlocking {
         for (installed in AppEdition.entries) device(installed).use { device ->
             val wanted = AppEdition.entries.single { it != installed }
@@ -208,9 +225,11 @@ class AppEditionTest {
         assertEquals(UiText.Resource(R.string.about_update_available_format, "1.3.0"), aboutUpdateStatus(switch, null, WithVideo))
     }
 
-    private fun device(installed: AppEdition, state: File = File(temp.newFolder(), "state.preferences_pb")): Device {
+    private fun device(
+        installed: AppEdition, state: File = File(temp.newFolder(), "state.preferences_pb"), installation: Long = 1,
+    ): Device {
         val scope = CoroutineScope(Dispatchers.IO + Job())
-        val store = UpdateDownloadStore(PreferenceDataStoreFactory.create(scope = scope) { state }, installed)
+        val store = UpdateDownloadStore(PreferenceDataStoreFactory.create(scope = scope) { state }, installed, installation)
         return Device(store, Backend(), File(state.parentFile, "downloads"), File(state.parentFile, "verified"), scope)
     }
 

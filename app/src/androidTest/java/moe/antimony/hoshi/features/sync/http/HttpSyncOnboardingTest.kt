@@ -30,6 +30,7 @@ class HttpSyncOnboardingTest {
             MaterialTheme {
                 HttpSyncOnboardingContent(
                     state.value, SyncStatus.Idle,
+                    onLogin = { _, _ -> error("Unexpected sign-in") },
                     onUseToken = { error("No token was provided") },
                     onWithoutToken = { state.value = HttpSyncOnboardingUiState(HttpSyncOnboardingStep.Later) },
                     onFinishLater = { finishes++ },
@@ -37,9 +38,9 @@ class HttpSyncOnboardingTest {
                 )
             }
         }
-        compose.onNodeWithText("Do you have a sync token?").assertIsDisplayed()
-        compose.onNodeWithText("Sync now").assertIsNotEnabled()
-        compose.onNodeWithText("I don’t have a token").performClick()
+        compose.onNodeWithText("Sign in to Book Sync").assertIsDisplayed()
+        compose.onNodeWithText("Sign in").assertIsNotEnabled()
+        compose.onNodeWithText("Skip for now").performClick()
         compose.onNodeWithText("Settings → Advanced → Book Sync", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Done").performClick()
         compose.runOnIdle { assertEquals(1, finishes) }
@@ -47,13 +48,14 @@ class HttpSyncOnboardingTest {
 
     @Test
     fun aRejectedTokenShowsEditAndPreservesTheTokenDraftForRetry() {
-        val state = mutableStateOf(HttpSyncOnboardingUiState(HttpSyncOnboardingStep.Token))
+        val state = mutableStateOf(HttpSyncOnboardingUiState(HttpSyncOnboardingStep.Token, customServer = true))
         val status = mutableStateOf<SyncStatus>(SyncStatus.Idle)
         val submissions = mutableListOf<String>()
         compose.setContent {
             MaterialTheme {
                 HttpSyncOnboardingContent(
                     state.value, status.value,
+                    onLogin = { _, _ -> error("Unexpected sign-in") },
                     onUseToken = {
                         submissions += it
                         state.value = HttpSyncOnboardingUiState(HttpSyncOnboardingStep.Status)
@@ -62,7 +64,7 @@ class HttpSyncOnboardingTest {
                         )
                     },
                     onWithoutToken = {}, onFinishLater = {}, onDismissStatus = {},
-                    onEditToken = { state.value = HttpSyncOnboardingUiState(HttpSyncOnboardingStep.Token) },
+                    onEditToken = { state.value = HttpSyncOnboardingUiState(HttpSyncOnboardingStep.Token, customServer = true) },
                     onStop = {},
                 )
             }
@@ -70,7 +72,7 @@ class HttpSyncOnboardingTest {
         compose.onNodeWithText("Bearer token").performTextReplacement("first-token")
         compose.onNodeWithText("Sync now").performClick()
         compose.onNodeWithText("Sync failed:", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("Edit token").performClick()
+        compose.onNodeWithText("Sign in again").performClick()
         compose.onNodeWithContentDescription("Show token").performClick()
         compose.onNodeWithText("Bearer token").assertTextContains("first-token")
         compose.onNodeWithText("Sync now").performClick()
@@ -88,36 +90,40 @@ class HttpSyncOnboardingTest {
             MaterialTheme {
                 HttpSyncOnboardingContent(
                     HttpSyncOnboardingUiState(HttpSyncOnboardingStep.Status), SyncStatus.Done(partlyFailed),
+                    onLogin = { _, _ -> error("Unexpected sign-in") },
                     onUseToken = {}, onWithoutToken = {}, onFinishLater = {}, onDismissStatus = {},
                     onEditToken = { error("A working token must not be offered for editing") }, onStop = {},
                 )
             }
         }
         compose.onNodeWithText("Done").assertIsDisplayed()
-        compose.onAllNodesWithText("Edit token").assertCountEquals(0)
+        compose.onAllNodesWithText("Sign in again").assertCountEquals(0)
     }
 
     @Test
-    fun tokenIsHiddenUntilTheUserAsksToShowItAndSavingPreventsDuplicateSubmission() {
+    fun hostedCredentialsRequireBothFieldsAndSavingPreventsDuplicateSubmissions() {
         val state = mutableStateOf(HttpSyncOnboardingUiState(HttpSyncOnboardingStep.Token))
-        var submitted: String? = null
+        var submitted: Pair<String, String>? = null
         compose.setContent {
             MaterialTheme {
                 HttpSyncOnboardingContent(
                     state.value, SyncStatus.Idle,
-                    onUseToken = {
-                        submitted = it
+                    onLogin = { name, value ->
+                        submitted = name to value
                         state.value = state.value.copy(saving = true)
                     },
+                    onUseToken = { error("Passwords must never go straight to sync") },
                     onWithoutToken = {}, onFinishLater = {}, onDismissStatus = {}, onEditToken = {}, onStop = {},
                 )
             }
         }
-        compose.onNodeWithText("Bearer token").performTextReplacement("shared-token")
-        compose.onNodeWithText("Sync now").performClick()
-        compose.onNodeWithText("Sync now").assertIsNotEnabled()
-        compose.onNodeWithText("I don’t have a token").assertIsNotEnabled()
-        compose.runOnIdle { assertEquals("shared-token", submitted) }
+        compose.onNodeWithText("Password").performTextReplacement(" shared-token ")
+        compose.onNodeWithText("Sign in").assertIsNotEnabled()
+        compose.onNodeWithText("Username").performTextReplacement("reader")
+        compose.onNodeWithText("Sign in").performClick()
+        compose.onNodeWithText("Signing in…").assertIsNotEnabled()
+        compose.onNodeWithText("Skip for now").assertIsNotEnabled()
+        compose.runOnIdle { assertEquals("reader" to " shared-token ", submitted) }
     }
 
     @Test
@@ -129,6 +135,7 @@ class HttpSyncOnboardingTest {
             MaterialTheme {
                 HttpSyncOnboardingContent(
                     state.value, SyncStatus.Idle,
+                    onLogin = { _, _ -> error("Unexpected sign-in") },
                     onUseToken = {}, onWithoutToken = {}, onFinishLater = {}, onDismissStatus = {}, onEditToken = {}, onStop = {},
                     onDownloadDictionaries = {
                         downloads++

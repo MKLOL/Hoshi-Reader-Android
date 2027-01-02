@@ -71,6 +71,7 @@ class HoshiApplication : Application() {
                     supportLog.record(SupportEvent.FOREGROUND)
                     inForeground = true
                     appContainer.anonymousStatsReporter.onForeground()
+                    appContainer.appScope.launch { appContainer.httpSyncSettingsRepository.recoverUsername() }
                     if (BuildConfig.VIDEO_PLAYER) {
                         appContainer.appScope.launch { retryVideoSyncLater { appContainer.videoProgress.sync() } }
                         appContainer.appScope.launch {

@@ -13,6 +13,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -24,6 +25,48 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class HttpSyncSettingsInputTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test
+    fun hostedSignInOffersOnlyCredentialsUntilConnectedAndHidesTheToken() {
+        val settings = mutableStateOf(HttpSyncSettings())
+        var attempts = 0
+        compose.setContent {
+            MaterialTheme {
+                BookSyncAccountScreen(
+                    settings.value, SyncStatus.Idle,
+                    onLogin = { name, input ->
+                        assertEquals("reader", name)
+                        assertEquals(" existing input ", input)
+                        if (++attempts == 1) throw BookSyncLoginFailure(moe.antimony.hoshi.R.string.http_sync_login_invalid)
+                        settings.value = HttpSyncSettings(username = name, bearerToken = "private-value")
+                    },
+                    onDisconnect = { settings.value = HttpSyncSettings() },
+                    onSync = {}, onStop = {}, onCustom = {}, onClose = {},
+                )
+            }
+        }
+        compose.onNodeWithText("Base URL").assertDoesNotExist()
+        compose.onNodeWithText("Bearer token").assertDoesNotExist()
+        compose.onNodeWithText("Username").performTextReplacement("reader")
+        compose.onNodeWithText("Sign in").assertIsNotEnabled()
+        compose.onNodeWithText("Password").performTextReplacement(" existing input ")
+        compose.onNodeWithText("Sign in").performScrollTo().performClick()
+        compose.onNodeWithText("Check your username", substring = true).assertExists()
+        compose.onNodeWithText("Sign in").performScrollTo().performClick()
+        compose.onNodeWithText("Signed in as reader").assertExists()
+        compose.onNodeWithText("Password").assertDoesNotExist()
+        compose.onNodeWithText("private-value", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Sync now").assertIsEnabled()
+        compose.onNodeWithText("Sign out on this device").performScrollTo().performClick()
+        compose.onNodeWithText("Sign in").assertIsNotEnabled()
+        compose.runOnIdle { assertEquals(2, attempts) }
+    }
+
+    @Test
+    fun androidPasswordProviderMatchesTheBrowserForJapaneseAndEmoji() {
+        assertEquals("iTicdhHkqKPXpO3QH6zjnXD9/kfCYXB7TBB+8EkJEu4=", BookSyncLogin.derive("SeiunReader", " あ🍊 "))
+        assertEquals("ofIb32Ku7Y7PrKmRfSPtXFRDQnKTQ5h6/qRNQLRUqMA=", BookSyncLogin.tokenProof("SeiunReader", " あ🍊 "))
+    }
 
     @Test
     fun editedCredentialsStayLocalUntilOneExplicitAction() {
