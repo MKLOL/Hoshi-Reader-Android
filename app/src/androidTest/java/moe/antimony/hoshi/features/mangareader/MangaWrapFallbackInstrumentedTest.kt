@@ -479,14 +479,23 @@ class MangaWrapFallbackInstrumentedTest {
                     null,
                 )
             }
-            assertTrue("page never loaded", pageLoaded.await(timeoutSeconds, TimeUnit.SECONDS))
-            scenario.onActivity {
-                block(webView) { value ->
-                    result = value
-                    latch.countDown()
+            try {
+                assertTrue("page never loaded", pageLoaded.await(timeoutSeconds, TimeUnit.SECONDS))
+                scenario.onActivity {
+                    block(webView) { value ->
+                        result = value
+                        latch.countDown()
+                    }
+                }
+                assertTrue("evaluateJavascript callback never fired", latch.await(timeoutSeconds, TimeUnit.SECONDS))
+            } finally {
+                // Later tests can terminate the shared renderer. A closed activity
+                // alone leaves its WebView registered until garbage collection.
+                scenario.onActivity {
+                    (webView.parent as? ViewGroup)?.removeView(webView)
+                    webView.destroy()
                 }
             }
-            assertTrue("evaluateJavascript callback never fired", latch.await(timeoutSeconds, TimeUnit.SECONDS))
         }
         return result
     }
