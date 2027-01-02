@@ -277,7 +277,18 @@ class AnkiViewModel(
     }
 
     fun mineEntryAsync(rawPayload: String, context: AnkiMiningContext, onResult: (Boolean) -> Unit) {
+        prepareMining(rawPayload)(context, onResult)
+    }
+
+    /** Pin the destination at the tap, before a Sasayaki clip export can suspend. */
+    internal fun prepareMining(rawPayload: String): (AnkiMiningContext, (Boolean) -> Unit) -> Unit {
         val expectedAccount = _uiState.value.cardDestination.activeAccount
+        return { context, onResult -> submitEntry(rawPayload, context, expectedAccount, onResult) }
+    }
+
+    private fun submitEntry(
+        rawPayload: String, context: AnkiMiningContext, expectedAccount: String?, onResult: (Boolean) -> Unit,
+    ) {
         viewModelScope.launch {
             context.videoMining?.attempted()
             // Closing the screen must not drop a note the user already asked for.

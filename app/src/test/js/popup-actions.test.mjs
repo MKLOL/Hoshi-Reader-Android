@@ -8,7 +8,8 @@ const script = [
     '../../main/assets/hoshi-popup/popup.js',
 ].map(path => fs.readFileSync(new URL(path, import.meta.url), 'utf8')).join('\n');
 
-function popup(needsAudio = true) {
+function popup(needsAudio = true, useBookSync = false) {
+    let mineSlot;
     const played = [];
     const mined = [];
     const audio = [];
@@ -19,15 +20,22 @@ function popup(needsAudio = true) {
         duplicateCheck: { postMessage: async () => false },
     } };
     const window = {
-        webkit, audioSources: ['https://audio.example/{term}'], needsAudio,
+        webkit, useBookSync, audioSources: ['https://audio.example/{term}'], needsAudio,
         getSelection: () => null, addEventListener() {},
     };
     const document = {
         addEventListener() {}, scrollingElement: { scrollTop: 0 },
-        getElementById: () => ({ replaceChildren() {} }), querySelector: () => null,
+        getElementById: () => ({ replaceChildren() {} }),
+        querySelector: selector => selector === '.button-slot[data-kind="mine"][data-entry-index="0"]' ? mineSlot : null,
+        createElement: () => ({
+            isConnected: true, dataset: {},
+            setAttribute(name, value) {
+                if (name.startsWith('data-')) this.dataset[name.slice(5)] = String(value);
+            },
+        }),
     };
-    const api = vm.runInNewContext(script + '\n;({playEntryAudio, mineEntryAtIndex})', {
-        window, document, webkit, AbortController, URLSearchParams, setTimeout,
+    const api = vm.runInNewContext(script + '\n;({playEntryAudio, mineEntryAtIndex, createButtonSlot, refreshMineButton, generation: () => renderGeneration})', {
+        window, document, webkit, AbortController, URLSearchParams, setTimeout, requestAnimationFrame() {},
         fetch: (url, {signal}) => new Promise(resolve => requests.push({
             url, signal, complete: audioUrl => resolve({
                 json: async () => ({ type: 'audioSourceList', audioSources: [{url:audioUrl}] }),
@@ -38,8 +46,16 @@ function popup(needsAudio = true) {
         window.resetPopupResults();
         window.lookupEntries = [{expression, reading: expression, glossaries: [], frequencies: [], pitches: [], rules: ''}];
         window.entryCount = 1;
+        // Model a connected native Add button after the initial duplicate check.
+        mineSlot = api.createButtonSlot('mine', 0, true);
     }
-    return { ...api, played, mined, audio, requests, select };
+    return { ...api, played, mined, audio, requests, select,
+        slot: () => mineSlot,
+        async checkDuplicate(result) {
+            webkit.messageHandlers.duplicateCheck.postMessage = () => result;
+            await api.refreshMineButton(mineSlot, window.lookupEntries[0].expression, api.generation());
+        },
+    };
 }
 
 test('a dismissed word cannot play or cache audio, and its note is already on its way', async () => {
@@ -71,6 +87,33 @@ test('a note without an audio field can be added while playback is still fetchin
     assert.deepEqual(view.mined, ['来る']);
     view.requests[0].complete('kuru.mp3');
     await playback;
+});
+
+test('Book Sync Add queues once even when the initial duplicate check finishes after the tap', async () => {
+    const view = popup(true, true);
+    view.select('来る');
+    let complete;
+    const checking = view.checkDuplicate(new Promise(resolve => { complete = resolve; }));
+    const first = view.mineEntryAtIndex(0);
+    await view.mineEntryAtIndex(0);
+    await first;
+    complete(false);
+    await checking;
+    assert.equal(view.slot().dataset.enabled, 'false');
+    assert.equal(view.slot().dataset.state, 'duplicate');
+    await view.mineEntryAtIndex(0);
+    assert.deepEqual(view.mined, ['来る']);
+    view.select('今日');
+    await view.mineEntryAtIndex(0);
+    assert.deepEqual(view.mined, ['来る', '今日']);
+});
+
+test('a disabled Add button never sends a note', async () => {
+    const view = popup(false, true);
+    view.select('今日');
+    await view.checkDuplicate(true);
+    await view.mineEntryAtIndex(0);
+    assert.deepEqual(view.mined, []);
 });
 
 test('a voicing mark is looked up with the kana it belongs to', () => {

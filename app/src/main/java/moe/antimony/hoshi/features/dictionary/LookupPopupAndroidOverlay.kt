@@ -997,6 +997,7 @@ private class LookupPopupHostView(
             onPronunciation = { automatic -> state.ankiContext.videoMining?.pronounced(automatic) },
             onMineEntry = mine@{ payload, reply ->
                 if (state.previewUiScale != null) { reply(false); return@mine }
+                val submit = ankiViewModel.prepareMining(payload)
                 lookupScope.launch {
                     val miningContext = try {
                         popup.sasayakiCue?.let { cue ->
@@ -1009,7 +1010,7 @@ private class LookupPopupHostView(
                         reply(false)
                         return@launch
                     }
-                    ankiViewModel.mineEntryAsync(payload, miningContext, reply)
+                    submit(miningContext, reply)
                 }
             },
             onDuplicateCheck = { expression, reply ->

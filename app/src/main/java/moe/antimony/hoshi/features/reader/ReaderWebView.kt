@@ -979,6 +979,7 @@ fun ReaderWebView(
                 val sentence = popup.state.selection.sentence
                 // The clip export can take 30 s. It and the mining run in the app scope, so closing
                 // or reloading the reader meanwhile still adds the note; only the reply needs it shown.
+                val submit = ankiViewModel.prepareMining(message.payloadJson)
                 launchSasayakiMining(
                     scope = appContainer.appScope,
                     exportCueAudio = if (cue != null) suspend { player?.exportCueAudio(cue, sentence) } else null,
@@ -986,7 +987,7 @@ fun ReaderWebView(
                         val ankiContext = if (cue != null) {
                             baseContext.copy(sasayakiAudioPath = audioPath, sasayakiAudioRequested = true)
                         } else baseContext
-                        ankiViewModel.mineEntryAsync(message.payloadJson, ankiContext, onResult)
+                        submit(ankiContext, onResult)
                     },
                     onResult = { mined ->
                         if (scope.coroutineContext[kotlinx.coroutines.Job]?.isActive == true) {

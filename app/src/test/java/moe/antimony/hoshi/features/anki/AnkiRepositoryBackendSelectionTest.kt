@@ -1,6 +1,12 @@
 package moe.antimony.hoshi.features.anki
 
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.withTimeout
+import moe.antimony.hoshi.features.sasayaki.launchSasayakiMining
+import moe.antimony.hoshi.features.sync.http.HttpSyncAppSettingsTestSupport
+import moe.antimony.hoshi.features.sync.http.HttpSyncSettingsRepository
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
@@ -685,6 +691,53 @@ class AnkiRepositoryBackendSelectionTest {
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
+    fun switchingToAnkiDuringSasayakiExportCannotRedirectTheStudyCard() = runBlocking {
+        val store = HttpSyncAppSettingsTestSupport.inMemoryPreferencesDataStore()
+        store.edit {
+            it[stringPreferencesKey("syncUsername")] = "dragos"
+            it[stringPreferencesKey("bearerToken")] = "fixture"
+        }
+        val sync = HttpSyncSettingsRepository(store)
+        val backend = RecordingBackend()
+        val settings = AnkiSettings(
+            selectedDeckId = 1L, selectedNoteTypeId = 2L,
+            availableDecks = listOf(AnkiDeck(1L, "Default")),
+            availableNoteTypes = listOf(AnkiNoteType(2L, "Basic", listOf("Front"))),
+            fieldMappings = mapOf("Front" to "{expression}"),
+        )
+        val result = CompletableDeferred<Boolean>()
+        val message = CompletableDeferred<UiText>()
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        val model = AnkiViewModel(repository(
+            backend = backend, settingsRepository = InMemoryAnkiSettingsRepository(settings),
+            bookSync = sync, showMessage = { message.complete(it) },
+        ))
+        try {
+            withTimeout(5_000) {
+                val owner = checkNotNull(model.uiState.first { it.studyEnabled }.cardDestination.activeAccount)
+                val submit = model.prepareMining("""{"expression":"橋"}""")
+                launchSasayakiMining(
+                    scope = this,
+                    exportCueAudio = {
+                        sync.setCardDestination(owner, false)
+                        model.uiState.first { !it.studyEnabled && it.isConfigured }
+                        null
+                    },
+                    mine = { path, reply -> submit(AnkiMiningContext("橋", sasayakiAudioPath = path), reply) },
+                    onResult = { result.complete(it) },
+                )
+                assertFalse(result.await())
+                assertEquals(UiText.Resource(R.string.study_card_destination_changed), message.await())
+                assertFalse(backend.addNoteCalled)
+            }
+        } finally {
+            model.viewModelScope.cancel()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
     fun closingTheScreenDoesNotDropANoteThatIsBeingAdded() {
         val deck = AnkiDeck(10L, "Mining")
         val noteType = AnkiNoteType(20L, "Basic", listOf("Audio"))
@@ -1123,6 +1176,7 @@ class AnkiRepositoryBackendSelectionTest {
         synthesizeWord: suspend (String) -> ByteArray? = { null },
         // Unit-test media bodies are one-byte stand-ins. AnkiRecordingInstrumentedTest runs the real extractor.
         validRecording: (ByteArray) -> Boolean = { it.isNotEmpty() },
+        bookSync: HttpSyncSettingsRepository? = null,
         showMessage: (UiText) -> Unit = {},
     ): AnkiRepository {
         val cacheDir = Files.createTempDirectory("hoshi-anki-cache").toFile()
@@ -1139,6 +1193,7 @@ class AnkiRepositoryBackendSelectionTest {
             loadAudioSettings = loadAudioSettings,
             synthesizeWord = synthesizeWord,
             validRecording = validRecording,
+            bookSync = bookSync,
             showMessage = showMessage,
         )
     }
