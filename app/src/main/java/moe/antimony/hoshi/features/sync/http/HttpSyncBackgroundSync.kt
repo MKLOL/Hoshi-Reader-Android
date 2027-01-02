@@ -114,7 +114,7 @@ internal object HttpSyncBackgroundSync {
         WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
     }
 
-    private fun currentNetwork(context: Context): HttpSyncNetwork {
+    internal fun currentNetwork(context: Context): HttpSyncNetwork {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return HttpSyncNetwork.Validated
         val capabilities = manager.activeNetwork?.let(manager::getNetworkCapabilities)
         return httpSyncNetwork(

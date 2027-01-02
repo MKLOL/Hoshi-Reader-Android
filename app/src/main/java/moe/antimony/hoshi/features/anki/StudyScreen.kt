@@ -1,9 +1,21 @@
 package moe.antimony.hoshi.features.anki
 
 import android.annotation.SuppressLint
+import android.view.ViewGroup
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.LocalActivity
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import moe.antimony.hoshi.features.report.BugReportDialog
+import moe.antimony.hoshi.features.report.ReportArea
+import moe.antimony.hoshi.features.report.captureAppWindow
+import moe.antimony.hoshi.features.report.encodeScreenshot
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,7 +47,9 @@ import org.json.JSONObject
 private const val ORIGIN = "https://study.seiun.invalid"
 
 @Composable
-internal fun StudyScreen(repository: HttpSyncSettingsRepository, onClose: () -> Unit, onSetup: () -> Unit) {
+internal fun StudyScreen(
+    repository: HttpSyncSettingsRepository, isCurrent: () -> Boolean, onClose: () -> Unit, onSetup: () -> Unit,
+) {
     val active: HttpSyncSettings? by repository.settings.collectAsState(initial = null)
     val account = active ?: return
     val available = remember { WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) }
@@ -50,18 +64,39 @@ internal fun StudyScreen(repository: HttpSyncSettingsRepository, onClose: () -> 
         return
     }
     val bridge = remember(account.account) { StudyBridge(repository.transportFor(account), account.account) }
-    StudyPage(bridge, onClose)
+    StudyPage(bridge, isCurrent, onClose = onClose)
 }
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-internal fun StudyPage(bridge: StudyBridge, onClose: () -> Unit) {
+internal fun StudyPage(
+    bridge: StudyBridge,
+    isCurrent: () -> Boolean = { true },
+    reportDialog: @Composable (ByteArray?, () -> Unit) -> Unit = { screenshot, close ->
+        BugReportDialog(
+            close = close, canCapture = isCurrent, initialArea = ReportArea.Anki, initialScreenshot = screenshot,
+        )
+    },
+    onClose: () -> Unit,
+) {
     key(bridge) {
         val scope = rememberCoroutineScope()
+        val activity = LocalActivity.current
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        val current by rememberUpdatedState(isCurrent)
+        var reporting by remember { mutableStateOf(false) }
+        var screenshot by remember { mutableStateOf<ByteArray?>(null) }
+        var capturing by remember { mutableStateOf(false) }
         AndroidView(
             modifier = Modifier.fillMaxSize().safeDrawingPadding(),
             factory = { context ->
                 WebView(context).apply {
+                    // WebView derives CSS viewport height from its own LayoutParams. Compose
+                    // measures the parent exactly, but leaving this child WRAP_CONTENT can
+                    // collapse the entire scrollable review surface into its two toolbars.
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.allowFileAccess = false
@@ -77,6 +112,34 @@ internal fun StudyPage(bridge: StudyBridge, onClose: () -> Unit) {
                         val req = runCatching { JSONObject(raw) }.getOrNull() ?: return@addWebMessageListener
                         if (req.optString("op") == "close") {
                             onClose()
+                            return@addWebMessageListener
+                        }
+                        if (req.optString("op") == "report") {
+                            fun visible() = current() && lifecycle.currentState == Lifecycle.State.RESUMED &&
+                                isShown && hasWindowFocus() && windowVisibility == android.view.View.VISIBLE
+                            val allowed = !capturing && !reporting && activity != null && visible()
+                            proxy.postMessage(JSONObject().put("id", req.optString("id")).put("result", allowed).toString())
+                            if (allowed && activity != null) scope.launch {
+                                capturing = true
+                                try {
+                                    // The web menu is closed before this message. Wait for the surface to present it.
+                                    withFrameNanos { }
+                                    if (!visible()) return@launch
+                                    val image = try {
+                                        captureAppWindow(activity.window)?.let { encodeScreenshot(it) }
+                                    } catch (cancel: CancellationException) {
+                                        throw cancel
+                                    } catch (_: Exception) {
+                                        null // Keep manual capture available in the report form.
+                                    }
+                                    if (visible()) {
+                                        screenshot = image
+                                        reporting = true
+                                    }
+                                } finally {
+                                    capturing = false
+                                }
+                            }
                             return@addWebMessageListener
                         }
                         scope.launch {
@@ -100,5 +163,11 @@ internal fun StudyPage(bridge: StudyBridge, onClose: () -> Unit) {
             },
             onRelease = { it.stopLoading(); it.destroy() },
         )
+        if (reporting && current()) {
+            reportDialog(screenshot) {
+                reporting = false
+                screenshot = null
+            }
+        }
     }
 }

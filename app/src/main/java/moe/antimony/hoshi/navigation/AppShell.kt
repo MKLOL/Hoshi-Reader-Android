@@ -334,6 +334,7 @@ fun AppShell(
                         )
                     }
                     AppRoute.StudyRoute -> StudyScreen(
+                        isCurrent = { backStack.lastOrNull() == AppRoute.StudyRoute },
                         repository = appContainer.httpSyncSettingsRepository,
                         onClose = ::popRoute,
                         onSetup = { openSettingsDetail(SettingsDetailSection.HttpSync) },

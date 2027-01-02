@@ -111,6 +111,7 @@ data class AnkiPopupSettings(
     val needsSasayakiAudio: Boolean = false,
     val allowDupes: Boolean = false,
     val compactGlossaries: Boolean = false,
+    val useBookSync: Boolean = false,
 ) {
     val embedMedia: Boolean
         get() = isConfigured

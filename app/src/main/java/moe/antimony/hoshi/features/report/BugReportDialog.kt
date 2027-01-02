@@ -79,13 +79,18 @@ internal fun BugReportDialog(
     captureFrame: (suspend () -> Bitmap?)? = null,
     canCapture: () -> Boolean = { false },
     sharedScreenshot: Uri? = null,
+    initialArea: ReportArea? = null,
+    initialScreenshot: ByteArray? = null,
 ) {
     val settings = LocalHoshiAppContainer.current.httpSyncSettingsRepository.settings
     val available by remember(settings) {
         settings.map { it.acceptsReports }.catch { emit(false) }
     }.collectAsStateWithLifecycle(initialValue = false)
     val client = remember(settings) { BugReportClient(currentSettings = { settings.first() }) }
-    BugReportForm(available, client::send, close, captureFrame, canCapture, sharedScreenshot, client::videoLimit)
+    BugReportForm(
+        available, client::send, close, captureFrame, canCapture, sharedScreenshot, client::videoLimit,
+        initialArea, initialScreenshot,
+    )
 }
 
 @Composable
@@ -97,6 +102,8 @@ internal fun BugReportForm(
     canCapture: () -> Boolean = { false },
     sharedScreenshot: Uri? = null,
     videoLimit: suspend () -> Long = { REGULAR_VIDEO_LIMIT },
+    initialArea: ReportArea? = null,
+    initialScreenshot: ByteArray? = null,
 ) {
     val context = LocalContext.current
     val activity = LocalActivity.current
@@ -106,7 +113,8 @@ internal fun BugReportForm(
         mutableStateOf(BugReport(
             version = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})".take(80),
             device = "${Build.MODEL} · Android ${Build.VERSION.RELEASE}".take(128),
-            area = if (captureFrame == null) ReportArea.General else ReportArea.Video,
+            area = initialArea ?: if (captureFrame == null) ReportArea.General else ReportArea.Video,
+            screenshot = initialScreenshot,
         ), referentialEqualityPolicy())
     }
     var armed by remember { mutableStateOf(false) }
@@ -215,6 +223,19 @@ internal fun BugReportForm(
     val ready = !busy && report.snapshot.current && report.ready && (screenshot == null || preview != null)
     val details = stringResource(R.string.report_details, report.version, report.area.value, report.device)
     val canClose = !busy || loadingAttachment || preparingVideo
+    val submitAction: @Composable () -> Unit = {
+        if (outcome == ReportResult.Conflict) {
+            OutlinedButton({ edit(report.copy()) }, enabled = !busy) {
+                Text(stringResource(R.string.report_new_id))
+            }
+        } else {
+            Button({
+                if (video != null) confirmVideo = true else submit()
+            }, Modifier.fillMaxWidth(), enabled = ready && available) {
+                Text(stringResource(if (outcome != null) R.string.report_retry else R.string.report_send))
+            }
+        }
+    }
     Dialog(onDismissRequest = { if (canClose) close() }, properties = DialogProperties(
         dismissOnBackPress = canClose, dismissOnClickOutside = canClose, usePlatformDefaultWidth = false,
     )) {
@@ -237,11 +258,12 @@ internal fun BugReportForm(
                     Receipt(report.id)
                     return@Column
                 }
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+                val form = if (initialScreenshot != null) Modifier.weight(1f, fill = false) else Modifier
+                Column(form.verticalScroll(rememberScrollState()).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     AreaPicker(report.area, enabled = !busy) { edit(report.edit(area = it)) }
                     OutlinedTextField(report.description, { edit(report.edit(description = it)) },
-                        Modifier.fillMaxWidth(), enabled = !busy, minLines = if (sharedScreenshot == null) 3 else 1, maxLines = 6,
+                        Modifier.fillMaxWidth(), enabled = !busy, minLines = if (sharedScreenshot == null && initialScreenshot == null) 3 else 1, maxLines = 6,
                         label = {
                             Text(stringResource(if (screenshot == null && video == null) R.string.video_report_details
                                 else R.string.report_screenshot_note))
@@ -307,17 +329,7 @@ internal fun BugReportForm(
                     if (!available) Text(stringResource(R.string.report_setup))
                     val problem = if (error != 0) error else outcome?.message
                     if (problem != null) Text(stringResource(problem), color = MaterialTheme.colorScheme.error)
-                    if (outcome == ReportResult.Conflict) {
-                        OutlinedButton({ edit(report.copy()) }, enabled = !busy) {
-                            Text(stringResource(R.string.report_new_id))
-                        }
-                    } else {
-                        Button({
-                            if (video != null) confirmVideo = true else submit()
-                        }, Modifier.fillMaxWidth(), enabled = ready && available) {
-                            Text(stringResource(if (outcome != null) R.string.report_retry else R.string.report_send))
-                        }
-                    }
+                    if (initialScreenshot == null) submitAction()
                     HorizontalDivider()
                     Text(stringResource(R.string.report_email_hint, SUPPORT_ADDRESS),
                         style = MaterialTheme.typography.bodySmall)
@@ -334,6 +346,10 @@ internal fun BugReportForm(
                     TextButton({
                         if (!context.openPopupExternalLink("${UpdateConfig.REPO_URL}/issues")) error = R.string.video_report_failed
                     }, enabled = !busy) { Text(stringResource(R.string.report_github)) }
+                }
+                if (initialScreenshot != null) {
+                    HorizontalDivider()
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) { submitAction() }
                 }
             }
         }

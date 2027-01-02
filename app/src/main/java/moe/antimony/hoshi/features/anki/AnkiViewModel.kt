@@ -44,6 +44,7 @@ data class AnkiUiState(
 
     val popupSettings: AnkiPopupSettings
         get() = AnkiPopupSettings(
+            useBookSync = studyEnabled,
             isConfigured = !cardDestination.needsChoice && (studyEnabled || isConfigured),
             useAnkiConnect = !studyEnabled && settings.backendKind == AnkiBackendKind.AnkiConnect,
             needsAudio = studyEnabled || settings.fieldMappings.referencesAnkiHandlebar("{audio}"),

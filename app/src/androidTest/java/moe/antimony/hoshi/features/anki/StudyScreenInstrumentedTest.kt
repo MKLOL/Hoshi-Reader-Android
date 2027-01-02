@@ -1,6 +1,23 @@
 package moe.antimony.hoshi.features.anki
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.activity.enableEdgeToEdge
+import moe.antimony.hoshi.ui.theme.HoshiReaderTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import moe.antimony.hoshi.features.report.BugReport
+import moe.antimony.hoshi.features.report.BugReportForm
+import moe.antimony.hoshi.features.report.ReportResult
+import moe.antimony.hoshi.features.report.ReportArea
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.test.platform.app.InstrumentationRegistry
+import moe.antimony.hoshi.HoshiApplication
+import moe.antimony.hoshi.LocalHoshiAppContainer
+import moe.antimony.hoshi.R
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
@@ -10,6 +27,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -37,6 +55,91 @@ import org.junit.Test
 /** Runs the bundled reviewer, native bridge and real WebView IndexedDB without an account or network. */
 class StudyScreenInstrumentedTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun screenshotReportKeepsTheOpenAnswerAndRequiresAnExplicitSubmission() {
+        val server = Fixture(lesson = true)
+        val bridge = StudyBridge(server, UUID.randomUUID().toString())
+        val container = (compose.activity.application as HoshiApplication).appContainer
+        val current = mutableStateOf(true)
+        val sent = CopyOnWriteArrayList<BugReport>()
+        compose.runOnUiThread { compose.activity.enableEdgeToEdge() }
+        compose.setContent {
+            CompositionLocalProvider(LocalHoshiAppContainer provides container) {
+                HoshiReaderTheme {
+                    StudyPage(bridge, isCurrent = { current.value }, reportDialog = { image, close ->
+                        BugReportForm(
+                            available = true,
+                            send = { report ->
+                                sent.add(report)
+                                ReportResult.Sent
+                            },
+                            close = close, initialArea = ReportArea.Anki, initialScreenshot = image,
+                        )
+                    }) {}
+                }
+            }
+        }
+        waitFor("document.getElementById('offline')?.textContent === 'Ready offline' && !document.getElementById('sync').disabled")
+        expectVisible(".deckname")
+        captureStudy("01-decks")
+        js("document.querySelector('#buttons .primary').click()")
+        waitFor("document.querySelector('.question .word rt')?.textContent === 'はし'")
+        expectVisible(".question .word")
+        captureStudy("02-front")
+        js("document.querySelector('#buttons .primary').click()")
+        waitFor("document.querySelector('.answer')?.textContent.includes('bridge') && document.querySelectorAll('.grade').length === 4")
+        expectVisible(".answer .meaning")
+        captureStudy("03-answer")
+        js("document.getElementById('more').click()")
+        waitFor("document.getElementById('report')?.getBoundingClientRect().height > 0")
+        expectVisible("#report")
+        captureStudy("04-more")
+        js("document.getElementById('report').click()")
+        val preview = compose.activity.getString(R.string.report_preview)
+        compose.waitUntil(10000) { compose.onAllNodesWithContentDescription(preview).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(0, server.saved.get())
+        assertEquals("0", js("document.getElementById('report')?.getBoundingClientRect().height"))
+        compose.onNodeWithText(compose.activity.getString(R.string.report_send)).assertIsDisplayed().assertIsEnabled()
+        captureStudy("05-report")
+        assertTrue(sent.isEmpty())
+        compose.onNodeWithText(compose.activity.getString(R.string.report_send)).performClick()
+        compose.waitUntil(5000) { sent.isNotEmpty() }
+        compose.onNodeWithText(compose.activity.getString(R.string.report_sent)).assertIsDisplayed()
+        val report = sent.single()
+        assertEquals(ReportArea.Anki, report.area)
+        assertTrue(report.ready)
+        val bytes = checkNotNull(report.screenshot)
+        val image = checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
+        assertTrue(image.width > 100 && image.height > 100)
+        image.recycle()
+        captureStudy("10-receipt")
+        compose.onNodeWithText(compose.activity.getString(R.string.action_done)).performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithContentDescription(preview).fetchSemanticsNodes().isEmpty() }
+        waitFor("document.querySelector('.answer')?.textContent.includes('bridge') && document.querySelectorAll('.grade').length === 4")
+        expectVisible(".answer .meaning")
+        assertEquals(1, sent.size)
+        assertEquals(0, server.saved.get())
+        // A delayed message from the previous route cannot start a report.
+        current.value = false
+        js("""(() => {
+            const respond = window.SeiunCards.onmessage;
+            window.SeiunCards.onmessage = message => {
+                const data = JSON.parse(message.data);
+                if (data.id === 'hidden') window.hiddenResult = data.result;
+                else respond(message);
+            };
+            window.SeiunCards.postMessage(JSON.stringify({op:'report',id:'hidden',key:'',value:''}));
+        })()""")
+        waitFor("window.hiddenResult === false")
+        assertTrue(compose.onAllNodesWithContentDescription(preview).fetchSemanticsNodes().isEmpty())
+        assertEquals(0, server.saved.get())
+        current.value = true
+        server.offline = true
+        js("document.querySelector('button.grade.g3').click()")
+        waitFor("document.querySelector('.overview') && document.getElementById('notice').textContent.includes('offline')")
+        captureStudy("06-offline")
+        assertEquals(0, server.saved.get())
+    }
 
     @Test fun offlineMinedCardSurvivesRecreatingTheNativeQueueThenUploadsExactlyOnce() = runBlocking<Unit> {
         val server = Fixture()
@@ -172,6 +275,102 @@ class StudyScreenInstrumentedTest {
         assertTrue(mining.isDuplicate(server, "本"))
     }
 
+    // Opt-in, disposable emulator only. A local pack with one due card per deck,
+    // no credentials and autoplay disabled. Never log text from a private fixture.
+    @Test fun offlineImportedDeckLayout() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("studySnapshot") == "true")
+        val files = compose.activity.cacheDir.resolve("study-layout")
+        val server = Fixture().apply {
+            values.clear()
+            values["study/v1/manifest"] = files.resolve("manifest").readBytes()
+            for (file in files.resolve("data").listFiles().orEmpty()) {
+                val data = file.readBytes()
+                require(file.name == CoreStudyNote.hash(data))
+                values["study/v1/data/" + file.name] = data
+            }
+        }
+        val bridge = StudyBridge(server, UUID.randomUUID().toString())
+        val open = mutableStateOf(true)
+        compose.runOnUiThread { compose.activity.enableEdgeToEdge() }
+        compose.setContent {
+            if (open.value) HoshiReaderTheme {
+                StudyPage(bridge, reportDialog = { image, close ->
+                    BugReportForm(available = true, send = { error("Preview only") }, close = close,
+                        initialArea = ReportArea.Anki, initialScreenshot = image)
+                }) { open.value = false }
+            }
+        }
+        fun until(predicate: String) {
+            compose.waitUntil(60000) { js("Boolean(" + predicate + ")") == "true" }
+        }
+        until("document.getElementById('offline')?.textContent === 'Ready offline' && !document.getElementById('sync').disabled")
+        server.offline = true
+        closeAndReopen(open)
+        until("document.querySelector('.deck') && !document.getElementById('sync').disabled")
+        js("window.Audio=class {play(){throw Error('disabled')}}; window.speechSynthesis.speak=()=>{}; true")
+        val count = js("document.querySelectorAll('.deck').length").toInt()
+        assertTrue(count in 1..20)
+        repeat(count) { i ->
+            js("document.querySelectorAll('.deck')[$i].click()")
+            until("document.querySelector('.overview')")
+            js("document.querySelector('#buttons .primary').click()")
+            until("document.querySelector('.question')?.innerText.trim() && document.fonts.status==='loaded'")
+            expectVisible("#buttons .primary")
+            captureStudy("original-$i-front")
+            js("document.querySelector('#buttons .primary').click()")
+            until("document.querySelector('.answer')?.innerText.trim() && document.querySelectorAll('.grade').length===4 && Array.from(document.images).every(img=>img.naturalWidth>0)")
+            expectVisible(".grade.g2")
+            assertEquals("true", js("document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth+1"))
+            captureStudy("original-$i-back")
+            if (i == 0) {
+                js("document.getElementById('more').click()")
+                until("document.querySelector('#reportMenu').open")
+                expectVisible("#report")
+                captureStudy("original-more")
+                js("document.getElementById('report').click()")
+                val image = compose.activity.getString(R.string.report_preview)
+                compose.waitUntil(10000) { compose.onAllNodesWithContentDescription(image).fetchSemanticsNodes().isNotEmpty() }
+                captureStudy("original-report")
+                compose.onNodeWithText(compose.activity.getString(R.string.action_done)).performClick()
+                compose.waitUntil(5000) { compose.onAllNodesWithContentDescription(image).fetchSemanticsNodes().isEmpty() }
+                expectVisible(".grade.g3")
+                js("document.querySelector('.grade.g3').click()")
+                until("document.querySelector('.overview') && !document.getElementById('undo').hidden")
+                js("document.getElementById('undo').click()")
+                until("document.querySelector('.overview') && document.getElementById('undo').hidden")
+            } else js("document.getElementById('back').click()")
+            until("document.querySelector('.overview')")
+            js("document.getElementById('back').click()")
+            until("document.querySelector('.deck')")
+        }
+        assertEquals(0, server.saved.get())
+        closeAndReopen(open)
+        until("document.querySelector('.deck') && !document.getElementById('sync').disabled")
+        server.offline = false
+        js("document.getElementById('sync').click()")
+        compose.waitUntil(10000) { server.saved.get() == 2 }
+        until("!document.getElementById('sync').disabled")
+        val events = server.values.filterKeys { it.startsWith("study/v1/events/") }.values.map { JSONObject(it.decodeToString()) }
+        assertEquals(setOf("rate", "undo"), events.map { it.getString("type") }.toSet())
+        assertEquals(events.single { it.getString("type") == "rate" }.getString("id"),
+            events.single { it.getString("type") == "undo" }.getString("target"))
+    }
+
+    private fun expectVisible(selector: String) {
+        val viewHeight = compose.runOnUiThread { checkNotNull(find(compose.activity.window.decorView)).measuredHeight }
+        val metrics = js("[innerHeight,document.documentElement.clientHeight,document.querySelector('main').clientHeight,devicePixelRatio]")
+        val measures = org.json.JSONArray(metrics)
+        android.util.Log.i("StudyViewport", "$selector measured=$viewHeight css=$metrics")
+        assertTrue("WebView height $viewHeight vs $metrics", measures.getDouble(0) * measures.getDouble(3) > viewHeight * 0.9)
+        assertTrue("Collapsed review $metrics", measures.getDouble(2) >= measures.getDouble(0) * 0.3)
+        val hit = js("""(() => {
+            const el = document.querySelector('$selector'), rect = el.getBoundingClientRect();
+            const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+            return !!(rect.width && rect.height && el.contains(hit));
+        })()""")
+        assertEquals("$selector must actually be on screen and reachable", "true", hit)
+    }
+
     private fun waitFor(expression: String) {
         try {
             compose.waitUntil(20000) { js("Boolean(" + expression + ")") == "true" }
@@ -199,7 +398,7 @@ class StudyScreenInstrumentedTest {
         return result.get()
     }
 
-    private class Fixture(imported: Boolean = false) : HttpSyncKvTransport {
+    private class Fixture(imported: Boolean = false, lesson: Boolean = false) : HttpSyncKvTransport {
         override val cacheIdentity = "test"
         val values = ConcurrentHashMap<String, ByteArray>()
         val saved = AtomicInteger()
@@ -227,8 +426,12 @@ class StudyScreenInstrumentedTest {
                 media.put("fixture.jpg", org.json.JSONArray().put("image/jpeg").put(parts))
                 cards.put(JSONObject("""{"id":"101","deckId":"1","state":0,"interval":0,"due":0,"reps":0,"lapses":0,"position":1,"word":"猫","back":"cat <img src='fixture.jpg'>"}"""))
             }
+            if (lesson) {
+                cards.put(JSONObject("""{"id":"102","deckId":"1","state":0,"interval":0,"due":0,"reps":0,"lapses":0,"position":1,"word":"橋","reading":"はし","meaning":"bridge","sentence":"川にかかる橋を渡った。","translation":"I crossed the bridge over the river."}"""))
+            }
+            val name = if (lesson) "Japanese" else "Fixture"
             val doc = """
-               {"v":1,"decks":[{"id":"1","name":"Fixture","autoplay":false,"options":{"rollover":4,"retention":0.9}}],
+               {"v":1,"decks":[{"id":"1","name":"$name","autoplay":false,"options":{"rollover":4,"retention":0.9}}],
                 "cards":$cards,"media":$media,"defaultDeck":"1","offline":$offlineHashes}
             """.trimIndent().toByteArray()
             val output = ByteArrayOutputStream()
@@ -241,7 +444,7 @@ class StudyScreenInstrumentedTest {
                 AnkiMiningPayload("本", reading = "ほん", glossaryFirst = "book"),
                 AnkiMiningContext("本だ。", mangaBubble = { image }), AnkiSettings(), null, image, null, null,
             )
-            if (!imported) values["study/v1/notes/" + note.id] = Json.encodeToString(note).toByteArray()
+            if (!imported && !lesson) values["study/v1/notes/" + note.id] = Json.encodeToString(note).toByteArray()
         }
         override suspend fun get(key: String): HttpSyncKvFetched? {
             if (key in imageKeys) imageRequests.incrementAndGet()
@@ -270,5 +473,21 @@ class StudyScreenInstrumentedTest {
             return HttpSyncKvWriteResponse(key, "", "sha256:" + CoreStudyNote.hash(body), body.size.toLong(), contentType)
         }
         override suspend fun delete(key: String) = error("No deletions permitted")
+    }
+}
+
+/** Opt-in screenshots of the synthetic, non-audio fixtures for manual visual review. */
+internal fun captureStudy(name: String) {
+    if (InstrumentationRegistry.getArguments().getString("studyScreens") != "true") return
+    val test = InstrumentationRegistry.getInstrumentation()
+    test.waitForIdleSync()
+    android.os.SystemClock.sleep(300)
+    val bitmap = checkNotNull(test.uiAutomation.takeScreenshot())
+    try {
+        test.targetContext.cacheDir.resolve("$name.png").outputStream().use {
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+    } finally {
+        bitmap.recycle()
     }
 }

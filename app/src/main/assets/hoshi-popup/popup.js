@@ -624,14 +624,21 @@ async function mineEntryAtIndex(entryIndex) {
     if (!entry) { return; }
     const { expression, reading, frequencies, pitches, rules, matched } = entry;
     const mineSlot = getButtonSlot('mine', entryIndex);
+    if (!mineSlot || mineSlot.dataset.enabled === 'false') return;
+    // A late duplicate check must not re-enable a pending or completed Add.
+    mineSlot.pendingCheck = null;
 
     const generation = renderGeneration;
     const selection = getPopupSelectionText();
     updateButtonSlot(mineSlot, { enabled: false });
 
-    const isAnkiConnect = await mineEntry(expression, reading, frequencies, pitches, rules, matched, entryIndex, selection);
+    const added = await mineEntry(expression, reading, frequencies, pitches, rules, matched, entryIndex, selection);
     if (generation !== renderGeneration) return;
-    if (isAnkiConnect) {
+    if (added && window.useBookSync) {
+        // A queued note is already safe on this device. A fresh lookup can add another
+        // copy when allowed, but never accept an accidental second tap on this entry.
+        updateButtonSlot(mineSlot, {state: 'duplicate', enabled: false});
+    } else if (added) {
         await refreshMineButton(mineSlot, expression, generation);
     } else {
         setTimeout(() => refreshMineButton(mineSlot, expression, generation), 1000);
@@ -640,8 +647,10 @@ async function mineEntryAtIndex(entryIndex) {
 
 async function refreshMineButton(slot, expression, generation) {
     if (generation !== renderGeneration) return;
+    const check = {};
+    slot.pendingCheck = check;
     const duplicate = await webkit.messageHandlers.duplicateCheck.postMessage(expression);
-    if (generation !== renderGeneration) return;
+    if (generation !== renderGeneration || slot.pendingCheck !== check) return;
     updateButtonSlot(slot, {
         state: duplicate ? 'duplicate' : 'default',
         enabled: !(duplicate && !window.allowDupes)
@@ -678,7 +687,8 @@ function createEntryHeader(entry, idx) {
         buttonsContainer.appendChild(createButtonSlot('audio', idx));
     }
 
-    const mineSlot = createButtonSlot('mine', idx, false);
+    // Book Sync performs its authoritative duplicate check when delivering the saved note.
+    const mineSlot = createButtonSlot('mine', idx, !!window.useBookSync);
     buttonsContainer.appendChild(mineSlot);
     refreshMineButton(mineSlot, entry.expression, renderGeneration);
 

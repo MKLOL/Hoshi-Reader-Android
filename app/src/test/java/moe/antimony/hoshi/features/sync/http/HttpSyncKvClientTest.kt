@@ -32,6 +32,40 @@ class HttpSyncKvClientTest {
     @get:Rule val tempFolder = TemporaryFolder()
 
     @Test
+    fun cancellingStudyReadAfterHeadersDoesNotWaitForStalledBody() = runBlocking {
+        val sentFirstByte = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            try {
+                exchange.sendResponseHeaders(200, 5L)
+                exchange.responseBody.write('f'.code)
+                exchange.responseBody.flush()
+                sentFirstByte.countDown()
+                release.await(6, TimeUnit.SECONDS)
+            } finally {
+                exchange.close()
+            }
+        }
+        server.start()
+        try {
+            val client = HttpSyncKvClient(
+                "http://127.0.0.1:" + server.address.port + "/api/book_sync", "test-token",
+                ioDispatcher = Dispatchers.IO,
+            )
+            val read = launch(Dispatchers.IO) { client.getBounded("study/v1/duplicates", 5) }
+            assertTrue(sentFirstByte.await(5, TimeUnit.SECONDS))
+            kotlinx.coroutines.delay(100) // Let the reader consume the prefix and block on the rest.
+            assertTrue(read.isActive)
+            kotlinx.coroutines.withTimeout(1500) { read.cancelAndJoin() }
+            assertTrue(read.isCancelled)
+        } finally {
+            release.countDown()
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun kvListingAndWriteResponseRetain64BitObjectSize() {
         val json = kotlinx.serialization.json.Json
         val bytes = 3L * 1024 * 1024 * 1024

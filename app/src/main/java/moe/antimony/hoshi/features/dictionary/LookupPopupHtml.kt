@@ -252,6 +252,7 @@ internal object LookupPopupHtml {
                     window.audioEnableAutoplay = ${audioSettings.enableAutoplay};
                     window.audioPlaybackMode = "${audioSettings.playbackMode.rawValue}";
                     window.needsAudio = ${ankiSettings.needsAudio};
+                    window.useBookSync = ${ankiSettings.useBookSync};
                     window.allowDupes = ${ankiSettings.allowDupes};
                     window.useAnkiConnect = ${ankiSettings.useAnkiConnect};
                     window.embedMedia = ${ankiSettings.embedMedia};
@@ -568,6 +569,7 @@ internal object LookupPopupHtml {
                     window.audioEnableAutoplay = ${audioSettings.enableAutoplay};
                     window.audioPlaybackMode = "${audioSettings.playbackMode.rawValue}";
                     window.needsAudio = ${ankiSettings.needsAudio};
+                    window.useBookSync = ${ankiSettings.useBookSync};
                     window.allowDupes = ${ankiSettings.allowDupes};
                     window.useAnkiConnect = ${ankiSettings.useAnkiConnect};
                     window.embedMedia = ${ankiSettings.embedMedia};

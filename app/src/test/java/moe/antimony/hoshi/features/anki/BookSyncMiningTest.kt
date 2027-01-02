@@ -1,7 +1,12 @@
 package moe.antimony.hoshi.features.anki
 
 import java.util.Base64
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import moe.sui.booksync.BookSyncMining
 import moe.sui.booksync.DuplicateStudyWord
@@ -26,6 +31,32 @@ class BookSyncMiningTest {
     @get:org.junit.Rule val temp = org.junit.rules.TemporaryFolder()
 
     private fun restart() = StudyOutbox(temp.root, BookSyncMining())
+
+    @Test fun secondTapPersistsEvenWhileTheRecoveryWorkerIsStuckWithoutConnectivity() = runBlocking<Unit> {
+        val store = ContentAddressedKv()
+        val blocked = CompletableDeferred<Unit>()
+        val unreachable = object : HttpSyncKvTransport by store {
+            override suspend fun getBounded(key: String, maxBytes: Int): Nothing {
+                blocked.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val queue = restart()
+        assertFalse(queue.add(unreachable, note(), tryNow = false))
+        assertFalse(blocked.isCompleted) // A known-offline tap should not need a single HTTP call.
+        val worker = launch { queue.flush(unreachable) }
+        try {
+            withTimeout(2000) { blocked.await() }
+            val second = studyNote(payload.copy(expression = "橋"), context, defaults, null, null, null, null)
+            assertFalse(withTimeout(1000) { queue.add(unreachable, second) })
+            assertEquals(StudyPending(queued = 2), queue.status("test"))
+        } finally {
+            worker.cancelAndJoin()
+        }
+        assertTrue(restart().flush(store))
+        assertEquals(2, store.puts)
+        assertEquals(StudyPending(), restart().status("test"))
+    }
 
     @Test fun durableCompleteCardUploadsAfterRestartOnlyForTheOriginalAccount() = runBlocking<Unit> {
         val account = ContentAddressedKv("first")

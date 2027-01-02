@@ -9,8 +9,9 @@ Semantic Versioning.
 
 ### Added
 
-- Review Book Sync flashcards from the library, including offline after syncing. Use Study settings to show furigana or example sentences and choose whether to allow duplicates.
-- Choose Book Sync or your existing Anki setup under Settings → Anki. Book Sync cards can include a manga bubble or a video frame with sentence audio.
+- Review Book Sync flashcards from the library. Vocabulary cards show the word and furigana. English prompts and kanji keywords stay on the question side. Choose readings, example sentences and duplicates in Study settings. Wait for **Ready offline** before disconnecting, then reopen Study when connected to sync saved answers.
+- Open the three-dot menu in Study to report a bug with the current card attached. Check the screenshot before sending, then return to the same card.
+- Choose Book Sync or your existing Anki setup under Settings → Anki. Book Sync cards can include a manga bubble or a video frame with sentence audio. Add cards offline and check waiting cards, duplicates or failed uploads in the same settings. Android retries queued uploads when connectivity returns.
 - Tap the manga page counter to hide the controls. Tap outside a bubble or press Back to bring them back.
 - Swipe a downloaded episode or open its menu to mark it watched or unwatched. A checkmark shows completed episodes. Removing an episode still requires confirmation.
 - Preview recent Seiun events before sending or sharing a bug report. Uncheck **Attach logs** to leave them out.
