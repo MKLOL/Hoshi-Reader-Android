@@ -34,6 +34,52 @@ import java.io.File
 /** Real Chromium coverage: ruby layout and caret hit testing cannot be checked by HTML strings. */
 @RunWith(AndroidJUnit4::class)
 class MangaFuriganaInstrumentedTest {
+    @Test fun verticalHighlightLeavesSpaceForAdjacentFurigana() {
+        val text = "ヨルさんには悪い\nこうなってもう\n見つからんだろう"
+        for (font in listOf(101, 60, 38)) for (eInk in listOf(false, true)) {
+            val state = evaluate(
+                boxes = listOf(MokuroTextBox(140, 50, 650, 900, font, true, text.split('\n'), blockIndex = 5)),
+                furigana = mapOf(5 to listOf(MangaFuriganaSpan(text.indexOf('見'), 1, "み"))),
+                eInkMode = eInk,
+                script = """
+                    const p = document.querySelector('.ocr-box p'), node = p.firstChild;
+                    const start = node.data.indexOf('こう');
+                    tapCharacter(node, start);
+                    tapCharacter(node, start);
+                    const sel = window.hoshiSelection;
+                    const before = sel.selectionRects(2);
+                    sel.highlightSelection(2);
+                    const cells = sel.selectionCharacterRanges(2).map(r => r.getBoundingClientRect());
+                    const ruby = p.querySelector('rt').getBoundingClientRect();
+                    return {word:[...CSS.highlights.get('hoshi-selection')].join(''),
+                        stable:JSON.stringify(before) === JSON.stringify(sel.selectionRects(2)),
+                        scale:devicePixelRatio, em:parseFloat(getComputedStyle(p).fontSize),
+                        left:cells[0].left, right:cells[0].right, top:cells[0].top,
+                        bottom:cells[1].bottom, readingRight:ruby.right};
+                """,
+                checkPixels = { image, bounds ->
+                    val scale = bounds.getDouble("scale")
+                    fun px(key: String) = bounds.getDouble(key) * scale
+                    val top = px("top").toInt() + 2
+                    val bottom = px("bottom").toInt() - 2
+                    // The backing fills most of each column even where glyphs are antialiased.
+                    fun filled(x: Int) = (top until bottom).count { y ->
+                        val pixel = image.getPixel(x, y)
+                        if (eInk) Color.red(pixel) < 64 else Color.blue(pixel) < 64 && Color.green(pixel) > 150
+                    } > (bottom - top) / 2
+                    val columns = (px("left").toInt() - 1..px("right").toInt() + 1).filter(::filled)
+                    assertTrue("Missing highlight: $bounds", columns.isNotEmpty())
+                    val inset = minOf(0.16 * px("em"), maxOf(2.5 * scale, 0.11 * px("em")))
+                    assertTrue("Highlight crowds the reading at ${columns.first()} (eInk=$eInk): $bounds",
+                        columns.first() >= maxOf(px("readingRight"), px("left") + inset) - 1.5)
+                    assertTrue("Lost the right edge: $bounds", columns.last() >= px("right") - 2.5)
+                },
+            )
+            assertEquals("こう", state.getString("word"))
+            assertTrue(state.getBoolean("stable"))
+        }
+    }
+
     @Test fun selectionIsContinuousWhereKanaMeetsRuby() {
         val text = "あの・・・\nこいつ\nひったくり犯\nなので"
         for (vertical in listOf(false, true)) for (eInk in listOf(false, true)) {
@@ -191,13 +237,17 @@ class MangaFuriganaInstrumentedTest {
                 var p = document.querySelector('.ocr-box p');
                 var sel = window.hoshiSelection;
                 function background() { return getComputedStyle(p).backgroundImage; }
+                function heights() {
+                    return getComputedStyle(p).backgroundSize.split(',').map(s => parseFloat(s.trim().split(' ')[1]));
+                }
                 tapCharacter(p.firstChild, 0);
                 var initial = background();
                 tapCharacter(p.firstChild, 0);
                 sel.highlightSelection(3);
-                var intoRuby = background() !== initial;
+                var fullHeight = heights()[0];
+                var intoRuby = background() !== initial && heights().length === 1;
                 sel.highlightSelection(2);
-                var shorter = background() === initial;
+                var shorter = heights().length === 1 && heights()[0] < fullHeight;
                 tapCharacter(p.querySelector('ruby').firstChild, 0);
                 sel.highlightSelection(2);
                 var outOfRuby = background() !== initial &&
@@ -206,7 +256,8 @@ class MangaFuriganaInstrumentedTest {
                 var cleared = background() === initial;
                 tapCharacter(p.querySelector('ruby').nextSibling, 0);
                 sel.highlightSelection(2);
-                return {intoRuby, outOfRuby, shorter, cleared, separate:background() === initial,
+                var separate = heights().length === 2 && heights().every(h => h < fullHeight / 2);
+                return {intoRuby, outOfRuby, shorter, cleared, separate,
                     across:sel.selectionCharacterRanges(2).map(r => r.toString()).join('')};
             """,
         )
@@ -674,13 +725,27 @@ class MangaFuriganaInstrumentedTest {
                     window.hoshiSelection.clearSelection();
                     var selected = tapCharacter(last.firstChild, 0);
                     var extent = window.hoshiOcrBoxExtent(box);
+                    window.hoshiSelection.highlightSelection(1);
+                    var cell = window.hoshiSelection.selectionCharacterRanges(1)[0].getBoundingClientRect();
                     return {scrollable:box.classList.contains('furigana-scroll'), visible:visible, selected:selected,
+                      cell:[cell.left, cell.top, cell.right, cell.bottom], scale:devicePixelRatio,
                       regions:testEvents.regions,
                       before:before, after:parseFloat(getComputedStyle(box).fontSize),
                       scrollWidth:paragraph.scrollWidth, clientWidth:paragraph.clientWidth,
                       scrollHeight:paragraph.scrollHeight, clientHeight:paragraph.clientHeight,
                       extentWidth:extent.width, extentHeight:extent.height};
                 """,
+                checkPixels = { image, bounds ->
+                    val cell = bounds.getJSONArray("cell")
+                    val (left, top, right, bottom) = List(4) { (cell.getDouble(it) * bounds.getDouble("scale")).toInt() }
+                    val amber = (top until bottom).sumOf { y ->
+                        (left until right).count { x ->
+                            val pixel = image.getPixel(x, y)
+                            Color.blue(pixel) < 64 && Color.green(pixel) > 150
+                        }
+                    }
+                    assertTrue("Highlight lost after scrolling: $bounds", amber > (right - left) * (bottom - top) / 4)
+                },
             )
             assertTrue("oversized bubble needs readable scrolling: $state", state.getBoolean("scrollable"))
             assertEquals("native gestures need the scrollable region: $state", 1, state.getJSONArray("regions").length())

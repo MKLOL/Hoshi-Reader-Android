@@ -536,6 +536,12 @@ internal object MangaPageHtml {
            Without this rule the highlight paints nothing, so a tap gives no feedback about
            which word it landed on — this makes the matched word visibly light up. */
         ::highlight(hoshi-selection) { background: $wordBackground; color: $wordForeground; }
+        /* A vertical ruby selection paints one inset background per column. Keep the
+           native foreground (including white text on E-ink) and the original ranges. */
+        .ocr-box.vertical.has-furigana.revealed p.word-painted::highlight(hoshi-selection),
+        .ocr-box.vertical.has-furigana.revealed p.word-painted *::highlight(hoshi-selection) {
+          background-color: transparent;
+        }
     """.trimIndent()
     }
 
@@ -695,35 +701,73 @@ internal object MangaPageHtml {
     private val MANGA_TAP_HANDLER_SCRIPT: String = """
         (function() {
           window.hoshiManga = {
-            // Chromium rounds the two sides of a ruby highlight separately. Paint a
-            // continuous backing across each join without inserting nodes into the OCR.
+            // Chromium's native vertical highlight extends into the next column's
+            // readings. Merge only base cells in the same visual column, including
+            // single-node words. Never modify the text, selection or tap rectangles.
+            verticalWordRuns: function(p, ranges) {
+              var columns = [];
+              for (var range of ranges) {
+                for (var cell of range.getClientRects()) {
+                  if (cell.width <= 0 || cell.height <= 0) continue;
+                  var last = columns[columns.length - 1];
+                  var centre = cell.left + cell.width / 2;
+                  if (last && centre > last.left && centre < last.right) {
+                    columns[columns.length - 1] = window.hoshiRubyGeometry.unionRect(last, cell);
+                  } else {
+                    columns.push(cell);
+                  }
+                }
+              }
+              // Start with Seiun's iOS inset. Chromium ruby bearings can be wider,
+              // so also leave a pixel of air beside any reading touching this run.
+              var em = parseFloat(getComputedStyle(p).fontSize);
+              var inset = Math.min(0.16 * em, Math.max(2.5, 0.11 * em));
+              var readings = Array.from(p.querySelectorAll('rt'), rt => rt.getBoundingClientRect());
+              return columns.map(function(r) {
+                var left = r.left + inset;
+                for (var rt of readings) {
+                  if (rt.left < r.left && rt.right < r.left + r.width / 2 &&
+                      rt.top < r.bottom && rt.bottom > r.top) {
+                    left = Math.max(left, rt.right + 1 / devicePixelRatio);
+                  }
+                }
+                return {right:r.right, top:r.top, width:r.right - left, height:r.height};
+              });
+            },
+            // Horizontal text keeps its native highlight. Only bridge the seams
+            // where Chromium rounds two neighboring ruby and kana cells separately.
+            horizontalWordJoins: function(ranges) {
+              var joins = [];
+              for (var i = 1; i < ranges.length; i++) {
+                if (ranges[i - 1].startContainer === ranges[i].startContainer) continue;
+                var a = ranges[i - 1].getBoundingClientRect(), b = ranges[i].getBoundingClientRect();
+                var centre = b.top + b.height / 2;
+                if (centre > a.top && centre < a.bottom) joins.push(window.hoshiRubyGeometry.unionRect(a, b));
+              }
+              return joins;
+            },
             paintWordBackground: function(ranges) {
               this.highlightedParagraph?.style.removeProperty('--word-runs');
+              this.highlightedParagraph?.classList.remove('word-painted');
               this.highlightedParagraph = null;
-              if (!ranges?.length || ranges[0].startContainer === ranges[ranges.length - 1].startContainer) return;
+              if (!ranges?.length) return;
               var p = ranges[0].startContainer.parentElement.closest('.ocr-box.has-furigana p');
               if (!p) return;
               var vertical = p.parentElement.classList.contains('vertical');
+              var runs = vertical ? this.verticalWordRuns(p, ranges) : this.horizontalWordJoins(ranges);
+              if (!runs.length) return;
               var origin = p.getBoundingClientRect();
-              var runs = [];
-              for (var i = 1; i < ranges.length; i++) {
-                if (ranges[i - 1].startContainer === ranges[i].startContainer) continue;
-                // Raw base cells exclude the readings. Never join across rows or columns.
-                var a = ranges[i - 1].getBoundingClientRect(), b = ranges[i].getBoundingClientRect();
-                var centre = vertical ? b.left + b.width / 2 : b.top + b.height / 2;
-                if (vertical ? centre <= a.left || centre >= a.right : centre <= a.top || centre >= a.bottom) continue;
-                var r = window.hoshiRubyGeometry.unionRect(a, b);
+              var layers = runs.map(function(r) {
                 // Vertical-rl scrolls from the right, with a negative scrollLeft.
                 var x = vertical ? 'right ' + (origin.right - r.right - p.scrollLeft)
                                  : 'left ' + (r.left - origin.left + p.scrollLeft);
                 var y = r.top - origin.top + p.scrollTop;
-                runs.push('linear-gradient(var(--word-color), var(--word-color)) ' + x + 'px top ' + y + 'px / ' +
-                  r.width + 'px ' + r.height + 'px no-repeat local');
-              }
-              if (runs.length) {
-                p.style.setProperty('--word-runs', runs.join(','));
-                this.highlightedParagraph = p;
-              }
+                return 'linear-gradient(var(--word-color), var(--word-color)) ' + x + 'px top ' + y + 'px / ' +
+                  r.width + 'px ' + r.height + 'px no-repeat local';
+              });
+              p.style.setProperty('--word-runs', layers.join(','));
+              if (vertical) p.classList.add('word-painted');
+              this.highlightedParagraph = p;
             },
             hostScaleValue: 1,
             actionInsets: [0, 0, 0, 0],

@@ -23,6 +23,7 @@ Semantic Versioning.
 
 ### Fixed
 
+- Highlighting a word in vertical manga leaves room for the furigana in the next column.
 - After manually installing the Android app with or without video, future updates follow the installed edition. Change **Include the video player** in **Settings → About** to switch again.
 
 - Video subtitles account for furigana when fitting long lines on narrow screens. Opening the keyboard keeps the translation and fullscreen progress bar in place.
